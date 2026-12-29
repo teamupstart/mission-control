@@ -1,6 +1,6 @@
 # Automated cleanup of Settings > Storage "Everything else"
 
-**Status:** Proposed plan (Grill Round 1 decisions incorporated)  
+**Status:** Proposed plan revision 4 (Grill Round 1 decisions incorporated; post-revision-1 legacy-drain approval gate and pagination submitted for operator re-approval)  
 **Scope:** Small, fast-shipping cleanup fix covering `worktree-ignored-evidence`, stuck `workflow-repositories` snapshots after macOS reboots, and Settings > Storage visibility. Plan only; no files in `~/.mission-control` are modified by planning.
 
 ---
@@ -41,11 +41,18 @@ Every open design choice was settled with the operator before drafting this plan
 | # | Decision | Operator's choice | Rationale and tradeoff |
 |---|---|---|---|
 | 1 | **Recognised entries deleted in place at disposable worktree removal** | Reuse existing `REGENERABLE_IGNORED_DIRECTORIES` (`node_modules`, `dist`, `test-results`, `.evidence`, `.pipeline`) + `REGENERABLE_IGNORED_PREFIX` (`.tmp`) **plus `.build`** | Single source of truth shared with orphan reclaim and leftover cleanup; eliminates >99% of observed inflow (including `native/voice-listener/.build` and `.tmp`). Anything not matching stays preserved in `worktree-ignored-evidence`. |
-| 2 | **Legacy backlog drain (`52` existing copies)** | Expire entire legacy copies by existing folder timestamp (`<epochMs>-<uuid>`, fallback `mtime`) + `holdDays`, **skipping any copy whose worktree is still restorable in `worktree-holding`**, with a **dry-run listing first** | Simple, uniform rule with no separate migration clock; enforced in code so legacy copies stay report-only until the operator reviews the complete paginated listing and explicitly confirms legacy drain. |
+| 2 | **Legacy backlog drain (`52` existing copies)** | Expire entire legacy copies by existing folder timestamp (`<epochMs>-<uuid>`, fallback `mtime`) + `holdDays`, **skipping any copy whose worktree is still restorable in `worktree-holding`**, with a **dry-run listing first** | Simple, uniform rule with no separate migration clock; operator previews the full drain list before draining. |
 | 3 | **Expiry behavior when Automatic worktree cleanup is Off, Dry run, or flag disabled** | Match `worktree-holding` exactly: purge only when `automatic-worktree-cleanup` is ON, the new preview flag is ON, and `mode === "on"`; `dry-run` reports due copies without deleting; `off` or either flag off skips purges | Honors operator safety controls with zero surprise deletions; inflow filtering keeps growth tiny even when purges are paused. |
 | 4 | **Feature flag rollout** | **Snapshot reboot fix unconditional** (bugfix); **one shared `preview` flag** (`worktree-evidence-cleanup`) gates both ignored-evidence cleanup and Storage Overview breakdown | Stops the 36/hour snapshot failure loop immediately while giving all new cleanup and UI surfaces a single preview -> default-on -> retire lifecycle per `docs/feature-flags.md`. |
 | 5 | **Scope of macOS reboot `st_dev` fix in `workflow-repositories`** | Fix **all TypeScript-layer persisted device checks** in `src/server/workflows/repository-artifact/` using same-volume check (`dir.dev === parent.dev`) + persistent `inode` + manifest digest proof on `st_dev` change | Unblocks all 35 stuck snapshots and protects future post-reboot removals and crash-recovery replays without risking native C++ ABI/format changes in `native/state-lock/`. |
 | 6 | **Settings > Storage "Everything else" breakdown UI** | **Expandable disclosure** under the `Everything else` row showing up to the **top 10 entries** (name, allocated size, share) | Keeps the Overview table compact while making any large uncategorized folder immediately inspectable in one click, with zero extra disk walk. |
+
+### Post-revision-1 additions (submitted for operator re-approval in revision 4)
+
+These additions were **not** part of Grill Round 1 or the approved revision 1 root plan. They were added after completion review flagged a cross-phase upgrade gap between Phase 2, Phase 3, and Phase 4 and a 50-item truncation cap, and are submitted here for explicit operator re-approval:
+
+1. **Code-enforced legacy-drain approval gate:** Persisted `legacyEvidenceDrain` acknowledgement in `SweepStateSchema`, a new `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` endpoint (bound to `listingFingerprint`, returning `409` on drift), and an **Approve legacy drain** button in Phase 4 (`AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`). Because `worktree-evidence-cleanup` is shared across Phases 2-4 and `automaticCleanup.mode` defaults to `"on"`, this prevents an operator who enables the flag after Phase 2 to stop inflow from losing ~50 overdue legacy copies on the first Phase 3 sweep before Phase 4's listing UI ships.
+2. **Full pagination across 52+ due copies:** A new paginated `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` endpoint (`IGNORED_EVIDENCE_PAGE_SIZE = 50`, matching `worktree-holding`) and a **Show more** control in Phase 4 so all 52+ legacy copies are inspectable without truncation.
 
 ---
 
@@ -207,7 +214,7 @@ Each phase is small, merges independently, and can be rolled back on its own wit
 
 ## 6. Verification and test plan
 
-Every phase runs focused `node --test --import ./test/setup-state.mjs --import tsx ...`, `npm run typecheck`, `npm run lint`, and `npm run konsistent` (and `node scripts/check-doc-links.mjs` when docs change). UI changes in Phase 4 also run `npm run build` + focused Playwright E2E specs with faked fixtures (never spending model tokens, never using `data-testid` / `getByTestId`).
+Every phase runs focused `node --test --import ./test/setup-state.mjs --import tsx ...`, `npm run typecheck`, `npm run lint`, `npm run konsistent` (and `node scripts/check-doc-links.mjs` when docs change). UI changes in Phase 4 also run `npm run build` + focused Playwright E2E specs with faked fixtures (never spending model tokens, never using `data-testid` / `getByTestId`).
 
 ### Required test scenarios across phases
 

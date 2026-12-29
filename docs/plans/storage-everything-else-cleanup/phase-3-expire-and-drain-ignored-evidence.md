@@ -183,7 +183,7 @@ Phase 4 relies on these stable Phase 3 exports and routes (do not rename or brea
 
 ## 10. Cross-phase audit record
 
-- **Reconciliation from completion review (revision 3):** Closed two gaps: (1) added the enforced code-level `legacyEvidenceDrain` acknowledgement gate (`listingFingerprint`-checked, `409` on drift) so enabling `worktree-evidence-cleanup` after Phase 2 with `mode === "on"` cannot purge overdue legacy copies on Phase 3 upgrade before Phase 4's listing UI exists; (2) replaced the 50-item hard cap with full pagination (`GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=`, page size 50) matching `worktree-holding` so all 52+ legacy copies are inspectable.
+- **Reconciliation from completion review (added after revision 1; submitted for operator re-approval in revision 4):** Closed two gaps not chosen in Grill Round 1: (1) added the enforced code-level `legacyEvidenceDrain` acknowledgement gate (`listingFingerprint`-checked, `409` on drift) so enabling `worktree-evidence-cleanup` after Phase 2 with `mode === "on"` cannot purge overdue legacy copies on Phase 3 upgrade before Phase 4's listing UI exists; (2) replaced the 50-item hard cap with full pagination (`GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=`, page size 50) matching `worktree-holding` so all 52+ legacy copies are inspectable.
 - **Reconciliation with Phase 2:** Consumes `WORKTREE_EVIDENCE_CLEANUP_FLAG_ID`, `IgnoredEvidenceManifestSchema`, and `writeEvidenceManifest` directly with zero schema changes.
 - **Reconciliation with Phase 4:** Provides both paginated listing and fingerprint-checked approval routes for Phase 4's UI.
 - **Audited against `plan.md` & `phased-plan.md`:** Covers Decisions 2, 3, and 4.

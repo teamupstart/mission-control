@@ -1,6 +1,6 @@
 # Phased Implementation Plan: Automated cleanup of Settings > Storage "Everything else"
 
-**Source plan:** [plan.md](plan.md) (approved root plan, `storage-everything-else-cleanup`, revision 3)  
+**Source plan:** [plan.md](plan.md) (root plan, `storage-everything-else-cleanup`, revision 4, submitted for operator re-approval)  
 **Repository:** `mission-control` (all four phases target this single repository)
 
 ---
@@ -10,12 +10,20 @@
 All six design decisions from Grill Round 1 and the root plan review approval are fixed requirements across these phases:
 
 1. **Recognised regenerable entries at disposable worktree removal:** Reuse `REGENERABLE_IGNORED_DIRECTORIES` (`node_modules`, `dist`, `test-results`, `.evidence`, `.pipeline`) + `REGENERABLE_IGNORED_PREFIX` (`.tmp`) **plus `.build`**. Everything else stays preserved in `worktree-ignored-evidence`.
-2. **Legacy backlog drain (52 existing copies):** Expire entire legacy copies by existing folder timestamp (`<epochMs>-<uuid>`, fallback `mtime`) + `holdDays`, skipping any copy whose worktree is still restorable in `worktree-holding`, with an **enforced dry-run listing first** (legacy copies stay report-only even in `on` mode until the operator reviews the complete paginated listing and explicitly confirms legacy drain).
+2. **Legacy backlog drain (52 existing copies):** Expire entire legacy copies by existing folder timestamp (`<epochMs>-<uuid>`, fallback `mtime`) + `holdDays`, skipping any copy whose worktree is still restorable in `worktree-holding`, with a dry-run listing first.
 3. **Expiry gate when Automatic worktree cleanup is Off / Dry run / flag disabled:** Match `worktree-holding` exactly (purge only when `automatic-worktree-cleanup` is ON, `worktree-evidence-cleanup` is ON, and `mode === "on"`; `dry-run` reports without deleting; `off` or either flag off skips purges).
 4. **Feature flag rollout:** Snapshot reboot fix ships **unconditionally** (bugfix); **one shared `preview` flag** (`worktree-evidence-cleanup`) gates both ignored-evidence cleanup and the Storage Overview category/breakdown changes.
 5. **macOS reboot `st_dev` fix scope:** Fix all TypeScript-layer persisted device checks in `src/server/workflows/repository-artifact/` using live same-volume verification (`dir.dev === parent.dev`) + persistent `st_ino` + verified `manifest.json` SHA-256 digest when `st_dev` changed (leaving `native/state-lock/` C++ unchanged).
 6. **Settings > Storage "Everything else" UI:** Expandable disclosure under the `Everything else` row listing up to the top 10 entries (name, allocated size, share).
-7. **Follow-up approval:** Operator approved the final bundle and selected **Create phased implementation plan**.
+7. **Follow-up approval:** Operator approved revision 1 and selected **Create phased implementation plan** (review `7d239dcc-41b4-4dd1-bc74-6cc12f23c005`). Revision 4 submits the complete phased bundle and the post-revision-1 additions below for operator re-approval.
+
+### Post-revision-1 safety additions (not part of Grill Round 1; submitted for re-approval in revision 4)
+
+The following additions were introduced after revision 1 during completion-review repair (not selected in Grill Round 1) and are subject to operator re-approval of revision 4:
+
+- **Persisted legacy-drain acknowledgement gate:** `SweepStateSchema.legacyEvidenceDrain`, `POST /api/worktrees/automatic-cleanup/acknowledge-legacy-evidence` (`409` on fingerprint drift), and the **Approve legacy drain** control in Phase 4 (`AutomaticCleanupSettings.tsx` and `worktrees/CleanupTab.tsx`), so legacy copies stay report-only in Phase 3 even when both flags are ON and `mode === "on"` until reviewed and confirmed in Phase 4.
+- **Paginated dry-run listing:** `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` (`IGNORED_EVIDENCE_PAGE_SIZE = 50`) and **Show more** in Phase 4 so all 52+ legacy copies are reachable instead of capped at 50.
+- **Updated Phase 3 and Phase 4 backlog task intents** reflecting these added contracts.
 
 ---
 

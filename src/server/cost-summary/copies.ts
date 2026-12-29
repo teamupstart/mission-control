@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { classifyPrLines, isPlanningTask, type PrFileLines } from "@shared/cost-parts.ts";
+import { DEFAULT_PR_PATH_RULES, classifyPrLines, isPlanningTask, type PrFileLines } from "@shared/cost-parts.ts";
+import { getCostDashboardConfig } from "../cost-dashboard.ts";
 import { parsePrUrl } from "../inspector/github.ts";
 import { costDaySql } from "./schema.ts";
 import { prepared } from "./statements.ts";
@@ -264,11 +265,11 @@ export function copyPr(db: DatabaseSync, key: string): void {
   allocateForPr(db, prKey);
 }
 
-/** Count a sized pull request's lines from its stored files, by the current path rules. */
+/** Count a sized pull request's lines from its stored files, without the ones the operator ignores. */
 function classifyPr(db: DatabaseSync, prKey: string): void {
   const files = prepared(db, "SELECT files FROM cost_pr_files WHERE pr_key = ?").get(prKey)?.files;
   if (typeof files !== "string") return;
-  const lines = classifyPrLines(JSON.parse(files) as PrFileLines[]);
+  const lines = classifyPrLines(JSON.parse(files) as PrFileLines[], { ...DEFAULT_PR_PATH_RULES, ignored: getCostDashboardConfig().ignoredPaths });
   prepared(db, `UPDATE cost_prs SET code_lines = ?, documentation_lines = ?, ignored_lines = ? WHERE pr_key = ?`)
     .run(lines.code, lines.documentation, lines.ignored, prKey);
 }

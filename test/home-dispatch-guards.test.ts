@@ -319,9 +319,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 401 without the MCP token.
   // Workflow publication retires POST /mcp/pull-request-draft.
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
+  // The cost dashboard adds GET /api/cost/overview, /spending, /breakdown, /prs, /status and /dashboard,
+  // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
   // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
-  assert.equal(others.length, 653);
+  assert.equal(others.length, 660);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -386,11 +388,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default model reported in GET /api/foreman/status (triage) and GET /api/llm/status.
   // Recording background jobs adds the eight `job:*` roles to the accepted roles POST /api/usage/automation
   // lists in its 400 body (no new route).
-  // Resizing the session rail adds `sessionRailWidth: null` to GET /api/ui/config.
+  // The cost dashboard's seven routes answer 404 with their preview off, and resizing the
+  // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3562d10d91d26fed64ef582147992884e49d64a9f0bef410aac75d16ab1bd7c9");
+    "5cd1e43070aae676c70dc54be60fe424cf8a90a422dac4ac48967b1f87b80e5c");
 });
 
 function sourceFiles(dir: string): string[] {

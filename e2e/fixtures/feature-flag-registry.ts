@@ -58,6 +58,7 @@ export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
 export const SYSTEM_NOTIFICATIONS_FLAG_ID = "system-notifications" as const;
 export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
+export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
 
 export const FEATURE_FLAGS = [
   { id: "preview-navigation", label: "Preview navigation", description: "Try a new way to move between sessions while keeping your existing workspace, preferences and running tasks exactly where you left them.", stage: "preview", keywords: ["wayfinding"] },

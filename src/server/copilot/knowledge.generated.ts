@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 45000 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44964 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -341,11 +341,11 @@ actually moves through it. A stage turns **amber when it is waiting on you**, an
 
 It ships **Disabled** by default, and when enabled draws at one of two **densities**:
 
-| Density | Band | What it draws |
+|Density|Band|What it draws|
 |---------|------|---------------|
-| **Disabled** (default) | none | No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](docs/ui.md#with-the-line-off)). |
-| **Condensed** | ~38px | One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph. |
-| **Expanded** | ~86px | Two rows: the same six stages as cards, each with its sentence underneath, wired left to right. |
+|**Disabled** (default)|none|No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](docs/ui.md#with-the-line-off)).|
+|**Condensed**|~38px|One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph.|
+|**Expanded**|~86px|Two rows: the same six stages as cards, each with its sentence underneath, wired left to right.|
 
 The strip is \`flex: none\` inside a shell that does not scroll, so the **~47px** between the
 two is handed straight to the conversation pane below - about 11% more of the window on a
@@ -374,14 +374,14 @@ Settings afterwards stays on and is never reset again, and the reset leaves \`li
 was, so the Line returns at the density you last had. A new profile starts with the marker
 already set. It is a migration record rather than a setting: Settings and the API cannot write it.
 
-| Stage | The count is | The sentence says | Amber when |
+|Stage|The count is|The sentence says|Amber when|
 |-------|--------------|-------------------|------------|
-| ⇊ **Intake** | Enabled [task sources](docs/dispatch-and-backlog.md#task-sources-pulling-work-into-the-backlog) plus enabled [Recurring Missions](docs/recurring-missions.md#recurring-missions) | When the most recent source last swept, and when the next mission is due | A source failed its last sweep, or a mission's health is \`attention\` |
-| ☰ **Backlog** | Tasks with status \`backlog\` | What [autopilot](docs/work-queues.md#backlog-autopilot-foreman-schedules-the-fleet) would take next, and how many are blocked | Nothing in the backlog is ready - every item is [parked](docs/dispatch-and-backlog.md#hold-a-backlog-item-back) or waiting on a prerequisite, so capacity will never clear it |
-| ▶ **Working** | Sessions that have not exited | The split: needs you / working / idle | Any session needs you - the same [\`reportBucket\`](docs/sessions.md#session-status-colors) the Roundup counts with |
-| ⌁ **Review** | [Workflow runs](docs/workflows.md#watching-a-run) that are not \`completed\`, \`cancelled\` or \`failed\` | The workflow doing most of them, then the split: **\`N needs you · N stalled\`** | A run is \`blocked\`, or its session action is parked on one of the three wait reasons only a person can clear |
-| ⧉ **Decide** | [Ensemble runs](docs/ensembles.md#multi-agent-ensembles) that have not finished | Which strategy, how many artifacts are ready, or who it is waiting on | The daemon flagged the run (\`awaiting_decision\`, a failure, or a member sitting on your answer) |
-| ⚑ **Shipped** | Pull requests your agents adopted **this week** | The **per-PR cost** from today's [cost telemetry](docs/sessions.md#cost-telemetry) | Never. Shipping is not an obligation |
+|⇊ **Intake**|Enabled [task sources](docs/dispatch-and-backlog.md#task-sources-pulling-work-into-the-backlog) plus enabled [Recurring Missions](docs/recurring-missions.md#recurring-missions)|When the most recent source last swept, and when the next mission is due|A source failed its last sweep, or a mission's health is \`attention\`|
+|☰ **Backlog**|Tasks with status \`backlog\`|What [autopilot](docs/work-queues.md#backlog-autopilot-foreman-schedules-the-fleet) would take next, and how many are blocked|Nothing in the backlog is ready - every item is [parked](docs/dispatch-and-backlog.md#hold-a-backlog-item-back) or waiting on a prerequisite, so capacity will never clear it|
+|▶ **Working**|Sessions that have not exited|The split: needs you / working / idle|Any session needs you - the same [\`reportBucket\`](docs/sessions.md#session-status-colors) the Roundup counts with|
+|⌁ **Review**|[Workflow runs](docs/workflows.md#watching-a-run) that are not \`completed\`, \`cancelled\` or \`failed\`|The workflow doing most of them, then the split: **\`N needs you · N stalled\`**|A run is \`blocked\`, or its session action is parked on one of the three wait reasons only a person can clear|
+|⧉ **Decide**|[Ensemble runs](docs/ensembles.md#multi-agent-ensembles) that have not finished|Which strategy, how many artifacts are ready, or who it is waiting on|The daemon flagged the run (\`awaiting_decision\`, a failure, or a member sitting on your answer)|
+|⚑ **Shipped**|Pull requests your agents adopted **this week**|The **per-PR cost** from today's [cost telemetry](docs/sessions.md#cost-telemetry)|Never. Shipping is not an obligation|
 
 Two windows on the Shipped stage, and it says which is which: the count is the **week**,
 because a Monday morning would otherwise read as zero on a fleet that shipped four things on
@@ -407,14 +407,14 @@ second opinion that agrees until it doesn't.
 Clicking a stage either opens a **drawer** in place or takes you to the surface that already
 reads it:
 
-| Stage | Click opens |
+|Stage|Click opens|
 |-------|-------------|
-| ⇊ Intake | **Drawer** - every task source and recurring mission, with its health line |
-| ☰ Backlog | **Drawer** - the queue in the order you arranged, which is the order autopilot takes it in, with the triage moves on each row, escalating to the [Sitrep](docs/attention-and-alerts.md#roundup) |
-| ▶ Working | The fleet, with the filter cleared, so the count and the sessions agree again |
-| ⌁ Review | **Drawer** - one ladder per live run |
-| ⧉ Decide | **Drawer** - the condensed decision dossier, one row per live ensemble, with confirmed cancellation; its header also counts unacknowledged failed runs until they are dismissed from the full ensemble page |
-| ⚑ Shipped | **Drawer** - the week's adopted pull requests, newest first, escalating to the [Ship log](docs/library-and-line.md#the-ship-log) |
+|⇊ Intake|**Drawer** - every task source and recurring mission, with its health line|
+|☰ Backlog|**Drawer** - the queue in the order you arranged, which is the order autopilot takes it in, with the triage moves on each row, escalating to the [Sitrep](docs/attention-and-alerts.md#roundup)|
+|▶ Working|The fleet, with the filter cleared, so the count and the sessions agree again|
+|⌁ Review|**Drawer** - one ladder per live run|
+|⧉ Decide|**Drawer** - the condensed decision dossier, one row per live ensemble, with confirmed cancellation; its header also counts unacknowledged failed runs until they are dismissed from the full ensemble page|
+|⚑ Shipped|**Drawer** - the week's adopted pull requests, newest first, escalating to the [Ship log](docs/library-and-line.md#the-ship-log)|
 
 Hovering a stage gives you what it is for, plus its sentence in full - at either density, and
 when expanded the visible line is clipped to one row so the strip's height never moves. The
@@ -446,11 +446,11 @@ row, each findable here by name and flippable from its row. See
 Results are grouped by what pressing <kbd>Enter</kbd> will *do*, and every row wears a **kind
 chip** and a second line saying what the thing is, or what it is doing right now:
 
-| Group | Kinds | The second line says |
-| --- | --- | --- |
-| **Jump to** | \`page\`, \`workflow\`, \`run\`, \`ensemble\`, \`persona\`, \`action\`, \`mission\`, \`resident\` | The authored fact for an asset (version and reviewer count, provider and model, cadence); the **live state** for a run or an ensemble - the same sentence its own page reads, and for a run the session it is reviewing, so four runs of one workflow are four different rows; a live resident's label and state, found by its name or label, opening its full detail in either [resident placement](docs/residents.md#finding-a-resident) |
-| **Do** | \`strategy\`, \`command\` | Launch an ensemble on a strategy, dispatch an agent, bind a workflow to a session, open a blank draft on a Library shelf, [report product feedback](docs/ui.md#report-product-feedback), browse tours, or start a guided tour |
-| **Settings** | \`setting\` | The category and what the control does, plus its current value where the palette can flip it |
+|Group|Kinds|The second line says|
+|---|---|---|
+|**Jump to**|\`page\`, \`workflow\`, \`run\`, \`ensemble\`, \`persona\`, \`action\`, \`mission\`, \`resident\`|The authored fact for an asset (version and reviewer count, provider and model, cadence); the **live state** for a run or an ensemble - the same sentence its own page reads, and for a run the session it is reviewing, so four runs of one workflow are four different rows; a live resident's label and state, found by its name or label, opening its full detail in either [resident placement](docs/residents.md#finding-a-resident)|
+|**Do**|\`strategy\`, \`command\`|Launch an ensemble on a strategy, dispatch an agent, bind a workflow to a session, open a blank draft on a Library shelf, [report product feedback](docs/ui.md#report-product-feedback), browse tours, or start a guided tour|
+|**Settings**|\`setting\`|The category and what the control does, plus its current value where the palette can flip it|
 
 Rows that need an answer - an ensemble awaiting your decision, a mission that is unhealthy, a
 workflow whose draft will not validate - are **amber and sort to the top of their group**, so
@@ -459,12 +459,12 @@ attention flag, a mission's health and a run's status sentence are all read from
 that already own them, so the palette can never describe a run differently from the run page it
 takes you to.
 
-| Key | Does |
-| --- | --- |
-| <kbd>↑</kbd> <kbd>↓</kbd> | Move the selection. <kbd>Home</kbd> and <kbd>End</kbd> jump to the ends |
-| <kbd>Enter</kbd> | Open the selected row - or flip it, for a settings toggle the palette can flip in place |
-| <kbd>Tab</kbd> | Filter by kind. It cycles through the kinds in the current results and back out to everything, so the same key clears it. The active filter is named beside the caret |
-| <kbd>Esc</kbd> | Close, without going anywhere |
+|Key|Does|
+|---|---|
+|<kbd>↑</kbd> <kbd>↓</kbd>|Move the selection. <kbd>Home</kbd> and <kbd>End</kbd> jump to the ends|
+|<kbd>Enter</kbd>|Open the selected row - or flip it, for a settings toggle the palette can flip in place|
+|<kbd>Tab</kbd>|Filter by kind. It cycles through the kinds in the current results and back out to everything, so the same key clears it. The active filter is named beside the caret|
+|<kbd>Esc</kbd>|Close, without going anywhere|
 
 Matching is **plain substring** over each row's title, its state line, its kind and its
 keywords - so the same query always returns the same rows in the same order, no fuzzy
@@ -500,8 +500,8 @@ the provider registry behind the palette is built to take.
 
 These are the shipped defaults. Anyone can rebind any of them in Settings > Keyboard (\`#/settings/keyboard\`), so when someone's key does not work, ask whether they rebound it. Keys do nothing while you are typing in a field.
 
-| Key | Action | Where | What it does |
-| --- | --- | --- | --- |
+|Key|Action|Where|What it does|
+|---|---|---|---|
 |\`c\`|Complete task|with a card selected|Mark the selected session's task done and close the session.|
 |\`⇧L\`|Condense or expand the Line|anywhere|Fold the pipeline strip to one row and give the space to the conversation, or unfold it to read each stage's sentence.|
 |\`⇧T\`|Continue in terminal|with a card selected|Hand the selected Agent SDK session to a terminal, continuing the same conversation.|
@@ -1203,13 +1203,13 @@ merges. It is not a way to merge unreviewed pull requests.
 All **three** of the GitHub Inspector's switches count, not just the first, because a review it
 never published is not a review anything may act on:
 
-| GitHub Inspector state | YOLO mode |
+|GitHub Inspector state|YOLO mode|
 |---|---|
-| **off** | nothing is reviewed, so nothing merges |
-| on, but **dry run** | it reviews and publishes nothing - no merge |
-| on and live, repo **not on the GitHub Inspector's allowlist** | same: it reviews, publishes nothing - no merge |
-| on, live, repo on **both** allowlists | the gates above decide |
-| on, live, **Local review** on, repo on both allowlists | a head recorded \`local\` stands in for the published review - see below |
+|**off**|nothing is reviewed, so nothing merges|
+|on, but **dry run**|it reviews and publishes nothing - no merge|
+|on and live, repo **not on the GitHub Inspector's allowlist**|same: it reviews, publishes nothing - no merge|
+|on, live, repo on **both** allowlists|the gates above decide|
+|on, live, **Local review** on, repo on both allowlists|a head recorded \`local\` stands in for the published review - see below|
 
 The middle two are worth stating plainly because they are not obvious: dry run still
 *reviews*, and it advances the reviewed head exactly as a live round does. Only the
@@ -1342,14 +1342,14 @@ Source: \`docs/workflows.md#built-in-workflows\`
 
 These ready-made workflows ship already published in the Library:
 
-| Workflow | Judges, in stage order | Finishes with |
-| --- | --- | --- |
-| **General Review** | Intent Conformance; then Code Risk, Code Quality, and Test Coverage; then Test Evidence and Slop Filter | Verified Pull Request action |
-| **Bug Fix Review** | Intent Conformance; then Root Cause & Regression, Code Risk, and Test Coverage; then Test Evidence and Slop Filter | Verified Pull Request action |
-| **No-Mistakes Review (High Rigor)** | Intent Conformance and Test Coverage; then Code Risk, Code Quality, and Code Design; then Test Evidence, Documentation, and Slop Filter | Verified Pull Request action, then GitHub Inspector |
-| **Plan Validation** | Intent Conformance; then Plan Consistency, Phase Dependencies, and Plan Feasibility | Verified Pull Request action |
-| **Local Plan Validation** | The same plan review roles over an exact local revision | Local plan publication |
-| **Documentation Review** | Intent Conformance; then Documentation Steward, Documentation Consistency, and Conciseness & Reference | Verified Pull Request action |
+|Workflow|Judges, in stage order|Finishes with|
+|---|---|---|
+|**General Review**|Intent Conformance; then Code Risk, Code Quality, and Test Coverage; then Test Evidence and Slop Filter|Verified Pull Request action|
+|**Bug Fix Review**|Intent Conformance; then Root Cause & Regression, Code Risk, and Test Coverage; then Test Evidence and Slop Filter|Verified Pull Request action|
+|**No-Mistakes Review (High Rigor)**|Intent Conformance and Test Coverage; then Code Risk, Code Quality, and Code Design; then Test Evidence, Documentation, and Slop Filter|Verified Pull Request action, then GitHub Inspector|
+|**Plan Validation**|Intent Conformance; then Plan Consistency, Phase Dependencies, and Plan Feasibility|Verified Pull Request action|
+|**Local Plan Validation**|The same plan review roles over an exact local revision|Local plan publication|
+|**Documentation Review**|Intent Conformance; then Documentation Steward, Documentation Consistency, and Conciseness & Reference|Verified Pull Request action|
 
 General suits ordinary changes. Bug Fix trades general quality review for causal and regression
 proof. High Rigor adds design and documentation review plus remote Inspector follow-through for
@@ -1419,14 +1419,15 @@ Each category is a page at \`#/settings/<id>\`. Search the individual settings w
 
 Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes apply in all windows immediately. Previews default off. **Enable all** enables previews. Opt-in previews require their own switch.
 
-| Flag | Label | Stage | What it does |
-| --- | --- | --- | --- |
+|Flag|Label|Stage|What it does|
+|---|---|---|---|
 |\`achievements\`|Achievements|default-on|Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.|
 |\`automatic-worktree-cleanup\`|Automatic worktree cleanup|default-on|Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.|
 |\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|preview|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
 |\`bug-fix-inspector\`|Bug Fix Inspector|preview|Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.|
 |\`code-block-copy\`|Copy button on code blocks|preview|Add a Copy button to the top-right corner of every fenced code block in the conversation, plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.|
 |\`copilot\`|Copilot|default-on|Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.|
+|\`cost-dashboard\`|Cost dashboard|preview|Open Settings > Cost on what a merged pull request costs, with filters and breakdowns. Off, cost is still recorded.|
 |\`display-settings-hub\`|Display settings hub|default-on|Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.|
 |\`editable-intent\`|Editable intent|default-on|Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.|
 |\`ensemble-live-review\`|Live review for ensemble winners|default-on|Start a Live workflow on the winning session after you confirm the winner in Ensemble.|
@@ -1908,4 +1909,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "65ccc3aeca410b0ab9bf29c23f2dea04f72650059de8049a83ca6865d07ad714";
+export const COPILOT_DIGEST_HASH = "7e24fac8f9d8726b15804654c6bd8ca28de7f0fe7d64d87c2f680f5cb09d5048";

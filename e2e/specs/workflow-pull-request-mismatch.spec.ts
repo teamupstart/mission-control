@@ -190,9 +190,10 @@ async function queueSiblingFeedback(daemon: DaemonHandle, runId: string): Promis
 for (const scenario of [
   "unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption",
   "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector",
-  "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual", "external_pr_followup", "gated_followup",
+  "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual", "external_pr_followup", "gated_followup", "gated_opening",
 ]) test(
-  scenario === "gated_followup" ? "Runs shows the reviewed publication and unreviewed push while GitHub Inspector is pending"
+  scenario === "gated_opening" ? "Runs keeps unreviewed opening changes and merge counts after main advances beyond the last fetch and a later push restores the reviewed files"
+  : scenario === "gated_followup" ? "Runs shows the reviewed publication and unreviewed push while GitHub Inspector is pending"
   : scenario === "external_pr_followup" ? "Runs completes on the reviewed publication when another checkout pushes before discovery"
   : scenario === "external_pr_manual" ? "Recheck pull request in Runs completes the original attempt in round 1 without a poller candidate"
   : scenario === "external_pr_other_checkout" ? "automatically binds a PR from another checkout on the reviewed tree without a poller candidate"
@@ -216,7 +217,8 @@ for (const scenario of [
   test.setTimeout(360_000);
   const alreadyMerged = scenario === "merged";
   const noChange = scenario === "no_change" || scenario === "no_change_inspector";
-  const gated = scenario === "gated_followup";
+  const changedOpening = scenario === "gated_opening";
+  const gated = changedOpening || scenario === "gated_followup";
   const existingPrInspector = scenario === "existing_pr_inspector";
   await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
@@ -339,13 +341,32 @@ for (const scenario of [
     const publisher = otherCheckout ? tempDir("e2e-pr-publisher-") : session.cwd;
     if (otherCheckout) git("clone", "--quiet", "--no-local", session.cwd, publisher);
     const publishGit = (...args: string[]) => execFileSync("git", ["-C", publisher, ...args], { encoding: "utf8" }).trim();
-    publishGit("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--amend", "--allow-empty", "-m", "Package the reviewed work");
+    const baseRefOid = "ba5e".repeat(10);
+    if (changedOpening) {
+      const author = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+      publishGit("switch", "-qc", "fixture-main", "HEAD^");
+      writeFileSync(join(publisher, "opening.txt"), "From main");
+      publishGit("add", "opening.txt");
+      publishGit(...author, "commit", "-m", "Advance main");
+      // The PR reports a newer main tip than the one fetched and merged in this checkout.
+      publishGit("update-ref", "refs/remotes/origin/main", "HEAD");
+      publishGit("switch", "-q", "e2e/pr-mismatch");
+      publishGit(...author, "merge", "--no-ff", "--no-edit", "origin/main");
+      writeFileSync(join(publisher, "after-merge.txt"), "Another change before opening");
+      publishGit("add", "after-merge.txt");
+      publishGit(...author, "commit", "-m", "Edit after the merge");
+    } else {
+      // An amended commit would remove the reviewed commit from the gated opening's history.
+      publishGit("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit",
+        ...(gated ? [] : ["--amend"]), "--allow-empty", "-m", "Package the reviewed work");
+    }
     const head = publishGit("rev-parse", "HEAD");
     expect(head).not.toBe(reviewedHead);
-    expect(publishGit("rev-parse", "HEAD^{tree}")).toBe(reviewedTree);
+    const openingTree = publishGit("rev-parse", "HEAD^{tree}");
+    expect(openingTree !== reviewedTree).toBe(changedOpening);
     const pr = { cwd: session.cwd, url: `https://github.com/${repository}/pull/2126`, number: 2126,
       state: "OPEN" as const, createdAt: new Date().toISOString(), mergedAt: null, headRefOid: head,
-      headRefName: "e2e/pr-mismatch", headRepository: repository, baseRefName: "main",
+      headRefName: "e2e/pr-mismatch", headRepository: repository, baseRefName: "main", baseRefOid,
       ...(otherCheckout ? { headTreeOid: reviewedTree } : {}) };
     const branchLookups = (state: "all" | "open") => recordsIn<{ argv: string[]; cwd: string }>(daemon.recordDir,
       name => name.startsWith("gh-") && !name.startsWith("gh-patch-"))
@@ -384,12 +405,17 @@ for (const scenario of [
       if (followup) {
         const remote = tempDir("e2e-pr-followup-");
         git("clone", "--quiet", "--no-local", session.cwd, remote);
-        writeFileSync(join(remote, "reply.txt"), "Follow-up after CI passed");
-        git("-C", remote, "add", "reply.txt");
+        if (changedOpening) {
+          git("-C", remote, "restore", "--source", reviewedHead, "--staged", "--worktree", ".");
+          expect(git("-C", remote, "write-tree")).toBe(reviewedTree);
+        } else {
+          writeFileSync(join(remote, "reply.txt"), "Follow-up after CI passed");
+          git("-C", remote, "add", "reply.txt");
+        }
         git("-C", remote, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-m", "Address review");
         laterHead = git("-C", remote, "rev-parse", "HEAD");
         writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true, checkRollupState: "SUCCESS",
-          openingCommit: { sha: head, tree: reviewedTree, ...(gated ? { baseSha: "a".repeat(40) } : {}) },
+          openingCommit: { sha: head, tree: openingTree, ...(gated ? { baseSha: "a".repeat(40) } : {}) },
           headRefOid: laterHead, headTreeOid: git("-C", remote, "rev-parse", "HEAD^{tree}") }]);
       } else {
         writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true }]);
@@ -418,7 +444,15 @@ for (const scenario of [
       expect((await detail()).events.some(e => e.kind === "inspector_gate_entered")).toBe(true);
     }
     await expect(card.getByRole("link", { name: "#2126" })).toHaveAttribute("href", pr.url);
-    if (followup) {
+    if (changedOpening) {
+      const notice = card.getByRole("status").filter({ hasText: "unreviewed by Personas" });
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText(`The opening push ${head.slice(0, 12)} included changes after ${reviewedHead.slice(0, 12)}`);
+      await expect(notice).toContainText("merge of main included 1 file changed by main and 0 files with conflict resolutions");
+      await expect(notice).toContainText(laterHead.slice(0, 12));
+      await expect(card).not.toContainText("published the reviewed content");
+      if (process.env.MC_E2E_EVIDENCE) await card.screenshot({ path: EVIDENCE + "35-opening-card.png" });
+    } else if (followup) {
       await expect(card).toContainText("Mission Control verified that the pull request published the reviewed content.");
       await expect(card).toContainText(`Changes after ${head.slice(0, 12)} through ${laterHead.slice(0, 12)} are unreviewed by Personas.`);
       await card.scrollIntoViewIfNeeded();
@@ -436,7 +470,7 @@ for (const scenario of [
       id: attempt!.id, submissionId: attempt!.submissionId, state: "completed", output: {
         expectation: { pullRequestUrl: pr.url, expectedHeadOid: head, acceptedContentTreeOid: reviewedTree,
           ...(followup ? { unreviewedHeadOid: laterHead } : {}),
-          ...(gated ? { verifiedBaseSha: "ba5e".repeat(10) } : {}) },
+          ...(gated ? { verifiedBaseSha: baseRefOid } : {}) },
         ...(!otherCheckout ? { warnings: [] } : {}),
       },
     }]);
@@ -444,7 +478,7 @@ for (const scenario of [
     if (manualRecheck || otherCheckout) expect(await sessionPrUrl()).toBeNull();
     if (manualRecheck) {
       expect(branchLookups("open").slice(lookupsBeforeClick).map(({ argv }) => argvValue(argv, "--json"))).toEqual(["url,state"]);
-      await shoot(dashboard, gated ? "34-gated-followup" : followup ? "33-completed-after-followup" : "32-manual-recheck-completed", true);
+      await shoot(dashboard, changedOpening ? "35-gated-opening" : gated ? "34-gated-followup" : followup ? "33-completed-after-followup" : "32-manual-recheck-completed", true);
     } else {
       if (otherCheckout) {
         expect(branchLookups("open").some(({ argv }) => argvValue(argv, "--repo") === repository)).toBe(true);

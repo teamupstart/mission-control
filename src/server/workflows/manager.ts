@@ -1,4 +1,4 @@
-import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
+import { unreviewedPushNote, type OpeningChanges } from "@shared/pull-request-writing.ts";
 import { stageExceptionOffer, stageExceptionReceipt, stageExceptionReplay, workflowCoverageNotice, type WorkflowStageException } from "@shared/workflow-stage-exceptions.ts";
 import type { SkipWorkflowStage } from "@shared/protocol.ts";
 import { workflowStageLedgerEnabled } from "./stage-ledger.ts";
@@ -7322,6 +7322,7 @@ export class WorkflowManager {
     actionDeliveredAt: number;
     minimumObservedAt: number;
     openingHeadSha?: string | null;
+    openingChanges?: OpeningChanges;
   }): Promise<PostReviewRepairVerdict | null> {
     const reader = this.options.readPostReviewRepairEvidence ?? readPostReviewRepairEvidence;
     const remote = await reader({
@@ -7333,7 +7334,7 @@ export class WorkflowManager {
     }).catch(() => null);
     if (!remote) return null;
     if (input.openingHeadSha) {
-      return verifyInspectorHead({ ...remote, ...input, expectedPrKey: input.prKey }, input.openingHeadSha);
+      return verifyInspectorHead({ ...remote, ...input, expectedPrKey: input.prKey }, input.openingHeadSha, input.openingChanges);
     }
     const { triggers, cleanEventTimesByHead } = this.postReviewInspectorTriggers(
       input.runId,
@@ -7424,6 +7425,7 @@ export class WorkflowManager {
       reviewedHeadSha: prior?.reviewedHeadSha ?? origin.reviewedHeadSha,
       reviewedTreeOid: prior?.reviewedTreeOid ?? origin.reviewedTreeOid,
       initialPushHeadSha: verdict.initialPushHeadSha,
+      openingChanges: prior?.openingChanges ?? verdict.openingChanges,
       publishedTreeOid: publishedTreeOid ?? prior?.publishedTreeOid ?? verdict.headTreeOid,
       verifiedHeadSha: verdict.headSha,
       verifiedBaseRef: verdict.baseRefName,
@@ -7682,6 +7684,7 @@ export class WorkflowManager {
       expectedBase,
       expectedBaseRefName: state.postReviewRepair?.verifiedBaseRef ?? ledger.baseRefName ?? null,
       openingHeadSha: opening?.expectedHeadOid,
+      openingChanges: opening?.openingChanges,
       expectedBaseSha: opening ? reviewedBase : state.postReviewRepair?.verifiedBaseSha
         ?? this.publicationVerifiedBaseSha(run.id, origin.publishedSubmission, state.prKey) ?? reviewedBase,
       expectedPublishedTreeOid,
@@ -8544,9 +8547,11 @@ export class WorkflowManager {
       const accepted = parent ? WorkflowContextSnapshotSchema.safeParse(parent.context) : null;
       const acceptedTree = accepted?.success
         ? workflowPublicationTree(accepted.data.evidence) : null;
+      // A later push may restore the reviewed tree. Keep the original disclosure
+      // and verify the current head through the same Inspector path in that case.
       if (publishedTree && publishedTree === workflowPublicationTree(fullContext.data.evidence)
         && shippingOnlyContinuation && parent && accepted?.success && acceptedTree
-        && publishedTree !== acceptedTree) {
+        && (publishedTree !== acceptedTree || (publication?.kind === "pull_request" && publication.openingChanges))) {
         let acceptedRepair: Extract<PostReviewRepairVerdict, { kind: "accepted" }> | null = null;
         let rejectedRepair: Extract<PostReviewRepairVerdict, { kind: "rejected" }> | null = null;
         if (version.completionPolicy.onFindings === "inspector_only" && state.prKey && state.prUrl) {
@@ -8965,8 +8970,8 @@ export class WorkflowManager {
     if (!state.prUrl || !state.targetHeadSha) return;
     const summary = this.store.runSummary(run.id);
     if (!summary) return;
-    const opening = state.postReviewRepair?.initialPushHeadSha
-      ?? (state.prKey && this.verifiedOpening(submission, state.prKey)?.expectedHeadOid);
+    const receipt = state.prKey ? this.verifiedOpening(submission, state.prKey) : null;
+    const opening = state.postReviewRepair?.initialPushHeadSha ?? receipt?.expectedHeadOid;
     const rendered = renderInspectorFeedback({
       workflowName: summary.workflowName,
       workflowVersion: version.version,
@@ -8980,7 +8985,8 @@ export class WorkflowManager {
       policy,
       findings,
       freshPublishedReview: workflowInspectorGateNeedsFreshReview(state),
-      reviewNote: opening ? unreviewedPushNote(opening, state.targetHeadSha) : undefined,
+      reviewNote: opening ? unreviewedPushNote(opening, state.targetHeadSha,
+        state.postReviewRepair?.openingChanges ?? receipt?.openingChanges) : undefined,
       workflowEvidence: versionSupportsWorkflowEvidence(version),
     });
     const deliveryId = randomUUID();
@@ -10137,9 +10143,10 @@ export class WorkflowManager {
     // A verified final publication survives a session parking on follow-up work. A
     // poll hint or an unverified adoption cannot release a blocked publication.
     const finalPublication = snapshot.completion.kind === "pull_request" && publicationEndsWorkflow(resolved.version, attempt.nodeId);
-    const inspector = resolved.version.completionPolicy.kind === "inspector";
+    const policy = resolved.version.completionPolicy;
+    const inspector = policy.kind === "inspector" ? policy.onFindings : null;
     const publicationReceipts = () => finalPublication
-      ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id, inspector)]
+      ? [...this.pullRequestWriting.verifiedAdoptions(run.id, delivery.id, !!inspector)]
       : [];
     const adoptedForReceipt = (rows: readonly SessionActionAdoptedPullRequest[], key: string) =>
       rows.find(pr => pr.key.toLowerCase() === key.toLowerCase());
@@ -10377,7 +10384,7 @@ export class WorkflowManager {
     if (publication.kind === "pull_request") {
       let readback: PullRequestReadbackResult | null;
       // Branch discovery above can itself have verified this delivery since the sweep began.
-      const adoption = this.pullRequestWriting.verifiedAdoption(run.id, delivery.id, publication.pullRequestKey, inspector && finalPublication);
+      const adoption = this.pullRequestWriting.verifiedAdoption(run.id, delivery.id, publication.pullRequestKey, !!inspector && finalPublication);
       const earliestAdoptionBaseSha = adoption?.baseSha;
       if (!finalPublication && earliestAdoptionBaseSha && publication.verifiedBaseSha && publication.verifiedBaseSha !== earliestAdoptionBaseSha) {
         this.blockSessionAction(attempt.id, "capture_failed", "The pull request base commit changed during publication verification.", now);
@@ -10394,12 +10401,11 @@ export class WorkflowManager {
           // No later push can change what this delivery published. Never credit the
           // live head for a historical receipt which only recorded the base.
           expectation = { ...publication, expectedHeadOid: adoption.headSha, observedAt: adoption.observedAt,
-            verifiedBaseSha: adoption.baseSha };
-          if (publication.expectedHeadOid !== adoption.headSha) {
-            warnings = [];
-            if (adoption.headSha && publication.expectedHeadOid && FULL_SHA.test(publication.expectedHeadOid)) {
-              expectation.unreviewedHeadOid = publication.expectedHeadOid;
-            }
+            verifiedBaseSha: adoption.baseSha, ...(adoption.openingChanges && { openingChanges: adoption.openingChanges }) };
+          if (adoption.openingChanges || publication.expectedHeadOid !== adoption.headSha) warnings = [];
+          if (adoption.headSha && publication.expectedHeadOid && publication.expectedHeadOid !== adoption.headSha
+            && FULL_SHA.test(publication.expectedHeadOid)) {
+            expectation.unreviewedHeadOid = publication.expectedHeadOid;
           }
           readback = null;
         } else {
@@ -10511,15 +10517,19 @@ export class WorkflowManager {
       // A creation hook supplies a ledger row, but only a verified tree establishes
       // publication. Preserve that proof across a restart during continuation capture.
       if (finalPublication && readback?.kind === "verified" && readback.headTreeOid
-        && readback.headTreeOid === publication.acceptedContentTreeOid && !publication.mergedContentTreeOid) {
+        && readback.headTreeOid === (readback.openingChanges?.openingTreeOid ?? publication.acceptedContentTreeOid)
+        && !publication.mergedContentTreeOid) {
         this.pullRequestWriting.recordAdoption(run.id, delivery.id, publication.pullRequestKey,
-          readbackVerifiedBaseSha, readback.headOid);
-        if (readback.unreviewedHeadOid || (publication.expectedHeadOid && repository?.headOid === readback.headOid)) warnings = [];
+          readbackVerifiedBaseSha, readback.headOid, readback.openingChanges);
+        if (readback.openingChanges || readback.unreviewedHeadOid
+          || (publication.expectedHeadOid && repository?.headOid === readback.headOid)) warnings = [];
       }
-      if (readback?.kind === "verified" && (readback.headOid !== publication.expectedHeadOid || readback.unreviewedHeadOid)) {
+      if (readback?.kind === "verified"
+        && (readback.headOid !== publication.expectedHeadOid || readback.unreviewedHeadOid || readback.openingChanges)) {
         expectation = {
           ...publication,
           expectedHeadOid: readback.headOid,
+          ...(readback.openingChanges && { openingChanges: readback.openingChanges }),
           ...(readback.unreviewedHeadOid ? { unreviewedHeadOid: readback.unreviewedHeadOid } : {}),
           ...(readbackVerifiedBaseSha ? { verifiedBaseSha: readbackVerifiedBaseSha } : {}),
           observedAt: readback.observedAt,

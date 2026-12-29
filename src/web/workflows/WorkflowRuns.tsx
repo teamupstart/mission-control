@@ -651,14 +651,16 @@ function SessionActionCard({
                 ? `No changes to publish. The checkout is clean and its HEAD is already contained in ${state.expectation.baseRef}. No pull request was needed.`
                 : warnings.length > 0
                 ? "The pull request was opened and the workflow continued with a warning."
+                : proven?.openingChanges
+                ? "The pull request includes the reviewed commit and additional changes."
                 : verifiedShipping
                 ? "Mission Control verified that the pull request published the reviewed content. The workflow reached End."
                 : "The turn finished, and the fresh evidence the stages below it review was captured."
               : attemptStateLabel(attempt.state)}
       </p>
-      {proven?.expectedHeadOid && proven.unreviewedHeadOid && (
+      {proven?.expectedHeadOid && (proven.openingChanges || proven.unreviewedHeadOid) && (
         <p className="wf-run-notice" role="status">
-          {unreviewedPushNote(proven.expectedHeadOid, proven.unreviewedHeadOid)}
+          {unreviewedPushNote(proven.expectedHeadOid, proven.unreviewedHeadOid ?? proven.expectedHeadOid, proven.openingChanges)}
         </p>
       )}
       {blocked && <ErrorLine raw={blocked.detail} />}
@@ -3517,7 +3519,8 @@ function CompletionPane({
           <p className="wf-run-sentence">{inspectorGateSentence(detail)}</p>
           {gate.state.postReviewRepair && (
             <p className="wf-run-notice" role="status">
-              {unreviewedPushNote(gate.state.postReviewRepair.initialPushHeadSha, gate.state.postReviewRepair.verifiedHeadSha)}
+              {unreviewedPushNote(gate.state.postReviewRepair.initialPushHeadSha, gate.state.postReviewRepair.verifiedHeadSha,
+                gate.state.postReviewRepair.openingChanges)}
             </p>
           )}
           {local && (

@@ -1,12 +1,12 @@
 import type { z } from "zod";
 import {
-  PullRequestReviewBaseSchema, unreviewedPushNote,
+  PullRequestReviewBaseSchema, unreviewedPushNote, type OpeningChanges,
   type PullRequestPublicationScope, type PullRequestReviewBase, type PullRequestWritingReadSchema,
   type PullRequestWritingReadResultSchema,
 } from "@shared/pull-request-writing.ts";
 import type { PrState, Session } from "@shared/types.ts";
 import type { PullRequestEditTarget } from "@shared/pr-command.mjs";
-import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
+import { OpeningChangesSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import {
   workflowInspectorGate,
 } from "@shared/workflow-lifecycle.ts";
@@ -32,6 +32,7 @@ import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { readWorkflowRepositoryHead, workflowCheckoutPath, type WorkflowRepositoryHead } from "./context.ts";
 import { readUnchangedRepository, unchangedRepositoryMatchesEvidence, type UnchangedRepositoryProof } from "./unchanged-repository.ts";
 import { capturedHead, FULL_SHA, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
+import { proveReviewedCommit } from "./opening-changes.ts";
 import {
   publicationBaseMatches, publicationRepositoryMatches, publicationTreeMatches,
   readPullRequestPublication, type PullRequestReadbackResult,
@@ -39,7 +40,7 @@ import {
 import { readPostReviewRepairEvidence, verifyInitialPublication } from "./post-review-repair.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { WorkflowStore } from "./store.ts";
-import type { SessionActionSnapshot, WorkflowBinding, WorkflowContextSnapshot, WorkflowDelivery, WorkflowRun, WorkflowSubmission, WorkflowVersion } from "@shared/workflow.ts";
+import type { InspectorFindingsPolicy, SessionActionSnapshot, WorkflowBinding, WorkflowContextSnapshot, WorkflowDelivery, WorkflowRun, WorkflowSubmission, WorkflowVersion } from "@shared/workflow.ts";
 
 export class PullRequestPublicationError extends Error {}
 
@@ -62,7 +63,7 @@ interface PublicationHandoff {
   submission: WorkflowSubmission;
   deliveryId: string;
   finalPublication: boolean;
-  inspector: boolean;
+  inspector: InspectorFindingsPolicy | null;
   deliveredAt: number;
 }
 
@@ -161,7 +162,9 @@ export class WorkflowPullRequestWriting {
         || typeof data.prKey !== "string") continue;
       const baseSha = typeof data.baseSha === "string" && FULL_SHA.test(data.baseSha) ? data.baseSha : null;
       const headSha = typeof data.headSha === "string" && FULL_SHA.test(data.headSha) ? data.headSha : null;
-      if (headSha || (!requireHead && baseSha)) yield { prKey: data.prKey, headSha, baseSha, observedAt: event.timestamp };
+      const changes = data.openingChanges === undefined ? undefined : OpeningChangesSchema.parse(data.openingChanges);
+      if (headSha || (!requireHead && baseSha)) yield { prKey: data.prKey, headSha, baseSha, observedAt: event.timestamp,
+        ...(changes && { openingChanges: changes }) };
     }
   }
 
@@ -172,9 +175,9 @@ export class WorkflowPullRequestWriting {
     return null;
   }
 
-  recordAdoption(runId: string, deliveryId: string, prKey: string, baseSha: string | null, headSha?: string) {
+  recordAdoption(runId: string, deliveryId: string, prKey: string, baseSha: string | null, headSha?: string, changes?: OpeningChanges) {
     this.store.appendEvent(runId, "pull_request_adoption_verified", {
-      deliveryId, prKey, baseSha, ...(headSha ? { headSha } : {}),
+      deliveryId, prKey, baseSha, ...(headSha ? { headSha } : {}), ...(changes && { openingChanges: changes }),
     });
   }
 
@@ -182,6 +185,7 @@ export class WorkflowPullRequestWriting {
   private async verifyOpening(input: {
     checkout: string; prUrl: string; prKey: string; repository: string; headSha: string;
     base: PullRequestPublicationBase; baseRefName: string | null; reviewedTreeOid: string; deliveredAt: number;
+    reviewedHead: string | null | undefined;
   }) {
     const evidence = await this.readPublicationEvidence({
       cwd: input.checkout, prUrl: input.prUrl, expectedHeadSha: input.headSha,
@@ -193,7 +197,7 @@ export class WorkflowPullRequestWriting {
       ...evidence, expectedPrKey: input.prKey, expectedRepository: input.repository, expectedHeadSha: input.headSha,
       expectedBase: input.base, expectedBaseRefName: input.baseRefName,
       reviewedTreeOid: input.reviewedTreeOid, actionDeliveredAt: input.deliveredAt, minimumObservedAt: input.deliveredAt,
-    });
+    }, input.reviewedHead !== undefined ? { checkout: input.checkout, head: input.reviewedHead } : undefined);
   }
 
   private scope(authority: Pick<ReturnType<typeof planAuthority>, "episodeId" | "sessionId" | "repoSlot" | "repoRoot" | "checkout">) {
@@ -265,7 +269,8 @@ export class WorkflowPullRequestWriting {
     const attempt = delivery.nodeAttemptId && this.store.getAttempt(delivery.nodeAttemptId);
     const finalPublication = !!version && !!attempt && publicationEndsWorkflow(version, attempt.nodeId);
     return submission ? { scope, run, binding, submission, deliveryId: delivery.id,
-      deliveredAt: delivery.deliveredAt ?? submission.createdAt, finalPublication, inspector: version?.completionPolicy.kind === "inspector" } : null;
+      deliveredAt: delivery.deliveredAt ?? submission.createdAt, finalPublication,
+      inspector: version?.completionPolicy.kind === "inspector" ? version.completionPolicy.onFindings : null } : null;
   }
 
   /** Resolve the latest delivered writing contract for this issued repository only. */
@@ -453,18 +458,26 @@ export class WorkflowPullRequestWriting {
       }
       result.headTreeOid = tree;
     }
+    if (result.kind === "unavailable") return result;
+    const observation = result.kind === "verified" ? result : result.observation;
+    if (!observation) return result;
     const target = parsePrUrl(url);
     let opening: PullRequestReadbackResult | undefined;
-    if (finalDelivery && target && reviewedTree && result.kind === "failed"
-      && result.contentMismatch && result.observation?.state === "OPEN") {
+    const reviewedHead = finalDelivery?.inspector === "inspector_only"
+      ? capturedHead(WorkflowContextSnapshotSchema.parse(submission.context).evidence) : undefined;
+    if (finalDelivery && target && reviewedTree && observation.state === "OPEN"
+      && (result.kind === "failed" ? result.contentMismatch
+        : !await isReviewedTip(publication.scope.checkout, reviewedHead, reviewedTree, observation.headOid))) {
       const proof = await this.verifyOpening({
         checkout: publication.scope.checkout, prUrl: url, prKey: target.key, repository,
-        headSha: result.observation.headOid, base: publication.target.base, baseRefName: result.observation.baseRefName ?? null,
+        headSha: observation.headOid, base: publication.target.base, baseRefName: observation.baseRefName ?? null,
         reviewedTreeOid: reviewedTree, deliveredAt: finalDelivery.deliveredAt,
+        reviewedHead,
       });
       if (proof?.kind === "published") {
-        opening = { kind: "verified", state: "OPEN", headOid: proof.initialHeadSha, headTreeOid: reviewedTree, observedAt: proof.observedAt,
-          unreviewedHeadOid: result.observation.headOid,
+        opening = { kind: "verified", state: "OPEN", headOid: proof.initialHeadSha, headTreeOid: proof.initialTreeOid, observedAt: proof.observedAt,
+          ...(proof.openingChanges && { openingChanges: proof.openingChanges }),
+          ...(proof.initialHeadSha !== observation.headOid && { unreviewedHeadOid: observation.headOid }),
           ...(proof.baseSha ? { baseSha: proof.baseSha } : {}) };
       } else if (!proof || proof.reason === "stale_or_missing_proof" || proof.reason === "head_changed") {
         opening = { kind: "unavailable", detail: "The original pull request publication could not yet be verified." };
@@ -475,9 +488,6 @@ export class WorkflowPullRequestWriting {
     if (!isDeepStrictEqual(publication, this.publicationCheckout(binding, reviewedBase, pinnedScope))) {
       return { kind: "failed", detail: "The pull request checkout or intended base changed during verification. Verify the publication again." };
     }
-    if (result.kind === "unavailable") return result;
-    const observation = result.kind === "verified" ? result : result.observation;
-    if (!observation) return result;
     // A newer PR state or head can supersede either conclusion about the earlier read.
     const contradicts = (state: string | null, headOid: string | null) =>
       (state !== null && state !== observation.state) || (headOid !== null && headOid !== observation.headOid);
@@ -582,21 +592,29 @@ export class WorkflowPullRequestWriting {
       || !publicationRepositoryMatches(repository, pr)
       || !publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) throw refuse();
     const reviewedTreeOid = workflowPublicationTree(context.data.evidence);
-    const receipt = handoff.finalPublication && this.verifiedAdoption(run.id, handoff.deliveryId, target.key, handoff.inspector);
+    const reviewedHead = handoff.finalPublication && handoff.inspector === "inspector_only"
+      ? capturedHead(context.data.evidence) : undefined;
+    const receipt = handoff.finalPublication && this.verifiedAdoption(run.id, handoff.deliveryId, target.key, !!handoff.inspector);
     const checkoutAtPrHead = pr.headSha === checkoutHead.headOid;
     let publishedHead = pr.headSha;
+    let changes = receipt ? receipt.openingChanges : undefined;
     let verified = !!receipt || (checkoutAtPrHead
       ? await checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid)
       : publicationTreeMatches(pr, reviewedTreeOid));
+    if (verified && !receipt && reviewedTreeOid) {
+      verified = await isReviewedTip(scope.checkout, reviewedHead, reviewedTreeOid, pr.headSha);
+    }
     let verifiedBaseSha: string | null = typeof pr.baseSha === "string" && FULL_SHA.test(pr.baseSha) ? pr.baseSha : null;
     if (!verified && reviewedTreeOid && handoff.finalPublication) {
       const opening = await this.verifyOpening({
         checkout: scope.checkout, prUrl, prKey: target.key, repository, headSha: pr.headSha,
         base: intendedBase, baseRefName: pr.baseRefName ?? null, reviewedTreeOid, deliveredAt: handoff.deliveredAt,
+        reviewedHead,
       });
       if (opening?.kind === "published") {
         verified = true;
         publishedHead = opening.initialHeadSha;
+        changes = opening.openingChanges;
         verifiedBaseSha = opening.baseSha;
       }
     } else if (!verified && reviewedTreeOid && this.verifyPostReviewRepair
@@ -648,11 +666,11 @@ export class WorkflowPullRequestWriting {
     }, pr, observationStartedAt, lineage)) throw refuse();
     if (!receipt && (handoff.finalPublication || verifiedBaseSha)) {
       this.recordAdoption(run.id, handoff.deliveryId, target.key, verifiedBaseSha,
-        handoff.finalPublication ? publishedHead : undefined);
+        handoff.finalPublication ? publishedHead : undefined, changes);
     }
     const opening = receipt ? receipt.headSha : publishedHead;
-    const reviewNote = handoff.finalPublication && opening && opening !== pr.headSha
-      ? unreviewedPushNote(opening, pr.headSha) : undefined;
+    const reviewNote = handoff.finalPublication && opening && (changes || opening !== pr.headSha)
+      ? unreviewedPushNote(opening, pr.headSha, changes) : undefined;
     return { ...current, adoptedPullRequestKey: target.key, verifiedBaseSha, reviewNote };
   }
 
@@ -704,8 +722,10 @@ export class WorkflowPullRequestWriting {
         .filter(item => item.deferredToAction === "pull_request").map(item => item.criterion) ?? [];
       if (handoff.finalPublication) {
         const note = reviewNote ? "Include this note on the pull request. " + reviewNote
-          : "In the PR note, name the commit that published the reviewed content. Label later changes unreviewed by Personas.";
-        publicationRequirements.push(note + " After each push, update the latest commit in the note and verify it on GitHub.");
+          : "In the PR note, name the commit that published the reviewed content. Label later changes unreviewed by Personas, including changes in the opening push.";
+        publicationRequirements.push(note + " After each push, update the latest commit in the note and verify it on GitHub."
+          + (handoff.inspector === "inspector_only" && !input.pullRequestUrl
+            ? " After creation, repeat this publish read with pullRequestUrl and include the returned review note." : ""));
       }
       return { ...result(resolvePullRequestWriting(), true), evidence,
         ...(publicationRequirements?.length ? { publicationRequirements } : {}) };
@@ -744,6 +764,12 @@ export class WorkflowPullRequestWriting {
     if (scope === null) return { kind: "unchanged" };
     return { kind: "reviewed", scope };
   }
+}
+
+// A later revert can reproduce the reviewed files. For inspector_only, only the reviewed
+// commit itself (or its snapshot equivalent) can skip looking up the original push.
+async function isReviewedTip(checkout: string, reviewedHead: string | null | undefined, tree: string, tip: string) {
+  return reviewedHead === undefined || await proveReviewedCommit(checkout, reviewedHead, tree, tip, tree) === tip;
 }
 
 async function checkoutMatchesReviewedHead(checkout: string, evidence: WorkflowContextSnapshot["evidence"], head: string): Promise<boolean> {

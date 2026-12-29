@@ -360,6 +360,7 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  updateInspectorPr,
   getInspectorPrForTarget,
   getQueueRow,
   loadInspectorComments,
@@ -379,7 +380,7 @@ import {
 import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
-import { inspectorPosture } from "@shared/inspector.ts";
+import { inspectorPosture, inspectorRetryTarget } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
 import { matchPastJudgeSpend } from "./past-judge-spend.ts";
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
@@ -5166,6 +5167,7 @@ export class WorkflowManager {
     runId: string,
     requestId: string,
     now = Date.now(),
+    retry?: { retryHead: string; retryAt: number },
   ): WorkflowRuntimeMutation<WorkflowRun> {
     const run = this.store.getRun(runId);
     if (!run || !this.gateState(run)) {
@@ -5197,9 +5199,19 @@ export class WorkflowManager {
         message: "This GitHub Inspector gate is not waiting in a state a recheck can advance",
       };
     }
-    this.store.appendEvent(run.id, "inspector_recheck_requested", { requestId }, now);
-    this.scheduleGateEvaluation(run.id, null, { refreshPreparedFeedback });
     const gate = this.gateState(run);
+    if (retry) {
+      // Only the failed attempt the operator saw. A normal recheck remains read-only.
+      const pr = gate?.prKey ? getInspectorPr(gate.prKey) : null;
+      const target = inspectorRetryTarget(pr, gate?.targetHeadSha ?? null);
+      if (!pr || run.currentPhase !== "inspector_review_backoff" || run.status !== "waiting_for_inspector"
+          || target?.retryHead !== retry.retryHead || target.retryAt !== retry.retryAt) {
+        return { ok: false, reason: "run_not_waiting", message: "This Inspector attempt changed. Refresh the run." };
+      }
+      updateInspectorPr(pr.key, { nextAttemptAt: null }, now);
+    }
+    this.store.appendEvent(run.id, "inspector_recheck_requested", { requestId, ...retry }, now);
+    this.scheduleGateEvaluation(run.id, null, { refreshPreparedFeedback });
     const grant = gate?.grantObservation;
     // A wait on a retired row is the same dead end as the closed block: only a read of GitHub
     // can say whether the pull request is open again. The evaluation scheduled above holds it

@@ -3723,11 +3723,12 @@ export type InspectorPrState = (typeof INSPECTOR_PR_STATES)[number];
  *
  * `push-fixable` is a failure that is a property of the head itself, so pushing is the
  * remedy and the only one - a diff too large to hold in memory is declined until the
- * author shrinks it. `persistent` is everything else: `gh` refused us, the model could
+ * author shrinks it. `empty-response` is a potentially transient turn with no answer:
+ * it has a shorter ceiling and a changed prompt may help. `persistent` is everything else: `gh` refused us, the model could
  * not answer in time for a diff nobody has meaningfully changed. Pushing buys nothing
  * there, so those are the failures the push-escape is capped on.
  */
-export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent"] as const;
+export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent", "empty-response"] as const;
 export type InspectorFailKind = (typeof INSPECTOR_FAIL_KINDS)[number];
 
 export const INSPECTOR_SEVERITIES = ["blocker", "major", "minor", "nit"] as const;

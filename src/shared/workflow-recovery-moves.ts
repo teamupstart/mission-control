@@ -8,6 +8,7 @@
  */
 import { stageExceptionOffer, stageExceptionReplay } from "./workflow-stage-exceptions.ts";
 import type { SkipWorkflowStage } from "./protocol.ts";
+import { inspectorRetryTarget } from "./inspector.ts";
 import { verdictAuthor } from "./workflow.ts";
 import type { InboxMessageKind } from "./inbox.ts";
 import type { WorkflowDelivery, WorkflowRecoveryOperation, WorkflowRunDetail } from "./workflow.ts";
@@ -167,6 +168,12 @@ export function spentInspectorGateCondition(
   return { kind: "clean_exact_head", headSha: inspection.observedHeadSha };
 }
 
+export function inspectorRetry(detail: WorkflowRunDetail) {
+  const gate = detail.inspectorGate;
+  if (detail.run.currentPhase !== "inspector_review_backoff" || !gate || gate.inspection?.key !== gate.state.prKey) return null;
+  return inspectorRetryTarget(gate.inspection, gate.state.targetHeadSha);
+}
+
 /**
  * The Inspector gate's complete action vocabulary.
  *
@@ -186,11 +193,13 @@ export function inspectorGateActions(detail: WorkflowRunDetail): GateAction[] {
     });
   }
   if (detail.summary.recovery?.operations.includes("recheck-inspector")) {
+    const retry = inspectorRetry(detail);
     actions.push({
       id: "recheck-inspector",
       kind: "recheck-inspector",
-      label: "Recheck GitHub Inspector",
-      tooltip: "Evaluate the gate again from GitHub Inspector's current durable ledger",
+      label: retry ? "Retry now" : "Recheck GitHub Inspector",
+      tooltip: retry ? "Clear the wait so the next Inspector poll can retry this head"
+        : "Evaluate the gate again from GitHub Inspector's current durable ledger",
       disabled: false,
     });
   }
@@ -367,13 +376,14 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     }
     const recheck = gateActions.find((action) => action.kind === "recheck-inspector");
     if (primary === "recheck-inspector" && recheck) {
+      const retry = inspectorRetry(detail);
       return {
         id: recheck.id,
         kind: "recheck-inspector",
-        label: "Check again",
+        label: retry ? recheck.label : "Check again",
         tooltip: recheck.tooltip,
         path: runPath(detail, "recheck-inspector"),
-        body: {},
+        body: retry ?? {},
         confirm: null,
       };
     }
@@ -693,6 +703,8 @@ const ACTION_BY_KIND: Record<RunNextMove["kind"], RecoveryMoveRequest["action"] 
  */
 export function recoveryOfferTag(detail: WorkflowRunDetail): string {
   const { status, currentPhase: phase, gateState } = detail.run;
+  const retry = inspectorRetry(detail);
+  if (retry) return `inspector-${retry.retryAt}`;
   const infrastructure = workflowInfrastructureFailure({ status, phase, gateState });
   if (infrastructure) return infrastructure.failedAttemptId;
   const condition = spentInspectorGateCondition(detail);

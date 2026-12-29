@@ -21,6 +21,7 @@ import {
   updateInspectorPr,
   upsertInspectorComment,
 } from "../db.ts";
+import { AgyEmptyResponseError } from "../llm/gemini-agy.ts";
 import { createLimiter, runStructured, parseModelReply } from "../llm/structured.ts";
 import { llmRunner } from "../llm/index.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
@@ -200,7 +201,7 @@ const MAX_REPLIES_PER_THREAD = 6;
  * largest prompt in the system, a follow-up reply a third of it - and folding them into one
  * `inspector` bucket would answer none of the questions worth asking about either.
  */
-async function inspectorRunOptions(
+async function inspectorCall(
   cfg: InspectorConfig,
   timeoutMs: number,
   cwd: string,
@@ -211,23 +212,44 @@ async function inspectorRunOptions(
   // A full review and a follow-up reply default to different efforts, so the role decides.
   const execution = await liveInspectorExecution(cfg, role === "inspector:reply" ? "reply" : "review");
   const runner = llmRunner(execution.runner.id);
-  return {
-    runner,
-    options: {
-      model: execution.model.id,
-      effort: execution.effort,
-      timeoutMs,
-      role,
-      spendContext,
-      ...(schema ? { schema } : {}),
-      // Claude can enforce Inspector's exact read-tool deny list. Codex currently
-      // cannot, so it reviews the supplied diff without repository tools instead of
-      // silently accepting a weaker grant.
-      ...(runner.sandbox
-        ? { grant: { tools: REVIEW_TOOLS.split(","), cwd, denyPaths: DENY_PATHS } }
-        : {}),
-    },
+  const options = {
+    model: execution.model.id,
+    effort: execution.effort,
+    timeoutMs,
+    role,
+    spendContext,
+    ...(schema ? { schema } : {}),
+    // Invite repository reads only for runners that can enforce the exact deny list.
+    ...(runner.sandbox
+      ? { grant: { tools: REVIEW_TOOLS.split(","), cwd, denyPaths: DENY_PATHS } }
+      : {}),
   } as const;
+  // A permission denial can end agy's turn without a message. Each run starts a new
+  // session and accounts for its own usage. Share one empty retry across parse retries.
+  let retried = false;
+  let failureKind: InspectorFailKind = "persistent";
+  return {
+    repositoryReads: !!options.grant,
+    get failureKind() { return failureKind; },
+    async run(prompt: string): Promise<string> {
+      let firstEmpty: AgyEmptyResponseError | undefined;
+      for (;;) {
+        try {
+          const text = await runner.run(prompt, options);
+          if (firstEmpty) console.info(`[inspector] ${role} recovered on fresh session: ${firstEmpty.message}`);
+          return text;
+        } catch (error) {
+          if (!(error instanceof AgyEmptyResponseError)) throw error;
+          if (retried) {
+            failureKind = "empty-response";
+            throw error;
+          }
+          retried = true;
+          firstEmpty = error;
+        }
+      }
+    },
+  };
 }
 
 /** The pull request a call is about, and the conversation that opened it when we know. */
@@ -284,6 +306,14 @@ export function backoffMs(failCount: number): number {
  */
 const PUSH_UNPARK_MAX_FAILURES = 3;
 
+// Rows from before empty responses had a distinct kind keep their old deadline until a push or retry.
+type FailureState = Pick<InspectorPr, "failCount" | "lastFailKind"> & Partial<Pick<InspectorPr, "lastError">>;
+const LEGACY_EMPTY_RESPONSE = "The inspector failed: Error: gemini returned an empty response";
+function emptyResponse(pr: FailureState): boolean {
+  if (pr.lastFailKind !== "persistent") return pr.lastFailKind === "empty-response";
+  return pr.lastError === LEGACY_EMPTY_RESPONSE || pr.lastError === `reply failed: ${LEGACY_EMPTY_RESPONSE}`;
+}
+
 /**
  * May a new head skip the wait this PR has earned?
  *
@@ -293,8 +323,8 @@ const PUSH_UNPARK_MAX_FAILURES = 3;
  * cannot escape: either nothing has failed, in which case there is no wait to escape,
  * or a row predates the column and an unnamed class falls under the cap.
  */
-export function pushEndsTheWait(pr: Pick<InspectorPr, "failCount" | "lastFailKind">): boolean {
-  if (pr.lastFailKind === "push-fixable") return true;
+export function pushEndsTheWait(pr: FailureState): boolean {
+  if (pr.lastFailKind === "push-fixable" || emptyResponse(pr)) return true;
   return pr.failCount < PUSH_UNPARK_MAX_FAILURES;
 }
 
@@ -391,7 +421,7 @@ interface TickState {
  * failure is a property of the HEAD, so climbing the ladder would pay the same cost
  * repeatedly to learn the same thing (hence straight to the ceiling), and the only
  * thing that can change the answer is a new head (hence the uncapped escape in
- * `pushEndsTheWait`). Anything whose cause is outside the diff is `persistent`.
+ * `pushEndsTheWait`). Empty turns instead get a shorter ceiling after a fresh retry.
  */
 function noteFailure(
   pr: InspectorPr,
@@ -408,7 +438,11 @@ function noteFailure(
   // The durable count can differ from the snapshot, for example when a completed
   // review resets it before a pending resolution or clean publication fails.
   const failCount = (getInspectorPr(pr.key)?.failCount ?? pr.failCount) + 1;
-  const wait = kind === "push-fixable" ? BACKOFF_CEILING_MS : backoffMs(failCount);
+  const wait = kind === "push-fixable" ? BACKOFF_CEILING_MS
+    : kind === "empty-response" ? Math.min(backoffMs(failCount), 15 * 60_000)
+    : backoffMs(failCount);
+  reason = scrubSecrets(reason.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim().slice(0, 500);
+  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${new Date(now + wait).toISOString()} ${reason}`);
   updateInspectorPr(
     pr.key,
     { lastError: reason, failCount, lastFailKind: kind, nextAttemptAt: now + wait },
@@ -826,9 +860,8 @@ async function processPr(
   // failed round never advances `headSha`, so comparing with that would read every tick
   // as a fresh push and the backoff would never hold at all.
   //
-  // `failCount` is never cleared here either way - it is what the ladder is climbing,
-  // and a push is not an attempt completing. Only a round that actually completes
-  // resets it.
+  // Preserve the permanent-failure ladder across pushes. An empty answer belongs
+  // to the old prompt, so the new head starts fresh in that case.
   //
   // A NULL `lastAttemptSha` is "we cannot name what we last tried", not "the head
   // changed" - checkout lookup and `fetchPr` both fail before it is ever written, so a PR
@@ -838,11 +871,11 @@ async function processPr(
   const pushed = pr.lastAttemptSha !== null && !!s.headSha && s.headSha !== pr.lastAttemptSha;
   const unpark = pushed && pushEndsTheWait(pr);
   if (s.headSha && s.headSha !== pr.lastAttemptSha) {
-    const patch: { lastAttemptSha: string; nextAttemptAt?: number | null } = {
+    updateInspectorPr(pr.key, {
       lastAttemptSha: s.headSha,
-    };
-    if (unpark) patch.nextAttemptAt = null;
-    updateInspectorPr(pr.key, patch, now);
+      ...(unpark ? { nextAttemptAt: null } : {}),
+      ...(unpark && emptyResponse(pr) ? { lastError: null, lastFailKind: null, failCount: 0 } : {}),
+    }, now);
   }
   if (!unpark && backedOff) return false;
 
@@ -1190,7 +1223,7 @@ async function answerFollowUp(
     diffTruncated,
   });
 
-  const run = await inspectorRunOptions(
+  const run = await inspectorCall(
     cfg,
     REPLY_TIMEOUT_MS,
     dir,
@@ -1199,7 +1232,7 @@ async function answerFollowUp(
     INSPECTOR_REPLY_JSON_SCHEMA,
   );
   const result = await runStructured<typeof InspectorReplySchema>(
-    (p) => run.runner.run(p, run.options),
+    run.run,
     prompt,
     (raw) => parseModelReply(raw, InspectorReplySchema),
     "The inspector",
@@ -1210,7 +1243,7 @@ async function answerFollowUp(
     throw error;
   });
   if (!result) return false;
-  if (result.kind !== "ok") return noteFailure(pr, `reply failed: ${result.reason}`, tick);
+  if (result.kind !== "ok") return noteFailure(pr, `reply failed: ${result.reason}`, tick, run.failureKind);
   const answer = result.value as InspectorReply;
 
   const reply = scrubSecrets(answer.reply.trim());
@@ -1384,14 +1417,17 @@ async function reviewRound(
 
   const open = [...rows.values()].filter((c) => c.status !== "resolved");
   if (recovering && !inspectorRecoveryConsent(pr)) return false;
-  let invocation: ReturnType<typeof inspectorRunOptions> | undefined;
+  let call: Awaited<ReturnType<typeof inspectorCall>>;
+  try {
+    call = await inspectorCall(cfg, TIMEOUT_MS, dir, "inspector:review", prSpendContext(pr), INSPECTOR_VERDICT_JSON_SCHEMA);
+  } catch (error) {
+    if (error instanceof LiveRunDraining) return false;
+    return noteFailure(pr, `The inspector failed: ${String(error)}`, tick);
+  }
   const result = await runInspectorReview({
     repoRoot: pr.repoRoot, prTitle: s.title, prBody: s.body,
     diff, diffTruncated: truncated, changedPaths: paths, open, round: pr.round + 1,
-  }, async (prompt) => {
-    const run = await (invocation ??= inspectorRunOptions(cfg, TIMEOUT_MS, dir, "inspector:review", prSpendContext(pr), INSPECTOR_VERDICT_JSON_SCHEMA));
-    return run.runner.run(prompt, run.options);
-  }).catch((error: unknown) => {
+  }, call.run, call.repositoryReads).catch((error: unknown) => {
     if (error instanceof LiveRunDraining) return null;
     throw error;
   });
@@ -1399,7 +1435,7 @@ async function reviewRound(
   if (result.kind !== "ok") {
     // A transient failure must NEVER advance the head sha: doing so would record this
     // push as reviewed and the PR would never be looked at again.
-    return noteFailure(pr, result.reason, tick);
+    return noteFailure(pr, result.reason, tick, call.failureKind);
   }
 
   // A recovery slot is for current content. A push, retarget, or closure during the
@@ -1563,6 +1599,7 @@ async function reviewRound(
       lastReviewedAt: now,
       lastError: null,
       failCount: 0,
+      lastFailKind: null,
       nextAttemptAt: null,
     },
     now,

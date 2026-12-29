@@ -870,7 +870,16 @@ export function inspectorGateSentence(detail: WorkflowRunDetail): string {
     if (detail.inspectorGate?.state.waitReason === "head_mismatch") {
       return `Inspector gate is waiting: ${inspectorGateHeadLabel(detail)}. Submit the current work for review to continue.`;
     }
-    return gateWaitSentence(detail.inspectorGate?.state.waitReason ?? null);
+    const gate = detail.inspectorGate;
+    const pr = gate?.inspection;
+    if ((gate?.state.waitReason === "review_backoff" || gate?.state.waitReason === "review_error")
+        && pr?.lastError && pr.key === gate.state.prKey && gate.state.targetHeadSha === pr.lastAttemptSha) {
+      const next = pr.nextAttemptAt ? `Automatic retry after ${new Date(pr.nextAttemptAt).toLocaleString()}.`
+        : "Due on the next Inspector poll.";
+      const reason = pr.lastError.replace(/[.\s]+$/, "");
+      return `GitHub Inspector failed ${pr.failCount} ${pr.failCount === 1 ? "time" : "times"}. ${reason}. ${next}`;
+    }
+    return gateWaitSentence(gate?.state.waitReason ?? null);
   }
   switch (condition.kind) {
     case "historical_findings_open":
@@ -1932,6 +1941,9 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         : "A session action is running. Nothing is needed from you.");
     }
     case "waiting_for_inspector":
+      if (detail.run.currentPhase === "inspector_review_backoff" || detail.run.currentPhase === "inspector_review_error") {
+        return autoPosture(inspectorGateSentence(detail));
+      }
       return autoPosture("GitHub Inspector reviews the pushed head on its own sweep."
         + " Nothing is needed from you.");
     case "waiting_for_new_head":

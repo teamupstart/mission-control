@@ -49,12 +49,13 @@ export const INSPECTOR_VERDICT_JSON_SCHEMA = providerJsonSchema(InspectorVerdict
 export function runInspectorReview(
   input: Omit<ReviewPromptInput, "brief" | "standards"> & { repoRoot: string | null },
   run: (prompt: string) => Promise<string>,
+  repositoryReads: boolean,
 ) {
   const prompt = buildReviewPrompt({
     ...input,
     brief: readBrief(input.repoRoot),
     standards: readStandards(input.repoRoot, input.changedPaths),
-  });
+  }, repositoryReads);
   return runStructured<typeof InspectorVerdictSchema>(
     run, prompt, raw => parseModelReply(raw, InspectorVerdictSchema), "The inspector",
     undefined, { deferOnDrain: true },

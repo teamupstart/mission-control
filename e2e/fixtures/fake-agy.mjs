@@ -821,7 +821,14 @@ function serveAcp() {
       session.cancel = null;
       return { stopReason: "cancelled", usage: usage() };
     }
-    if (text.includes("AGY_ASK")) {
+    // agy 1.6.5 can end a GitHub Inspector turn immediately after denial, with usage
+    // but no message. Count requests across fresh processes in this fixture's record dir.
+    const inspector = recordDir && Number.isInteger(state.inspectorEmptyTurns) && text.startsWith("You are GitHub Inspector:");
+    if (inspector && readdirSync(join(recordDir, "agy-acp")).filter(name => name.startsWith("session_prompt-")).length > state.inspectorEmptyTurns) {
+      reply(sessionId, session, JSON.stringify({ summary: "No further findings.", findings: [], resolved: [] }));
+      return { stopReason: "end_turn", usage: usage() };
+    }
+    if (inspector || text.includes("AGY_ASK")) {
       const path = join(session.cwd, "NOTES.md");
       const toolCall = {
         toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
@@ -866,6 +873,7 @@ function serveAcp() {
       toolSteps(session, sessionId, toolCall, allowed
         ? { content: "Created file." }
         : { error: `permission check failed for write_file "${path}": user denied permission for write_file(${path})` });
+      if (inspector && !allowed) return { stopReason: "end_turn", usage: usage() };
       reply(sessionId, session, allowed ? `agy wrote NOTES.md after ${outcome}.` : "agy left NOTES.md alone.");
       return { stopReason: "end_turn", usage: usage() };
     }

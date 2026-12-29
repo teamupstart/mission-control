@@ -6053,7 +6053,9 @@ export class WorkflowManager {
       }
     }
     const ledger = getInspectorPr(prKey);
-    return ledger !== null && !closedUnmerged(prKey);
+    return ledger !== null
+      && !closedUnmerged(prKey)
+      && (ledger.observedState === "OPEN" || ledger.observedState === "MERGED" || ledger.mergedAt !== null);
   }
 
   /**

@@ -458,6 +458,7 @@ import type { SettingsRestoredEvent } from "@shared/settings-backups.ts";
 import { refreshScoutPromptTitle } from "./scouts/prompt-journal.ts";
 import { unref } from "./util/timers.ts";
 import { getInspectorConfig } from "./inspector/config.ts";
+import { recoveryPr } from "./foreman/ship-shepherd.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { readStackStanding } from "./stacking/delivery.ts";
 import { stackBrokenReason, type StackStanding } from "@shared/stacking.ts";
@@ -14614,7 +14615,9 @@ export class Registry extends EventEmitter {
     // only when the worker happened to read the queue first. A matching historical
     // guard must remain spent even for a direct HTTP consumer.
     bootstrapPromptedConsumedGeneration(input.logicalKey, input.expectedIntent.episodeKey);
+    const pr = input.decision?.outcome === "held" ? recoveryPr(session) : null;
     const consumed = dbConsumePromptedGeneration({
+      heldPrUrl: pr?.refusal ? null : pr?.url,
       noteKey: input.logicalKey,
       sessionCwd: session.cwd,
       generation: input.generation,

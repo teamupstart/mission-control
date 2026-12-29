@@ -43,7 +43,7 @@ import {
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { blockedPhaseClause, decodeWorkflowRunLifecycle, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { REVIEWED_BASE_CHANGED_CODE, blockedPhaseClause, decodeWorkflowRunLifecycle, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -2120,6 +2120,7 @@ function captureRefusedSentence(detail: WorkflowRunDetail): string | null {
     gateState: detail.run.gateState ?? null,
   });
   if (!failure) return null;
+  if (failure.code === REVIEWED_BASE_CHANGED_CODE) return failure.error;
   if (isRetryableRepositoryCaptureCode(failure.code) && (detail.run.currentPhase === "capture_error" || detail.run.currentPhase === "round_limit")) {
     return failure.error;
   }

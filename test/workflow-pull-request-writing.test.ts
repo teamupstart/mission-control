@@ -1950,6 +1950,9 @@ test("GitHub verifies identity and accepts text-only proof without an image (#25
     assert.deepEqual(problem, { kind: "failed", detail: "GitHub could not confirm the reviewed repository of the pull request." });
   });
   assert.partialDeepStrictEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }), { kind: "verified", headOid: head });
+  write({ ...current, baseRefName: "release" });
+  assert.partialDeepStrictEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }),
+    { kind: "failed", baseBranchMismatch: "release" });
   write({ ...current, headRefOid: "b".repeat(40) });
   assert.deepEqual(await readPullRequestPublication(checkout, url, source, { kind: "default" }),
     { kind: "failed", detail: "GitHub could not confirm the reviewed repository and head of the pull request.",

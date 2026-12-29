@@ -23,7 +23,7 @@ import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { run } from "../util/exec.ts";
 import { openingChanges, proveReviewedCommit } from "./opening-changes.ts";
 import { FULL_SHA } from "./commit-id.ts";
-import { publicationBaseMatches, publicationRepositoryMatches } from "./pull-request-readback.ts";
+import { publicationBaseStatus, publicationRepositoryMatches } from "./pull-request-readback.ts";
 
 const GH_TIMEOUT_MS = 30_000;
 const ACTIVITY_PAGE_SIZE = 100;
@@ -209,7 +209,7 @@ export interface PostReviewRepairRemoteEvidence {
     createdAt: number | null;
     checks: ChecksState;
   };
-  /** True when `baseRefOid` changed or became unreadable between the two PR reads. */
+  /** True when the base ref moved or its commit changed or became unreadable between the two PR reads. */
   baseShaChangedDuringRead?: boolean;
   /** Branch ref updates ordered newest-first, matching GitHub's `/activity?direction=desc`. */
   refUpdates: readonly PostReviewRepairPushUpdate[];
@@ -271,6 +271,8 @@ export type PostReviewRepairVerdict =
   | {
       kind: "rejected";
       reason: PostReviewRepairRejectionReason;
+      /** Present only for a known different branch, never for missing or moving base evidence. */
+      baseBranchMismatch?: string;
       detail: string;
     };
 
@@ -733,7 +735,7 @@ function verifyPublicationTarget(input: PublicationProofInput) {
     return reject("head_changed", "Pull request head changed during post-review repair verification.");
   }
   if (input.baseShaChangedDuringRead) {
-    return reject("base_changed", "Pull request base commit changed during post-review repair verification.");
+    return reject("base_changed", "Pull request base changed during post-review repair verification.");
   }
   if (!pr.baseRefName) {
     return reject("base_changed", "Pull request base branch could not be verified from GitHub.");
@@ -741,11 +743,13 @@ function verifyPublicationTarget(input: PublicationProofInput) {
   if (pr.baseSha !== undefined && (!pr.baseSha || !FULL_SHA.test(pr.baseSha))) {
     return reject("base_changed", "Pull request base commit could not be verified from GitHub.");
   }
-  if (input.expectedBase && !publicationBaseMatches(input.expectedBase, pr.baseRefName, pr.defaultBranch)) {
-    return reject("base_changed", "Pull request base branch no longer matches the reviewed base.");
+  const baseStatus = input.expectedBase && publicationBaseStatus(input.expectedBase, pr.baseRefName, pr.defaultBranch);
+  if (baseStatus && baseStatus !== "match") {
+    const failure = reject("base_changed", "Pull request base branch no longer matches the reviewed base.");
+    return baseStatus === "mismatch" ? { ...failure, baseBranchMismatch: pr.baseRefName } : failure;
   }
   if (input.expectedBaseRefName !== null && pr.baseRefName !== input.expectedBaseRefName) {
-    return reject("base_changed", "Pull request base branch changed during verification.");
+    return { ...reject("base_changed", "Pull request base branch changed during verification."), baseBranchMismatch: pr.baseRefName };
   }
   if (input.expectedBaseSha && pr.baseSha !== input.expectedBaseSha) {
     return reject("base_changed", "Pull request base commit does not match the reviewed base.");
@@ -1422,14 +1426,13 @@ function sameRemotePrIdentity(
   first: PostReviewRepairRemoteEvidence["pr"],
   second: PostReviewRepairRemoteEvidence["pr"],
 ): { changed: boolean; baseShaChanged: boolean } {
-  const baseShaChanged = !first.baseSha || !FULL_SHA.test(first.baseSha)
+  const baseShaChanged = second.baseRefName !== first.baseRefName || !first.baseSha || !FULL_SHA.test(first.baseSha)
     || !second.baseSha || !FULL_SHA.test(second.baseSha)
     || second.baseSha !== first.baseSha;
   const changed = second.state !== "OPEN"
     || second.headSha !== first.headSha
     || second.headRefName !== first.headRefName
     || (second.headRepository?.toLowerCase() ?? null) !== (first.headRepository?.toLowerCase() ?? null)
-    || second.baseRefName !== first.baseRefName
     || baseShaChanged
     || second.defaultBranch !== first.defaultBranch
     || (first.headTreeOid !== null && second.headTreeOid !== null && second.headTreeOid !== first.headTreeOid);

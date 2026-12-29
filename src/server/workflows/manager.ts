@@ -185,6 +185,7 @@ import {
 } from "@shared/workflow.ts";
 import {
   isPullRequestDraftCaptureCode,
+  REVIEWED_BASE_CHANGED_CODE,
   WORKFLOW_INSPECTOR_ENTRY_PHASE,
   WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   WORKFLOW_RUN_PHASE_STATUSES,
@@ -806,6 +807,34 @@ function runIsTerminal(run: Pick<WorkflowRun, "status">): boolean {
  */
 function inspectorStateSaysClosed(observedState: InspectionUpdated["observedState"]): boolean {
   return observedState === "CLOSED" || observedState === "MERGED";
+}
+
+type VerifiedPublication = Extract<PullRequestReadbackResult, { kind: "verified" }>;
+
+/** A branch change needs both the live PR and the durable Inspector observation.
+ * A poll racing either read must leave the old proof intact for the next sweep. */
+function checkInspectorBaseChange(state: WorkflowInspectorGateState, ledger: InspectorPr,
+  mismatch: string | undefined, publication?: VerifiedPublication | null): void {
+  const pinned = state.postReviewRepair?.verifiedBaseRef;
+  if (!mismatch || !pinned || pinned === mismatch || ledger.baseRefName !== mismatch
+    || (publication?.baseRefName && publication.baseRefName !== mismatch)) return;
+  const current = getInspectorPr(ledger.key);
+  if (current?.state === "open" && current.baseRefName === mismatch
+    && current.observedHeadSha === state.observedHeadSha) throw new ReviewedPullRequestBaseChanged();
+}
+
+/** Only the recorded move from this child's current merged parent to the default is authorized. */
+function mergedStackBase(ledger: InspectorPr, from: string, head: string): string | null {
+  const stack = ledger.stack;
+  const seen = stack?.observation;
+  if (!stack || !seen || !seen.defaultBranch || from === seen.defaultBranch
+    || seen.parentUrl !== stack.parentPrUrl || seen.parentState !== "MERGED" || seen.parentHeadRefName !== from
+    || seen.parentMergedInto || seen.parentUnreadSince != null || seen.retargetError !== null
+    || seen.childState !== "OPEN" || seen.childHeadSha !== head || ledger.observedHeadSha !== head
+    || seen.baseRefName !== seen.defaultBranch || ledger.baseRefName !== seen.defaultBranch
+    || (ledger.observedDefaultBranch && ledger.observedDefaultBranch !== seen.defaultBranch)
+    || stack.note !== `base moved from ${from} to ${seen.defaultBranch}`) return null;
+  return seen.defaultBranch;
 }
 
 type ObservedGateCandidate = { url: string; key: string; observedAt: number | null; resolved: boolean };
@@ -4540,7 +4569,7 @@ export class WorkflowManager {
   private blockInspectorForBaseReview(runId: string, submissionId: string, error: ReviewedPullRequestBaseChanged, now: number): void {
     this.store.transact(() => {
       this.store.setSubmissionState(submissionId, "failed", now);
-      this.store.setRunState(runId, "blocked", "stale_capture", { error: error.message }, now);
+      this.store.setRunState(runId, "blocked", "stale_capture", { error: error.message, code: REVIEWED_BASE_CHANGED_CODE }, now);
       this.store.appendEvent(runId, "capture_stale", { submissionId, error: error.message }, now);
     });
     this.publishRun(runId);
@@ -7674,6 +7703,7 @@ export class WorkflowManager {
     submission: WorkflowSubmission;
     state: WorkflowInspectorGateState;
     ledger: InspectorPr;
+    verifiedPublication?: VerifiedPublication | null;
     expectedHeadSha: string;
     expectedPublishedTreeOid: string | null;
   }): Promise<{
@@ -7697,7 +7727,14 @@ export class WorkflowManager {
     if (opening && (opening.acceptedContentTreeOid !== origin.reviewedTreeOid || opening.pullRequestUrl !== state.prUrl)) {
       return { origin, verdict: null };
     }
-    const reviewedBase = ledger.headSha === expectedHeadSha ? ledger.reviewedBaseSha ?? null : null;
+    const prior = state.postReviewRepair;
+    const movedTo = prior?.verifiedBaseRef && prior.verifiedHeadSha === expectedHeadSha
+      && prior.reviewedTreeOid === origin.reviewedTreeOid && prior.reviewedSubmissionId === origin.reviewedSubmission.id
+      && (!expectedBase || expectedBase.kind === "default")
+      ? mergedStackBase(ledger, prior.verifiedBaseRef, expectedHeadSha) : null;
+    // The old review may still name the parent while Inspector is retrying on the default.
+    const reviewedBase = ledger.headSha === expectedHeadSha
+      && (!ledger.reviewedBaseRef || ledger.reviewedBaseRef === ledger.baseRefName) ? ledger.reviewedBaseSha ?? null : null;
     const verdict = await this.verifyPostReviewRepairProofForRun({
       runId: run.id,
       cwd: checkoutPath,
@@ -7705,17 +7742,29 @@ export class WorkflowManager {
       prUrl: state.prUrl,
       expectedRepository: originRepo,
       expectedHeadSha,
-      expectedBase,
-      expectedBaseRefName: state.postReviewRepair?.verifiedBaseRef ?? ledger.baseRefName ?? null,
+      expectedBase: movedTo ? { kind: "default" } : expectedBase,
+      expectedBaseRefName: movedTo ?? prior?.verifiedBaseRef ?? ledger.baseRefName ?? null,
       openingHeadSha: opening?.expectedHeadOid,
       openingChanges: opening?.openingChanges,
-      expectedBaseSha: opening ? reviewedBase : state.postReviewRepair?.verifiedBaseSha
+      expectedBaseSha: movedTo || opening ? reviewedBase : prior?.verifiedBaseSha
         ?? this.publicationVerifiedBaseSha(run.id, origin.publishedSubmission, state.prKey) ?? reviewedBase,
       expectedPublishedTreeOid,
       reviewedTreeOid: origin.reviewedTreeOid,
       actionDeliveredAt: origin.actionDeliveredAt,
       minimumObservedAt: state.enteredAt,
     });
+    const publication = input.verifiedPublication;
+    if (verdict?.kind === "rejected") {
+      checkInspectorBaseChange(state, ledger, verdict.baseBranchMismatch, publication);
+    } else if (verdict && movedTo && prior?.verifiedBaseRef) {
+      const current = getInspectorPr(ledger.key);
+      if (!current || current.state !== "open" || mergedStackBase(current, prior.verifiedBaseRef, expectedHeadSha) !== movedTo
+        || !verdict.baseSha || (publication?.baseRefName && publication.baseRefName !== movedTo)
+        || (publication?.baseSha && publication.baseSha !== verdict.baseSha)
+        || (publication?.headTreeOid && publication.headTreeOid !== verdict.headTreeOid)) {
+        return { origin, verdict: null };
+      }
+    }
     return { origin, verdict };
   }
 
@@ -8081,11 +8130,22 @@ export class WorkflowManager {
 
     let submission = this.store.latestSubmission(run.id);
     if (!submission) return;
-    let verifiedPublication: Extract<PullRequestReadbackResult, { kind: "verified" }> | null = null;
+    let verifiedPublication: VerifiedPublication | null = null;
     const baseAtReadback = ledger.baseRefName ?? null;
+    const showReviewFailure = (gateRun: WorkflowRun, gate: WorkflowInspectorGateState, inspection: InspectorPr) => {
+      if (!gate.targetHeadSha || inspection.lastAttemptSha !== gate.targetHeadSha || !inspection.lastError) return false;
+      const backedOff = inspection.nextAttemptAt !== null && inspection.nextAttemptAt > now;
+      this.transitionInspectorGate(gateRun, gate,
+        { ...gate, reviewPosture: inspection.reviewPosture, waitReason: backedOff ? "review_backoff" : "review_error" },
+        "waiting_for_inspector", backedOff ? "inspector_review_backoff" : "inspector_review_error", null, null, now);
+      return true;
+    };
     const waitForReadback = (gateRun: WorkflowRun, gateState: WorkflowInspectorGateState, problem: string) => {
       const waitingForRepair = gateRun.status === "waiting_for_new_head";
-      this.transitionInspectorGate(gateRun, gateState, gateState,
+      if (!waitingForRepair && ledger && showReviewFailure(gateRun, gateState, ledger)) return;
+      const waiting = !waitingForRepair && (gateState.waitReason === "review_backoff" || gateState.waitReason === "review_error")
+        ? { ...gateState, waitReason: "awaiting_fresh_observation" as const } : gateState;
+      this.transitionInspectorGate(gateRun, gateState, waiting,
         waitingForRepair ? "waiting_for_new_head" : "waiting_for_inspector",
         waitingForRepair ? "inspector_findings" : "inspector_awaiting_fresh_observation",
         "pull_request_readback_unverified", { error: problem }, Date.now());
@@ -8107,6 +8167,7 @@ export class WorkflowManager {
             verifiedPublication = readback;
             problem = null;
           } else {
+            if (readback.kind === "failed") checkInspectorBaseChange(state, ledger, readback.baseBranchMismatch);
             problem = readback.detail;
           }
         } else {
@@ -8234,7 +8295,7 @@ export class WorkflowManager {
           let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
           try {
             check = await this.verifyGatePostReviewRepair({
-              run, binding, version, submission, state, ledger,
+              run, binding, version, submission, state, ledger, verifiedPublication,
               expectedHeadSha: newHead,
               expectedPublishedTreeOid: null,
             });
@@ -8427,7 +8488,7 @@ export class WorkflowManager {
         let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
         try {
           check = await this.verifyGatePostReviewRepair({
-            run, binding, version, submission, state, ledger,
+            run, binding, version, submission, state, ledger, verifiedPublication,
             expectedHeadSha: observedHead,
             expectedPublishedTreeOid: null,
           });
@@ -8582,7 +8643,7 @@ export class WorkflowManager {
           let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
           try {
             check = await this.verifyGatePostReviewRepair({
-              run, binding, version, submission, state, ledger,
+              run, binding, version, submission, state, ledger, verifiedPublication,
               expectedHeadSha: submittedHead,
               expectedPublishedTreeOid: publishedTree,
             });
@@ -8722,7 +8783,7 @@ export class WorkflowManager {
       let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
       try {
         check = await this.verifyGatePostReviewRepair({
-          run, binding, version, submission, state, ledger,
+          run, binding, version, submission, state, ledger, verifiedPublication,
           expectedHeadSha: state.targetHeadSha,
           expectedPublishedTreeOid: null,
         });
@@ -8791,21 +8852,9 @@ export class WorkflowManager {
       }
     }
 
-    if (ledger.lastAttemptSha === state.targetHeadSha && ledger.lastError) {
-      const backedOff = ledger.nextAttemptAt !== null && ledger.nextAttemptAt > now;
-      this.transitionInspectorGate(
-        run,
-        state,
-        { ...state, reviewPosture: ledger.reviewPosture, waitReason: backedOff ? "review_backoff" : "review_error" },
-        "waiting_for_inspector",
-        backedOff ? "inspector_review_backoff" : "inspector_review_error",
-        null,
-        null,
-        now,
-      );
-      return;
-    }
-    if (ledger.headSha !== state.targetHeadSha) {
+    if (showReviewFailure(run, state, ledger)) return;
+    if (ledger.headSha !== state.targetHeadSha
+      || (verifiedPostReviewRepair && ledger.reviewedBaseRef && ledger.reviewedBaseRef !== verifiedPostReviewRepair.baseRefName)) {
       this.transitionInspectorGate(
         run,
         state,
@@ -8887,6 +8936,8 @@ export class WorkflowManager {
     if ((latestInspection.baseRefName ?? null) !== baseAtReadback
       || (verifiedPostReviewRepair && latestInspection.baseRefName !== null
         && latestInspection.baseRefName !== verifiedPostReviewRepair.baseRefName)
+      || (verifiedPostReviewRepair && latestInspection.reviewedBaseRef
+        && latestInspection.reviewedBaseRef !== verifiedPostReviewRepair.baseRefName)
       || (verifiedPostReviewRepair && latestInspection.reviewedBaseSha
         && verifiedPostReviewRepair.baseSha !== latestInspection.reviewedBaseSha)) {
       waitForReadback(run, state, "The pull request base changed during readback verification. Verify the publication again.");

@@ -816,11 +816,25 @@ type VerifiedPublication = Extract<PullRequestReadbackResult, { kind: "verified"
 function checkInspectorBaseChange(state: WorkflowInspectorGateState, ledger: InspectorPr,
   mismatch: string | undefined, publication?: VerifiedPublication | null): void {
   const pinned = state.postReviewRepair?.verifiedBaseRef;
-  if (!mismatch || !pinned || pinned === mismatch || ledger.baseRefName !== mismatch
+  if (!mismatch || pinned === mismatch || ledger.baseRefName !== mismatch
     || (publication?.baseRefName && publication.baseRefName !== mismatch)) return;
+  // GitHub can move an unpinned child before the parent's own ledger row catches
+  // up. Retry the intended-base read. This does not approve the new diff.
+  const seen = ledger.stack?.observation;
+  if (!pinned && seen?.parentState === "MERGED" && seen.parentUrl === ledger.stack?.parentPrUrl
+    && !seen.parentMergedInto && seen.defaultBranch === mismatch && seen.childHeadSha === state.observedHeadSha) return;
   const current = getInspectorPr(ledger.key);
   if (current?.state === "open" && current.baseRefName === mismatch
     && current.observedHeadSha === state.observedHeadSha) throw new ReviewedPullRequestBaseChanged();
+}
+
+/** A same-head clean review can predate a stack retarget. Require the reviewed
+ * diff on both the initial observation and the final ledger read. */
+function stackReviewPending(ledger: InspectorPr, base: { baseRefName?: string | null; baseSha?: string | null } | null): boolean {
+  if (!ledger.stack) return false;
+  const branch = base?.baseRefName ?? ledger.baseRefName;
+  return !branch || ledger.reviewedBaseRef !== branch || !ledger.reviewedBaseSha
+    || Boolean(base?.baseSha && base.baseSha !== ledger.reviewedBaseSha);
 }
 
 /** Only the recorded move from this child's current merged parent to the default is authorized. */
@@ -8854,6 +8868,7 @@ export class WorkflowManager {
 
     if (showReviewFailure(run, state, ledger)) return;
     if (ledger.headSha !== state.targetHeadSha
+      || stackReviewPending(ledger, verifiedPostReviewRepair ?? verifiedPublication)
       || (verifiedPostReviewRepair && ledger.reviewedBaseRef && ledger.reviewedBaseRef !== verifiedPostReviewRepair.baseRefName)) {
       this.transitionInspectorGate(
         run,
@@ -8934,6 +8949,7 @@ export class WorkflowManager {
     const latestInspection = loadInspectorInspection(state.prKey!);
     if (!latestInspection || latestInspection.state === "closed") return;
     if ((latestInspection.baseRefName ?? null) !== baseAtReadback
+      || stackReviewPending(latestInspection, verifiedPostReviewRepair ?? verifiedPublication)
       || (verifiedPostReviewRepair && latestInspection.baseRefName !== null
         && latestInspection.baseRefName !== verifiedPostReviewRepair.baseRefName)
       || (verifiedPostReviewRepair && latestInspection.reviewedBaseRef

@@ -4958,6 +4958,8 @@ for (const [number, scenario, description] of [
   [3204, "wrong-base", "blocks a confirmed branch mismatch at publication readback"],
   [3205, "retarget-error", "blocks a move with an unresolved retarget error"],
   [3206, "changed-review", "blocks a move when the saved reviewed tree no longer matches"],
+  [3207, "legacy-review", "requires the reviewed branch and commit after re-pinning a stacked child"],
+  [3208, "auto", "waits for fresh review after GitHub moves an unpinned stacked child"],
 ] as const) test(`post-review repair gate ${description}`, async (t) => {
   const { updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -5068,7 +5070,7 @@ for (const [number, scenario, description] of [
         parentTaskStopped: null, parentTaskId: "parent", parentEpisodeId: null,
         retargetError: scenario === "retarget-error" ? "Edit refused" : null,
       }, tAttempt2);
-      if (scenario !== "unexplained") noteInspectorPrStack(key, "base moved from stack-parent to main", tAttempt2);
+      if (scenario !== "unexplained" && scenario !== "auto") noteInspectorPrStack(key, "base moved from stack-parent to main", tAttempt2);
       if (scenario === "changed-review") {
         h.store.setRunState(runId, "waiting_for_inspector", "inspector_awaiting_fresh_observation", {
           ...gateState(), postReviewRepair: { ...prior, reviewedTreeOid: TREE_EXTRA },
@@ -5086,13 +5088,26 @@ for (const [number, scenario, description] of [
         updateInspectorPr(key, { observedAt: ++at, ...patch }, at);
         h.registry.inspectionUpdated(key, FIX3_HEAD, "OPEN", at);
       };
+      if (scenario === "auto") {
+        // GitHub moved the base before the publication target caught up. There was
+        // no previous repair proof to replace and no Mission Control move note.
+        const unpinned = gateState();
+        delete unpinned.postReviewRepair;
+        h.store.setRunState(runId, "waiting_for_inspector", "inspector_awaiting_fresh_observation", unpinned);
+        const confirmedRead = h.manager.pullRequestWriting.readback;
+        h.manager.pullRequestWriting.readback = async () => ({
+          kind: "failed", baseBranchMismatch: "main", detail: "Publication target still names the parent",
+        });
+        poll({ baseRefName: "main", observedDefaultBranch: "main", reviewedBaseRef: "stack-parent" });
+        await h.manager.settleBackgroundWork();
+        assert.equal(h.store.getRun(runId)?.currentPhase, "inspector_awaiting_fresh_observation");
+        h.manager.pullRequestWriting.readback = confirmedRead;
+      }
       if (scenario === "conflict") branch = "release";
       poll({ baseRefName: readbackBranch, observedDefaultBranch: "main", reviewedBaseRef: "stack-parent",
         lastError: "review failed", nextAttemptAt: at + 120_000 });
-      await waitFor(() => h.store.getRun(runId)?.currentPhase !== "inspector_awaiting_fresh_observation"
-        || h.store.listEvents(runId).filter(e => e.kind === "pull_request_readback_unverified").length > unverifiedBefore,
-        "no decision on retarget");
-      if (scenario !== "merge" && scenario !== "conflict") {
+      await h.manager.settleBackgroundWork();
+      if (scenario !== "merge" && scenario !== "legacy-review" && scenario !== "conflict" && scenario !== "auto") {
         const run = h.store.getRun(runId)!;
         assert.equal(run.status, "blocked");
         assert.equal(run.currentPhase, "stale_capture");
@@ -5103,7 +5118,7 @@ for (const [number, scenario, description] of [
       }
       assert.equal(h.store.getRun(runId)?.currentPhase, "inspector_review_backoff");
       assert.equal(gateState().waitReason, "review_backoff");
-      if (scenario === "merge") {
+      if (scenario !== "conflict") {
         assert.equal(gateState().postReviewRepair?.verifiedBaseRef, "main");
         assert.equal(gateState().postReviewRepair?.verifiedBaseSha, BASE_NEW);
       } else {
@@ -5112,8 +5127,19 @@ for (const [number, scenario, description] of [
         await waitFor(() => gateState().waitReason === "review_error", "readback hid the Inspector error");
         branch = "main";
       }
-      poll({ lastError: null, nextAttemptAt: null });
-      await waitFor(() => gateState().waitReason === "review_pending", "old parent review must not clear main");
+      poll({ lastError: null, nextAttemptAt: null,
+        ...(scenario === "legacy-review" && { reviewedBaseRef: null, reviewedBaseSha: null }) });
+      await h.manager.settleBackgroundWork();
+      assert.equal(gateState().waitReason, "review_pending", "old parent review must not clear main");
+      if (scenario === "legacy-review") {
+        for (const incomplete of [{ reviewedBaseRef: "main", reviewedBaseSha: null },
+          { reviewedBaseRef: null, reviewedBaseSha: BASE_NEW }]) {
+          poll(incomplete);
+          await h.manager.settleBackgroundWork();
+          assert.equal(gateState().lastObservedAt, at);
+          assert.equal(gateState().waitReason, "review_pending");
+        }
+      }
       assert.equal(gateState().postReviewRepair?.verifiedBaseRef, "main");
       assert.equal(gateState().postReviewRepair?.verifiedBaseSha, BASE_NEW);
       poll({ reviewedBaseRef: "main", reviewedBaseSha: BASE_NEW });

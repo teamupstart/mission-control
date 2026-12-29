@@ -2427,7 +2427,9 @@ test("legacy Inspector requires the live stacked base even without a writing pin
   await waitFor(() => h.store.getRun(runId)?.status === "completed", "Inspector did not accept the live parent branch");
 });
 
-test("legacy Inspector blocks a wrong-source or retargeted PR and accepts changed wording", async t => {
+for (const confirmed of [false, true]) test(confirmed
+  ? "legacy Inspector blocks a confirmed retarget without a repair pin and offers Resubmit"
+  : "legacy Inspector blocks a wrong-source or retargeted PR and accepts changed wording", async t => {
   const checkout = tempDir("legacy-reviewed-checkout-");
   const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
   git("init", "--quiet", "--initial-branch=feature");
@@ -2437,7 +2439,7 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and accepts change
   allowFixtureCheckout(t, checkout);
   const tree = git("rev-parse", "HEAD^{tree}");
   let duringTreeRead = () => {};
-  const h = await harness("writing-legacy-inspector", {
+  const h = await harness(confirmed ? "writing-confirmed-retarget" : "writing-legacy-inspector", {
     actions: [],
     inspector: true,
     inspectorMissingPrAction: "offer_prepare_pr",
@@ -2463,7 +2465,7 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and accepts change
       "the legacy PR handoff was not delivered");
     assert.ok((await h.manager.pullRequestWriting.read(session, { ...scope, operation: "publish" })).workflow);
 
-    const number = 71;
+    const number = confirmed ? 72 : 71;
     const url = `https://github.com/owner/repo/pull/${number}`;
     const remote = { state: "OPEN", headRefOid: head, headRefName: "feature", headRepository: { nameWithOwner: "owner/repo" },
       baseRefName: "main", repository: { defaultBranchRef: { name: "main" } }, ...candidate };
@@ -2493,6 +2495,16 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and accepts change
     await observeCleanInspectorReview(h, number, head, Date.now() + 2);
     await waitFor(() => !!mismatch(/could not confirm the intended base/), "the legacy Inspector did not reject the retargeted PR");
     assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+
+    if (confirmed) {
+      const at = Date.now() + 3;
+      updateInspectorPr(`owner/repo#${number}`, { baseRefName: "release" }, at);
+      await observeCleanInspectorReview(h, number, head, at);
+      await h.manager.settleBackgroundWork();
+      assert.equal(h.store.getRun(runId)?.currentPhase, "stale_capture");
+      assert.ok(h.store.runSummary(runId)?.recovery?.operations.includes("resubmit"));
+      return;
+    }
 
     writeReadback({ ...remote, title: "fix(skills): change after review" });
     duringTreeRead = () => {

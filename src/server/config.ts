@@ -33,6 +33,10 @@ export const SETTINGS_BACKUPS_DIR = join(STATE_DIR, "backups", "settings");
 export const DATABASE_BACKUPS_DIR = join(STATE_DIR, "backups", "database");
 /** Event-loop stall reports from the watchdog (`loop-watchdog.ts`), pruned to a small budget. */
 export const LOOP_STALL_REPORTS_DIR = join(STATE_DIR, "diagnostics", "loop-stalls");
+/** Pre-DB early-boot system notification handoff file, consumed once the service starts. */
+export const BOOT_NOTIFICATIONS_PATH = join(STATE_DIR, "diagnostics", "boot-notifications.json");
+/** Repo-less troubleshooting workspaces for system alert remediation chats. */
+export const REMEDIATION_WORKSPACES_DIR = join(STATE_DIR, "remediation");
 
 /**
  * The portable archive library: `archives/<producer-id>/<archive-id>/` bundles.

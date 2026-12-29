@@ -126,6 +126,7 @@ function advisorResult(
 /** Main-thread native fields shared by the transcript and reply readers. */
 interface ClaudeRecord {
   id: string; ts: number; role: "user" | "assistant"; text: string; tools: ToolCall[];
+  compactionSummary?: true;
   parentId?: string | null; final?: boolean; toolResult?: boolean; advisor?: TranscriptAdvisor; takenMidTurn?: boolean;
   generation?: { provider?: string | null; model?: string | null; endpoint?: string | null };
   /** Set on a prompt typed through Remote Control (`remoteControlPlatform`): the device it came from. */
@@ -146,6 +147,12 @@ function remoteControlPlatform(rec: Record<string, unknown>, nested?: Record<str
   if (!origin || typeof origin !== "object" || origin.kind !== "human") return null;
   const platform = nested?.clientPlatform ?? rec.clientPlatform;
   return typeof platform === "string" && platform.trim() ? platform.trim() : null;
+}
+
+/** Locally typed prompts can lack origin metadata and start with a pasted continuation. */
+function compactionSummary(rec: Record<string, unknown>): boolean {
+  return rec.isCompactSummary === true && rec.turnOrigin !== "human"
+    && (rec.origin as { kind?: unknown } | undefined)?.kind !== "human";
 }
 
 function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
@@ -207,6 +214,7 @@ function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
     : undefined;
   const clientPlatform = rec.type === "user" && role === "user" && !hasToolResult ? remoteControlPlatform(rec) : null;
   return { ...claudeIdentity(rec, role, text), role, text, tools, parentId, final, advisor,
+    ...(role === "user" && compactionSummary(rec) && { compactionSummary: true as const }),
     ...(generation ? { generation } : {}),
     toolResult: role === "user" && hasToolResult && !conversationText(text), ...(clientPlatform ? { clientPlatform } : {}) };
 }
@@ -261,6 +269,7 @@ export function toMessage(o: unknown): TranscriptMessage | null {
   if (!text && !tools.length && !advisor) return null;
   const receipt = record.final && writtenReplyReceipt(text);
   return { id, role, text, tools, ts, ...(advisor && { advisor }), ...(takenMidTurn && { takenMidTurn }),
+    ...(record.compactionSummary && { compactionSummary: true as const }),
     ...(receipt && { writtenReplyReceipt: receipt }),
     ...(clientPlatform && { origin: "remote" as const, clientPlatform }) };
 }
@@ -621,7 +630,16 @@ export const claudeTranscript: TranscriptSpec = {
   passiveRead: claudePassiveRead,
   messages: { ...jsonlMessages({ parse: toMessage, narration: readCurrentTodo }),
     replyEvidenceAfter: jsonlReplyEvidence(claudeReplyEvidence) },
-  userMessageText: conversationText,
+  matchesUserMessage(sent, recorded) {
+    const rendered = conversationText(sent);
+    if (recorded === rendered) return true;
+    // Unwrapping command-name and command-args leaves the indentation of the XML
+    // between them. Only the separator may vary. Preserve every byte of the arguments.
+    const command = /^(\/\S+)\n\n/.exec(rendered)?.[1];
+    if (!command || !recorded.startsWith(command)) return false;
+    const args = recorded.slice(command.length);
+    return /^\s/.test(args) && args.trimStart() === rendered.slice(command.length + 2);
+  },
   // Locating is two `existsSync` calls off fields the session already carries, so there
   // is nothing worth caching and nothing to prune.
   retain: null,

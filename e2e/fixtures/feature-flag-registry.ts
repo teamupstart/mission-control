@@ -56,6 +56,7 @@ export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
+export const SYSTEM_NOTIFICATIONS_FLAG_ID = "system-notifications" as const;
 export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
 export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
 

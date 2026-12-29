@@ -894,6 +894,22 @@ function inspectorPrRetiredClosed(
     && (inspectorStateSaysClosed(ledger.observedState) || ledger.mergedAt !== null);
 }
 
+function captureInterruption(run: WorkflowRunMetadata) {
+  return run.currentPhase === "capture_interrupted"
+    ? workflowCaptureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState })
+    : null;
+}
+
+/** Which reservations have their own readiness observer, independent of startup recovery? */
+function readinessCaptureKind(submission: Pick<WorkflowSubmission, "segment" | "triggerSource" | "refinementReason">) {
+  if (submission.triggerSource !== "session" && submission.triggerSource !== "manual") return null;
+  if (submission.segment === 0 && submission.refinementReason === null) return "mapping";
+  const reason = submission.refinementReason;
+  if (submission.triggerSource === "session" && (reason === "evidence_capture_repair" || reason === "evidence_recovery"
+    || reason === "pull_request_draft_preflight" || reason === "pull_request_draft_capture")) return "repair";
+  return null;
+}
+
 const MANUAL_CAPTURE_RESUMABLE_PHASES = ["image_evidence_capture", "capture_interrupted"] as const;
 
 /** Preview remains pinned across decision refreshes. Live hands repairs to the ordinary workflow. */
@@ -2101,6 +2117,7 @@ export class WorkflowManager {
   private freezeRunIntent(
     binding: WorkflowBinding,
     now: number,
+    excludedDecisions?: Map<string, string>,
   ): WorkflowRunIntentSnapshot | null {
     // The daemon is the only writer, and the snapshot reads synchronously in this turn.
     const decisionOrderAtFreeze = workflowDecisionRecordingOrder();
@@ -2109,6 +2126,8 @@ export class WorkflowManager {
       binding,
       this.store.listDeliveredTranscriptAnchors(binding.sessionId ?? "", binding.noteKey),
       now,
+      undefined,
+      excludedDecisions,
     );
     return snapshot && { ...snapshot, decisionOrderAtFreeze };
   }
@@ -5871,7 +5890,8 @@ export class WorkflowManager {
       assertTargetsCurrent(session);
     }
     // One conversation supplies the frozen ask and one generation to all its repositories.
-    const intent = this.freezeRunIntent(anchor, now);
+    const excludedDecisions = comparisons.length ? new Map<string, string>() : undefined;
+    const intent = this.freezeRunIntent(anchor, now, excludedDecisions);
     if (!intent) return { claimed: false, reason: "no_binding" };
     const inputs: ForemanCompletionStoreInput[] = targets.map((binding, index) => ({
       binding,
@@ -5880,6 +5900,7 @@ export class WorkflowManager {
         validated !== null && this.continuationStillMatches(sessionId, validated.packet, validated.checkoutRevision, deadline),
       } : {}),
       publicationComparison: comparisons.find(comparison => comparison.bindingId === binding.id),
+      excludedDecisions,
       completionKind: claim.completionKind,
       marker: claim.marker,
       expectedWorkCycle: claim.expectedWorkCycle,
@@ -5908,6 +5929,9 @@ export class WorkflowManager {
       if (!stored.run) continue;
       this.publishRun(stored.run.id);
       if (!stored.submission) continue;
+      // A replay of the spent claim is a receipt, not permission to bypass a restart check.
+      const interruption = captureInterruption(stored.run);
+      if (interruption?.restartSubmissionId || interruption?.code === "capture_restart_refused") continue;
       const prepared = this.resumeReservedCapture(stored.binding, stored.run, stored.submission, now)
         ?? (stored.created ? {
           binding: stored.binding, run: stored.run, submission: stored.submission,
@@ -6621,7 +6645,7 @@ export class WorkflowManager {
         false,
         // The PINNED expectation, not the supplied one: they are equal by the check above,
         // and reading the durable copy is what makes that true by construction.
-        pinned,
+        { expectation: pinned },
       );
     }
     // A lost refusal must not become permission to recapture on a later wake.
@@ -6691,7 +6715,7 @@ export class WorkflowManager {
       created.submission,
       undefined,
       false,
-      expectation.data,
+      { expectation: expectation.data },
     );
   }
 
@@ -12016,7 +12040,7 @@ export class WorkflowManager {
         }
       } else {
         if (uncontested) {
-          terminalTurn = confirmedTerminalWorkflowTurn(submitBoundary, receipt.fingerprint);
+          terminalTurn = confirmedTerminalWorkflowTurn(submitBoundary, session, sending.payload);
         }
         submitState.closed = true;
       }
@@ -12205,7 +12229,7 @@ export class WorkflowManager {
     submission: WorkflowSubmission,
     previousFingerprint?: string,
     allowUnchanged = false,
-    expectation?: WorkflowCaptureExpectation,
+    { expectation, restartResume }: { expectation?: WorkflowCaptureExpectation; restartResume?: boolean } = {},
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     // Preflight can replace the evidence before the first review without opening a repair round.
     const firstPreflight = submission.round === 1 && submission.refinementReason === "evidence_preflight";
@@ -12480,9 +12504,11 @@ export class WorkflowManager {
       }
       const checkpoint = priorCapture.data?.evidence;
       const current = captured?.context.evidence;
-      const publicationChanged = !recovered && checkpoint?.publication && current && (
+      // The startup probe precedes the capture lock. Recheck its HEAD and tree even
+      // for checkpoints that predate publication proofs.
+      const publicationChanged = !recovered && checkpoint && (restartResume || checkpoint.publication) && current && (
         !matchesCapturedHead(checkpoint, current) || checkpoint.contentTreeOid !== current.contentTreeOid
-        || checkpoint.publication.treeOid !== current.publication?.treeOid
+        || (checkpoint.publication && checkpoint.publication.treeOid !== current.publication?.treeOid)
       );
       if (!captured || publicationChanged) {
         const message = publicationChanged
@@ -13649,6 +13675,85 @@ export class WorkflowManager {
     return true;
   }
 
+  /** Only the engine's interrupted reservation can authorize a restart check. A transfer
+   * hold, an old block, and a refused check all share the phase but carry no such marker. */
+  private recoverInterruptedCaptures(): void {
+    for (const run of this.store.listOpenRunMetadata(["blocked"], "capture_interrupted")) {
+      const id = captureInterruption(run)?.restartSubmissionId;
+      if (!id) continue;
+      this.trackBackgroundTask(this.recoverInterruptedCapture(run.id, id).catch(error => {
+        workflowLog("error", { event: "capture_restart_failed", run: run.id, submission: id,
+          message: resumptionFailureMessage(error) });
+      }));
+    }
+  }
+
+  private async recoverInterruptedCapture(runId: string, id: string): Promise<void> {
+    const run = this.store.getRun(runId);
+    const submission = this.store.latestSubmission(runId);
+    if (!run || externallySourced(run) || submission?.id !== id || submission.status !== "failed"
+      || submission.mode !== "full_workflow" || submission.continuationNodeAttemptId
+      || this.store.stageExceptionForSubmission(id)) return;
+    const snapshot = WorkflowContextSnapshotSchema.safeParse(submission.context).data;
+    const receipt = `capture-auto-resumed:${id}`;
+    const repeated = this.store.latestEvent(runId, "capture_auto_resumed")?.eventId === receipt;
+    const readiness = readinessCaptureKind(submission);
+    if (!repeated && (readiness === "repair" || (readiness === "mapping" && snapshot?.reconciliation))) return;
+
+    const checkoutFor = (binding: WorkflowBinding | null) => {
+      const session = binding?.sessionId && this.registry.getSession(binding.sessionId);
+      if (!binding || binding.state !== "active" || !session || transferForNote(binding.noteKey)
+        || !this.ownsWorkflowCheckout(binding, session)
+        || this.store.bindingOwnerRefusal(binding, session.id, binding.noteKey)) return null;
+      return workflowCheckoutPath(binding, session);
+    };
+    const binding = this.store.getBinding(run.bindingId);
+    const checkout = checkoutFor(binding);
+    const head = snapshot && capturedHead(snapshot.evidence);
+    const tree = snapshot?.evidence.contentTreeOid;
+    let refusal: string | null = null;
+    if (repeated) {
+      refusal = "Automatic resume was interrupted";
+    } else if (!head || !FULL_SHA.test(head) || !tree || !FULL_SHA.test(tree)) {
+      refusal = "Missing saved HEAD or working tree";
+    } else if (!checkout || checkout !== snapshot?.session.cwd) {
+      refusal = "Cannot verify the original checkout";
+    } else {
+      const current = await (this.options.readPublishedCheckout ?? captureWorktreeTree)(checkout).catch(() => null);
+      if (!current?.headOid || !current.treeOid) refusal = "Cannot verify HEAD or working tree";
+      else if (current.headOid !== head) refusal = "HEAD changed";
+      else if (current.treeOid !== tree) refusal = "Working tree changed";
+    }
+
+    // Git yielded. Recheck ownership and the exact stop, then commit the receipt with
+    // Resubmit's compare-and-set. A second daemon death cannot spend the retry twice.
+    const resumed = this.store.transact(() => {
+      const current = this.store.getRun(runId);
+      if (this.stopping || current?.status !== "blocked" || current.currentPhase !== "capture_interrupted"
+        || captureInterruption(current)?.restartSubmissionId !== id) return;
+      const latest = this.store.latestSubmissionMetadata(runId);
+      if (latest?.id !== id || latest.status !== "failed") return;
+      const owner = this.store.getBinding(current.bindingId);
+      const now = Date.now();
+      if (!refusal && owner && owner.sessionId === binding?.sessionId && checkoutFor(owner) === checkout) {
+        const prepared = this.resumeReservedCapture(owner, current, submission, now);
+        if (prepared) {
+          this.store.appendEvent(runId, "capture_auto_resumed", { submissionId: id }, now, receipt);
+          return prepared;
+        }
+      }
+      this.store.setRunState(runId, "blocked", "capture_interrupted", {
+        code: "capture_restart_refused", error: refusal ?? "Cannot verify the original reservation",
+      }, now);
+      return null;
+    });
+    if (resumed === undefined) return;
+    this.publishRunContained(runId);
+    if (resumed) await this.captureAndActivate(
+      resumed.binding, resumed.run, resumed.submission, resumed.previousFingerprint, false, { restartResume: true },
+    );
+  }
+
   private resumeStageExceptions(): void {
     for (const submissionId of this.store.pendingStageExceptions()) {
       const operation = this.store.stageExceptionForSubmission(submissionId);
@@ -13662,6 +13767,7 @@ export class WorkflowManager {
     this.engine.start();
     this.resumeStageExceptions();
     this.recoverSessionActions();
+    this.recoverInterruptedCaptures();
     // A run blocked as `session_lost` before this daemon started - by the restart that brought
     // it here, or by a build that blocked on the first sample - is re-checked now that
     // discovery knows which sessions are back.
@@ -14371,15 +14477,11 @@ export class WorkflowManager {
         latest.triggerSource === "manual", now);
     }
 
-    const root = latest.segment === 0 && latest.refinementReason === null;
-    const repair = latest.refinementReason === "evidence_capture_repair"
-      || latest.refinementReason === "evidence_recovery"
-      || latest.refinementReason === "pull_request_draft_preflight"
-      || latest.refinementReason === "pull_request_draft_capture";
-    if (!root && !(repair && latest.triggerSource === "session")) return;
+    const kind = readinessCaptureKind(latest);
+    if (!kind || captureInterruption(run)?.code === "capture_restart_refused") return;
     const submission = this.store.getSubmission(latest.id);
-    if (!submission || (repair && !this.automaticEvidencePreparation(binding, submission))) return;
-    if (root) {
+    if (!submission || (kind === "repair" && !this.automaticEvidencePreparation(binding, submission))) return;
+    if (kind === "mapping") {
       // Only a root with an interrupted mapping checkpoint can resume in place.
       const checkpoint = WorkflowContextSnapshotSchema.safeParse(submission.context);
       if (!checkpoint.success || !checkpoint.data.reconciliation) return;
@@ -14388,7 +14490,7 @@ export class WorkflowManager {
       ? { run: this.store.getRun(runId), submission }
       : this.store.resumeCapture(runId, submission.id, ["capture_interrupted"], now);
     if (!resumed?.run) return;
-    if (root) this.publishRun(runId);
+    if (kind === "mapping") this.publishRun(runId);
     await this.captureAndActivate(binding, resumed.run, resumed.submission, undefined, true);
   }
 

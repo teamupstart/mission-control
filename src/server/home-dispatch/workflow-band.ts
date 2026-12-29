@@ -22,6 +22,7 @@ import {
   type StageWalkMember,
 } from "@shared/workflow-stage-status.ts";
 import { redactUnverifiedForSession } from "../workflows/session-redaction.ts";
+import { redactStageEvidence } from "../workflows/stage-ledger.ts";
 import { resolveCaller } from "./caller.ts";
 import { sameRepo } from "./inbox.ts";
 import type { HomeDispatchHandler } from "./stub.ts";
@@ -200,7 +201,7 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
       title: bandText(command ? `$ ${command}` : name),
       meta: [skipped ? "skipped" : status.label, exit, ran].filter(Boolean).join(" · "),
       note: skipped ? bandNote(outcome.note)
-        : walked.member.slot === "coderabbit" && attempt?.state === "error" ? bandNote(attempt.error)
+        : walked.member.slot === "coderabbit" && attempt?.state === "error" ? bandNote(redactStageEvidence(attempt.error ?? ""))
         : command ? bandNote(name) : null,
       tail: outcome && (tone === "failed" || tone === "running") ? lastLines(outcome.output, TAIL_LINES) : [],
     };

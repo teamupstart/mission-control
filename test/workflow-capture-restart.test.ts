@@ -104,6 +104,32 @@ for (const [change, reason] of [
   assert.ok(!events().includes("capture_resumed"));
 });
 
+for (const change of ["none", "head", "tree"]) test(`restart rechecks a snapshot without publication (change: ${change})`, async t => {
+  const { restart, store, cwd, runId, submission, events } = await interrupt(t, "legacy-" + change);
+  const { workflowJson } = await import("../src/server/workflows/store.ts");
+  const snapshot = WorkflowContextSnapshotSchema.parse(submission.context);
+  delete snapshot.evidence.publication;
+  store.updateSubmissionCapture(submission.id, {
+    context: workflowJson(snapshot), evidence: workflowJson(snapshot.evidence),
+  });
+  await restart({ readContextRaw: async (...args) => {
+    if (change === "head") gitIn(cwd, "commit", "--allow-empty", "-qm", "new HEAD");
+    if (change === "tree") writeFileSync(join(cwd, "README"), "changed after probe");
+    return readWorkflowContextRaw(...args);
+  } });
+  assert.ok(events().includes("capture_auto_resumed"));
+  assert.equal(store.listSubmissions(runId).length, 1);
+  if (change === "none") {
+    await waitFor(() => store.getRun(runId)?.status === "completed", "unchanged capture did not complete");
+    return;
+  }
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.equal(store.getRun(runId)?.status, "blocked");
+  assert.ok(!events().includes("submission_captured"));
+  assert.equal(store.getSubmission(submission.id)?.status, "failed");
+  assert.deepEqual(store.getSubmission(submission.id)?.evidence, snapshot.evidence);
+});
+
 test("a second restart mid-resume cannot resume the same reservation twice", async t => {
   const { start, restart, store, runId, events } = await interrupt(t, "twice");
   let release!: () => void;

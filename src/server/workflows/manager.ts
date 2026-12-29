@@ -6640,7 +6640,7 @@ export class WorkflowManager {
         false,
         // The PINNED expectation, not the supplied one: they are equal by the check above,
         // and reading the durable copy is what makes that true by construction.
-        pinned,
+        { expectation: pinned },
       );
     }
     // A lost refusal must not become permission to recapture on a later wake.
@@ -6710,7 +6710,7 @@ export class WorkflowManager {
       created.submission,
       undefined,
       false,
-      expectation.data,
+      { expectation: expectation.data },
     );
   }
 
@@ -12224,7 +12224,7 @@ export class WorkflowManager {
     submission: WorkflowSubmission,
     previousFingerprint?: string,
     allowUnchanged = false,
-    expectation?: WorkflowCaptureExpectation,
+    { expectation, restartResume }: { expectation?: WorkflowCaptureExpectation; restartResume?: boolean } = {},
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     // Preflight can replace the evidence before the first review without opening a repair round.
     const firstPreflight = submission.round === 1 && submission.refinementReason === "evidence_preflight";
@@ -12499,9 +12499,11 @@ export class WorkflowManager {
       }
       const checkpoint = priorCapture.data?.evidence;
       const current = captured?.context.evidence;
-      const publicationChanged = !recovered && checkpoint?.publication && current && (
+      // The startup probe precedes the capture lock. Recheck its HEAD and tree even
+      // for checkpoints that predate publication proofs.
+      const publicationChanged = !recovered && checkpoint && (restartResume || checkpoint.publication) && current && (
         !matchesCapturedHead(checkpoint, current) || checkpoint.contentTreeOid !== current.contentTreeOid
-        || checkpoint.publication.treeOid !== current.publication?.treeOid
+        || (checkpoint.publication && checkpoint.publication.treeOid !== current.publication?.treeOid)
       );
       if (!captured || publicationChanged) {
         const message = publicationChanged
@@ -13742,7 +13744,9 @@ export class WorkflowManager {
     });
     if (resumed === undefined) return;
     this.publishRunContained(runId);
-    if (resumed) await this.captureAndActivate(resumed.binding, resumed.run, resumed.submission, resumed.previousFingerprint);
+    if (resumed) await this.captureAndActivate(
+      resumed.binding, resumed.run, resumed.submission, resumed.previousFingerprint, false, { restartResume: true },
+    );
   }
 
   private resumeStageExceptions(): void {

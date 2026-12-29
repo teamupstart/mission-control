@@ -76,8 +76,8 @@ test("a change inside a long name stays visible on both sides", () => {
 test("a change near one or two unchanged words keeps them, so the name it is about stays visible", () => {
   assert.match(described(
     "Open a new draft PR that allows the Sonnet 5.6 and Opus 5.6 model ids for the runtime.",
-    "Use existing PR #2239 to allow the Sonnet 5.6 model id only. Keep Opus 5.6 in draft PR #2240. Do not request reviewers.",
-  )!, /Sonnet 5\.6.*\*\*Keep Opus 5\.6 in draft PR #2240\*\*.*\*\*Do not request reviewers\*\*/);
+    "Use existing PR #101 to allow the Sonnet 5.6 model id only. Keep Opus 5.6 in draft PR #102. Do not request reviewers.",
+  )!, /Sonnet 5\.6.*\*\*Keep Opus 5\.6 in draft PR #102\*\*.*\*\*Do not request reviewers\*\*/);
 });
 
 test("a question mark is a change of wording, unlike a full stop", () => {
@@ -99,14 +99,14 @@ test("changed text is quoted in whatever language it is written", () => {
     described("Enviar el informe a los equipos cada viernes.", "Enviar el informe a los equipos cada lunes y adjuntar el archivo CSV."),
     "Changes “… los equipos cada viernes” to “… los equipos cada **lunes y adjuntar el archivo CSV**”.",
   );
-  assert.equal(described("Enviar el informe de #2239 a #2240.", "Enviar el informe de #2240 a #2239."),
-    "Changes “Enviar el informe de #2239 a #2240” to “Enviar el informe de #2240 **a #2239**”.");
+  assert.equal(described("Enviar el informe de #101 a #102.", "Enviar el informe de #102 a #101."),
+    "Changes “Enviar el informe de #101 a #102” to “Enviar el informe de #102 **a #101**”.");
   assert.equal(described("Обновить поиск.\nShip it.", "Ship it."), "Removes “**Обновить поиск**”.");
-  assert.equal(described("Enviar el informe a #2239. Run tests. Deploy to production.", "Run tests. Deploy to production. Enviar el informe a #2239."),
-    "Moves “Enviar el informe a #2239” to after “Deploy to production”.");
+  assert.equal(described("Enviar el informe a #101. Run tests. Deploy to production.", "Run tests. Deploy to production. Enviar el informe a #101."),
+    "Moves “Enviar el informe a #101” to after “Deploy to production”.");
   // Unfamiliar tool names and foreign words look alike to a word check, so neither is ever held back.
   for (const sentence of [
-    "Send report avec details to #2239.", "Daily alerts restent actifs for release #2239.", "Aktifkan notifikasi 5.6.", "Sauf Dimanche #2239.",
+    "Send report avec details to #101.", "Daily alerts restent actifs for release #101.", "Aktifkan notifikasi 5.6.", "Sauf Dimanche #101.",
     "Keep `Привет` in the test fixtures.", "Enable karpenter nodepools.", "Run pnpm dlx shadcn before release.", "Install argocd appsets.",
   ]) {
     assert.equal(described("Ship it.", `Ship it. ${sentence}`), `Adds “**${sentence.slice(0, -1).replaceAll("`", "")}**”.`, sentence);
@@ -129,9 +129,9 @@ test("a summary may use the tool names an intent introduces, but not its foreign
   for (const reply of ["Enable **karpenter nodepools**.", "Replaces managed node groups with **karpenter nodepools**."]) {
     assert.equal(isEnglishProse(reply, tools) && namesIntentChange(reply, ...tools), true, reply);
   }
-  const mixed = ["Ship the parser.", "Ship the parser. Daily alerts restent actifs for release #2239."];
-  assert.equal(isEnglishProse("Adds daily alerts restent actifs for release #2239.", mixed), false);
-  assert.equal(isEnglishProse("Keeps daily alerts active for release #2239.", mixed), true);
+  const mixed = ["Ship the parser.", "Ship the parser. Daily alerts restent actifs for release #101."];
+  assert.equal(isEnglishProse("Adds daily alerts restent actifs for release #101.", mixed), false);
+  assert.equal(isEnglishProse("Keeps daily alerts active for release #101.", mixed), true);
 });
 
 test("a description stays within the limit and counts what it leaves out", () => {
@@ -207,11 +207,11 @@ test("a summary has to name something the change is about", () => {
   assert.equal(namesIntentChange("Updates the report intent.", ...spanish), false);
   assert.equal(namesIntentChange("Updates the intent for accuracy and consistency.", ...spanish), false);
   // An id or number reads the same in every language, so a summary of one that changed has to give it.
-  const ticket = ["Enviar el informe al ticket #22390.", "Enviar el informe al ticket #22391."] as const;
-  for (const vague of ["Updates the intent for accuracy and consistency.", "Sends the report to another ticket.", "Sends the report to ticket #22390."]) {
+  const ticket = ["Enviar el informe al ticket #1010.", "Enviar el informe al ticket #1011."] as const;
+  for (const vague of ["Updates the intent for accuracy and consistency.", "Sends the report to another ticket.", "Sends the report to ticket #1010."]) {
     assert.equal(namesIntentChange(vague, ...ticket), false, vague);
   }
-  assert.equal(namesIntentChange("Sends the report to ticket **#22391**.", ...ticket), true);
+  assert.equal(namesIntentChange("Sends the report to ticket **#1011**.", ...ticket), true);
   assert.equal(namesIntentChange("Adds **CSV**.", "Enviar el informe.", "Enviar el informe y el archivo CSV."), true);
 });
 

@@ -237,9 +237,9 @@ test("intent summary parser applies English heuristic checks and literal exempti
     { label: "valid English with modern software terms", summary: "Preserve backwards compatibility for legacy plugins and pin lockfiles during offline builds.", accept: true },
     { label: "valid English with calendar terms", summary: "Pause scheduled reminders on weekends and holidays.", accept: true },
     // Good English the old check refused: versions, ids, noun lists and possessive names.
-    { label: "versions joined by and", summary: "Replaces a new draft PR for Sonnet 5.6 and Opus 5.6 with **existing PR #2239 for Sonnet 5.6 only**.", accept: true },
-    { label: "a list item with no verb", summary: "Moves Opus 5.6 to **draft PR #2240** pending InfoSec, and adds **no further pushes, reviewer requests or activation changes**.", accept: true },
-    { label: "acronyms, a possessive name and a date", summary: "Replaces Peter's Dec 23 post with the **AWS model card** and **global cross-Region IAM docs**, and checks the 5.5 Gateway boundary and agent-platform-infra.", accept: true },
+    { label: "versions joined by and", summary: "Replaces a new draft PR for Sonnet 5.6 and Opus 5.6 with **existing PR #101 for Sonnet 5.6 only**.", accept: true },
+    { label: "a list item with no verb", summary: "Moves Opus 5.6 to **draft PR #102** pending QA, and adds **no further pushes, reviewer requests or activation changes**.", accept: true },
+    { label: "acronyms, a possessive name and a date", summary: "Replaces Maria's Jun 10 notes with the **API model card** and **public cross-Region IAM docs**, and checks the 4.2 Router boundary and demo-service-infra.", accept: true },
     { label: "model id and semver range", summary: "Allows `us.anthropic.claude-sonnet-5-6` on Node 24.2.1.", accept: true },
     { label: "accented name", summary: "Ask José to approve the release.", accept: true },
     { label: "words English also uses", summary: "Pour metrics into a sans font chart in lieu of the todo list.", accept: true },

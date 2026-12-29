@@ -32,16 +32,16 @@ interface Scenario extends Proposal {
 }
 
 const TECHNICAL = {
-  current: "Open a new draft PR in infra-iam-github-actions that allows the Sonnet 5.6 and Opus 5.6 model ids for the Agent Platform runtime.",
-  proposed: "Use existing PR #2239 in infra-iam-github-actions to allow the Sonnet 5.6 model id only. Keep Opus 5.6 in draft PR #2240 until InfoSec decides on data retention. Do not push again or request reviewers.",
+  current: "Open a new draft PR in demo-iam-actions that allows the Sonnet 5.6 and Opus 5.6 model ids for the batch runtime.",
+  proposed: "Use existing PR #101 in demo-iam-actions to allow the Sonnet 5.6 model id only. Keep Opus 5.6 in draft PR #102 until the load test passes. Do not push again or request reviewers.",
 };
 
 const SCENARIOS: Scenario[] = [
   {
     name: "technical", ...TECHNICAL, label: "AI summary",
-    reply: "Replaces opening a new draft PR for Sonnet 5.6 and Opus 5.6 with **existing PR #2239 for Sonnet 5.6 only**, moves Opus 5.6 to **draft PR #2240** pending the InfoSec data-retention decision, and adds **no further pushes or reviewer requests**.",
-    shown: "Replaces opening a new draft PR for Sonnet 5.6 and Opus 5.6 with existing PR #2239 for Sonnet 5.6 only, moves Opus 5.6 to draft PR #2240 pending the InfoSec data-retention decision, and adds no further pushes or reviewer requests.",
-    strong: ["existing PR #2239 for Sonnet 5.6 only", "draft PR #2240", "no further pushes or reviewer requests"],
+    reply: "Replaces opening a new draft PR for Sonnet 5.6 and Opus 5.6 with **existing PR #101 for Sonnet 5.6 only**, moves Opus 5.6 to **draft PR #102** pending the load test, and adds **no further pushes or reviewer requests**.",
+    shown: "Replaces opening a new draft PR for Sonnet 5.6 and Opus 5.6 with existing PR #101 for Sonnet 5.6 only, moves Opus 5.6 to draft PR #102 pending the load test, and adds no further pushes or reviewer requests.",
+    strong: ["existing PR #101 for Sonnet 5.6 only", "draft PR #102", "no further pushes or reviewer requests"],
   },
   {
     name: "removal", label: "AI summary",
@@ -157,27 +157,27 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: "vague-about-a-ticket", label: "What changes",
-    current: "Enviar el informe al ticket #2239.",
-    proposed: "Enviar el informe al ticket #2240.",
+    current: "Enviar el informe al ticket #101.",
+    proposed: "Enviar el informe al ticket #102.",
     reply: "Updates the intent for accuracy and consistency.",
-    shown: "Changes “Enviar el informe al ticket #2239” to “Enviar el informe al ticket #2240”.",
-    strong: ["#2240"],
+    shown: "Changes “Enviar el informe al ticket #101” to “Enviar el informe al ticket #102”.",
+    strong: ["#102"],
   },
   {
     name: "mixed-language", label: "What changes",
     current: "Ship the parser.",
-    proposed: "Ship the parser. Send report avec details to #2239.",
+    proposed: "Ship the parser. Send report avec details to #101.",
     reply: null,
-    shown: "Adds “Send report avec details to #2239”.",
-    strong: ["Send report avec details to #2239"],
+    shown: "Adds “Send report avec details to #101”.",
+    strong: ["Send report avec details to #101"],
   },
   {
     name: "mostly-english", label: "What changes",
     current: "Ship the parser.",
-    proposed: "Ship the parser. Daily alerts restent actifs for release #2239.",
-    reply: "Adds **daily alerts restent actifs** for release #2239.",
-    shown: "Adds “Daily alerts restent actifs for release #2239”.",
-    strong: ["Daily alerts restent actifs for release #2239"],
+    proposed: "Ship the parser. Daily alerts restent actifs for release #101.",
+    reply: "Adds **daily alerts restent actifs** for release #101.",
+    shown: "Adds “Daily alerts restent actifs for release #101”.",
+    strong: ["Daily alerts restent actifs for release #101"],
   },
   {
     name: "tool-names", label: "AI summary",
@@ -205,8 +205,8 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: "abstained", label: "What changes", ...TECHNICAL, reply: null,
-    shown: "Changes “Open a new draft PR in…” to “Use existing PR #2239 in infra-iam-github-actions to allow the Sonnet 5.6 model id only”. Adds “Keep Opus 5.6 in draft PR #2240 until InfoSec decides on data retention”. Adds “Do not push again or request reviewers”.",
-    strong: ["Use existing", "#2239", "to allow", "id only", "Keep Opus 5.6 in draft PR #2240 until InfoSec decides on data retention", "Do not push again or request reviewers"],
+    shown: "Changes “Open a new draft PR in demo-iam-actions that allows the Sonnet 5.6…” to “Use existing PR #101 in demo-iam-actions to allow the Sonnet 5.6 model id only”. Adds “Keep Opus 5.6 in draft PR #102 until the load test passes”. Adds “Do not push again or request reviewers”.",
+    strong: ["Use existing", "#101", "to allow", "id only", "Keep Opus 5.6 in draft PR #102 until the load test passes", "Do not push again or request reviewers"],
   },
 ];
 

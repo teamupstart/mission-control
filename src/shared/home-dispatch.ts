@@ -340,6 +340,15 @@ export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCoun
 export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed", "skipped"] as const satisfies readonly PipelineStatusTone[];
 export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
 
+/** The outcome of a check displayed on a compact Inbox card. */
+const HomeDispatchWorkflowCheckSchema = z.object({
+  name: z.string(),
+  state: z.enum(["passed", "running", "failed", "pending"]),
+  changesRequested: z.literal(true).optional(),
+  codeRabbitError: z.object({ cause: z.string().nullable() }).optional(),
+});
+export type HomeDispatchWorkflowCheck = z.infer<typeof HomeDispatchWorkflowCheckSchema>;
+
 /** One reviewer, check or session action of a stage. */
 export const HomeDispatchStageMemberSchema = z.object({
   name: z.string(),
@@ -521,10 +530,7 @@ export const HomeDispatchInboxItemSchema = z.object({
     coverageNotice: Text.optional(),
     coverageCounts: z.object({ earned: Count, carried: Count, failed: Count, skipped: Count, unrun: Count }).optional(),
     stageLedgerState: WorkflowLedgerEvidenceStateSchema.optional(),
-    checks: z.array(z.object({
-      name: z.string(),
-      state: z.enum(["passed", "running", "failed", "pending"]),
-    })),
+    checks: z.array(HomeDispatchWorkflowCheckSchema),
     blockedReason: z.string().nullable(),
     attention: z.object({
       need: z.enum(["hard", "owed", "stall", "failed"]),
@@ -571,10 +577,7 @@ export const HomeDispatchInboxItemSchema = z.object({
     version: Count,
     outcome: z.enum(["completed", "failed", "cancelled", "replaced"]),
     round: Count.nullable(),
-    checks: z.array(z.object({
-      name: z.string(),
-      state: z.enum(["passed", "running", "failed", "pending"]),
-    })),
+    checks: z.array(HomeDispatchWorkflowCheckSchema),
   }).optional(),
   pending: z.object({
     reviewId: Text,

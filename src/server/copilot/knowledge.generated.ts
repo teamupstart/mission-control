@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44961 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44949 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -195,9 +195,9 @@ nodes, with recovery and a visible run history.
 
 #### [Work stream](docs/feature-flags.md#work-streams)
 
-A work stream is a named operator-managed group of tasks and their sessions across any number
-of repositories, with durable membership (\`tasks.work_stream_id\`), Default fallback (\`NULL\`),
-and archive/reopen lifecycle behind the \`work-streams\` preview flag.
+A named, colour-coded (18 palette colours) group of tasks and sessions across repositories,
+with durable membership (\`tasks.work_stream_id\`), Default fallback (\`NULL\`), and
+archive/reopen lifecycle behind \`work-streams\`.
 
 #### [Worktree](docs/worktrees-and-checks.md#isolated-worktrees)
 
@@ -1905,4 +1905,4 @@ Source: docs/worktrees-and-checks.md#settings--worktrees
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "5c53cd72407c915d7263b278860f90000306c8a1c1c1996b7fe62bd33c64f02d";
+export const COPILOT_DIGEST_HASH = "67a1137665084984769bd2cc8d47d2b0e3bf5c77cad7e01af5f4216ada5a3ee2";

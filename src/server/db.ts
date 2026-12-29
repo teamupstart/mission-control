@@ -24,7 +24,7 @@ import type {
   SessionlessFailedTaskPage,
 } from "@shared/sessionless-failed-tasks.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
-import { isWorkStreamId } from "@shared/work-stream.ts";
+import { WORK_STREAM_COLORS, isWorkStreamId } from "@shared/work-stream.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
 import { customWordKey } from "@shared/voice-custom-words.ts";
@@ -606,7 +606,32 @@ let checkpointer: WalCheckpointer | undefined;
 //      triggers that mark them. Created empty; the daemon fills them after startup.
 // 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
 // 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 190;
+// 191: Work streams palette expansion: widen `work_streams.color` CHECK constraint to all 18
+//      named work stream colors while preserving all existing work streams and their colors.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 191;
+
+const WORK_STREAM_COLOR_CHECK_SQL = WORK_STREAM_COLORS.map((c) => `'${c}'`).join(",");
+
+function workStreamsTableSql(): string {
+  return `
+    CREATE TABLE IF NOT EXISTS work_streams (
+      id            TEXT NOT NULL PRIMARY KEY,
+      name          TEXT NOT NULL,
+      name_key      TEXT NOT NULL UNIQUE,
+      color         TEXT NOT NULL CHECK(color IN (${WORK_STREAM_COLOR_CHECK_SQL})),
+      status        TEXT NOT NULL CHECK(status IN ('open','archived')),
+      first_task_at INTEGER,
+      created_at    INTEGER NOT NULL,
+      archived_at   INTEGER,
+      updated_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_work_streams_status_id
+      ON work_streams(status, id);
+    CREATE INDEX IF NOT EXISTS idx_work_streams_archived_order
+      ON work_streams(archived_at DESC, id DESC)
+      WHERE status = 'archived';
+  `;
+}
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -971,22 +996,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at   INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS work_streams (
-      id            TEXT NOT NULL PRIMARY KEY,
-      name          TEXT NOT NULL,
-      name_key      TEXT NOT NULL UNIQUE,
-      color         TEXT NOT NULL CHECK(color IN ('#e0714a','#b9c33a','#19b3b8','#7b7ef0','#cc66e0','#ee6392')),
-      status        TEXT NOT NULL CHECK(status IN ('open','archived')),
-      first_task_at INTEGER,
-      created_at    INTEGER NOT NULL,
-      archived_at   INTEGER,
-      updated_at    INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_work_streams_status_id
-      ON work_streams(status, id);
-    CREATE INDEX IF NOT EXISTS idx_work_streams_archived_order
-      ON work_streams(archived_at DESC, id DESC)
-      WHERE status = 'archived';
+    ${workStreamsTableSql()}
 
     CREATE TABLE IF NOT EXISTS tasks (
       id            TEXT PRIMARY KEY,
@@ -8420,15 +8430,47 @@ function migrateTaskWorkUnit(d: DatabaseSync): void {
 }
 
 /**
- * Schema 181: Work streams columns and status index (`work_streams` table and its indexes are
- * declared once in `createSchemaObjects` inside the single schema transaction). The composite
- * status index is created right after `addColumn` so existing databases upgrade safely. No
- * backfill: existing tasks read as Default (`NULL`).
+ * Schema 181 & 191: Work streams columns, status index, and expanded 18-color CHECK constraint
+ * (`work_streams` table and its indexes are declared once in `workStreamsTableSql` inside the
+ * single schema transaction). The composite status index is created right after `addColumn` so
+ * existing databases upgrade safely. No backfill: existing tasks read as Default (`NULL`), and
+ * existing work streams keep their stored colors when the CHECK constraint widens.
  */
 function migrateWorkStreams(d: DatabaseSync): void {
   addColumn(d, "tasks", "work_stream_id", "TEXT");
   d.exec("CREATE INDEX IF NOT EXISTS idx_tasks_work_stream_status ON tasks(work_stream_id, status)");
   addColumn(d, "ensemble_runs", "work_stream_id", "TEXT");
+
+  const ddlRow = d
+    .prepare(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams'`)
+    .get() as { sql?: string } | undefined;
+  const needsPaletteRebuild =
+    typeof ddlRow?.sql === "string" &&
+    WORK_STREAM_COLORS.some((color) => !ddlRow.sql!.includes(`'${color}'`));
+  if (needsPaletteRebuild) {
+    d.exec("BEGIN IMMEDIATE;");
+    try {
+      d.exec(`
+        DROP INDEX IF EXISTS idx_work_streams_status_id;
+        DROP INDEX IF EXISTS idx_work_streams_archived_order;
+        ALTER TABLE work_streams RENAME TO work_streams_before_palette_v191;
+        ${workStreamsTableSql()}
+        INSERT INTO work_streams
+          (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+        SELECT id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at
+        FROM work_streams_before_palette_v191;
+        DROP TABLE work_streams_before_palette_v191;
+      `);
+      d.exec("COMMIT;");
+    } catch (error) {
+      try {
+        d.exec("ROLLBACK;");
+      } catch {
+        /* A failed ROLLBACK must not bury the real error. */
+      }
+      throw error;
+    }
+  }
 }
 
 /**

@@ -53,7 +53,7 @@ the pool-cache [Cleanup](#cleanup) hands its removals to the Worktrees dialog.
 Ignored files kept from removed worktrees, in `worktree-ignored-evidence/`, and the worktrees that
 can still be restored, in `worktree-holding/`, are counted under **Everything else**. Storage does
 not clean them. Automatic worktree cleanup purges both after its holding period, the ignored files
-only while [Removed worktree file cleanup](worktrees-and-checks.md#when-kept-ignored-files-expire)
+only while [Worktree evidence cleanup](worktrees-and-checks.md#when-kept-ignored-files-expire)
 is on.
 
 The speech model voice addressing downloads lives in `voice/models/`, about 542 MiB for the

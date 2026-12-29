@@ -195,6 +195,28 @@ test("SwiftPM's clone folders are no exception in another rebuildable folder", a
   assert.ok(existsSync(join(onlyBatch(w.evidence), "dist/checkouts/Audio/.git")));
 });
 
+test("files Git lists one by one inside a repository of their own are kept", async (t) => {
+  const w = checkout(t, []);
+  mkdirSync(join(w.root, "dist"));
+  gitIn(join(w.root, "dist"), "init", "-q", "--bare", "mirror.git");
+  const entries = ["dist/mirror.git/HEAD", "dist/mirror.git/objects", "dist/mirror.git/refs"];
+  assert.equal(await preserveDisposableIgnored(w.root, entries, go, ON), null);
+  const batch = onlyBatch(w.evidence);
+  for (const entry of entries) assert.ok(existsSync(join(batch, entry)), entry);
+  assert.equal(w.logs()[0].deleted.entries, 0);
+});
+
+test("a rebuildable folder reached through a linked parent is not deleted", async (t) => {
+  const w = checkout(t, []);
+  const outside = tempDir("mission-linked-parent-");
+  mkdirSync(join(outside, ".build"));
+  writeFileSync(join(outside, ".build", "work"), "somebody's work");
+  symlinkSync(outside, join(w.root, "native"));
+  assert.equal(await preserveDisposableIgnored(w.root, ["native/.build"], go, ON),
+    "an ignored checkout path changed before it could be preserved");
+  assert.ok(existsSync(join(outside, ".build", "work")));
+});
+
 test("a volume mounted in a rebuildable folder refuses before anything is deleted", async (t) => {
   const w = checkout(t, ["dist/app.js", "node_modules/volume/data", "notes"]);
   assert.equal(await preserveDisposableIgnored(w.root, ["dist", "node_modules", "notes"], go, {
@@ -270,10 +292,14 @@ test("a move that fails leaves no empty batch behind", async (t) => {
 });
 
 test("an ignored file with the manifest's own name holds the checkout", async (t) => {
-  const w = checkout(t, [IGNORED_EVIDENCE_MANIFEST, "node_modules/dep"]);
-  assert.match(await preserveDisposableIgnored(w.root, ["node_modules", IGNORED_EVIDENCE_MANIFEST], go, ON) ?? "", /evidence manifest/);
-  assert.ok(existsSync(join(w.root, "node_modules/dep")));
-  assert.ok(existsSync(join(w.root, IGNORED_EVIDENCE_MANIFEST)));
+  // The file system may ignore case, and a folder of that name would collide too.
+  for (const name of [IGNORED_EVIDENCE_MANIFEST, ".MANIFEST.JSON", ".MANIFEST.JSON/node_modules"]) {
+    const w = checkout(t, [name, "node_modules/dep"]);
+    assert.match(await preserveDisposableIgnored(w.root, ["node_modules", name], go, ON) ?? "", /evidence manifest/, name);
+    assert.ok(existsSync(join(w.root, "node_modules/dep")), name);
+    assert.ok(existsSync(join(w.root, name)), name);
+    assert.equal(existsSync(w.evidence), false, name);
+  }
 });
 
 test("the preview flag decides: off moves everything with no manifest, and turning it off stops a cleanup", async (t) => {

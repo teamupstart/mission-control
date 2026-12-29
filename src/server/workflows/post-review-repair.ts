@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { OpeningChanges } from "@shared/pull-request-writing.ts";
 import type { PrChecks } from "@shared/types.ts";
 import { ghBin } from "../config.ts";
 import type { ChecksState } from "@shared/shipping.ts";
@@ -20,6 +21,7 @@ import {
 } from "../inspector/marker.ts";
 import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { run } from "../util/exec.ts";
+import { openingChanges, proveReviewedCommit } from "./opening-changes.ts";
 import { FULL_SHA } from "./commit-id.ts";
 import { publicationBaseMatches, publicationRepositoryMatches } from "./pull-request-readback.ts";
 
@@ -255,6 +257,7 @@ export type PostReviewRepairVerdict =
   | {
       kind: "accepted";
       initialPushHeadSha: string;
+      openingChanges?: OpeningChanges;
       repairChain: readonly { from: string; to: string; trigger: "ci" | "inspector" }[];
       headSha: string;
       headTreeOid: string;
@@ -751,7 +754,7 @@ function verifyPublicationTarget(input: PublicationProofInput) {
 }
 
 /** Establish publication independently of whether any subsequent change was reviewed. */
-export function verifyInitialPublication(input: PublicationProofInput) {
+function identifyInitialPublication(input: PublicationProofInput) {
   const error = verifyPublicationTarget(input);
   if (error) return error;
   const { pr } = input;
@@ -781,14 +784,33 @@ export function verifyInitialPublication(input: PublicationProofInput) {
 
   const initialHeadSha = chain[startIdx]!.after;
   const initialCommit = input.commits.get(initialHeadSha);
-  if (!initialCommit?.treeOid) {
+  if (!initialCommit?.treeOid || initialCommit.oid !== initialHeadSha) {
     return reject("stale_or_missing_proof", "The initial pull request commit tree was unavailable during verification.");
   }
-  if (initialCommit.treeOid !== input.reviewedTreeOid) {
-    return reject("unproven_initial_match", "The first pull request push did not match the original Persona-reviewed tree.");
-  }
+  return { kind: "published" as const, chain, startIdx, initialHeadSha, initialTreeOid: initialCommit.treeOid,
+    baseSha: pr.baseSha ?? null, observedAt: input.observedAt };
+}
 
-  return { kind: "published" as const, chain, startIdx, initialHeadSha, baseSha: pr.baseSha ?? null, observedAt: input.observedAt };
+function openingMismatch() {
+  return reject("unproven_initial_match", "The first pull request push did not match the original Persona-reviewed tree.");
+}
+
+/** Only final Inspector-only publications can carry changes from before the first push. */
+export async function verifyInitialPublication(input: PublicationProofInput,
+  review?: { checkout: string; head: string | null }) {
+  const initial = identifyInitialPublication(input);
+  if (initial.kind === "rejected") return initial;
+  if (initial.initialHeadSha === input.pr.headSha && input.pr.headTreeOid && initial.initialTreeOid !== input.pr.headTreeOid) {
+    return reject("stale_or_missing_proof", "GitHub reported conflicting trees for the opening commit.");
+  }
+  const unchanged = initial.initialTreeOid === input.reviewedTreeOid;
+  if (!review) return unchanged ? { ...initial, openingChanges: undefined } : openingMismatch();
+  const reviewed = await proveReviewedCommit(review.checkout, review.head, input.reviewedTreeOid,
+    initial.initialHeadSha, initial.initialTreeOid);
+  if (!reviewed) return openingMismatch();
+  const changes = unchanged ? undefined : await openingChanges(review.checkout, reviewed, initial.initialHeadSha,
+    initial.initialTreeOid, input.pr.baseRefName === "main" ? initial.baseSha : null);
+  return { ...initial, openingChanges: changes };
 }
 
 /**
@@ -796,7 +818,7 @@ export function verifyInitialPublication(input: PublicationProofInput) {
  * proof of the current head, base, checks and review threads on that same PR.
  */
 export function verifyInspectorHead(input: Omit<PostReviewRepairProofInput, "inspectorTriggers">,
-  openingHeadSha: string): PostReviewRepairVerdict {
+  openingHeadSha: string, changes?: OpeningChanges): PostReviewRepairVerdict {
   const error = verifyPublicationTarget(input);
   if (error) return error;
   const { pr } = input;
@@ -806,16 +828,17 @@ export function verifyInspectorHead(input: Omit<PostReviewRepairProofInput, "ins
   if (input.expectedPublishedTreeOid && pr.headTreeOid !== input.expectedPublishedTreeOid) {
     return reject("head_changed", "Pull request head tree does not match the captured continuation tree.");
   }
-  if (pr.headSha === openingHeadSha && pr.headTreeOid !== input.reviewedTreeOid) {
+  if (pr.headSha === openingHeadSha && pr.headTreeOid !== (changes?.openingTreeOid ?? input.reviewedTreeOid)) {
     return reject("head_changed", "The opening commit no longer matches its verified tree.");
   }
-  return verifiedHead(input, openingHeadSha, pr.headTreeOid, []);
+  return verifiedHead(input, openingHeadSha, pr.headTreeOid, [], changes);
 }
 
 /** A downstream consumer without a verified final publication still needs attribution. */
 export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): PostReviewRepairVerdict {
-  const initial = verifyInitialPublication(input);
+  const initial = identifyInitialPublication(input);
   if (initial.kind === "rejected") return initial;
+  if (initial.initialTreeOid !== input.reviewedTreeOid) return openingMismatch();
   const { chain, startIdx, initialHeadSha } = initial;
   const { pr } = input;
   const headTreeOid = pr.headTreeOid ?? input.commits.get(pr.headSha)?.treeOid ?? null;
@@ -1025,7 +1048,7 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
 }
 
 function verifiedHead(input: PublicationProofInput, initialHeadSha: string, headTreeOid: string,
-  repairChain: Extract<PostReviewRepairVerdict, { kind: "accepted" }>["repairChain"]): PostReviewRepairVerdict {
+  repairChain: Extract<PostReviewRepairVerdict, { kind: "accepted" }>["repairChain"], changes?: OpeningChanges): PostReviewRepairVerdict {
   const { pr } = input;
   const inspectorStatus: PostReviewRepairRemoteInspectorStatus = input.remoteInspectorStatus ?? {
     threadsVerified: false,
@@ -1035,6 +1058,7 @@ function verifiedHead(input: PublicationProofInput, initialHeadSha: string, head
   return {
     kind: "accepted",
     initialPushHeadSha: initialHeadSha,
+    ...(changes && { openingChanges: changes }),
     repairChain,
     headSha: pr.headSha,
     headTreeOid,

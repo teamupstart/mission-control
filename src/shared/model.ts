@@ -50,6 +50,16 @@ export function isAskedModel(billed: string, asked: string | null | undefined): 
   return model === wanted || model.split("-").includes(wanted);
 }
 
+/** The effort one billed model ran at, or null when that was not recorded. */
+export function billedEffort<Level>(billed: string, asked: {
+  effort?: Level | null;
+  model?: string | null;
+  /** The run billed no other model, so this one ran at the level asked whatever name served it. */
+  alone?: boolean;
+}): Level | null {
+  return asked.effort && (asked.alone || isAskedModel(billed, asked.model)) ? asked.effort : null;
+}
+
 /**
  * The model a live session runs, by the name its card shows: the model the session last reported,
  * else the one it was launched with. Null until either is known.

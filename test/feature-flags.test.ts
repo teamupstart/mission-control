@@ -312,6 +312,9 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.SYSTEM_NOTIFICATIONS_FLAG_ID)?.stage, "preview");
   assert.equal(resolveFeatureFlag(registry.SYSTEM_NOTIFICATIONS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
   assert.equal(resolveFeatureFlag(registry.WORKTREE_CLEANUP_RECOVERY_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(registry.WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, "worktree-evidence-cleanup");
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORKTREE_EVIDENCE_CLEANUP_FLAG_ID)?.stage, "preview");
+  assert.equal(resolveFeatureFlag(registry.WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORKTREES_SPLIT_VIEW_FLAG_ID)?.stage, "preview");
   assert.equal(resolveFeatureFlag(registry.WORKTREES_SPLIT_VIEW_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
   assert.equal(registry.COST_DASHBOARD_FLAG_ID, "cost-dashboard");
@@ -339,7 +342,6 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   assert.equal(resolveFeatureFlag(registry.INBOX_SETTINGS_HUB_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
   assert.equal(registry.REPORT_BRIEFS_FLAG_ID, "report-briefs");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.REPORT_BRIEFS_FLAG_ID)?.stage, "preview");
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORKTREE_EVIDENCE_CLEANUP_FLAG_ID)?.stage, "preview");
   assert.equal(resolveFeatureFlag(registry.REPORT_BRIEFS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
   assert.equal(registry.REPLY_BRIEFS_FLAG_ID, "reply-briefs");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.REPLY_BRIEFS_FLAG_ID)?.stage, "preview");

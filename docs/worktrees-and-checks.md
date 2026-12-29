@@ -2612,12 +2612,12 @@ evidence and leaves the checkout in place for a retry. If the checkout and evide
 different volumes, the rename fails and retention keeps the checkout. Before unforced removal,
 the daemon rechecks publication, occupancy, Git activity and cleanliness. A new ignored file
 holds that attempt. Report-only mode moves and deletes nothing. The evidence stays on disk until
-you remove it, unless **Removed worktree file cleanup** below is on, which gives every copy an
+you remove it, unless **Worktree evidence cleanup** below is on, which gives every copy an
 end date.
 
 #### Rebuildable files (preview)
 
-**Removed worktree file cleanup** (`worktree-evidence-cleanup`, under **Settings > Feature flags**)
+**Worktree evidence cleanup** (`worktree-evidence-cleanup`, under **Settings > Feature flags**)
 deletes rebuildable entries instead of keeping a copy. An entry is rebuildable only when all of this
 holds:
 
@@ -2632,6 +2632,7 @@ holds:
   them. So is a bare repository at `.build/<cache>/repositories/<name>` when
   `.build/repositories/<name>` exists too, which is where a build that keeps its package cache
   inside `.build` puts its copy. A repository anywhere else in it, such as a clone's submodule, still keeps the whole folder.
+- No folder above it in the checkout is a Git repository of its own.
 
 Every other ignored entry is kept: it moves to evidence as before, in a batch with a
 `.manifest.json` that records when it was made and which checkout it came from. A plain file named
@@ -2651,7 +2652,7 @@ bytes deleted and kept. Bytes are `null` when a size could not be measured.
 
 ##### When kept ignored files expire
 
-With **Removed worktree file cleanup** and
+With **Worktree evidence cleanup** and
 [automatic worktree cleanup](#automatic-worktree-cleanup) both on, the automatic cleanup sweep also
 purges the copies in `worktree-ignored-evidence`. A copy is due **Keep removed leftovers** days
 after it was made. There is no second timer and no second setting, and changing the holding period

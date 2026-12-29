@@ -12,7 +12,9 @@ import { run } from "../util/exec.ts";
 import { removeTree, type RemoveTreeOptions } from "../util/remove-tree.ts";
 import { mountWithin, systemMountPoints } from "./lease-output.ts";
 import { measureLeftoverBytes } from "./leftovers.ts";
-import { answered, containsNestedRepository, regenerableIgnoredDirectory } from "./orphaned-task-checkout.ts";
+import {
+  answered, containsNestedRepository, looksLikeBareRepository, regenerableIgnoredDirectory,
+} from "./orphaned-task-checkout.ts";
 
 // What happens to a disposable checkout's Git-ignored files when the checkout is removed.
 //
@@ -27,8 +29,9 @@ import { answered, containsNestedRepository, regenerableIgnoredDirectory } from 
 //  3. A directory to delete is on the checkout's own volume, has no volume mounted in it, and
 //     holds no repository of its own. The one exception is a Swift package's `.build`: SwiftPM
 //     clones each dependency into it, so those exact clones are build output too.
+//  4. No folder above it in the checkout is a repository of its own.
 //
-// Whatever fails 1, 2 or the repository check is kept. A volume boundary refuses the removal.
+// Whatever fails 1, 2, 4 or the repository check is kept. A volume boundary refuses the removal.
 
 /** Where kept entries go, as `<checkout-name>/<timestamp>-<uuid>/`. `IgnoredEvidenceStore` expires them. */
 export const WORKTREE_IGNORED_EVIDENCE_DIR = join(STATE_DIR, "worktree-ignored-evidence");
@@ -183,7 +186,7 @@ async function partition(
   const kept: string[] = [];
   for (const entry of entries) {
     const directory = directories.get(entry);
-    if (!directory || !tracked || tracked.folded.has(directory.toLowerCase())) {
+    if (!directory || !tracked || tracked.folded.has(directory.toLowerCase()) || await insideRepository(path, entry)) {
       kept.push(entry);
       continue;
     }
@@ -193,6 +196,15 @@ async function partition(
     else rebuildable.push({ entry, swiftPackage });
   }
   return { rebuildable, kept };
+}
+
+/** Whether a folder between the checkout and the entry is, or may be, a repository of its own. */
+async function insideRepository(path: string, entry: string): Promise<boolean> {
+  for (let at = dirname(entry); at !== "."; at = dirname(at)) {
+    const names = await readdir(join(path, at)).catch(() => null);
+    if (!names || names.includes(".git") || looksLikeBareRepository(new Set(names))) return true;
+  }
+  return false;
 }
 
 /** Linux can give a replacement the inode number just freed, so its type and creation time count too. */

@@ -35,7 +35,7 @@ task outcome into a completed task.
 | `tasks` | One task's first observed launched dispatch or observed session start; recorded outcome at horizon | `eligible` includes unfinished work. A failed departure with missing completion evidence is `unknown`, not proven failure. Multiple repositories do not multiply tasks. |
 | `prs` | One actual repository/PR identity associated with a qualifying task | `associated` is the observed PR population. Creation requires `creation_verified`; an existing association is separate. This is not a denominator of all PR-eligible tasks. |
 | `features` | One installation/consent epoch, plus separate feature slices | `first_period`, `second_period`, `repeat_eligible`, `repeated` are 0/1 indicators. Repeat eligibility requires successful first-period use and continuous observation across both periods. |
-| `usage` | Canonical usage contributions for qualifying tasks within their outcome horizon | `qualifying_outcomes` is recorded completed tasks in the same cohort. Cost includes unfinished work. Every work-role and cost-basis slice repeats this same outcome denominator, so its ratio is that slice's contribution per outcome. |
+| `usage` | Canonical usage contributions for qualifying tasks within their outcome horizon | `qualifying_outcomes` is recorded completed tasks in the same cohort. Cost includes unfinished work. Every work-role, cost-basis and effort slice repeats this same outcome denominator, so its ratio is that slice's contribution per outcome. |
 | `quality` | Retained observations in the 14-day interval | Known model/effort shares use `model_observations`/`effort_observations`. `unknown_actor` includes facts for which an actor is unknown, not a count of human interventions. |
 
 `recovery_operations` deduplicates operation identity. Only an applied recovery with
@@ -73,7 +73,10 @@ context because a packet may combine several reviewers.
 - **Usage:** `usage_missing` and `usage_unfinished` are task counts. Unattributed usage rows,
   unpriced rows and tasks without usage make cost coverage incomplete. `cost` sums priced
   contributions only, split into `reported` and `api-equivalent`; neither is subscription
-  billing. Token components preserve the canonical ledger's meanings.
+  billing. Token components preserve the canonical ledger's meanings. The `effort` slice is
+  `unknown` for a charge recorded before version 2 of the usage event, or whose level nobody
+  recorded. There is no judge slice: a review's charge names no task, so this view counts it as
+  unattributed. Use `mission.review.cost` for judges.
 - **Feature observation:** only features declared by the standard action schema can appear.
   On this base those are workflow and persona. Reserved features without facts emit
   `observed=0, complete=0`; Phase 5 can supply callers independently. Operations are distinct
@@ -105,7 +108,7 @@ not an additional category to sum with the slices.
 | tasks | task_kind, app_version |
 | features | feature |
 | reasons | category |
-| usage | work_role, cost_basis |
+| usage | work_role, cost_basis, effort |
 | prs, quality | none |
 
 Axes are independent marginal views, not a cross-product. There is no persona, workflow

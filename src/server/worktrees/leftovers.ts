@@ -32,8 +32,8 @@ import {
   compareOrphanedCheckout,
   containsNestedRepository,
   hashFile,
-  isolatedGit,
   isRegenerableIgnoredSegment,
+  isolatedGit,
   looksLikeBareRepository,
   type LocalOnlyFile,
 } from "./orphaned-task-checkout.ts";

@@ -1,8 +1,24 @@
 import { z } from "zod";
 import { isArchiveRepoSlot } from "./archives.ts";
 
+/** A verified opening with changes beyond the commit containing the reviewed files. */
+export type OpeningChanges = {
+  reviewedCommitOid: string;
+  openingTreeOid: string;
+  mainMerge?: { changedFiles: number; conflicts: number };
+};
+
 /** One description of the review boundary for Runs and the publisher's PR note. */
-export function unreviewedPushNote(opening: string, latest: string): string {
+export function unreviewedPushNote(opening: string, latest: string, changes?: OpeningChanges): string {
+  if (changes) {
+    const { reviewedCommitOid, mainMerge } = changes;
+    const files = (n: number) => n === 1 ? "1 file" : `${n} files`;
+    const merge = mainMerge
+      ? ` The latest merge of main included ${files(mainMerge.changedFiles)} changed by main and ${files(mainMerge.conflicts)} with conflict resolutions.`
+      : "";
+    const later = opening === latest ? "" : ` Later pushes through ${latest.slice(0, 12)} are also unreviewed by Personas.`;
+    return `The opening push ${opening.slice(0, 12)} included changes after ${reviewedCommitOid.slice(0, 12)} that are unreviewed by Personas.${merge}${later}`;
+  }
   const through = opening === latest ? "" : ` through ${latest.slice(0, 12)}`;
   return `Changes after ${opening.slice(0, 12)}${through} are unreviewed by Personas.`;
 }

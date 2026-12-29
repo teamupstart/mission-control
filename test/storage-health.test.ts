@@ -9,6 +9,8 @@ import type { TaskManager } from "../src/server/tasks.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
 import {
   backupFailedProblems,
+  StorageHealthSchema,
+  type RemovedWorktrees,
   type StorageHealth,
   type StorageView,
 } from "../src/shared/storage-health.ts";
@@ -33,6 +35,7 @@ const { DatabaseBackupService } = await import("../src/server/database-backups/s
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { StorageHealthService } = await import("../src/server/storage-health.ts");
+const { RemovedWorktreesStatus } = await import("../src/server/worktrees/removed-worktrees-status.ts");
 
 const backupRoot = join(stateHome, "backups", "database");
 const HOUR = 60 * 60 * 1_000;
@@ -387,3 +390,47 @@ for (const [divisor, clearanceMs] of [[1, 300_000], [60, 5_000]] as const) {
     assert.notEqual(occurrence(), second);
   });
 }
+
+test("the aggregate carries what automatic cleanup holds, and leaves the field out while it is not shown", () => {
+  let removed: RemovedWorktrees | null = null;
+  const published: StorageHealth[] = [];
+  const health = new StorageHealthService({
+    backups: new DatabaseBackupService(openDb(), { root: backupRoot }),
+    removedWorktrees: () => removed,
+    publish: (value) => published.push(value),
+  });
+  assert.equal("removedWorktrees" in health.recompute(), false);
+  for (const automaticCleanupMode of ["on", "dry-run", "off", "disabled"] as const) {
+    removed = { automaticCleanupMode, holdDays: 3, heldCount: 1, evidenceCount: 53, dueCount: 52, awaitingApprovalCount: 52, nextPurgeAt: null };
+    const value = health.recompute();
+    assert.deepEqual(value.removedWorktrees, removed);
+    assert.deepEqual(published.at(-1)?.removedWorktrees, removed, "a change is published");
+    assert.equal(StorageHealthSchema.safeParse(value).success, true);
+  }
+});
+
+test("the held-worktrees reading coalesces refreshes, keeps the last answer on a failure and hides with its flag", async (t) => {
+  const reading = (heldCount: number): RemovedWorktrees =>
+    ({ automaticCleanupMode: "on", holdDays: 3, heldCount, evidenceCount: 0, dueCount: 0, awaitingApprovalCount: 0, nextPurgeAt: null });
+  let enabled = true;
+  let reads = 0;
+  let changed = 0;
+  let next: () => Promise<RemovedWorktrees | null> = async () => reading(reads);
+  const status = new RemovedWorktreesStatus({ enabled: () => enabled, read: () => { reads++; return next(); }, changed: () => { changed++; } });
+  assert.equal(status.current(), null);
+  await Promise.all([status.refresh(), status.refresh(), status.refresh()]);
+  assert.equal(reads, 2, "refreshes during a read make one more follow it");
+  assert.equal(changed, 2);
+  assert.equal(status.current()?.heldCount, 2);
+
+  t.mock.method(console, "warn", () => {});
+  next = async () => { throw new Error("EACCES"); };
+  await status.refresh();
+  assert.equal(status.current()?.heldCount, 2);
+
+  enabled = false;
+  assert.equal(status.current(), null, "hidden at once, before any read");
+  await status.refresh();
+  enabled = true;
+  assert.equal(status.current(), null, "and not brought back stale");
+});

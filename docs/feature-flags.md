@@ -219,10 +219,15 @@ deletes its [rebuildable ignored files](worktrees-and-checks.md#rebuildable-file
 A recognised folder name is not enough: a folder where Git tracks files, or that holds a Git
 repository, is kept. The files it keeps get a `.manifest.json`, and with
 [automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) on they
-[expire](worktrees-and-checks.md#when-kept-ignored-files-expire).
+[expire](worktrees-and-checks.md#when-kept-ignored-files-expire). **Settings > Worktrees** lists the
+due copies and offers the approval older ones need.
 
-Turning the flag off takes effect at once: later removals keep every ignored file, and nothing
-already in `worktree-ignored-evidence` is purged.
+On its own, the flag also breaks down **Everything else** in **Settings > Storage > Overview**: a
+**Removed worktrees** row, `workflow-repositories/` counted with workflow evidence, and the ten
+largest remaining entries. See [Storage overview](storage.md#overview).
+
+Turning the flag off takes effect at once: later removals keep every ignored file, nothing
+already in `worktree-ignored-evidence` is purged, and Storage goes back to its eight categories.
 
 ## Worktree cleanup recovery
 

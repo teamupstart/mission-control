@@ -19,7 +19,7 @@ import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { setTerminalPreviewFlagReader } from "./terminal/previews.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_EVIDENCE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorkStreamManager } from "./work-streams/index.ts";
 import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
@@ -212,6 +212,7 @@ import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
 import { storagePacing } from "./storage-pacing.ts";
 import { StorageHealthService } from "./storage-health.ts";
+import { RemovedWorktreesStatus } from "./worktrees/removed-worktrees-status.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
 import { StorageLedgerStore } from "./storage-ledger-store.ts";
 import { storageWarnAtBytes } from "@shared/storage-limits.ts";
@@ -476,6 +477,7 @@ const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
     return warning !== null && limits.limitBytes !== null ? {warning, limit: limits.limitBytes} : null;
   },
   root: STATE_DIR,
+  expandedCategories: () => featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID),
   onChange: () => storageHealth.recompute(),
   // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
   volumeThresholds: () => {
@@ -483,10 +485,13 @@ const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
     return floor === null ? [] : [floor];
   },
 });
+// Assigned once the sweep it reads exists, below.
+let removedWorktrees: RemovedWorktreesStatus | null = null;
 const storageHealth: StorageHealthService = new StorageHealthService({
   pacing,
   backups: databaseBackups,
   usage: storageUsage,
+  removedWorktrees: () => removedWorktrees?.current() ?? null,
   limits: getStorageLimitsConfig,
   alerts: { read: getStorageAlertState, write: setStorageAlertState },
   publish: (health) => registry.setStorageHealth(health),
@@ -1102,6 +1107,29 @@ worktreeSweep.clearStalePendingOnBoot();
 reports.markLegacyWorktreeCleanupNoticesRead();
 registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
 const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
+// Settings > Storage's Removed worktrees row. Every sweep, restore, removal and saved cleanup
+// setting announces `worktrees_changed`, so nothing here needs a timer.
+const heldWorktrees = removedWorktrees = new RemovedWorktreesStatus({
+  enabled: () => featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID),
+  read: () => worktreeSweep.removedWorktrees(),
+  changed: () => storageHealth.recompute(),
+});
+void heldWorktrees.refresh();
+let evidenceCleanup = featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+const stopRemovedWorktrees = registry.subscribe((event) => {
+  if (event.type === "worktrees_changed") {
+    void heldWorktrees.refresh();
+  } else if (event.type === "feature_flags") {
+    const enabled = featureEnabled(WORKTREE_EVIDENCE_CLEANUP_FLAG_ID);
+    if (enabled !== evidenceCleanup) {
+      evidenceCleanup = enabled;
+      // The categories are worked out from the last measurement, so they change without a walk.
+      storageHealth.recompute();
+      // Open Worktrees pages re-read their inventory, which gains or loses the saved copies.
+      registry.emitWorktreesChanged("automatic_cleanup");
+    } else void heldWorktrees.refresh();
+  }
+});
 const worktreeCleanupQa = createDaemonWorktreeCleanupQa({
   worktreeSweep,
   registry,
@@ -1771,6 +1799,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   await databaseBackups.stop();
   await stopShaperSignIns();
   stopLedgerFlag();
+  stopRemovedWorktrees();
   stopStorageUsage();
   stopSettingsBackups();
   stopPoller();

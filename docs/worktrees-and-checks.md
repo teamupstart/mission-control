@@ -708,7 +708,9 @@ the flag off brings the layout above back.
   and process details open from its number. Ticked worktrees stay ticked as you move between
   repositories, and one bar deletes them together.
 - **Cleanup** shows what automatic cleanup last did, what it left alone and why, leftover folders and
-  folders that can still be restored. Its tab counts what needs you.
+  folders that can still be restored. While `worktree-evidence-cleanup` is on, it also lists the
+  [ignored files kept from removed worktrees](#when-kept-ignored-files-expire). Its tab counts what
+  needs you.
 - **Settings** holds the defaults for every repository, how long finished work is kept and the
   automatic cleanup mode.
 
@@ -2677,8 +2679,14 @@ ignored files you need when you restore.
 
 **Older copies wait for you.** Copies made before this preview was on have no `.manifest.json` and
 were kept under a promise that only you remove them. On never purges one until you have approved the
-list of due older copies. Until then the sweep lists them under what it skipped. For now the list
-and the approval are API calls:
+list of due older copies. Until then the sweep lists them under what it skipped.
+
+**Ignored files from removed worktrees**, in **Settings > Worktrees > Automatic cleanup** (the
+**Cleanup** tab with the simpler Worktrees settings on), shows how many copies are kept and their
+size, how many are protected, when the next is due, and every due copy, oldest first. **Show more**
+loads 50 at a time. **Approve legacy drain** stays disabled until every copy has been listed. If the
+list changes before it is approved, nothing is approved or deleted: the list goes back to its first
+page, says that it changed, and has to be reviewed again. The section uses these routes:
 
 - `GET /api/worktrees/automatic-cleanup/ignored-evidence?offset=&limit=` lists every due copy, 50 at
   a time and at most 100, with its size, when it was made and when its hold ended. `listingFingerprint`

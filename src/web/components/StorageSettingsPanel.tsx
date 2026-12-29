@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import {
   alwaysKeptCounts,
   backupRetentionLimits,
@@ -9,9 +9,10 @@ import {
   type DatabaseBackupsConfig,
 } from "@shared/database-backups.ts";
 import {
-  STORAGE_CATEGORIES,
+  storageCategoriesFor,
   type IdleCachePlan,
   type IdleCachePoolView,
+  type RemovedWorktrees,
   type StorageBackupCopy,
   type StorageCategoryId,
   type StorageHealth,
@@ -24,7 +25,9 @@ import {
   type StorageLimitsConfig,
 } from "@shared/storage-limits.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
-import { LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKTREE_CLEANUP_ANCHOR } from "../lib/worktree-view.ts";
+import { counted } from "../lib/worktree-action-copy.ts";
+import { LEFTOVER_CHECKOUTS_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { leftoverRootsComplete, type WorktreeLeftoversView } from "@shared/worktrees.ts";
 import { fetchWorktreeLeftovers } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -484,6 +487,53 @@ export function leftoverReclaimable(leftovers: WorktreeLeftoversView): string {
   return `${leftovers.unmeasured > 0 ? "at least " : ""}${formatBytes(leftovers.bytes)} in ${count}`;
 }
 
+/** Whether automatic cleanup runs at all, so what it holds has an end date. */
+function cleanupRuns(removed: RemovedWorktrees): boolean {
+  return removed.automaticCleanupMode === "on" || removed.automaticCleanupMode === "dry-run";
+}
+
+/** The Removed worktrees row's reclaimable cell: what is held, and when the next of it goes. */
+export function RemovedWorktreesHeld({ removed, now }: { removed: RemovedWorktrees; now: number }): React.JSX.Element {
+  const { heldCount, evidenceCount, dueCount, awaitingApprovalCount, nextPurgeAt } = removed;
+  if (heldCount + evidenceCount === 0) return <>None</>;
+  const dryRun = removed.automaticCleanupMode === "dry-run";
+  // A Dry run reports everything due, copies still waiting for an approval included.
+  const next = dryRun && dueCount > 0 ? `${dueCount} due in Dry run`
+    : nextPurgeAt === null ? "None scheduled"
+      : dryRun ? `Next due ${untilTime(nextPurgeAt, now)}`
+      : nextPurgeAt <= now ? "Next purge at the next sweep" : `Next purge ${untilTime(nextPurgeAt, now)}`;
+  return (
+    <>
+      {[
+        ...(heldCount > 0 ? [`${heldCount} restorable`] : []),
+        ...(evidenceCount > 0 ? [counted(evidenceCount, "ignored-file copy", "ignored-file copies")] : []),
+      ].join(", ")}
+      <small className="storage-muted">{next}</small>
+      {awaitingApprovalCount > 0 && <small className="storage-muted">{awaitingApprovalCount} awaiting approval</small>}
+    </>
+  );
+}
+
+/** The largest entries Everything else is made of, under its row. */
+function OtherEntries({ health, id }: { health: StorageHealth; id: string }): React.JSX.Element {
+  const total = health.usage.totalBytes ?? 0;
+  return (
+    <tr className="storage-other-entries">
+      <td colSpan={7}>
+        <ol id={id} aria-label="Largest entries in Everything else">
+          {health.usage.otherEntries?.map(({ key, bytes }) => (
+            <li key={key}>
+              {key ? <code>{key}</code> : <span>Loose files and folder overhead</span>}
+              <span className="storage-num">{formatBytes(bytes)}</span>
+              <span className="storage-num storage-muted">{total ? Math.round((bytes / total) * 100) : 0}%</span>
+            </li>
+          ))}
+        </ol>
+      </td>
+    </tr>
+  );
+}
+
 function OverviewTab({
   health,
   requestingMeasurement,
@@ -510,12 +560,20 @@ function OverviewTab({
   now: number;
 }): React.JSX.Element {
   const { usage } = health;
+  const [showOtherEntries, setShowOtherEntries] = useState(false);
+  const otherEntriesId = useId();
+  const splitWorktrees = useFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID);
+  // The daemon applies `worktree-evidence-cleanup` to the figures, so the rows follow what it
+  // sent: a flag toggle never shows one set of rows with the other's sizes.
+  const categories = storageCategoriesFor(usage.categories.some(({ id }) => id === "removed-worktrees"));
+  const removed = health.removedWorktrees;
   const plan = idle.plan;
   // What the next prune removes under the saved limits, from the plan the Backups tab shows and
   // the daemon applies. Copies outgrow the limits between prunes, by ageing past an age limit or
   // by arriving from elsewhere, so nothing here assumes the last prune left them within limits.
   const backupEffect = backupConfig ? backupDraftEffect(health.backups.copies, backupConfig, now) : null;
-  const reclaimable = (id: StorageCategoryId): string => {
+  const reclaimable = (id: StorageCategoryId): React.ReactNode => {
+    if (id === "removed-worktrees") return removed ? <RemovedWorktreesHeld removed={removed} now={now} /> : "…";
     if (id === "pools") {
       if (!plan) return "…";
       if (plan.budgetBytes === null) return "No budget set";
@@ -554,19 +612,36 @@ function OverviewTab({
               </tr>
             </thead>
             <tbody>
-              {STORAGE_CATEGORIES.map((category) => {
+              {categories.map((category) => {
                 const bytes = categoryBytes(health, category.id) ?? 0;
+                const listsEntries = category.id === "other" && Boolean(usage.otherEntries?.length);
                 return (
-                  <tr key={category.id}>
+                  <Fragment key={category.id}>
+                  <tr>
                     <th scope="row">
                       <span className={`storage-swatch storage-seg-${category.id}`} aria-hidden="true" />
                       {category.label}
                       {category.roots.length > 0 && <small>{category.roots.join(", ")}</small>}
                     </th>
-                    <td className="storage-muted">{category.description}</td>
+                    <td className="storage-muted">
+                      {category.description}
+                      {listsEntries && (
+                        <Tooltip label={showOtherEntries ? "Hide what Everything else is made of" : "List the ten largest files and folders counted here"}>
+                          <button type="button" className="settings-link storage-other-toggle" aria-expanded={showOtherEntries}
+                            aria-controls={showOtherEntries ? otherEntriesId : undefined}
+                            onClick={() => setShowOtherEntries((shown) => !shown)}>
+                            {showOtherEntries ? "Hide largest entries" : "Show largest entries"}
+                          </button>
+                        </Tooltip>
+                      )}
+                    </td>
                     <td className="storage-num">{formatBytes(bytes)}</td>
                     <td className="storage-num storage-muted">{usage.totalBytes ? Math.round((bytes / usage.totalBytes) * 100) : 0}%</td>
-                    <td className="storage-muted">{category.policy}</td>
+                    <td className="storage-muted">
+                      {category.id === "removed-worktrees" && removed
+                        ? cleanupRuns(removed) ? `Keep ${counted(removed.holdDays, "day")}` : "Automatic cleanup off"
+                        : category.policy}
+                    </td>
                     <td className="storage-num">{reclaimable(category.id)}</td>
                     <td>
                       {category.id === "worktrees" && leftovers && (
@@ -583,13 +658,27 @@ function OverviewTab({
                           </button>
                         </Tooltip>
                       )}
+                      {category.id === "removed-worktrees" && (
+                        <Tooltip label="Open Settings > Worktrees, where each copy is listed and restored">
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            aria-label="Open Removed worktrees"
+                            // The split view lists copies on its Cleanup tab; its Automatic
+                            // cleanup anchor is only the mode and the holding period.
+                            onClick={() => onNavigate("worktrees", splitWorktrees ? WORKTREE_CLEANUP_ANCHOR : "worktrees/automatic-cleanup")}
+                          >
+                            Open
+                          </button>
+                        </Tooltip>
+                      )}
                       {category.cleanup && (
                         <Tooltip label={`Show the ${STORAGE_TABS.find((tab) => tab.id === category.cleanup)!.label} tab`}>
                           <button
                             type="button"
                             className="btn btn-ghost"
                             aria-label={`Open ${category.label}`}
-                            onClick={() => onOpen(category.cleanup)}
+                            onClick={() => onOpen(category.cleanup!)}
                           >
                             Open
                           </button>
@@ -597,6 +686,8 @@ function OverviewTab({
                       )}
                     </td>
                   </tr>
+                  {listsEntries && showOtherEntries && <OtherEntries health={health} id={otherEntriesId} />}
+                  </Fragment>
                 );
               })}
               <tr className="storage-total">

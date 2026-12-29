@@ -801,6 +801,11 @@ function headlessAnswer(prompt) {
   if (prompt.includes("intent-change-untrusted")) {
     const { current, proposed } = untrustedJsonInput(prompt, "intent-change");
     const englishRetry = prompt.includes("Your previous summary was not in English.");
+    // One line per comparison, so a spec can prove that something asked for none.
+    if (recordDir) appendFileSync(join(recordDir, "intent-summary-calls.jsonl"), `${JSON.stringify({ current, proposed })}\n`);
+    // A spec can script the replies for its own wording: the first attempt, then the retry.
+    const scripted = scriptedIntentSummaries().find((entry) => entry.proposed === proposed);
+    if (scripted) return JSON.stringify({ summary: englishRetry ? scripted.retry ?? scripted.first : scripted.first });
     if (proposed.includes("E2E_RETRY_RUSSIAN_SUMMARY")) {
       return JSON.stringify({
         summary: englishRetry
@@ -819,49 +824,49 @@ function headlessAnswer(prompt) {
       return JSON.stringify({
         summary: englishRetry
           ? "Allow **direct imports** instead of blocking them."
-          : "Import direct possible.",
+          : "Import direct désormais possible.",
       });
     }
     if (current === "Keep daily alerts active." && proposed === "Keep daily alerts active with voting.") {
       return JSON.stringify({
         summary: englishRetry
           ? "Keep daily alerts active **with voting**."
-          : "Keep daily alerts active: on vote.",
+          : "Keep daily alerts active: sauf vote.",
       });
     }
     if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and allow collective action.") {
       return JSON.stringify({
         summary: englishRetry
           ? "Keep daily alerts active and **allow collective action**."
-          : "Keep daily alerts active (action collective possible).",
+          : "Keep daily alerts active (sauf dimanche).",
       });
     }
     if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and permit collective action.") {
       return JSON.stringify({
         summary: englishRetry
           ? "Keep daily alerts active and **permit collective action**."
-          : "Keep daily alerts active [action collective possible].",
+          : "Keep daily alerts active [sauf dimanche].",
       });
     }
     if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and enable collective action.") {
       return JSON.stringify({
         summary: englishRetry
           ? "Keep daily alerts active and **enable collective action**."
-          : "Keep daily alerts active and **action collective possible**.",
+          : "Keep daily alerts active and **sauf dimanche**.",
       });
     }
     if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and notify customer support.") {
       return JSON.stringify({
         summary: englishRetry
           ? "Keep daily alerts active and **notify customer support**."
-          : "Keep daily alerts active and service client.",
+          : "Keep daily alerts active and avec service client.",
       });
     }
     if (current === "Keep daily alerts active for individual actions." && proposed === "Keep the daily alerts and add ongoing training.") {
       return JSON.stringify({
         summary: englishRetry
           ? "Keep the daily alerts and **add ongoing training**."
-          : "Keep the daily alerts and formation continue.",
+          : "Keep the daily alerts avec formation continue.",
       });
     }
     if (proposed === "Search active backlog tasks and include hibernated tasks") {
@@ -1135,6 +1140,14 @@ function headlessAnswer(prompt) {
   // A fixed title, so the card's name is deterministic and a spec can assert on it
   // instead of on whatever the titler's fallback happens to title-case the task into.
   return "E2E Mock Session";
+}
+
+// Comparison replies a spec wrote for its own wording: `[{ proposed, first, retry? }]`, where
+// `null` is the model abstaining. Kept in the record directory because this file is copied away
+// from its siblings before it runs.
+function scriptedIntentSummaries() {
+  const path = recordDir && join(recordDir, "intent-summary-replies.json");
+  return path && existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
 }
 
 // Hold only the comparison, never the classifier or title call carrying the same marker.

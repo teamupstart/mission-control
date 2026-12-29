@@ -2539,12 +2539,39 @@ compact **?** help button beside the heading explaining why you review task inte
 or keeping affects Foreman wrap-up and workflow submission.
 When a card is filed, Mission Control asks the [Goal model](models.md) to compare the current
 and proposed wording. All windows share the result. A daemon restart can regenerate it for
-an open card. Identical wording needs no model call. If the proposal becomes stale, the card
-says it is out of date. Mission Control clears any displayed summary and discards late results.
+an open card, and a changed proposal is compared again. Identical wording needs no model call.
+
+The summary is shown only when it reads as English. A reply is refused for a real sign of another
+language: a foreign script or accent, a word from another language, or too many unknown words.
+Version numbers, ids, lists and tool names that an English intent uses are not signs. A refused
+reply gets one retry.
+
+A summary must also use a word the change adds, or name one it takes away and say that it goes.
+When the deploy day moves from Friday to Monday, "Updates the deploy intent" and "Deploys on
+Friday" are not shown. For an intent in another language, the summary must give an id or number
+that changed, if one did. This checks words, not meaning, so it cannot prove a summary is right.
+
+When there is no AI summary, because the model failed, timed out, declined, named no change or
+did not answer in English, the card shows **What changes** instead, marked "AI summary
+unavailable". Mission Control computes it from the two texts: it quotes what is added, removed,
+reworded or moved, puts the new words in bold, and counts whatever does not fit in 280
+characters. A moved sentence names the one it now follows. A long name that does not fit is cut
+around the characters that changed. Text inside a code span is compared exactly, so a glob that
+changes from `src/*` to `src/**` is a change. So is adding or removing a question mark anywhere, or
+checking or unchecking a task-list item, shown as `[x]`. Any other difference in punctuation alone
+is reported as one.
+
+Changed text is quoted in whatever language it is written, with English around it, so an unfamiliar
+tool name or a sentence in another language is never held back. The daemon log records each missing
+summary as `[intent] no AI summary:` with the reason and no intent text.
+
+If the proposal becomes stale, the card says it is out of date. Mission Control clears any
+displayed summary and discards late results.
 
 Open **Advanced** to read the original message or reason, compare the current intent with
 the full proposal, and edit the Markdown source. **Preview** renders the draft and **Edit**
-returns to the editor. Editing or choosing another wording hides the original summary.
+returns to the editor. Editing or choosing another wording replaces the AI summary with
+**What changes** for your draft, updated as you type without a model call.
 You can review and answer while the summary loads or if it fails. A warning about lifting an
 automatic handoff restriction stays visible even with **Advanced** closed.
 

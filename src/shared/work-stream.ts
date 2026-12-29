@@ -1,4 +1,3 @@
-import { REPO_PALETTE, type RepoPaletteColor } from "./repo-palette.ts";
 import { isTerminalTask } from "./task-status.ts";
 import type { AgentType, SessionState, TaskStatus } from "./types.ts";
 
@@ -61,21 +60,69 @@ export function encodeWorkStreamId(timeMs: number, random: Uint8Array): string {
 export const WORK_STREAM_STATUSES = ["open", "archived"] as const;
 export type WorkStreamStatus = (typeof WORK_STREAM_STATUSES)[number];
 
-export const WORK_STREAM_COLORS = REPO_PALETTE;
-export type WorkStreamColor = RepoPaletteColor;
+/**
+ * The 18-color Work stream identity palette, ordered as three six-color families (warm,
+ * green-to-sky, and deep-blue-to-slate) for clean 3x6 and 6x3 picker grids.
+ *
+ * Preserves every entry of `REPO_PALETTE` (Coral `#e0714a` first as the default, plus Lime,
+ * Cyan, Indigo, Orchid, and Rose) so existing work streams keep their stored colors without
+ * changing derived repository hashes.
+ *
+ * `color` is the canonical persisted hex and dark-skin token value (`--ws-color-<id>` in
+ * `src/web/styles.css`); `lightColor` is the light-skin override in `daylight.css`, `paper.css`,
+ * and `orca-light.css` so every swatch clears WCAG 3:1 non-text contrast in every theme while
+ * staying perceptually distinct from every other swatch (`test/work-stream-db.test.ts` and
+ * `test/skins.test.ts` pin both contracts).
+ */
+export const WORK_STREAM_PALETTE = [
+  // Row 1: Warm & earth
+  { id: "coral", name: "Coral", color: "#e0714a", lightColor: "#cc4a20" },
+  { id: "crimson", name: "Crimson", color: "#ff4d5a", lightColor: "#bd1125" },
+  { id: "amber", name: "Amber", color: "#ffa01c", lightColor: "#ad6400" },
+  { id: "gold", name: "Gold", color: "#ffe34d", lightColor: "#857000" },
+  { id: "bronze", name: "Bronze", color: "#b87c44", lightColor: "#663912" },
+  { id: "sand", name: "Sand", color: "#e6d4b3", lightColor: "#806f54" },
+  // Row 2: Green, teal & sky
+  { id: "lime", name: "Lime", color: "#b9c33a", lightColor: "#5c7400" },
+  { id: "emerald", name: "Emerald", color: "#22cc64", lightColor: "#128036" },
+  { id: "mint", name: "Mint", color: "#80f5cc", lightColor: "#00826c" },
+  { id: "sage", name: "Sage", color: "#86ad82", lightColor: "#52694d" },
+  { id: "cyan", name: "Cyan", color: "#19b3b8", lightColor: "#00758c" },
+  { id: "sky", name: "Sky", color: "#5cc8ff", lightColor: "#0972cc" },
+  // Row 3: Deep blue, purple, pink & neutral
+  { id: "cobalt", name: "Cobalt", color: "#4292ff", lightColor: "#123c99" },
+  { id: "indigo", name: "Indigo", color: "#7b7ef0", lightColor: "#5544d6" },
+  { id: "orchid", name: "Orchid", color: "#cc66e0", lightColor: "#9924b3" },
+  { id: "rose", name: "Rose", color: "#ee6392", lightColor: "#c92059" },
+  { id: "mauve", name: "Mauve", color: "#f2a6c8", lightColor: "#8f4a6b" },
+  { id: "slate", name: "Slate", color: "#9aaabe", lightColor: "#47586b" },
+] as const;
 
-/** Human-readable swatch names shared by dashboard pickers, modv2 launcher, and draft summaries. */
-export const WORK_STREAM_COLOR_NAMES: Readonly<Record<WorkStreamColor, string>> = {
-  "#e0714a": "Coral",
-  "#b9c33a": "Lime",
-  "#19b3b8": "Cyan",
-  "#7b7ef0": "Indigo",
-  "#cc66e0": "Orchid",
-  "#ee6392": "Rose",
-};
+export type WorkStreamColorSpec = (typeof WORK_STREAM_PALETTE)[number];
+export type WorkStreamColor = WorkStreamColorSpec["color"];
+export type WorkStreamColorId = WorkStreamColorSpec["id"];
+
+export const WORK_STREAM_COLORS = WORK_STREAM_PALETTE.map((entry) => entry.color) as unknown as readonly [
+  WorkStreamColor,
+  ...WorkStreamColor[],
+];
+
+/** Human-readable swatch names shared by dashboard pickers, modv2 launcher, command palette, and draft summaries. */
+export const WORK_STREAM_COLOR_NAMES: Readonly<Record<WorkStreamColor, string>> = Object.fromEntries(
+  WORK_STREAM_PALETTE.map((entry) => [entry.color, entry.name]),
+) as Record<WorkStreamColor, string>;
+
+/** Stable CSS token slug for each persisted work stream hex (`--ws-color-<id>`). */
+export const WORK_STREAM_COLOR_IDS: Readonly<Record<WorkStreamColor, WorkStreamColorId>> = Object.fromEntries(
+  WORK_STREAM_PALETTE.map((entry) => [entry.color, entry.id]),
+) as Record<WorkStreamColor, WorkStreamColorId>;
 
 export function workStreamColorLabel(color: string): string {
-  return WORK_STREAM_COLOR_NAMES[color as WorkStreamColor] ?? color;
+  return isWorkStreamColor(color) ? WORK_STREAM_COLOR_NAMES[color] : color;
+}
+
+export function workStreamColorId(color: string): WorkStreamColorId | null {
+  return isWorkStreamColor(color) ? WORK_STREAM_COLOR_IDS[color] : null;
 }
 
 export function isWorkStreamColor(value: unknown): value is WorkStreamColor {

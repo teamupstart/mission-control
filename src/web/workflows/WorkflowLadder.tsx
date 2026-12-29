@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useNow } from "../useNow.ts";
-import { queuedCheckFate } from "@shared/workflow-stage-status.ts";
+import { isRecordedCodeRabbitError, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { Check, ChevronDown, Circle, CircleDot, Workflow, X } from "lucide-react";
 import type { Session } from "@shared/types.ts";
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
@@ -37,12 +37,12 @@ import {
   carriedStageStatus,
   carriedStatus,
   checkOutcomeOf,
-  checkStatus,
-  hasUnverifiedWarning,
+  checkAttemptStatus,
   checkStatusView,
   deliveryStateView,
   disabledStatusFor,
   endStatus,
+  errorView,
   inheritedAttempts,
   inheritedPasses,
   inspectorGateSentence,
@@ -330,7 +330,7 @@ export function WorkflowLadder({
                       actionState?.wait ?? null,
                     )
                   : member.kind === "check"
-                    ? checkStatus(nodeId ? statuses[nodeId] : undefined, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null,
+                    ? checkAttemptStatus(nodeId ? statuses[nodeId] : undefined, outcome, member.slot ?? null,
                       attempt ? Math.max(0, now - attempt.createdAt) : null,
                       queuedCheckFate(detail, submission?.id ?? null))
                     : reviewerStatus(nodeId ? statuses[nodeId] : undefined));
@@ -383,7 +383,10 @@ export function WorkflowLadder({
                     // without running; an action explains what the run is waiting for, or
                     // why it stopped. The ladder is the Board's compact view, so this is
                     // often the only place an operator sees the reason at all.
-                    const checkExplanation = member.status.degraded
+                    const commandError = member.member.kind === "check" && !member.status.degraded
+                      && isRecordedCodeRabbitError(member.attempt)
+                      ? errorView(member.attempt?.error)?.sentence : null;
+                    const checkExplanation = commandError ?? (member.status.degraded
                       && member.outcome
                       ? checkStatusView(member.outcome.status).sentence
                       : member.actionState?.blocked
@@ -391,7 +394,7 @@ export function WorkflowLadder({
                           sessionActionRecheckOffered(detail, member.attempt?.id))
                         : member.actionState?.wait
                           ? actionWaitSentence(member.actionState.wait)
-                          : null;
+                          : null);
                     const meta = member.meta
                       ? [
                           member.verdict
@@ -444,7 +447,9 @@ export function WorkflowLadder({
               {carriedSource && <CarriedProvenance roundLabel={carriedSource.roundLabel} />}
               {objection?.verdict?.verdict === "fail" && (
                 <p className="wf-ladder-why">
-                  <strong>{objection.name}:</strong> {objection.verdict.summary}
+                  <strong>{objection.name}:</strong> {objection.outcome?.changesRequested
+                    ? objection.outcome.review?.diagnostic ?? objection.verdict.summary
+                    : objection.verdict.summary}
                 </p>
               )}
               {repeatOffenders.map((offender) => (

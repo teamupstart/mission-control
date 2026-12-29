@@ -35,7 +35,7 @@ process.once("exit", (code) => {
 });
 
 process.env.MISSION_HOME = tempDir("serial-review-");
-const { seed, graph, capture, enableLocalInspector, localExecutor, repository } =
+const { seed, graph, capture, enableLocalInspector, localExecutor, repository, DEFAULT_GIT_BINARY } =
   await import("./helpers/local-inspector-accounting-fixture.ts");
 const { openDb, closeDb } = await import("../src/server/db.ts");
 const { fingerprint } = await import("../src/server/inspector/marker.ts");
@@ -3291,6 +3291,138 @@ test("automatic recovery resumes an interruption immediately only without a pers
     store.setRunState("run-" + id, "completed", "complete", null, now + delay);
   }
 });
+
+for (const mode of ["renewed", "early", "external", "exhausted", "cancelled", "rejected", "rejected-restart", "rejected-queued"] as const) {
+  test("Claude login wait preserves the frozen Inspector gate: " + mode, { timeout: 60_000 }, async t => {
+    const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
+    const { LocalPersonaWorkloadExecutor } = await import("../src/server/workflows/persona-workload/executor.ts");
+    const { repositoryProviderEnvironment } = await import("../src/server/workflows/persona-workload/credentials.ts");
+    const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+    process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "480";
+    setInspectorConfig({ enabled: true, localReview: true, runner: "claude", model: "claude-sonnet-4-6" });
+    t.after(enableLocalInspector);
+    const id = "auto-three-login-" + mode, runId = "run-" + id, submissionId = "submission-" + id;
+    const source = submission(true, id);
+    const store = seed(id, source.repo, singleInspectorGraph());
+    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
+    await capture(store, submissionId, source, true, "automatic-v1");
+    const launches: ProviderLaunch["request"][] = [];
+    const start = Date.now();
+    let now = start, refreshes = 0, renewed = false;
+    const minute = 60_000;
+    const rejected = mode.startsWith("rejected");
+    const login = {
+      readClaudeLogin: async () => JSON.stringify({ claudeAiOauth: {
+        accessToken: String(Number(renewed)),
+        expiresAt: renewed || launches.length < 2 || rejected ? now + 60 * minute
+          : mode === "external" ? start - 1 : start + 4 * minute,
+      } }),
+      refresh: async () => {
+        refreshes++;
+        if (mode === "renewed") renewed = true;
+        else throw Error("private command output");
+      },
+    };
+    const createEngine = () => new WorkflowEngine(store, undefined, {
+      now: () => now, claudeLogin: login,
+      workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
+      workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1 }),
+      repositoryExecutor: new LocalPersonaWorkloadExecutor({
+        materializer: WorkflowRepositoryArtifactService.forRoot(store),
+        repositoryMcpBundle: "/fixture/repository-mcp.mjs", nodeBinary: process.execPath,
+        gitBinary: DEFAULT_GIT_BINARY, providerBinary: async () => "/fixture/claude",
+        providerEnvironment: (provider, home, review) => repositoryProviderEnvironment(provider, home, review, {
+          env: {}, readClaudeLogin: login.readClaudeLogin, readCodexLogin: async () => assert.fail(),
+        }),
+        providers: { claude: async launch => {
+          launches.push(launch.request);
+          if (rejected && launches.length === 3) throw new ProviderFailure("private refusal", null, "authentication");
+          return respond(launch, "auto-three-clean");
+        } },
+      }),
+    });
+    let engine = createEngine();
+    t.after(() => engine.stop());
+    const attempt = () => store.latestAttemptForNode(submissionId, "inspect");
+    async function until(predicate: () => boolean) {
+      const end = performance.now() + 25_000;
+      while (!predicate() && performance.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.ok(predicate(), attempt()?.error ?? "state did not settle");
+    }
+    engine.start();
+    engine.activateSubmission(submissionId);
+    await until(() => store.getRun(runId)?.status === "blocked" && !engine.hasInFlightWork());
+    const waiting = attempt()!;
+    assert.match(waiting.error!, /waiting for Claude Code/i);
+    assert.equal(store.runDetail(runId)!.llmCalls?.at(-1)?.errorCode, "provider_authentication_required");
+    assert.equal(store.runDetail(runId)!.inspectorProgress?.complete, false);
+    assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+    assert.equal(launches.length, rejected ? 3 : 2);
+    assert.equal(refreshes, mode === "external" || rejected ? 1 : 0);
+    if (mode === "renewed" || mode === "rejected-restart") {
+      await engine.stop();
+      engine = createEngine();
+      engine.start();
+    }
+    now += minute;
+    await engine.reconcileInspectorWaits(now);
+    assert.equal(store.getRun(runId)?.status, "blocked");
+    if (mode === "rejected-restart") {
+      assert.equal(attempt()!.retryAt, null);
+      assert.match(attempt()!.error!, /Refresh the configured provider login and submit again/);
+      assert.equal(launches.length, 3);
+      return;
+    }
+    assert.equal(attempt()?.finishedAt, waiting.finishedAt);
+    assert.equal(attempt()?.retryAt, now + minute);
+    if (mode === "cancelled") store.cancelRun(runId, "cancelled", now);
+    if (mode === "external" || mode === "early" || rejected) renewed = true;
+    if (mode === "rejected-queued") t.mock.method(engine, "wake", () => {});
+    now = start + 4 * minute;
+    await Promise.all([engine.reconcileInspectorWaits(now), engine.reconcileInspectorWaits(now)]);
+    if (mode === "rejected-queued") {
+      assert.equal(attempt()?.state, "queued");
+      await engine.stop();
+      engine = createEngine();
+      engine.start();
+      await until(() => store.getRun(runId)?.status === "blocked");
+      assert.match(attempt()!.error!, /Refresh the configured provider login and submit again/);
+      assert.equal(launches.length, 3);
+      return;
+    }
+    if (mode === "cancelled") {
+      assert.equal(store.getRun(runId)?.status, "cancelled");
+      assert.equal(refreshes, 0);
+      return;
+    }
+    if (mode === "exhausted") {
+      await engine.stop();
+      engine = createEngine();
+      engine.start();
+      now += minute;
+      await engine.reconcileInspectorWaits(now);
+      now = start + 25 * minute;
+      await engine.reconcileInspectorWaits(now);
+      renewed = true;
+      await engine.reconcileInspectorWaits(now + minute);
+      assert.equal(store.getRun(runId)?.status, "blocked");
+      assert.match(attempt()!.error!, /Merge remains on hold. Refresh the configured provider login and submit again/);
+      assert.doesNotMatch(attempt()!.error!, /waiting for Claude Code/i);
+      assert.equal(store.runDetail(runId)!.inspectorProgress?.complete, false);
+      assert.equal(openDb().prepare("SELECT state FROM workflow_inspector_operations WHERE attempt_id=?").get(waiting.id)?.state, "incomplete");
+      assert.equal(launches.length, 2);
+    } else {
+      await until(() => attempt()?.state === "completed");
+      assert.equal(attempt()?.id, waiting.id);
+      assert.equal(launches.length, mode === "rejected" ? 5 : 4);
+      assert.equal(new Set(launches.map(r => r.inspectorUnit!.unitId)).size, 4);
+      assert.equal(store.runDetail(runId)!.inspectorProgress?.complete, true);
+    }
+    assert.equal(refreshes, mode === "early" ? 0 : 1);
+    assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+    assert.doesNotMatch(JSON.stringify(store.runDetail(runId)), /private command output|private refusal/);
+  });
+}
 
 test("automatic recovery restarts in persisted backoff and wakes one replacement on the same attempt", { timeout: 45_000 }, async t => {
   process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "480";

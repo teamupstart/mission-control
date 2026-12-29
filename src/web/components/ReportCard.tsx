@@ -6,7 +6,7 @@ import { useContext, useEffect, useId, useState, type ReactNode } from "react";
 import { ReportDocumentPreview } from "./ReportDocumentReader.tsx";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { comparePairedReplyToReport } from "@shared/inbox/report-pairs.ts";
-import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
+import { reportUpdatedNote, type ReplyTarget, type ReportItem, type ReportSession } from "@shared/reports.ts";
 import { hasInlineExternalLink, plainLinkText, safeExternalHref } from "@shared/inbox-links.ts";
 import { REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { rememberReplyDraftSource, reportDraft } from "../lib/reportDrafts.ts";
@@ -50,6 +50,10 @@ import { Tooltip } from "./Tooltip.tsx";
  * that has ended; or a line saying no follow-up can be
  * started when the report stored no repository. A completed session is never resumed.
  *
+ * The header carries `open-session` while the report's agent has a running session
+ * (`reportSession`), and says "Session ended" or "Not running" in its place otherwise. Opening the
+ * session does not mark the report read.
+ *
  * Mute is `mute`, drawn as "Mute <name>'s reports" while the author is not muted. A muted
  * author's reports leave the inbox, so the one place this card is drawn for one is the "Opened
  * from a notification" band; there it draws no Mute and says the author is muted and that Unmute
@@ -72,6 +76,8 @@ export function ReportCard({
   report,
   open,
   target,
+  session,
+  onOpenSession,
   archivesRevision,
   onToggle,
   onMarkRead,
@@ -96,6 +102,10 @@ export function ReportCard({
   open: boolean;
   /** Where a reply can go now. */
   target: ReplyTarget;
+  /** What the header offers for the report's session. Absent draws nothing there. */
+  session?: ReportSession;
+  /** Leave the inbox for that session. */
+  onOpenSession?: (sessionId: string) => void;
   onToggle: () => void;
   onMarkRead: () => void | Promise<unknown>;
   /** Send the operator's reply. Resolves to why it was refused, or null. */
@@ -246,12 +256,34 @@ export function ReportCard({
       {noiseControls}
     </div>
   );
+  const sessionControl = ((): ReactNode => {
+    switch (session?.kind) {
+      case undefined:
+      case "none":
+        return null;
+      case "open":
+        return onOpenSession ? (
+          <InboxActionButton
+            action="open-session"
+            name={author}
+            className="btn btn-ghost"
+            tooltip="Open this report's session. The report stays unread"
+            onClick={() => onOpenSession(session.sessionId)}
+          />
+        ) : null;
+      case "ended":
+        return <span className="agent-report-session-state">Session ended</span>;
+      case "resident-not-running":
+        return <span className="agent-report-session-state">Not running</span>;
+    }
+  })();
   return (
     <article data-voice-kind={voice && open ? "report" : undefined} data-voice-id={report.id} data-voice-session={report.sessionId} data-voice-key={speaker?.key} className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${displayTitle}, from ${inboxSubjectText(subject)}`}>
       <InboxHead
         subject={subject}
         lead={<span className="inbox-glyph" aria-hidden>✉</span>}
         facts={[relativeTime(report.createdAt, now), "Report", updated]}
+        actions={sessionControl}
       />
       <div className="agent-report-head">
         <InboxActionButton
@@ -272,7 +304,7 @@ export function ReportCard({
               <InlineLinks text={report.title} />
             </p>
           )}
-          <InboxWrittenPreview key={report.id} id={`report-${report.id}`} markdown={report.body} brief={report.brief} author={author} />
+          <InboxWrittenPreview noun="report" key={report.id} id={`report-${report.id}`} markdown={report.body} brief={report.brief} author={author} />
           {reportHref && (
             <p className="agent-report-link">
               <Tooltip label="Open the link the agent attached, in your browser">
@@ -513,6 +545,7 @@ function PairedReplySection({
           {showOriginal && (
             <div id={originalId} className="agent-report-additional-original">
               <InboxWrittenPreview
+                noun="reply"
                 key={`paired-orig-${reply.id}`}
                 id={`paired-orig-${reply.id}`}
                 markdown={reply.text}
@@ -527,6 +560,7 @@ function PairedReplySection({
       {comparison.kind === "unique-details" && (
         <div className="agent-report-additional-content">
           <InboxWrittenPreview
+            noun="reply"
             key={`paired-unique-${reply.id}`}
             id={`paired-unique-${reply.id}`}
             markdown={comparison.uniqueText!}
@@ -537,6 +571,7 @@ function PairedReplySection({
             <div id={originalId} className="agent-report-additional-original">
               <span className="inbox-written-preview-label">Original reply</span>
               <InboxWrittenPreview
+                noun="reply"
                 key={`paired-full-${reply.id}`}
                 id={`paired-full-${reply.id}`}
                 markdown={reply.text}
@@ -550,6 +585,7 @@ function PairedReplySection({
       {comparison.kind === "full-original" && (
         <div className="agent-report-additional-content">
           <InboxWrittenPreview
+            noun="reply"
             key={`paired-reply-${reply.id}`}
             id={`paired-reply-${reply.id}`}
             markdown={reply.text}

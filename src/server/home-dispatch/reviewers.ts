@@ -1,9 +1,11 @@
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import type { HomeDispatchReviewer, ReviewerFailureClass } from "@shared/home-dispatch.ts";
+import type { HomeDispatchReviewer, HomeDispatchWorkflowCheck, ReviewerFailureClass } from "@shared/home-dispatch.ts";
 import type { WorkflowLlmCallState } from "@shared/workflow.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { openDb } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { redactUnverifiedForSession } from "../workflows/session-redaction.ts";
+import { redactStageEvidence } from "../workflows/stage-ledger.ts";
 
 // Owner: P4. What the inbox reads from a workflow run's own rows (spec 7.7, 7.25): the reviewer
 // calls of its current round, and its check nodes. Both are plain reads of records the engine
@@ -15,8 +17,11 @@ interface RoundAttemptRow {
   state: string;
   persona_snapshot_json: string | null;
   session_action_snapshot_json: string | null;
-  /** A finished check's verdict: `pass`, or `fail` when its command failed. */
+  /** A finished check's verdict: `pass`, or `fail` when it rejects the submission. */
   verdict_json: string | null;
+  changes_requested?: number | null;
+  code_rabbit_error?: number | null;
+  check_error?: string | null;
   runner_id: string | null;
   model_id: string | null;
 }
@@ -44,10 +49,17 @@ function currentSubmissionId(runId: string): string | null {
  * The submission's node attempts, one per node: its latest attempt, in the order the nodes first
  * appeared. A node that failed and was retried is one row showing its retry, never two.
  */
-function attemptsOf(submissionId: string): RoundAttemptRow[] {
+function attemptsOf(submissionId: string, readCheckDisposition = false): RoundAttemptRow[] {
+  const checkDisposition = readCheckDisposition
+    ? `, CASE WHEN state = 'completed' AND json_valid(output_json)
+             THEN json_type(output_json, '$.changesRequested') = 'true' END AS changes_requested,
+         CASE WHEN state = 'error' AND json_valid(output_json)
+             THEN json_type(output_json, '$.codeRabbitExecutionError') = 'true' END AS code_rabbit_error,
+         CASE WHEN state = 'error' THEN error END AS check_error`
+    : "";
   const rows = openDb()
     .prepare(
-      `SELECT id, node_id, state, persona_snapshot_json, session_action_snapshot_json, verdict_json, runner_id, model_id
+      `SELECT id, node_id, state, persona_snapshot_json, session_action_snapshot_json, verdict_json, runner_id, model_id${checkDisposition}
          FROM workflow_node_attempts WHERE submission_id = ? ORDER BY node_id ASC, attempt ASC`,
     )
     .all(submissionId) as unknown as RoundAttemptRow[];
@@ -155,17 +167,23 @@ function checkFailed(verdictJson: string | null): boolean {
 }
 
 /** One check node of the run's current round, for the Workflows tab (7.7). */
-export function runChecksFor(runId: string): { name: string; state: "passed" | "running" | "failed" | "pending" }[] {
+export function runChecksFor(runId: string): HomeDispatchWorkflowCheck[] {
   const submissionId = currentSubmissionId(runId);
   if (!submissionId) return [];
-  return attemptsOf(submissionId)
+  return attemptsOf(submissionId, true)
     .filter((a) => a.persona_snapshot_json === null && a.session_action_snapshot_json === null)
-    .map((a) => ({
-      name: a.node_id,
-      // A check that ran and failed is still a `completed` attempt: its outcome is in the verdict.
-      state: a.state === "completed" ? (checkFailed(a.verdict_json) ? "failed" as const : "passed" as const)
-        : a.state === "running" ? "running" as const
-        : a.state === "error" ? "failed" as const
-        : "pending" as const,
-    }));
+    .map((a) => {
+      // A completed attempt's verdict records whether it blocked the gate.
+      const state = a.state === "completed" ? (checkFailed(a.verdict_json) ? "failed" : "passed")
+        : a.state === "running" ? "running"
+        : a.state === "error" ? "failed"
+        : "pending";
+      const check: HomeDispatchWorkflowCheck = { name: a.node_id, state };
+      if (state === "failed" && a.changes_requested === 1) check.changesRequested = true;
+      if (a.code_rabbit_error === 1) {
+        const { error } = redactUnverifiedForSession({ error: redactStageEvidence(a.check_error ?? "") });
+        check.codeRabbitError = { cause: error.trim().split("\n", 1)[0]?.trim().slice(0, 240) || null };
+      }
+      return check;
+    });
 }

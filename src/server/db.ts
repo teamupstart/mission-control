@@ -24,9 +24,10 @@ import type {
   SessionlessFailedTaskPage,
 } from "@shared/sessionless-failed-tasks.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
-import { isWorkStreamId } from "@shared/work-stream.ts";
+import { WORK_STREAM_COLORS, isWorkStreamId } from "@shared/work-stream.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
+import { customWordKey } from "@shared/voice-custom-words.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
@@ -34,7 +35,7 @@ import { TaskShapingSchema, TaskSkillPromptSchema, type TaskShaping, type TaskSk
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
@@ -64,7 +65,11 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { readConfigRow } from "./app-config-reader.ts";
-import { DB_PATH, envVar } from "./config.ts";
+import { DATABASE_BACKUPS_DIR, DB_PATH, envVar } from "./config.ts";
+import { CURRENT_DATABASE_SCHEMA_VERSION, databaseHasPendingMigration, databaseSchemaVersion } from "./database-schema-version.ts";
+import { existingDatabaseFile } from "./database-upgrade.ts";
+import { clearPreparedBackup, readPreparedBackup } from "./database-backups/prepared.ts";
+import { clearDatabaseStartupFailure, recordDatabaseStartupFailure } from "./database-startup-failure.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
 import { copyTask } from "./cost-summary/copies.ts";
@@ -604,19 +609,34 @@ let checkpointer: WalCheckpointer | undefined;
 // 188: Cost summaries: `usage_ledger.cost_day`, the `cost_*` tables, `spend_shares` and the
 //      triggers that mark them. Created empty; the daemon fills them after startup.
 // 189: the brief an agent wrote with its report, nullable: an older report is shown as written.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 189;
+// 190: default Sidekick entry in `app_config.voice.customWords` for existing installs without one.
+// 191: Work streams palette expansion: widen `work_streams.color` CHECK constraint to all 18
+//      named work stream colors while preserving all existing work streams and their colors.
+// 192: the brief an agent wrote with its final voice reply, nullable like the report brief in 189.
+// The number itself lives in `database-schema-version.ts`.
+export { CURRENT_DATABASE_SCHEMA_VERSION };
 
-function databaseSchemaVersion(d: DatabaseSync): number {
-  const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
-  const version = Number(row.user_version);
-  if (!Number.isSafeInteger(version)) {
-    throw new TypeError(`Database user_version is not an integer: ${String(row.user_version)}`);
-  }
-  return version;
-}
+const WORK_STREAM_COLOR_CHECK_SQL = WORK_STREAM_COLORS.map((c) => `'${c}'`).join(",");
 
-function databaseHasPendingMigration(d: DatabaseSync): boolean {
-  return databaseSchemaVersion(d) < CURRENT_DATABASE_SCHEMA_VERSION;
+function workStreamsTableSql(): string {
+  return `
+    CREATE TABLE IF NOT EXISTS work_streams (
+      id            TEXT NOT NULL PRIMARY KEY,
+      name          TEXT NOT NULL,
+      name_key      TEXT NOT NULL UNIQUE,
+      color         TEXT NOT NULL CHECK(color IN (${WORK_STREAM_COLOR_CHECK_SQL})),
+      status        TEXT NOT NULL CHECK(status IN ('open','archived')),
+      first_task_at INTEGER,
+      created_at    INTEGER NOT NULL,
+      archived_at   INTEGER,
+      updated_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_work_streams_status_id
+      ON work_streams(status, id);
+    CREATE INDEX IF NOT EXISTS idx_work_streams_archived_order
+      ON work_streams(archived_at DESC, id DESC)
+      WHERE status = 'archived';
+  `;
 }
 
 function markDatabaseSchemaCurrent(d: DatabaseSync): void {
@@ -630,19 +650,30 @@ export function openDb(): DatabaseSync {
   // believes it redirected itself, and every statement still lands in the previous one.
   assertTestStateIsolation(DB_PATH);
   if (db) return db;
-  let existingDatabase = false;
   try {
-    existingDatabase = statSync(DB_PATH).size > 0;
+    const opened = openAndUpgrade();
+    clearDatabaseStartupFailure(DB_PATH);
+    // Only the migration it was taken for uses it up. Another build may open this database first.
+    if (ranMigrationOnOpen) clearPreparedBackup(DB_PATH);
+    return opened;
   } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    recordDatabaseStartupFailure(DB_PATH, error);
+    throw error;
   }
+}
+
+function openAndUpgrade(): DatabaseSync {
+  const existingDatabase = existingDatabaseFile();
   mkdirSync(dirname(DB_PATH), { recursive: true });
   const opened = new DatabaseSync(DB_PATH);
   let recoveryPoint: DatabaseBackupRecord | undefined;
   const pendingMigration = existingDatabase && databaseHasPendingMigration(opened);
   if (pendingMigration) {
     try {
-      recoveryPoint = new DatabaseBackupService(opened).capturePreMigration();
+      // An update already took this copy before it committed, if nothing has written since.
+      recoveryPoint = readPreparedBackup(DB_PATH, DATABASE_BACKUPS_DIR, databaseSchemaVersion(opened)) ??
+        new DatabaseBackupService(opened).capturePreMigration(() => clearDatabaseStartupFailure(DB_PATH));
+      clearDatabaseStartupFailure(DB_PATH);
     } catch (error) {
       try {
         opened.close();
@@ -881,6 +912,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   migrateVoiceOnScreenDefaults(d);
+  migrateVoiceDefaultCustomWords(d);
   migrateLessonsBeforeApprovalKeys(d);
   migrateActiveTaskDecisionOwnership(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -968,22 +1000,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at   INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS work_streams (
-      id            TEXT NOT NULL PRIMARY KEY,
-      name          TEXT NOT NULL,
-      name_key      TEXT NOT NULL UNIQUE,
-      color         TEXT NOT NULL CHECK(color IN ('#e0714a','#b9c33a','#19b3b8','#7b7ef0','#cc66e0','#ee6392')),
-      status        TEXT NOT NULL CHECK(status IN ('open','archived')),
-      first_task_at INTEGER,
-      created_at    INTEGER NOT NULL,
-      archived_at   INTEGER,
-      updated_at    INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_work_streams_status_id
-      ON work_streams(status, id);
-    CREATE INDEX IF NOT EXISTS idx_work_streams_archived_order
-      ON work_streams(archived_at DESC, id DESC)
-      WHERE status = 'archived';
+    ${workStreamsTableSql()}
 
     CREATE TABLE IF NOT EXISTS tasks (
       id            TEXT PRIMARY KEY,
@@ -4894,6 +4911,59 @@ export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
 }
 
 /**
+ * Schema 190 migration for the default Sidekick custom word in stored `voice` rows.
+ *
+ * Appends `{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }` once to any pre-190
+ * stored `voice` config whose `customWords` array does not already hold a Sidekick entry, without
+ * duplicating or overwriting an operator's existing Sidekick entry. Rows that omit `customWords`
+ * already inherit the default through `StoredVoiceCustomWordsSchema`, and corrupt or at-capacity
+ * lists stay untouched.
+ */
+export function migrateVoiceDefaultCustomWords(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 190) return;
+  const pre190CustomWordsMax = 100;
+  const sidekickEntry = { word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" as const };
+  const sidekickKey = customWordKey(sidekickEntry.word);
+
+  const voiceEntry = APP_CONFIG_ENTRIES.voice;
+  const voiceRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(voiceEntry.key) as
+    | { value: string }
+    | undefined;
+  if (!voiceRow) return;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(voiceRow.value);
+  } catch {
+    return;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
+  const record = parsed as Record<string, unknown>;
+  if (!Array.isArray(record.customWords)) return;
+  if (record.customWords.length >= pre190CustomWordsMax) return;
+
+  const hasSidekick = record.customWords.some((item) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
+    const word = (item as Record<string, unknown>).word;
+    return typeof word === "string" && customWordKey(word.trim().replace(/\s+/gu, " ")) === sidekickKey;
+  });
+  if (hasSidekick) return;
+
+  let nextVoiceJson: string;
+  try {
+    nextVoiceJson = JSON.stringify({
+      ...record,
+      customWords: [...record.customWords, sidekickEntry],
+    });
+  } catch {
+    // Leave excessively nested blobs untouched rather than aborting startup.
+    return;
+  }
+  d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextVoiceJson, voiceEntry.key);
+}
+
+/**
  * Replace one top-level member's literal value in a JSON object's text, without recursion.
  *
  * A single pass tracks nesting depth and string escapes, so it is safe at any depth. The last
@@ -7626,6 +7696,8 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "summary_epoch", "INTEGER");
     addColumn(d, "voice_replies", "provider_provenance", "TEXT");
     addColumn(d, "voice_replies", "provider_runner", "TEXT");
+    // Schema 192: the agent's own brief (`ReportBrief`), as JSON. Nullable, no backfill.
+    addColumn(d, "voice_replies", "brief_json", "TEXT");
     addColumn(d, "operator_request_deliveries", "scan_generation_json", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
@@ -8364,15 +8436,47 @@ function migrateTaskWorkUnit(d: DatabaseSync): void {
 }
 
 /**
- * Schema 181: Work streams columns and status index (`work_streams` table and its indexes are
- * declared once in `createSchemaObjects` inside the single schema transaction). The composite
- * status index is created right after `addColumn` so existing databases upgrade safely. No
- * backfill: existing tasks read as Default (`NULL`).
+ * Schema 181 & 191: Work streams columns, status index, and expanded 18-color CHECK constraint
+ * (`work_streams` table and its indexes are declared once in `workStreamsTableSql` inside the
+ * single schema transaction). The composite status index is created right after `addColumn` so
+ * existing databases upgrade safely. No backfill: existing tasks read as Default (`NULL`), and
+ * existing work streams keep their stored colors when the CHECK constraint widens.
  */
 function migrateWorkStreams(d: DatabaseSync): void {
   addColumn(d, "tasks", "work_stream_id", "TEXT");
   d.exec("CREATE INDEX IF NOT EXISTS idx_tasks_work_stream_status ON tasks(work_stream_id, status)");
   addColumn(d, "ensemble_runs", "work_stream_id", "TEXT");
+
+  const ddlRow = d
+    .prepare(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams'`)
+    .get() as { sql?: string } | undefined;
+  const needsPaletteRebuild =
+    typeof ddlRow?.sql === "string" &&
+    WORK_STREAM_COLORS.some((color) => !ddlRow.sql!.includes(`'${color}'`));
+  if (needsPaletteRebuild) {
+    d.exec("BEGIN IMMEDIATE;");
+    try {
+      d.exec(`
+        DROP INDEX IF EXISTS idx_work_streams_status_id;
+        DROP INDEX IF EXISTS idx_work_streams_archived_order;
+        ALTER TABLE work_streams RENAME TO work_streams_before_palette_v191;
+        ${workStreamsTableSql()}
+        INSERT INTO work_streams
+          (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+        SELECT id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at
+        FROM work_streams_before_palette_v191;
+        DROP TABLE work_streams_before_palette_v191;
+      `);
+      d.exec("COMMIT;");
+    } catch (error) {
+      try {
+        d.exec("ROLLBACK;");
+      } catch {
+        /* A failed ROLLBACK must not bury the real error. */
+      }
+      throw error;
+    }
+  }
 }
 
 /**

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SKIN, SKIN_IDS, SKINS, skinById } from "../src/shared/skins.ts";
+import { WORK_STREAM_PALETTE } from "../src/shared/work-stream.ts";
 
 // What is at stake: a skin repaints every surface of the dashboard, and nothing else in the
 // repository would notice one that made text unreadable or left a state colour invisible.
@@ -171,4 +172,117 @@ test("the picker's swatches are the skin's own token values", () => {
       assert.equal(skin.swatches[key], hex(tokens, token), `${skin.id} swatch ${key} disagrees with ${token}`);
     }
   }
+});
+
+function hexToLab(colour: string): [number, number, number] {
+  const lin = (i: number): number => {
+    const c = parseInt(colour.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  const [r, g, b] = [lin(1), lin(3), lin(5)];
+  const x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
+  const y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+  const z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
+  const f = (t: number): number => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(x);
+  const fy = f(y);
+  const fz = f(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function deltaE00(aHex: string, bHex: string): number {
+  const [L1, a1, b1] = hexToLab(aHex);
+  const [L2, a2, b2] = hexToLab(bHex);
+  const rad = Math.PI / 180;
+  const deg = 180 / Math.PI;
+  const C1 = Math.hypot(a1, b1);
+  const C2 = Math.hypot(a2, b2);
+  const Cbar = (C1 + C2) / 2;
+  const G = 0.5 * (1 - Math.sqrt(Cbar ** 7 / (Cbar ** 7 + 25 ** 7)));
+  const a1p = (1 + G) * a1;
+  const a2p = (1 + G) * a2;
+  const C1p = Math.hypot(a1p, b1);
+  const C2p = Math.hypot(a2p, b2);
+  const h1p = (Math.atan2(b1, a1p) * deg + 360) % 360;
+  const h2p = (Math.atan2(b2, a2p) * deg + 360) % 360;
+  const dLp = L2 - L1;
+  const dCp = C2p - C1p;
+  let dhp = 0;
+  if (C1p * C2p !== 0) {
+    const diff = h2p - h1p;
+    dhp = Math.abs(diff) <= 180 ? diff : diff > 180 ? diff - 360 : diff + 360;
+  }
+  const dHp = 2 * Math.sqrt(C1p * C2p) * Math.sin((dhp / 2) * rad);
+  const Lbp = (L1 + L2) / 2;
+  const Cbp = (C1p + C2p) / 2;
+  let hbp = h1p + h2p;
+  if (C1p * C2p !== 0) {
+    if (Math.abs(h1p - h2p) <= 180) hbp = (h1p + h2p) / 2;
+    else if (h1p + h2p < 360) hbp = (h1p + h2p + 360) / 2;
+    else hbp = (h1p + h2p - 360) / 2;
+  }
+  const T =
+    1 -
+    0.17 * Math.cos((hbp - 30) * rad) +
+    0.24 * Math.cos(2 * hbp * rad) +
+    0.32 * Math.cos((3 * hbp + 6) * rad) -
+    0.20 * Math.cos((4 * hbp - 63) * rad);
+  const dTheta = 30 * Math.exp(-(((hbp - 275) / 25) ** 2));
+  const Rc = 2 * Math.sqrt(Cbp ** 7 / (Cbp ** 7 + 25 ** 7));
+  const Sl = 1 + (0.015 * (Lbp - 50) ** 2) / Math.sqrt(20 + (Lbp - 50) ** 2);
+  const Sc = 1 + 0.045 * Cbp;
+  const Sh = 1 + 0.015 * Cbp * T;
+  const Rt = -Math.sin(2 * dTheta * rad) * Rc;
+  return Math.sqrt((dLp / Sl) ** 2 + (dCp / Sc) ** 2 + (dHp / Sh) ** 2 + Rt * (dCp / Sc) * (dHp / Sh));
+}
+
+const WS_SURFACES = ["--bg", "--bg-2", "--panel", "--panel-2", "--shell-frame", "--control-surface"];
+
+test("all 18 work stream colours stay readable and mutually distinct in every skin", () => {
+  assert.ok(WORK_STREAM_PALETTE.length >= 18);
+  const failures: string[] = [];
+
+  for (const skin of SKINS) {
+    const tokens = tokensOf(skin.id);
+    const checkInk = hex(tokens, "--ws-swatch-check");
+    const surfaces = WS_SURFACES.filter((s) => tokens.has(s)).map((s) => [s, hex(tokens, s)] as const);
+    const stateTones = new Set(["--working", "--idle", "--attention", "--danger", "--purple"].map((t) => hex(tokens, t)));
+    const resolved: Array<{ name: string; value: string }> = [];
+
+    for (const entry of WORK_STREAM_PALETTE) {
+      const tokenName = `--ws-color-${entry.id}`;
+      const value = hex(tokens, tokenName);
+      const expected = skin.colorScheme === "light" ? entry.lightColor : entry.color;
+      if (value !== expected) {
+        failures.push(`${skin.id}: ${tokenName} is ${value}, expected ${expected}`);
+      }
+      if (stateTones.has(value)) {
+        failures.push(`${skin.id}: ${tokenName} (${value}) collides with a state colour`);
+      }
+      for (const [surfaceName, bg] of surfaces) {
+        const ratio = contrast(value, bg);
+        if (ratio < 3) {
+          failures.push(`${skin.id}: ${tokenName} (${value}) on ${surfaceName} (${bg}) is ${ratio.toFixed(2)}:1, under 3:1`);
+        }
+      }
+      const checkRatio = contrast(value, checkInk);
+      if (checkRatio < 4.5) {
+        failures.push(`${skin.id}: --ws-swatch-check (${checkInk}) on ${tokenName} (${value}) is ${checkRatio.toFixed(2)}:1, under 4.5:1`);
+      }
+      resolved.push({ name: entry.name, value });
+    }
+
+    for (let i = 0; i < resolved.length; i += 1) {
+      for (let j = i + 1; j < resolved.length; j += 1) {
+        const dE = deltaE00(resolved[i]!.value, resolved[j]!.value);
+        if (dE < 12) {
+          failures.push(
+            `${skin.id}: ${resolved[i]!.name} (${resolved[i]!.value}) and ${resolved[j]!.name} (${resolved[j]!.value}) are too close (dE00=${dE.toFixed(2)} < 12)`,
+          );
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(failures, [], failures.join("\n  "));
 });

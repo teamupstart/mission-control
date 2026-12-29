@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import type { WorkflowCommandView, WorkflowRunDetail } from "../../src/shared/workflow.ts";
@@ -583,6 +583,56 @@ for (const gap of [false, true]) test("automatic evidence recovery " + (gap ? "r
   await expect(progress).toBeVisible();
   expect(await progress.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
   await screenshot(progress, gap ? "hold" : "complete");
+});
+
+test.describe("Claude Code login recovery", () => {
+  test.use({ daemonEnv: async ({ daemonEnv }, provide) => {
+    const { bundleDaemon } = await import("../fixtures/feature-flags-build.ts");
+    const bundle = join(process.cwd(), "dist/server", `e2e-login-${process.pid}.mjs`);
+    try {
+      // Replace only the OS boundary in this fixture's daemon. No real CLI or Keychain access.
+      await bundleDaemon(bundle, { name: "isolated-login", setup(plugin) {
+        plugin.onLoad({ filter: /persona-workload[/]claude-refresh[.]ts$/ }, () => ({
+          contents: `
+            import { existsSync } from "node:fs";
+            import { join } from "node:path";
+            export const standardClaudeHome = () => true;
+            export const refreshClaudeLogin = async () => {};
+            export async function readClaudeLogin() {
+              const ready = existsSync(join(process.env.MISSION_HOME, "repository-review-ready"));
+              return JSON.stringify({ claudeAiOauth: { accessToken: String(Number(ready)), expiresAt: ready ? Date.now() + 3600000 : 1 } });
+            }`,
+        }));
+      } });
+      await provide({ ...daemonEnv, MC_E2E_FEATURE_FLAGS_BUNDLE: bundle, ANTHROPIC_API_KEY: "", CLAUDE_CODE_OAUTH_TOKEN: "" });
+    } finally {
+      rmSync(bundle, { force: true });
+    }
+  } });
+
+  test("Runs explains the Claude login wait and resumes without a resubmission", async ({ dashboard, daemon }) => {
+    test.setTimeout(120_000);
+    await recoveryFlag(daemon, true);
+    const run = await start(dashboard, daemon, { provider: "claude", maxRuns: 1 });
+    await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+    const progress = dashboard.getByRole("region", { name: "Local Inspector progress" });
+    await expect(progress).toContainText("waiting for Claude Code to renew its login", { timeout: 40_000 });
+    await expect(progress).toContainText("Checking every minute for up to 25 minutes");
+    await expect(progress).toContainText("Merge remains on hold");
+    await run.assertUnpublished();
+    const waiting = (await run.detail()).attempts.find(a => a.nodeId === "inspect")!;
+    await screenshot(progress, "claude-login-wait");
+    writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+    // Bring only the next probe forward. The daemon sweep still owns all transitions.
+    withDaemonDb(daemon, db => db.prepare("UPDATE workflow_node_attempts SET retry_at=? WHERE id=?")
+      .run(Date.now(), waiting.id));
+    await expect(progress).toContainText("Review complete", { timeout: 60_000 });
+    await expect(progress).not.toContainText("waiting for Claude Code");
+    const detail = await run.detail();
+    expect(detail.submissions).toHaveLength(1);
+    expect(detail.attempts.filter(a => a.nodeId === "inspect")).toMatchObject([{ id: waiting.id, state: "completed" }]);
+    await screenshot(progress, "claude-login-resumed");
+  });
 });
 
 test("automatic recovery shows the persisted next attempt in Runs until the same attempt resumes", async ({ dashboard, daemon }) => {

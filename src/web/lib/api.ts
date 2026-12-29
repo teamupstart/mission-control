@@ -691,15 +691,21 @@ export const fetchUiConfig = (signal?: AbortSignal) => fetchJsonWithSignal<UiCon
  */
 export const fetchCostConfig = () => fetchJson<CostTelemetryStatus>("/api/cost/config");
 
+const UNANSWERED = "The daemon did not answer in time.";
+/** Far longer than any cost read takes, so only a daemon that has stopped answering reaches it. */
+const COST_READ_REQUEST_MS = 30_000;
+
 /** One of the cost dashboard's reads, with the reason when it fails so the page can say it beside Retry. */
 export async function fetchCostRead<T>(path: string, signal: AbortSignal): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  const deadline = AbortSignal.timeout(COST_READ_REQUEST_MS);
   try {
-    const res = await actionFetch(path, { signal });
+    const res = await actionFetch(path, { signal: AbortSignal.any([signal, deadline]) });
     const body = await res.json().catch(() => null) as (T & { error?: string }) | null;
     if (res.ok && body !== null) return { ok: true, value: body };
+    if (deadline.aborted) return { ok: false, error: UNANSWERED };
     return { ok: false, error: body?.error ?? `HTTP ${res.status}` };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, error: deadline.aborted ? UNANSWERED : error instanceof Error ? error.message : String(error) };
   }
 }
 export const fetchInspectorConfig = () => fetchJson<InspectorConfig>("/api/inspector/config");
@@ -4002,7 +4008,7 @@ export const api = {
   setCostDashboardConfig: async (patch: CostDashboardConfigPatch): Promise<ActionResult> => {
     const deadline = AbortSignal.timeout(COST_SETTINGS_REQUEST_MS);
     const result = await put(`/api/cost/dashboard`, patch, { signal: deadline });
-    return !result.ok && deadline.aborted ? { ok: false, error: "The daemon did not answer in time." } : result;
+    return !result.ok && deadline.aborted ? { ok: false, error: UNANSWERED } : result;
   },
 
   acknowledgeWhatsNew: (id: string) =>

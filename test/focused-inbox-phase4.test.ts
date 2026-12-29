@@ -1383,6 +1383,7 @@ test("deep-linked pinnedCard Report stays isolated from live paired Replies in A
             onMarkAllRead: async () => null,
             onMute: async () => null,
             targetFor: () => ({ kind: "live" as const, sessionId: "sdk:finch" }),
+            sessionFor: () => ({ kind: "open" as const, sessionId: "sdk:finch" }),
             onReply: async () => null,
             onFollowUp: async () => null,
             onPublish: () => {},

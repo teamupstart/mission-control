@@ -108,6 +108,63 @@ function seedScheduledCopies(daemon: DaemonHandle, count: number): void {
   }
 }
 
+test("scheduled backup guidance follows Open backups and stays overdue after a manual success", async ({ dashboard, daemon }) => {
+  // Seed the result of a space refusal without filling the host disk or waiting three hours.
+  const now = Date.now();
+  const lastSuccessAt = now - 3 * 3600_000;
+  const stamp = new Date(lastSuccessAt).toISOString().replace(/[-:.]/g, "");
+  const copy = join(backupRoot(daemon), `scheduled-${stamp}-${"b".repeat(32)}.sqlite3`);
+  mkdirSync(backupRoot(daemon), { recursive: true });
+  writeFileSync(copy, "seeded copy");
+  truncateSync(copy, 50 * 1024 ** 2);
+  const message = "Insufficient backup workspace for snapshot: need 104857600 bytes, 67108864 available. Backup folder holds 52428800 bytes.";
+  withDaemonDb(daemon, db => {
+    db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('backups.status', ?)").run(JSON.stringify({
+      scheduled: {
+        lastSuccessAt, lastAttemptAt: now, failingSince: now, consecutiveFailures: 1,
+        lastFailure: { at: now, kind: "scheduled", message },
+      },
+    }));
+  });
+  await withoutFreeSpaceFloor(dashboard, daemon);
+  await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
+  const problems = dashboard.getByRole("list", { name: "Storage problems" });
+  const scheduled = dashboard.getByRole("article", { name: "Scheduled backups" });
+  const overdue = "No scheduled backup has succeeded in more than 2 hours.";
+  await expect(problems).toContainText(overdue);
+  await expect(problems).toContainText("Free up disk space");
+  await expect(problems).toContainText("100 MiB");
+  await expect(problems).toContainText("64 MiB");
+  await expect(problems).toContainText("50 MiB");
+  await shoot(dashboard, "scheduled-space-overview");
+  await problems.getByRole("button", { name: "Open backups" }).click();
+  await expect(dashboard.getByText(/one at a time and protects the newest verified copy/)).toBeVisible();
+  await expect(scheduled).toContainText(overdue);
+  await expect(scheduled).toContainText("Free up disk space");
+  await expect(scheduled).toContainText("100 MiB");
+  await scheduled.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "scheduled-space-backups");
+  const failureDetails = scheduled.getByText(/^Last failure:/);
+  await expect(failureDetails).toHaveAccessibleDescription("Show or hide the last scheduled backup error");
+  await failureDetails.click();
+  await expect(scheduled.getByText(message)).toBeVisible();
+  await dashboard.getByRole("button", { name: "Back up now" }).click();
+  await expect(dashboard.getByText("Backup taken.", { exact: false })).toBeVisible();
+  await expect(scheduled).toContainText(overdue);
+  await expect(scheduled).not.toContainText("No failures recorded");
+  await expect(scheduled).not.toContainText("Free up disk space");
+  await shoot(dashboard, "scheduled-overdue");
+  await openTab(dashboard, "Overview");
+  await expect(problems).toContainText(overdue);
+  await expect(problems).toContainText("Check");
+  await problems.getByRole("button", { name: "Open backups" }).click();
+  await dashboard.getByLabel("Backup interval").selectOption("3");
+  await dashboard.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(scheduled).toContainText("No failures recorded");
+  await openTab(dashboard, "Overview");
+  await expect(dashboard.getByText("No storage problems.")).toBeVisible();
+});
+
 test("Storage shows backup config, status and kept copies, saves counts that prune, and Back up now adds a manual copy", async ({
   dashboard,
   daemon,

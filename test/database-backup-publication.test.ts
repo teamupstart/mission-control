@@ -127,11 +127,11 @@ test("snapshot admission accepts the exact workspace requirement and refuses one
   const original = readFileSync(old.path);
   const pages = BigInt(db.prepare("PRAGMA page_count").get()!.page_count as number);
   const pageSize = BigInt(db.prepare("PRAGMA page_size").get()!.page_size as number);
-  const required = 3n * pages * pageSize + 65536n;
+  const required = 2n * pages * pageSize + 64n * 1024n * 1024n;
 
   const short = new DatabaseBackupService(db, { root, availableBytes: () => required - 1n });
   await assert.rejects(short.captureScheduled(), {
-    message: `Scheduled database backup failed: Insufficient backup workspace for snapshot: need ${required} bytes, ${required - 1n} available`,
+    message: `Scheduled database backup failed: Insufficient backup workspace for snapshot: need ${required} bytes, ${required - 1n} available. Backup folder holds ${short.keptDiskBytes() + statSync(root).blocks * 512} bytes.`,
   });
   assert.deepEqual(readdirSync(root), [old.filename]);
   assert.deepEqual(readFileSync(old.path), original);

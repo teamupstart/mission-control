@@ -31,8 +31,9 @@ export function CostDashboardPage({ view, onView, reads, settings, streams }: {
   const { status, overview, spending, breakdown, prs } = reads;
   const nothingYet = status.data !== null && status.data.firstDay === null;
   // The size form waits for the first figures above it, which would push it away from a link to it.
+  // Before the first charge there are none, unless past charges are still being read.
   const drawn = useRef(false);
-  drawn.current ||= nothingYet || [overview, spending, breakdown, prs].every(({ data, error }) => data !== null || error !== null);
+  drawn.current ||= nothingYet ? status.data!.history.done : [overview, spending, breakdown, prs].every(({ data, error }) => data !== null || error !== null);
   return (
     <div className="cost-dashboard">
       {status.error && <ReadError what="the cost summary" error={status.error} retry={status.retry} />}
@@ -88,7 +89,7 @@ function Headline({ read, spending, view, onView }: {
   onView: (view: CostView) => void;
 }): React.JSX.Element {
   // The two answers arrive apart. The total waits until it covers what the figures beside it cover.
-  const spent = read.stale === spending.stale ? spending.data : null;
+  const spent = read.covers === spending.covers ? spending.data : null;
   return (
     <CostSection id="headline" title="Cost per merged pull request" read={read}>
       {(data) => <HeadlineFigures data={data} spent={spent} view={view} onView={onView} />}

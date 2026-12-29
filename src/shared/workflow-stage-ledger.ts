@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const COMMAND_EXECUTION_ERROR_LABEL = "Command failed to run";
+
 export const WorkflowLedgerEvidenceStateSchema = z.enum(["available", "unavailable", "loading", "empty", "corrupt", "stale"]);
 const FailureSchema = z.object({
   reason: z.enum(["timeout", "execution_error", "command_failed", "judge_finding", "command_action_required", "cleanup_unresolved"]),

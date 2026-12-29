@@ -12,7 +12,13 @@ import { Worker } from "node:worker_threads";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { publishDatabaseBackup, syncFile, type PublicationOptions } from "./publication.ts";
-import { availableBackupBytes, databaseImageBytes, requireBackupSpace } from "./space.ts";
+import { availableBackupBytes,
+  backupMargin,
+  backupSpaceShortage,
+  backupWorkspaceBytes,
+  databaseImageBytes,
+  InsufficientBackupSpaceError,
+  requireBackupSpace, storageFailure } from "./space.ts";
 import { onlineDatabaseBackup } from "./online.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import {
@@ -27,6 +33,7 @@ import {
   type RecordedDatabaseBackupKind,
 } from "@shared/database-backups.ts";
 import { DATABASE_BACKUPS_DIR } from "../config.ts";
+import { allocatedTreeBytes } from "../allocated-tree-bytes.ts";
 
 export { scrubWriteOnlySecrets, WRITE_ONLY_SECRET_TABLES, validateDatabaseBackupForRestore, type DatabaseBackupValidation } from "./publication.ts";
 
@@ -306,11 +313,101 @@ export class DatabaseBackupService {
     }
   }
 
-  private checkCaptureSpace(): void {
-    // Staging image, compacted output, and one image of scratch for SQLite journals
-    // and index sorting. Size the live database through SQLite to include WAL pages.
-    const available = this.publication.availableBytes ?? availableBackupBytes;
-    requireBackupSpace(available(this.root), databaseImageBytes(this.source) * 3n, "snapshot");
+  private availableBytes(path = this.root): bigint {
+    return (this.publication.availableBytes ?? availableBackupBytes)(path);
+  }
+
+  private checkCaptureSpace(path?: string): void {
+    // `backupWorkspaceBytes` says why this is two images. Size the live database through
+    // SQLite to include WAL pages.
+    const image = databaseImageBytes(this.source);
+    requireBackupSpace(this.availableBytes(path), image * 2n, image, "snapshot");
+  }
+
+  /**
+   * Refuse now if a pre-migration capture would be refused, writing nothing. The backup root may
+   * not exist yet, so its nearest existing ancestor answers for the volume.
+   */
+  checkPreMigrationSpace(): void {
+    let path = this.root;
+    while (!existsSync(path) && dirname(path) !== path) path = dirname(path);
+    this.checkCaptureSpace(path);
+  }
+
+  /**
+   * A volume that fills mid-capture reaches SQLite as "disk is full" or a bare "disk I/O error"
+   * depending on which write lost, so for the second the free space decides. Any other failure
+   * keeps its own reason, however full the volume is. Asked before the partial copies are
+   * removed: afterwards the evidence is gone. The figures are for the whole capture, measured
+   * after that removal, because that is what the next attempt has to find.
+   */
+  private filledVolume(error: unknown): boolean {
+    const kind = storageFailure(error);
+    if (kind !== "io") return kind === "full";
+    try { return this.availableBytes() < backupMargin(databaseImageBytes(this.source)) / 2n; }
+    catch { return false; }
+  }
+
+  /** The figures are a courtesy: if they cannot be read, the failure itself is still reported. */
+  private shortageBehind(failure: unknown): unknown {
+    try {
+      return new InsufficientBackupSpaceError(
+        this.availableBytes(), backupWorkspaceBytes(databaseImageBytes(this.source)), "snapshot", { cause: failure });
+    } catch { return failure; }
+  }
+
+  /** Only copies older than a known-good recovery point are expendable before publication. */
+  private async scheduledReclamationCandidates(): Promise<string[]> {
+    const scheduled = this.keptCopies().filter(copy => copy.kind === "scheduled" && Number.isFinite(copy.at));
+    if (scheduled.length < 2) return [];
+    // Use retention's clock-skew and tie rules, without applying the saved limits early.
+    const limits = backupRetentionLimits(DEFAULT_DATABASE_BACKUPS_CONFIG);
+    limits.counts.scheduled = 1;
+    const { keep, remove } = planBackupRetention(scheduled, limits, this.now().getTime());
+    const ordered = [...remove, ...keep].map(copy => {
+      const path = join(this.root, copy.filename);
+      return { path, filename: copy.filename, stat: lstatSync(path) };
+    });
+    // The oldest cannot protect any deletions. Stop at the first valid copy from newest down.
+    const candidates = ordered.slice(1).reverse().map(copy => copy.path);
+    const verified = await this.runPublicationWorker({ candidates });
+    const index = ordered.findIndex(copy => copy.path === verified);
+    if (index < 1) return [];
+    // A settings prune could have run during validation. If the files changed,
+    // leave them alone and let the next attempt plan against the new set.
+    this.ensureRoot();
+    for (const { path, stat } of ordered.slice(0, index + 1)) {
+      const current = lstatSync(path, { throwIfNoEntry: false });
+      if (!current?.isFile() || current.dev !== stat.dev || current.ino !== stat.ino ||
+          current.ctimeMs !== stat.ctimeMs) return [];
+    }
+    return ordered.slice(0, index).map(copy => copy.filename);
+  }
+
+  private async prepareScheduledSpace(): Promise<void> {
+    let candidates: string[] | undefined;
+    for (;;) {
+      try {
+        this.checkCaptureSpace();
+        return;
+      } catch (error) {
+        if (!(error instanceof InsufficientBackupSpaceError)) throw error;
+        if (!candidates) {
+          candidates = await this.scheduledReclamationCandidates();
+          // Space and the live image can both change during verification.
+          if (candidates.length) continue;
+        }
+        const oldest = candidates.shift();
+        if (!oldest) {
+          const bytes = allocatedTreeBytes(this.root, new Map());
+          const held = bytes === null ? `${this.keptDiskBytes()} bytes in published copies` : `${bytes} bytes`;
+          throw new Error(`${error.message}. Backup folder holds ${held}.`, { cause: error });
+        }
+        // Published files are self-contained. No other directory entry is part of this deletion.
+        this.removeFile(join(this.root, oldest));
+        syncFile(this.root);
+      }
+    }
   }
 
   private async publishOnline(temporary: string, destination: string): Promise<void> {
@@ -320,16 +417,25 @@ export class DatabaseBackupService {
       publishDatabaseBackup(temporary, destination, this.publication);
       return;
     }
-    await new Promise<void>((resolve, reject) => {
+    await this.runPublicationWorker({ temporary, destination });
+  }
+
+  private runPublicationWorker(
+    workerData: { temporary: string; destination: string } | { candidates: string[] },
+  ): Promise<string | null> {
+    return new Promise((resolve, reject) => {
       const worker = new Worker(new URL("./publication-worker.mjs", import.meta.url), {
-        workerData: { temporary, destination }, execArgv: [],
+        workerData, execArgv: [],
       });
-      let published = false;
-      worker.once("message", message => { published = message === "published"; });
+      let result: string | null | undefined;
+      worker.once("message", message => { result = message; });
       worker.once("error", reject);
       worker.once("exit", code => {
-        if (code === 0 && published) resolve();
-        else reject(new Error(`Backup publication worker stopped before completion (code ${code})`));
+        if (code === 0 && result !== undefined && ("candidates" in workerData || result === "published")) {
+          resolve(result);
+        } else {
+          reject(new Error(`Backup publication worker stopped before completion (code ${code})`));
+        }
       });
     });
   }
@@ -493,6 +599,18 @@ export class DatabaseBackupService {
     return storedDatabaseBackupStatus(this.source);
   }
 
+  intervalHours(): number {
+    return storedDatabaseBackupsConfig(this.source).intervalHours;
+  }
+
+  /** A fresh installation gets two intervals, even if it restarts before the first success. */
+  startSchedule(): void {
+    const status = this.status();
+    if (status.scheduled.lastSuccessAt !== null || status.scheduledSince !== undefined) return;
+    status.scheduledSince = status.scheduled.failingSince ?? status.scheduled.lastAttemptAt ?? this.now().getTime();
+    this.record(() => storeDatabaseBackupStatus(this.source, status));
+  }
+
   private updateStatus(change: (status: DatabaseBackupStatus) => void): void {
     const status = this.status();
     change(status);
@@ -516,7 +634,7 @@ export class DatabaseBackupService {
     // outcome, skipping the backoff a failure records, so the next wake decides instead.
     if (this.pending.has("manual")) return false;
     const now = this.now().getTime();
-    const { intervalHours } = storedDatabaseBackupsConfig(this.source);
+    const intervalHours = this.intervalHours();
     const { consecutiveFailures, lastAttemptAt } = this.status().scheduled;
     if (lastAttemptAt !== null && lastAttemptAt > now) {
       this.record(() => this.recordAttempt("scheduled", now));
@@ -595,7 +713,8 @@ export class DatabaseBackupService {
       // backs off like any other failure.
       const { temporary, ...record } = this.paths(kind);
       try {
-        this.checkCaptureSpace();
+        if (kind === "scheduled") await this.prepareScheduledSpace();
+        else this.checkCaptureSpace();
         await this.onlineBackup(this.source, temporary);
         await this.publishOnline(temporary, record.path);
       } finally {
@@ -660,16 +779,19 @@ export class DatabaseBackupService {
     return this.captureSingleFlight("manual");
   }
 
-  capturePreMigration(): DatabaseBackupRecord {
+  /** `admitted` runs once there is room and the copy is about to be written. */
+  capturePreMigration(admitted: () => void = () => {}): DatabaseBackupRecord {
     const { temporary, ...record } = this.paths("preMigration");
+    let failure: unknown;
+    let filled = false;
     try {
       this.checkCaptureSpace();
+      admitted();
       this.source.prepare("VACUUM INTO ?").run(temporary);
       publishDatabaseBackup(temporary, record.path, this.publication);
     } catch (error) {
-      throw new Error(`Pre-migration database backup failed: ${errorMessage(error)}`, {
-        cause: error,
-      });
+      failure = error;
+      filled = !backupSpaceShortage(error) && this.filledVolume(error);
     } finally {
       for (const path of temporaryFiles(temporary)) {
         try {
@@ -678,6 +800,10 @@ export class DatabaseBackupService {
           reportRemovalFailure(path, error);
         }
       }
+    }
+    if (failure !== undefined) {
+      const cause = filled ? this.shortageBehind(failure) : failure;
+      throw new Error(`Pre-migration database backup failed: ${errorMessage(failure)}`, { cause });
     }
     this.pruneAfterPublish();
     return record;

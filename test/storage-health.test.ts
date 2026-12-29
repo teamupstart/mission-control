@@ -53,6 +53,7 @@ function daemon(options: { failing?: boolean; now?: () => number } = {}) {
   });
   const health = new StorageHealthService({
     backups,
+    now: options.now,
     publish: (value) => published.push(value),
   });
   backups.onChange(() => health.recompute());
@@ -78,8 +79,8 @@ test("a failed scheduled capture raises backup-failed with an id from failingSin
   assert.deepEqual(raised.problems, [{
     id: `backup-failed:scheduled:${failingSince}`,
     kind: "backup-failed",
-    message: "Scheduled database backup failed: ENOSPC: no space left on device",
-    link: { target: "backups" },
+    message: "Scheduled backup failed because the disk is full. Free up disk space. Mission Control retries automatically.",
+    link: { target: "backups", kind: "scheduled" },
   }], "the capture's own settle published the problem");
 
   // A second failure later in the same streak keeps the occurrence.
@@ -99,6 +100,52 @@ test("a failed scheduled capture raises backup-failed with an id from failingSin
   const again = daemon({ failing: true, now: () => clock });
   await assert.rejects(again.backups.captureScheduled(), /ENOSPC/);
   assert.deepEqual(problemIds(again.health.current()), [`backup-failed:scheduled:${clock}`]);
+});
+
+test("the last space refusal gives immediate advice even for a recent scheduled success", () => {
+  const failure = (message: string) => backupFailedProblems(databaseBackupStatusFrom({
+    scheduled: { lastSuccessAt: 1, failingSince: 2, lastFailure: { at: 2, kind: "scheduled", message } },
+  }))[0]!.message;
+  const legacy = "Insufficient backup workspace for snapshot: need 104857600 bytes, 67108864 available";
+  assert.match(failure(legacy), /100 MiB.*64 MiB.*Free up disk space/);
+  assert.match(failure(legacy + ". Backup folder holds 52428800 bytes in published copies."), /50 MiB.*Free up disk space/);
+  assert.match(failure("permission denied"), /permission denied/);
+});
+
+test("scheduled health crosses twice the configured interval even without another capture and survives manual success", async t => {
+  const start = Date.UTC(2026, 9, 27, 12);
+  let clock = start;
+  const { backups, health } = daemon({ now: () => clock });
+  await backups.captureScheduled();
+  const key = APP_CONFIG_ENTRIES.backups.key;
+  t.after(() => { openDb().prepare("DELETE FROM app_config WHERE key = ?").run(key); });
+  openDb().prepare("INSERT OR REPLACE INTO app_config(key, value) VALUES (?, ?)").run(key, JSON.stringify({ intervalHours: 3 }));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  clock += 6 * HOUR;
+  assert.deepEqual(health.recompute().problems, []);
+  clock++;
+  t.mock.timers.tick(1);
+  const warning = health.current().problems[0]!;
+  assert.match(warning.message, /more than 6 hours/);
+  t.mock.timers.reset();
+  await backups.captureManual();
+  assert.deepEqual(health.current().problems, [warning]);
+  assert.deepEqual(daemon({ now: () => clock }).health.recompute().problems, [warning]);
+  await backups.captureScheduled();
+  assert.deepEqual(health.current().problems, []);
+});
+
+test("a schedule with no success gets a durable grace period that manual successes cannot restart", async () => {
+  let clock = Date.UTC(2026, 9, 27, 12);
+  const first = daemon({ now: () => clock });
+  first.backups.startSchedule();
+  assert.deepEqual(first.health.recompute().problems, []);
+  clock += HOUR;
+  await first.backups.captureManual();
+  const restarted = daemon({ now: () => clock });
+  restarted.backups.startSchedule();
+  clock += HOUR + 1;
+  assert.match(restarted.health.recompute().problems[0]!.message, /more than 2 hours/);
 });
 
 test("a Back up now failure raises only backup-failed:manual, and a manual success clears both kinds", async () => {

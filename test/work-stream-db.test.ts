@@ -7,12 +7,17 @@ import { REPO_PALETTE } from "../src/shared/repo-palette.ts";
 import {
   WORK_STREAM_ARCHIVED_NAME_GUIDANCE,
   WORK_STREAM_COLORS,
+  WORK_STREAM_COLOR_IDS,
+  WORK_STREAM_COLOR_NAMES,
   WORK_STREAM_NAME_MAX,
+  WORK_STREAM_PALETTE,
   encodeWorkStreamId,
   isWorkStreamColor,
   isWorkStreamId,
   shouldAutoReopenWorkStream,
   validateWorkStreamName,
+  workStreamColorId,
+  workStreamColorLabel,
   workStreamCompletionReadiness,
 } from "../src/shared/work-stream.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -43,11 +48,51 @@ function freshDb(): DatabaseSync {
   return new DatabaseSync(path);
 }
 
-test("work stream id encoding, validation, palette sharing, and name rules", () => {
-  assert.deepEqual(WORK_STREAM_COLORS, REPO_PALETTE);
-  assert.equal(WORK_STREAM_COLORS.length, 6);
-  for (const color of REPO_PALETTE) assert.equal(isWorkStreamColor(color), true);
+test("work stream id encoding, validation, 18-color palette, and name rules", () => {
+  // Repository palette stays unchanged at 6 colors so existing repo hashes never shift.
+  assert.equal(REPO_PALETTE.length, 6);
+  assert.deepEqual(REPO_PALETTE, [
+    "#e0714a",
+    "#b9c33a",
+    "#19b3b8",
+    "#7b7ef0",
+    "#cc66e0",
+    "#ee6392",
+  ]);
+
+  // Work streams offer at least 18 distinct named colors and preserve every original color.
+  assert.ok(WORK_STREAM_COLORS.length >= 18, `expected >= 18 colors, got ${WORK_STREAM_COLORS.length}`);
+  assert.equal(WORK_STREAM_PALETTE.length, WORK_STREAM_COLORS.length);
+  assert.equal(WORK_STREAM_COLORS[0], REPO_PALETTE[0], "default color remains Coral");
+  assert.equal(new Set(WORK_STREAM_COLORS).size, WORK_STREAM_COLORS.length, "colors must be unique");
+  assert.equal(
+    new Set(WORK_STREAM_PALETTE.map((entry) => entry.id)).size,
+    WORK_STREAM_PALETTE.length,
+    "color ids must be unique",
+  );
+  assert.equal(
+    new Set(WORK_STREAM_PALETTE.map((entry) => entry.name.toLowerCase())).size,
+    WORK_STREAM_PALETTE.length,
+    "color names must be unique",
+  );
+
+  for (const color of REPO_PALETTE) {
+    assert.equal(isWorkStreamColor(color), true, `legacy color ${color} must stay valid`);
+  }
+  for (const entry of WORK_STREAM_PALETTE) {
+    assert.equal(isWorkStreamColor(entry.color), true);
+    assert.equal(WORK_STREAM_COLOR_NAMES[entry.color], entry.name);
+    assert.equal(workStreamColorLabel(entry.color), entry.name);
+    assert.notEqual(entry.name, entry.color, "name must be human-readable, not raw hex");
+    assert.equal(WORK_STREAM_COLOR_IDS[entry.color], entry.id);
+    assert.equal(workStreamColorId(entry.color), entry.id);
+  }
   assert.equal(isWorkStreamColor("#000000"), false);
+  assert.equal(workStreamColorId("#000000"), null);
+  for (const inherited of ["toString", "valueOf", "constructor", "__proto__"]) {
+    assert.equal(workStreamColorId(inherited), null, `inherited key ${inherited} must return null`);
+    assert.equal(workStreamColorLabel(inherited), inherited, `inherited key ${inherited} must fall back to input`);
+  }
 
   const deterministic = encodeWorkStreamId(1_700_000_000_000, new Uint8Array(10).fill(0x5a));
   assert.ok(isWorkStreamId(deterministic));
@@ -241,6 +286,223 @@ test("fresh schema and upgrades from schema 170 and immediate predecessor 180 ru
       assert.ok(idx);
     } finally {
       d.close();
+    }
+  }
+
+  // Simulate pre-191 database with legacy 6-color CHECK constraint and existing work streams.
+  {
+    const legacy6 = freshDb();
+    try {
+      db.upgradeDatabaseToCurrentSchema(legacy6);
+      legacy6.exec(`
+        DROP INDEX IF EXISTS idx_work_streams_status_id;
+        DROP INDEX IF EXISTS idx_work_streams_archived_order;
+        DROP TABLE work_streams;
+        CREATE TABLE work_streams (
+          id            TEXT NOT NULL PRIMARY KEY,
+          name          TEXT NOT NULL,
+          name_key      TEXT NOT NULL UNIQUE,
+          color         TEXT NOT NULL CHECK(color IN ('#e0714a','#b9c33a','#19b3b8','#7b7ef0','#cc66e0','#ee6392')),
+          status        TEXT NOT NULL CHECK(status IN ('open','archived')),
+          first_task_at INTEGER,
+          created_at    INTEGER NOT NULL,
+          archived_at   INTEGER,
+          updated_at    INTEGER NOT NULL
+        );
+        CREATE INDEX idx_work_streams_status_id ON work_streams(status, id);
+        CREATE INDEX idx_work_streams_archived_order ON work_streams(archived_at DESC, id DESC) WHERE status = 'archived';
+        PRAGMA user_version = 190;
+      `);
+      const existingIds = REPO_PALETTE.map((color, idx) => {
+        const id = mintWorkStreamId(1_700_000_001_000 + idx);
+        insertWorkStreamRow(legacy6, {
+          id,
+          name: `Legacy ${idx}`,
+          nameKey: `legacy ${idx}`,
+          color,
+          status: idx === 5 ? "archived" : "open",
+          firstTaskAt: idx === 0 ? 1234 : null,
+          createdAt: 1000 + idx,
+          archivedAt: idx === 5 ? 2000 : null,
+          updatedAt: 1500 + idx,
+        });
+        return { id, color };
+      });
+      // Assign existing tasks to both open and archived legacy work streams and turn on FK checks
+      // to confirm the v191 table rebuild keeps task memberships intact with foreign_key_check clean.
+      legacy6.exec("PRAGMA foreign_keys = ON;");
+      legacy6
+        .prepare(
+          `INSERT INTO tasks (id, work_stream_id, title, intent, kind, agent, repo_root, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'ship', 'claude', '/repo', ?, 1200, 1200)`,
+        )
+        .run("legacy-open-task", existingIds[0]!.id, "Open Stream Task", "Keep stream", "backlog");
+      legacy6
+        .prepare(
+          `INSERT INTO tasks (id, work_stream_id, title, intent, kind, agent, repo_root, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'ship', 'claude', '/repo', ?, 1200, 1200)`,
+        )
+        .run("legacy-archived-task", existingIds[5]!.id, "Archived Stream Task", "Keep archived stream", "done");
+
+      const newColors = WORK_STREAM_COLORS.filter((c) => !(REPO_PALETTE as readonly string[]).includes(c));
+      assert.ok(newColors.length >= 12);
+      // Before migration, a new color is rejected by the legacy 6-color CHECK constraint.
+      assert.throws(() => {
+        insertWorkStreamRow(legacy6, {
+          id: mintWorkStreamId(1_700_000_002_000),
+          name: "Pre-migration new color",
+          nameKey: "pre-migration new color",
+          color: newColors[0]!,
+          status: "open",
+          firstTaskAt: null,
+          createdAt: 3000,
+          archivedAt: null,
+          updatedAt: 3000,
+        });
+      });
+
+      // Upgrade twice to verify idempotency and preservation of existing work streams and tasks.
+      db.upgradeDatabaseToCurrentSchema(legacy6);
+      db.upgradeDatabaseToCurrentSchema(legacy6);
+      assert.deepEqual(legacy6.prepare("PRAGMA foreign_key_check").all(), []);
+      assert.equal(
+        (legacy6.prepare("SELECT work_stream_id FROM tasks WHERE id = 'legacy-open-task'").get() as { work_stream_id: string | null }).work_stream_id,
+        existingIds[0]!.id,
+      );
+      assert.equal(
+        (legacy6.prepare("SELECT work_stream_id FROM tasks WHERE id = 'legacy-archived-task'").get() as { work_stream_id: string | null }).work_stream_id,
+        existingIds[5]!.id,
+      );
+      assert.equal(
+        (legacy6.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+        db.CURRENT_DATABASE_SCHEMA_VERSION,
+      );
+      for (const { id, color } of existingIds) {
+        const row = getWorkStreamRow(id, legacy6);
+        assert.ok(row, `legacy stream ${id} must survive migration`);
+        assert.equal(row.color, color, `legacy stream ${id} must keep its color`);
+      }
+      assert.equal(getWorkStreamRow(existingIds[0]!.id, legacy6)?.firstTaskAt, 1234);
+      assert.equal(getWorkStreamRow(existingIds[5]!.id, legacy6)?.status, "archived");
+      assert.equal(getWorkStreamRow(existingIds[5]!.id, legacy6)?.archivedAt, 2000);
+
+      // Every new color is accepted after migration, while invalid colors remain rejected.
+      for (const [idx, color] of newColors.entries()) {
+        const id = mintWorkStreamId(1_700_000_003_000 + idx);
+        insertWorkStreamRow(legacy6, {
+          id,
+          name: `Expanded ${idx}`,
+          nameKey: `expanded ${idx}`,
+          color,
+          status: "open",
+          firstTaskAt: null,
+          createdAt: 4000 + idx,
+          archivedAt: null,
+          updatedAt: 4000 + idx,
+        });
+        assert.equal(getWorkStreamRow(id, legacy6)?.color, color);
+      }
+      assert.throws(() => {
+        legacy6.prepare(
+          `INSERT INTO work_streams (id, name, name_key, color, status, created_at, updated_at)
+           VALUES (?, 'Still Bad', 'still bad', '#123456', 'open', 1, 1)`,
+        ).run(mintWorkStreamId());
+      });
+      const idx1 = legacy6.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_work_streams_status_id'").get();
+      const idx2 = legacy6.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_work_streams_archived_order'").get();
+      assert.ok(idx1);
+      assert.ok(idx2);
+    } finally {
+      legacy6.close();
+    }
+  }
+
+  // Verify the v191 palette rebuild is atomic: if the row copy fails mid-rebuild, the entire
+  // rename + table creation rolls back so existing rows are never stranded or hidden behind an
+  // empty replacement table, and retrying after clearing the failure upgrades cleanly.
+  {
+    const rollbackDb = freshDb();
+    try {
+      db.upgradeDatabaseToCurrentSchema(rollbackDb);
+      rollbackDb.exec(`
+        DROP INDEX IF EXISTS idx_work_streams_status_id;
+        DROP INDEX IF EXISTS idx_work_streams_archived_order;
+        DROP TABLE work_streams;
+        CREATE TABLE work_streams (
+          id            TEXT NOT NULL PRIMARY KEY,
+          name          TEXT NOT NULL,
+          name_key      TEXT NOT NULL UNIQUE,
+          color         TEXT NOT NULL CHECK(color IN ('#e0714a','#b9c33a','#19b3b8','#7b7ef0','#cc66e0','#ee6392')),
+          status        TEXT NOT NULL CHECK(status IN ('open','archived')),
+          first_task_at INTEGER,
+          created_at    INTEGER NOT NULL,
+          archived_at   INTEGER,
+          updated_at    INTEGER NOT NULL
+        );
+        CREATE INDEX idx_work_streams_status_id ON work_streams(status, id);
+        CREATE INDEX idx_work_streams_archived_order ON work_streams(archived_at DESC, id DESC) WHERE status = 'archived';
+        PRAGMA user_version = 190;
+      `);
+      const validId = mintWorkStreamId(1_700_000_010_001);
+      const invalidId = mintWorkStreamId(1_700_000_010_002);
+      insertWorkStreamRow(rollbackDb, {
+        id: validId,
+        name: "Valid Legacy",
+        nameKey: "valid legacy",
+        color: REPO_PALETTE[0],
+        status: "open",
+        firstTaskAt: 500,
+        createdAt: 500,
+        archivedAt: null,
+        updatedAt: 500,
+      });
+      // Inject a row that fails the replacement table's CHECK constraint during INSERT...SELECT.
+      rollbackDb.exec("PRAGMA ignore_check_constraints = ON;");
+      rollbackDb
+        .prepare(
+          `INSERT INTO work_streams (id, name, name_key, color, status, first_task_at, created_at, archived_at, updated_at)
+           VALUES (?, 'Corrupt Row', 'corrupt row', '#000000', 'open', NULL, 600, NULL, 600)`,
+        )
+        .run(invalidId);
+      rollbackDb.exec("PRAGMA ignore_check_constraints = OFF;");
+
+      assert.throws(() => db.upgradeDatabaseToCurrentSchema(rollbackDb));
+
+      // The rename and replacement table must be completely rolled back.
+      assert.equal(
+        rollbackDb
+          .prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams_before_palette_v191'`)
+          .get(),
+        undefined,
+        "backup table must not remain after rolled-back rebuild",
+      );
+      const ddlAfterRollback = rollbackDb
+        .prepare(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'work_streams'`)
+        .get() as { sql: string };
+      assert.equal(
+        ddlAfterRollback.sql.includes("#22cc64"),
+        false,
+        "original legacy DDL must remain intact after rollback",
+      );
+      assert.equal(getWorkStreamRow(validId, rollbackDb)?.name, "Valid Legacy");
+      assert.ok(
+        rollbackDb.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_work_streams_status_id'`).get(),
+      );
+      assert.ok(
+        rollbackDb.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_work_streams_archived_order'`).get(),
+      );
+
+      // Once the corrupt row is removed, re-running the upgrade completes and preserves valid rows.
+      rollbackDb.prepare("DELETE FROM work_streams WHERE id = ?").run(invalidId);
+      db.upgradeDatabaseToCurrentSchema(rollbackDb);
+      assert.equal(getWorkStreamRow(validId, rollbackDb)?.name, "Valid Legacy");
+      assert.equal(getWorkStreamRow(validId, rollbackDb)?.color, REPO_PALETTE[0]);
+      assert.equal(
+        (rollbackDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+        db.CURRENT_DATABASE_SCHEMA_VERSION,
+      );
+    } finally {
+      rollbackDb.close();
     }
   }
 });

@@ -215,6 +215,14 @@ The tool returns at once so the agent can carry on.
   the inbox does not clear it; Mission
   Control records only when you first opened it, with no visible count. A report row has no
   **Dismiss**: one of those is how it leaves.
+- **Open session**, at the top right of a report, closes the inbox and shows the session that
+  filed it, without marking the report read. A session that is running but cannot take a message
+  still has the button. It opens the session a reply would reach: for a resident, the session that
+  filed the report while that session can take a message, even after **Restart on new profile**
+  has replaced its run, and otherwise the run that is up now. When neither can take a message,
+  the session that filed the report opens if it is still running, else the current run. With no
+  running session the header reads **Session ended**, or **Not running** for a resident. A notice from Mission
+  Control has no session and shows neither.
 - **Mark read** is an open report's default action. It leads the card's one row of controls as
   the primary button, followed by **Send reply** (or **Start a follow-up task**), with **Mute** at
   the far end. The reply box and that row are docked at the foot of the pane, so they stay in
@@ -858,10 +866,24 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   or one from a session started before you turned this on) and a single Reply show their own text
   in order, clipped at about 14 lines with **Show the rest**. The list row leads with **For you**,
   then what happened, then the opening of the text. Conversation cards that combine several
-  Replies are unchanged, and none of this marks anything read. **Written detail** then sets only
+  Replies are unchanged by it (see **Reply briefs** below), and none of this marks anything read. **Written detail** then sets only
   the length of list rows, the grouped conversation summaries and the writing guidance. Turn it off to
   get the previous previews back at once; briefs already posted are kept. How an agent
   supplies one is in [Agent reports](sessions.md#agent-reports).
+- **Reply briefs (preview).** With **Reply briefs** (`reply-briefs`) on in **Settings > Feature
+  flags**, an agent sends the same kind of brief with its final reply to a voice request, and long
+  Replies open on it: the answer, **For you**, and **Watch out** when there is one. **Full reply**
+  opens the whole reply beneath. A single reply of about eight lines or less shows as written even
+  when it has a brief, and so does any reply without one. A conversation of several unread Replies
+  opens on the newest one's brief, however short that reply is. The others are listed under
+  **Earlier**, newest first, on one line each that opens to the full text. A **For you** from an
+  earlier reply stays on its line, because Mission Control does not know whether you settled it
+  since. The conversation card then has no **Caveats and notes**, **References**, conflict note or
+  automatic summary. The list row leads with the newest answer and what it needs from you, and
+  names an earlier request when the newest reply has none. Actions, counts and originals are
+  unchanged, and opening text marks nothing read. This switch and **Report briefs** work
+  separately. How an agent supplies one is in [Replies in the
+  inbox](voice.md#replies-in-the-inbox-preview).
 - **Future Report guidance.** Written detail also supplies matching writing-style guidance for
   future Reports while preserving your custom posting instructions; see
   [Agent reports](sessions.md#agent-reports) for the precedence, budget, and startup timing
@@ -936,7 +958,9 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   Validated summaries live only in daemon memory (at most 100 groups, 4 KiB each), carry a safe
   **AI summary** label with the provider name, and never alter counts, actions, or originals.
   Turning automatic summaries off cancels queued and in-flight jobs and clears AI text across all
-  windows immediately (prior transmissions cannot be recalled).
+  windows immediately (prior transmissions cannot be recalled). While
+  **Reply briefs** is on, none are written or shown. Your choice is kept and applies again, from a
+  fresh activation epoch, when you turn that preview off.
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
   `ui.inbox.writtenDetail` and `ui.inbox.automaticSummaries` session read and operator-only write
   rules, [Models](models.md#the-background-jobs) for the `inbox-summary` job constraints,

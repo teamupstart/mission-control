@@ -437,9 +437,10 @@ async function unverifiedOutcome(review: ReturnType<typeof unverifiedReview>, ex
  return r.outcome;
 }
 test("a gate-incomplete review with verified blocking findings fails whatever its exit code was", async () => {
- for (const exitCode of [1, 2]) {
+ for (const exitCode of [0, 1, 2]) {
   const outcome = await unverifiedOutcome(unverifiedReview({ major: 1 }, 2), exitCode);
   assert.equal(outcome.status, "failed", `exit ${exitCode}`);
+  assert.equal(WorkflowCheckOutcomeSchema.parse(outcome).changesRequested, true);
   assert.doesNotMatch(outcome.note, /unverified|could not be verified/i, "the note reaches the session and reviewers");
   assert.match(outcome.warning ?? "", /2 findings could not be verified by CodeRabbit and were not counted toward the gate/);
  }
@@ -447,6 +448,7 @@ test("a gate-incomplete review with verified blocking findings fails whatever it
 test("a gate-incomplete review with only advisory verified findings passes with a warning and spends one run", async () => {
  const outcome = await unverifiedOutcome(unverifiedReview({ minor: 1 }, 1), 1);
  assert.equal(outcome.status, "passed");
+ assert.equal(outcome.changesRequested, undefined);
  assert.match(outcome.warning ?? "", /1 finding could not be verified by CodeRabbit and was not counted toward the gate/);
  assert.equal(outcome.review!.remainingRuns, 9);
  assert.equal(outcome.review!.unverified, 1);
@@ -480,13 +482,16 @@ test("an incomplete review names its real cause and still blocks without a Setup
   assert.equal(r.setup, undefined);
  }
 });
-test("exit 2 alone never fails a review that has unverified findings, but still fails one that has none", async () => {
+test("exit 2 without blocking findings or unverified findings is inconsistent and requires recovery", async () => {
  const withUnverified = await unverifiedOutcome(unverifiedReview({ minor: 1 }, 1), 2);
  assert.equal(withUnverified.status, "passed", "only verified findings may decide a gate-incomplete review");
  const d = deps(); d.execute = async () => ({ kind: "exited", exitCode: 2, output: "", truncatedBytes: 0, review: cleanReview });
  const r = await runCheck(input(), d);
- assert.equal(r.kind, "outcome");
- if (r.kind === "outcome") assert.equal(r.outcome.status, "failed", "the CLI's own gate-blocked code still fails a review with nothing unverified");
+ assert.equal(r.kind, "action_required");
+ if (r.kind === "action_required") {
+  assert.equal(r.review?.status, "incomplete");
+  assert.match(r.reason, /exit code 2.*no verified blocking findings/);
+ }
 });
 
 test("the output tail a session reads is the CLI's structured records only", async () => {

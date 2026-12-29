@@ -7,6 +7,8 @@ import {
   customWordSpellingProblem,
   customWordWarnings,
   customWordWarningText,
+  DEFAULT_VOICE_CUSTOM_WORDS,
+  defaultVoiceCustomWords,
   formatCustomWords,
   importCustomWords,
   StoredVoiceCustomWordsSchema,
@@ -188,10 +190,18 @@ test("multi-word forms and words keep the word timings aligned with the text", (
 });
 
 test("the list is a voice setting: at most 100 words of 1 to 40 characters, five forms each, Normal by default", () => {
-  assert.deepEqual(VOICE_CONFIG_DEFAULTS.customWords, []);
+  assert.deepEqual(VOICE_CONFIG_DEFAULTS.customWords, [{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }]);
+  assert.deepEqual(DEFAULT_VOICE_CUSTOM_WORDS, [{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }]);
+  assert.notEqual(defaultVoiceCustomWords(), defaultVoiceCustomWords());
+  assert.deepEqual(VoiceConfigSchema.parse({}).customWords, [{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }]);
+  assert.deepEqual(VoiceConfigSchema.parse({ customWords: [] }).customWords, []);
+  assert.equal(applyCustomWords("Side kick, check the build", VOICE_CONFIG_DEFAULTS.customWords), "Sidekick, check the build");
+  assert.equal(applyCustomWords("ask side kick now", VOICE_CONFIG_DEFAULTS.customWords), "ask Sidekick now");
+  assert.equal(applyCustomWords("side kicks stay", VOICE_CONFIG_DEFAULTS.customWords), "side kicks stay");
   const patch = VoiceConfigPatchSchema.parse({ customWords: [{ word: "  MySQL ", heardAs: [" my  sequel", "My Sequel"] }] });
   assert.deepEqual(patch.customWords, [{ word: "MySQL", heardAs: ["my sequel"], boost: "normal" }]);
   assert.deepEqual(applyVoiceConfigPatch(VOICE_CONFIG_DEFAULTS, patch).customWords, patch.customWords);
+  assert.deepEqual(applyVoiceConfigPatch(VOICE_CONFIG_DEFAULTS, { customWords: [] }).customWords, []);
   const many = Array.from({ length: VOICE_CUSTOM_WORDS_MAX + 1 }, (_, index) => ({ word: `word${index}`, heardAs: [] }));
   assert.equal(VoiceCustomWordListSchema.safeParse(many.slice(0, VOICE_CUSTOM_WORDS_MAX)).success, true);
   assert.equal(VoiceCustomWordListSchema.safeParse(many).success, false);

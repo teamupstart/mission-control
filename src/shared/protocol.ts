@@ -85,7 +85,7 @@ import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
-import { RequestIdSchema } from "./voice-direct-answers.ts";
+import { RequestIdSchema, SpokenReplyInputSchema } from "./voice-direct-answers.ts";
 import { VOICE_REPLY_SNAPSHOT_TOKEN_RE } from "./voice-replies.ts";
 import { REPORT_BRIEF_LIMITS, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
 import { plainLinkText } from "./inbox-links.ts";
@@ -1361,6 +1361,20 @@ export const ReportBriefSchema = z.object({
 });
 
 /**
+ * What an agent sends with `spoken_reply`, with the brief of its final reply (`reply-briefs`): the
+ * same lines and limits as a report's. Always optional, and refused with a work update, which must
+ * stand alone. A session's tool offers `brief` only when the preview was on as it started.
+ */
+export const BriefedSpokenReplyInputSchema = SpokenReplyInputSchema.safeExtend({
+  brief: ReportBriefSchema.extend({
+    outcome: ReportBriefSchema.shape.outcome
+      .describe(`Your answer, or what happened, in one or two plain sentences (${REPORT_BRIEF_LIMITS.outcome} characters)`),
+    watchOut: ReportBriefSchema.shape.watchOut
+      .describe(`Only something that would change what the operator does next (${REPORT_BRIEF_LIMITS.watchOut} characters). Omit it otherwise; most replies have none`),
+  }).optional().describe("What the operator reads first, written by you. Only with a final reply"),
+});
+
+/**
  * What an agent sends with `post_report`. The MCP tool validates the same fields first, so the
  * agent reads a refusal rather than a transport error; this is the daemon's own check.
  */
@@ -1447,7 +1461,8 @@ export const InboxWrittenDetailSchema = z.enum(INBOX_WRITTEN_DETAILS);
  * than filling a missing base field in, so a malformed answer reads as a failure and never as an
  * empty editor; the two Focused Inbox fields (`style`, `writtenDetail`) are optional and omitted
  * while `focused-inbox` is off. (`GET /mcp/reports/guidance` uses a smaller payload of
- * `{ guidance, style?, brief? }`, whose `brief: true` makes the tool require one.)
+ * `{ guidance, style?, brief?, replyBrief? }`: `brief: true` makes `post_report` require one, and
+ * `replyBrief: true` makes `spoken_reply` ask for one.)
  */
 export const ReportGuidanceViewSchema = z.object({
   /** The operator's own text, or null while the default is in force. */
@@ -2537,7 +2552,9 @@ export const CreateWorkStreamSchema = z.object({
 export type CreateWorkStream = z.infer<typeof CreateWorkStreamSchema>;
 
 export const McpCreateWorkStreamSchema = CreateWorkStreamSchema.extend({
-  color: WorkStreamColorSchema.default(WORK_STREAM_COLORS[0]).describe("Optional work stream palette color"),
+  color: WorkStreamColorSchema.default(WORK_STREAM_COLORS[0]).describe(
+    "Optional work stream palette color (one of the 18 named hex swatches; defaults to Coral #e0714a)",
+  ),
 }).strict();
 
 export const UpdateWorkStreamSchema = z
@@ -9337,6 +9354,7 @@ export const CodeRabbitReviewSummarySchema = z.object({
 
 /** What a Check node recorded, read back out of `workflow_node_attempts.output_json`. */
 export const WorkflowCheckOutcomeSchema = z.object({
+  changesRequested: z.literal(true).optional(),
   localInspector: LocalInspectorReviewSchema.optional(),
   review: CodeRabbitReviewSummarySchema.optional(),
   warning: z.string().max(2000).optional(),

@@ -198,6 +198,73 @@ test("pressing a stage row chooses that stage", () => {
   assert.deepEqual(picked, [1]);
 });
 
+test("the 32-column stage picker shows complete status text for change-only and mixed stages", () => {
+  for (const statusLabel of ["Changes requested", "Failed"]) {
+    const failed = VIEW.stages![0]!;
+    const stages = [{
+      ...failed,
+      name: "Command · CodeRabbit",
+      statusLabel,
+      members: statusLabel === "Changes requested"
+        ? [{ name: "CodeRabbit", kind: "check" as const, tone: "failed" as const }]
+        : [{ name: "CodeRabbit", kind: "check" as const, tone: "failed" as const }, failed.members[0]!],
+      rows: [],
+    }];
+    const view = { ...VIEW, stages };
+    // The second width has exactly enough room for the status on the button.
+    for (const columns of [32, 33 + statusLabel.length]) {
+      const tree = drawWorkflowBand(UI, { ...FRAME, columns }, {
+        band: buildBand(RUNS, view, open()), tabs: RUNS, problem: null, loaded: true,
+      }, () => undefined);
+      const body = walk(tree).find(({ props }) => props.key === "workflow-band:body")!;
+      assert.ok(words(body).includes(statusLabel), `expected visible ${statusLabel}: ${words(body)}`);
+      if (statusLabel === "Failed") assert.ok(!words(body).includes("Changes requested"));
+      assert.equal(walk(body).find(({ props }) => props.key === "workflow-band:stage:0")?.type, "Button");
+    }
+  }
+});
+
+test("expanded details and a wrapped stage caption fit in a ten-row picker", () => {
+  const view = { ...VIEW, stages: [{
+    ...VIEW.stages![0]!, name: "Command · CodeRabbit", statusLabel: "Changes requested",
+    rows: [{ key: "cr", tone: "failed" as const, title: "CodeRabbit", meta: "Exit 0", note: "1 finding", tail: [] }],
+  }] };
+  const tree = drawWorkflowBand(UI, { columns: 32, maxRows: 10, isFocused: true }, {
+    band: buildBand(RUNS, view, open()), tabs: RUNS, problem: null, loaded: true,
+  }, () => undefined);
+  const body = walk(tree).find(({ props }) => props.key === "workflow-band:body")!;
+  assert.ok(1 + (body.props.children as unknown[]).length <= 10);
+  assert.match(words(body), /Changes requested/);
+  assert.match(words(body), /Exit 0/);
+  assert.match(words(body), /Esc close/);
+});
+
+test("a ten-row picker keeps the change request inside a mixed stage with a second stage", () => {
+  const [first, second] = VIEW.stages!;
+  const view = { ...VIEW, stages: [{
+    ...first!, name: "Parallel commands", statusLabel: "Failed",
+    members: [
+      ...first!.members.slice(0, 1),
+      { name: "Command · coderabbit", kind: "check" as const, tone: "failed" as const },
+    ],
+    rows: [
+      ...first!.rows,
+      { key: "cr", tone: "failed" as const, title: "$ coderabbit review --agent", meta: "Changes requested · exit 1", note: null, tail: [] },
+    ],
+  }, second!] };
+  const tree = drawWorkflowBand(UI, { columns: 32, maxRows: 10, isFocused: true }, {
+    band: buildBand(RUNS, view, open()), tabs: RUNS, problem: null, loaded: true,
+  }, () => undefined);
+  const body = walk(tree).find(({ props }) => props.key === "workflow-band:body")!;
+  assert.ok(1 + (body.props.children as unknown[]).length <= 10);
+  const caption = walk(body).find(({ props }) => props.key === "workflow-band:stage-status:0:0");
+  assert.match(words(caption), /Failed/);
+  assert.ok(walk(body).some(({ props }) => props.key === "workflow-band:stage:1"));
+  const check = walk(body).find(({ props }) => props.key === "workflow-band:detail:cr:title");
+  assert.match(words(check), /coderabbit +Changes requested/);
+  assert.match(words(body), /Esc close/);
+});
+
 test("an earlier round says which round the run is on now", () => {
   const earlier = { ...VIEW, round: { number: 1, inspectorOnly: false } };
   const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, earlier, open({ round: 1 })), tabs: RUNS, problem: null, loaded: true }, () => undefined);

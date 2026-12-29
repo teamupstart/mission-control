@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, test } from "node:test";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 import { VOICE_PREFIX_RECOVERY_FLAG } from "../src/shared/voice.ts";
-import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
+import { DEFAULT_VOICE_CUSTOM_WORDS, defaultVoiceCustomWords, VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 import { app, applyFeatureFlagIntent, cards, listenerId, name, post, readHeard, registry, roster, token, utterancePath, voiceStateStore } from "./helpers/voice-http.ts";
 
 const config = (body: unknown) => app.request("/api/voice/config", { method: "PUT",
@@ -15,7 +15,7 @@ const MYSQL = [{ word: "kubectl", heardAs: ["cube control"], boost: "normal" }, 
 
 afterEach(async () => {
   applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: true });
-  await config({ customWords: [] });
+  await config({ customWords: defaultVoiceCustomWords() });
   applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: false });
 });
 
@@ -37,14 +37,36 @@ async function speak(text: string, original?: string) {
   return { accepted: (await response.json()).accepted as boolean, preview, heard };
 }
 
-test("custom words are saved in the voice config as one list, validated like the dashboard's write", async () => {
+test("custom words start with Sidekick by default and are validated like the dashboard's write", async () => {
   applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: true });
-  assert.deepEqual((await readConfig()).customWords, []);
+  assert.deepEqual((await readConfig()).customWords, DEFAULT_VOICE_CUSTOM_WORDS);
   assert.equal((await config({ customWords: MYSQL })).status, 200);
   assert.deepEqual((await readConfig()).customWords, MYSQL);
   assert.equal((await config({ customWords: [{ word: "Kansas", heardAs: ["cancel"] }] })).status, 400);
   assert.equal((await config({ customWords: [{ word: "a:b" }] })).status, 400);
   assert.deepEqual((await readConfig()).customWords, MYSQL);
+});
+
+test("the default Sidekick custom word rewrites live preview and final transcript while the preview is on", async () => {
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: true });
+  const sidekick = name("Sidekick");
+  voiceStateStore.useRoster(() => [...roster, sidekick]);
+  try {
+    const on = await speak("Side kick, check the build.");
+    assert.equal(on.accepted, true);
+    assert.equal(on.preview, "Sidekick, check the build.");
+    assert.equal(on.heard?.text, "Sidekick, check the build.");
+    assert.equal(on.heard?.matchedName, "Sidekick");
+    assert.deepEqual(cards.filter(card => card.state === "pending").map(card => [card.parts[0]?.target?.name, card.parts[0]?.text]),
+      [["Sidekick", "check the build."]]);
+
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: false });
+    const off = await speak("Side kick, check the build.");
+    assert.match(off.preview ?? "", /Side kick, check the build\.$/u);
+    assert.equal(off.heard?.text, "Side kick, check the build.");
+  } finally {
+    voiceStateStore.useRoster(() => roster);
+  }
 });
 
 test("the daemon corrects the live preview and the final transcript before routing and Recently heard", async () => {

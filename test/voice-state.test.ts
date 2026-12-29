@@ -117,7 +117,7 @@ test("the config schema holds every contract A field with its default", () => {
     conversationRouting: false,
     decisionProvider: null,
     backend: "auto",
-    customWords: [],
+    customWords: [{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }],
   });
   // A stored row from before a field existed gains it with its default.
   assert.equal(VoiceConfigSchema.parse({ muted: true }).cancelWindow.seconds, 4);
@@ -1214,6 +1214,18 @@ test("custom words reach only a listener that boosts them, with their preview on
   // A listener whose hello does not say it boosts, like an older one, gets the directive it always got.
   h.store.acceptHello(listenerId, HELLO);
   assert.equal("vocabulary" in h.store.directive(), false);
+});
+
+test("the default Sidekick custom word reaches a boosting listener only while voice-custom-words is on", t => {
+  const speechDirectory = tempDir("custom-words-default-");
+  t.after(() => rmSync(speechDirectory, { recursive: true, force: true }));
+  const h = harness({ speechDirectory });
+  t.after(() => h.store.reset());
+  h.store.acceptHello(listenerId, { ...HELLO, boostsVocabulary: true });
+  assert.equal("vocabulary" in h.store.directive(), false, "preview off: default Sidekick word is not sent");
+
+  h.flags.add(VOICE_CUSTOM_WORDS_FLAG);
+  assert.deepEqual(h.store.directive().vocabulary, [{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }]);
 });
 
 test("a Push-to-talk hold never carries the first-preview hold", t => {

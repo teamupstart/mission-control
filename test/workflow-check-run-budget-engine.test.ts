@@ -30,6 +30,7 @@ import type {
 } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView } from "../src/shared/workflow.ts";
 import { workflowRunAttention } from "../src/shared/workflow-attention.ts";
+import { workflowStageLedger } from "../src/shared/workflow-stage-status.ts";
 import { gitIn, seedGitHistory } from "./helpers/git-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -1857,6 +1858,114 @@ const coderabbitGraph: PublishedWorkflowGraph = {
   ...budgetGraph,
   nodes: budgetGraph.nodes.map((node) => node.kind === "check" ? { ...node, slot: "coderabbit" } : node),
 };
+
+for (const path of ["runner exception", "infrastructure retry", "connection retry"] as const) {
+  test(`CodeRabbit ${path} records execution errors through retry exhaustion`, async (t) => {
+    const id = `cr-${path.replaceAll(" ", "-")}`;
+    const runId = `run-${id}`;
+    const submissionId = `submission-${id}`;
+    const graph: PublishedWorkflowGraph = {
+      nodes: coderabbitGraph.nodes.filter((node) => node.kind !== "persona" && node.kind !== "all_pass"),
+      edges: [
+        { id: "s-gate", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+        { id: "gate-pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+        { id: "gate-fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+      ],
+    };
+    const store = seedSubmission(id, 5, graph);
+    const yaml = { source: ".coderabbit.yaml" as const, enabled: true, state: "enabled" as const, digest: "a".repeat(64), diagnostic: "enabled" };
+    const evidence = { ...context.evidence, coderabbit: yaml };
+    store.updateSubmissionCapture(submissionId, {
+      context: workflowJson({ ...context, evidence }), evidence: workflowJson(evidence), fingerprint: id, status: "running",
+    }, 4);
+    const comparison = store.freezeCodeRabbitComparison(submissionId, {
+      interpreterVersion: 1, yaml, head: "a".repeat(40), baseTip: "b".repeat(40), mergeBase: "c".repeat(40),
+      baseRef: "main", severity: "major", maxRuns: 1, timeoutMs: 60_000, ruleRevision: 1, empty: false, error: null,
+    });
+    const cleanupError = "CodeRabbit execution reservation could not be released";
+    const connectionError = "CodeRabbit connection failed: WebSocket closed";
+    const cause = path === "runner exception" ? cleanupError : path === "connection retry" ? connectionError : CHECK_TIMEOUT;
+    if (path === "runner exception") {
+      const release = store.releaseCheckRun.bind(store);
+      // CodeRabbit handles executor exceptions itself. A failure in its finally block reaches the engine's catch.
+      t.mock.method(store, "releaseCheckRun", (attemptId: string, slot: string) => {
+        release(attemptId, slot);
+        throw new Error(cleanupError);
+      });
+    }
+    let clock = Date.now();
+    const engine = new WorkflowEngine(store, () => {}, {
+      now: () => clock,
+      retryBaseMs: 1,
+      runnerFor: scriptedRunner(() => "pass"),
+      resolveExecution: passingExecution,
+      workflowPolicy: checkPolicy,
+      workflowCommand: catalogFor(1),
+      checkDeps: () => ({
+        codeRabbitProbe: async () => ({ command: "/fake/coderabbit", env: {}, error: null }),
+        execute: async () => path === "connection retry" ? {
+          kind: "exited", exitCode: 1, output: "", truncatedBytes: 0,
+          review: {
+            comparison, status: "incomplete",
+            counts: { critical: 0, major: 0, minor: 0, trivial: 0, info: 0, none: 0 },
+            titles: [], diagnostic: cause, retryableConnection: true,
+          },
+        } : { kind: "infrastructure", reason: CHECK_TIMEOUT, cleanupFailed: true },
+      }),
+    });
+    engine.start();
+    try {
+      engine.activateSubmission(submissionId);
+      for (const attemptNumber of [1, 2]) {
+        await waitFor(() => {
+          const latest = store.latestAttemptForNode(submissionId, "gate");
+          return latest?.attempt === attemptNumber + 1 && latest.state === "retry_wait";
+        });
+        const retry = store.latestAttemptForNode(submissionId, "gate")!;
+        assert.ok(retry.retryAt! > clock);
+        clock = retry.retryAt!;
+        engine.wake();
+      }
+      await waitFor(() => store.getRun(runId)?.status === "blocked");
+    } finally {
+      await engine.stop();
+    }
+
+    const detail = store.runDetail(runId)!;
+    const attempts = detail.attempts.filter((attempt) => attempt.nodeId === "gate");
+    assert.deepEqual(attempts.map((attempt) => attempt.state), ["error", "error", "error"]);
+    for (const attempt of attempts) {
+      const output = attempt.output as Record<string, unknown> | null;
+      assert.equal(output?.codeRabbitExecutionError, true, `attempt ${attempt.attempt}`);
+      assert.equal(output?.changesRequested, undefined);
+      assert.equal(attempt.verdict, null);
+      assert.ok(attempt.error?.includes(cause));
+    }
+    const phase = path === "connection retry" ? "command_action_required" : "infrastructure_error";
+    assert.equal(detail.run.currentPhase, phase);
+    assert.equal(store.checkRunsSpent(runId, "coderabbit", null), 0);
+    assert.equal(detail.deliveries.length, 0);
+    assert.ok(!detail.receipts.some((receipt) => receipt.edgeId === "gate-fail"));
+    const summary = detail.summary;
+    const attention = workflowRunAttention(summary, {
+      now: clock, thresholdMs: 15 * 60_000, gateState: detail.run.gateState,
+      session: { id: summary.sessionId!, state: "idle", lastActivity: clock, noteKey: summary.noteKey },
+    });
+    assert.ok(attention);
+    const ledger = workflowStageLedger({ ...detail, summary: { ...summary, attention } }, {
+      redact: (text) => text, readArtifact: () => ({ state: "unavailable" }),
+    });
+    assert.ok(ledger);
+    const stage = ledger.stages.find(({ members }) => members.some((member) => member.slot === "coderabbit"));
+    const member = stage?.members.find((row) => row.slot === "coderabbit");
+    assert.equal(stage?.status, "Failed");
+    assert.equal(member?.status, "Command failed to run");
+    assert.equal(member.failure?.reason, path === "connection retry" ? "command_action_required"
+      : path === "infrastructure retry" ? "timeout" : "execution_error");
+    assert.ok(member.failure?.description.includes(cause));
+    if (path === "connection retry") assert.match(member.failure!.description, /Automatic connection retry limit reached/);
+  });
+}
 
 /** Takes the only check slot and keeps it until `release`, as another run's long `test` would. */
 async function occupyCheckSlot(schedule: ReturnType<typeof createCheckScheduler>) {

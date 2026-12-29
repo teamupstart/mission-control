@@ -131,3 +131,85 @@ test("the ledger grants one retry per review, and only after a refusal", () => {
   assert.equal(memory.takeRetry(), false, "a second refusal never earns another retry");
   assert.ok(!JSON.stringify(memory).includes("secret"));
 });
+
+test("an expired Inspector login refreshes and rereads once before the first provider launch", async () => {
+  let reads = 0, refreshes = 0;
+  const source = {
+    ...login,
+    readClaudeLogin: async () => {
+      reads++;
+      return JSON.stringify({ claudeAiOauth: { accessToken: String(reads), expiresAt: refreshes ? Date.now() + 3600_000 : 1 } });
+    },
+    refresh: async (signal: AbortSignal) => {
+      assert.equal(signal.aborted, false);
+      refreshes++;
+    },
+  };
+  const credentials = new ReviewCredentialMemory(source);
+  await repositoryProviderEnvironment("claude", "", { credentials, deadline: Date.now() + 1200_000 }, source);
+  assert.deepEqual([refreshes, reads, credentials.loginWait], [1, 2, undefined]);
+  assert.equal(credentials.takeRetry(), false);
+});
+
+test("a refused Keychain copy gets one CLI check, and neither process nor provider diagnostics escape", async () => {
+  let refreshes = 0;
+  const source = { ...login, refresh: async () => { refreshes++; throw Error("private CLI output"); } };
+  const credentials = new ReviewCredentialMemory(source);
+  const read = () => repositoryProviderEnvironment("claude", "", { credentials, deadline: Date.now() + 1200_000 }, source);
+  await read();
+  credentials.reject("private provider output");
+  assert.equal(credentials.takeRetry(), true);
+  await assert.rejects(read(), (error: Error) => {
+    assert.match(error.message, /same rejected credential/);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
+  assert.equal(refreshes, 1);
+  assert.deepEqual(credentials.loginWait, { refreshAt: null, rejected: true });
+  assert.equal(await credentials.probeLogin(Date.now()), undefined);
+  assert.equal(credentials.takeRetry(), false);
+});
+
+test("Inspector leaves an explicit daemon credential and an unreadable login alone", async () => {
+  let refreshes = 0, reads = 0;
+  const source = {
+    ...login,
+    readClaudeLogin: async () => { reads++; throw new Error("private lookup output"); },
+    refresh: async () => { refreshes++; },
+  };
+  const credentials = new ReviewCredentialMemory(source);
+  await repositoryProviderEnvironment("claude", "", { credentials }, { ...source, env: { ANTHROPIC_API_KEY: "fixture" } });
+  assert.equal(reads, 0);
+  await assert.rejects(repositoryProviderEnvironment("claude", "", { credentials }, source),
+    (error: Error) => !/private/.test(error.message) && /Sign in to Claude/.test(error.message));
+  assert.equal(reads, 1);
+  assert.equal(refreshes, 0);
+});
+
+test("only a supported Claude CLI gets a prompt-free status check with closed stdin, isolated cwd and a deadline", async t => {
+  const { executableLocator } = await import("../src/server/executables/locator.ts");
+  const { refreshClaudeLogin } = await import("../src/server/workflows/persona-workload/claude-refresh.ts");
+  const { tryClaudeRefresh } = await import("../src/server/workflows/persona-workload/credentials.ts");
+  const { writeFile } = await import("node:fs/promises");
+  const root = tempDir("inspector-cli-");
+  const path = join(root, "claude"), record = join(root, "calls");
+  t.mock.method(executableLocator, "resolve", async () => ({ path }));
+  const source = { ...login, refresh: refreshClaudeLogin };
+  const cli = async (version: string) => writeFile(path, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "${version} (Claude Code)"; exit 0; fi
+test "$PWD" = / && test -z "$MISSION_HOME" && ! read -r input || exit 2
+echo "$*" >> "${record}"
+echo "private stdout"
+echo "private stderr" >&2
+exec /bin/sleep 20
+`, { mode: 0o700 });
+  await cli("2.1.311");
+  const signal = new AbortController().signal;
+  await tryClaudeRefresh(source, signal, 2000);
+  await assert.rejects(readFile(record), { code: "ENOENT" });
+  await cli("2.1.358");
+  const start = performance.now();
+  await tryClaudeRefresh(source, signal, 1000);
+  assert.ok(performance.now() - start < 5000);
+  assert.equal(await readFile(record, "utf8"), "auth status --json\n");
+});

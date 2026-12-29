@@ -1,5 +1,6 @@
 import { decodeWorkflowRunLifecycle } from "./workflow-lifecycle.ts";
 import type { WorkflowLedgerEvidenceState, WorkflowLedgerFailure, WorkflowLedgerMember, WorkflowStageLedger } from "./workflow-stage-ledger.ts";
+import { COMMAND_EXECUTION_ERROR_LABEL } from "./workflow-stage-ledger.ts";
 import type {
   PersonaVerdict,
   SessionActionAttemptState,
@@ -519,7 +520,7 @@ const CHECK_STATUSES: Record<
   retry_wait: { tone: "waiting", label: "Retrying" },
   waiting: { tone: "waiting", label: "Waiting" },
   completed: { tone: "waiting", label: "No result" },
-  error: { tone: "failed", label: "Command failed to run" },
+  error: { tone: "failed", label: COMMAND_EXECUTION_ERROR_LABEL },
   cancelled: { tone: "waiting", label: "Cancelled" },
 };
 
@@ -676,10 +677,23 @@ export function checkStatus(
   }
   if (!raw) return { tone: "waiting", label: "Not started" };
   if (slot === "inspector" && (raw === "fail" || (raw === "completed" && outcome === "failed"))) {
-    return { tone: "failed", label: "Changes requested", changesRequested: true };
+    return reviewerStatus("fail");
   }
   return CHECK_STATUSES[raw as keyof typeof CHECK_STATUSES]
     ?? { tone: "waiting", label: raw.replaceAll("_", " ") };
+}
+
+/** Applies a recorded check outcome to the attempt's user-facing status. */
+export function checkAttemptStatus(
+  raw: string | undefined,
+  outcome: WorkflowCheckOutcome | null,
+  slot: WorkflowCheckSlot | null,
+  waitedMs: number | null = null,
+  fate: QueuedCheckFate = "waiting",
+): PipelineStatus {
+  if (outcome?.slot === "coderabbit" && outcome.status === "failed" && outcome.changesRequested
+      && (raw === "fail" || raw === "completed")) return reviewerStatus("fail");
+  return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), slot, waitedMs, fate);
 }
 
 /**
@@ -988,9 +1002,21 @@ export function stageMemberStatus(
   if (carried) return carriedStatus(carried.roundLabel);
   if (member.kind === "session_action") return sessionActionStatus(raw, actionState?.wait ?? null);
   if (member.kind === "check") {
-    return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome), member.slot ?? null, null, queuedFate);
+    return checkAttemptStatus(raw, outcome, member.slot ?? null, null, queuedFate);
   }
   return reviewerStatus(raw);
+}
+
+/** Expose the shared fold on surfaces that previously showed all CodeRabbit stops alike. */
+export function codeRabbitStageStatusLabel({ status, members }: {
+  status: PipelineStatus;
+  members: readonly StageWalkMember[];
+}): string | undefined {
+  if (status.tone !== "failed") return undefined;
+  return members.some(({ member, status, attempt }) =>
+    member.kind === "check" && member.slot === "coderabbit" && status.tone === "failed" && !status.degraded
+      && (status.changesRequested || isRecordedCodeRabbitError(attempt)))
+    ? status.label : undefined;
 }
 
 /**
@@ -1167,6 +1193,10 @@ function attemptOutput(attempt: WorkflowNodeAttempt | undefined) {
   return output && typeof output === "object" && !Array.isArray(output) ? output : null;
 }
 
+export function isRecordedCodeRabbitError(attempt: WorkflowNodeAttempt | undefined): boolean {
+  return attempt?.state === "error" && attemptOutput(attempt)?.codeRabbitExecutionError === true;
+}
+
 function stageLedgerFailure(
   attempt: WorkflowNodeAttempt,
   outcome: WorkflowCheckOutcome | null,
@@ -1181,10 +1211,11 @@ function stageLedgerFailure(
     && attempt.state === "error"
     && (!lifecycle.block.failedAttemptId || lifecycle.block.failedAttemptId === attempt.id);
   const judgeBlock = lifecycle.kind === "judge_repair_limit" && lifecycle.nodeId === attempt.nodeId && verdict?.verdict === "fail";
-  const inspectorFinding = outcome?.slot === "inspector" && outcome.status === "failed" && attempt.state !== "error";
+  const reviewFinding = outcome?.status === "failed" && attempt.state !== "error"
+    && checkAttemptStatus("fail", outcome, outcome.slot).changesRequested;
   const judgeFinding = (!!attempt.persona && verdict?.verdict === "fail" && !judgeRepairSkipped(attempt))
-    || inspectorFinding;
-  const commandFailed = outcome?.status === "failed" && !inspectorFinding;
+    || reviewFinding;
+  const commandFailed = outcome?.status === "failed" && !reviewFinding;
   if (!judgeFinding && !commandFailed && attempt.state !== "error") return null;
 
   const timeout = typeof output?.commandTimeoutMs === "number" && output.commandTimeoutMs > 0 ? output.commandTimeoutMs
@@ -1195,13 +1226,14 @@ function stageLedgerFailure(
     : commandBlock && lifecycle.kind === "check_cleanup" ? "cleanup_unresolved"
     : timeout || (infra && lifecycle.failure.transport === "timeout") ? "timeout"
     : commandBlock ? "command_action_required" : "execution_error";
-  const description = judgeFinding ? (verdict?.summary ?? outcome?.note ?? "Changes requested.")
+  const reviewSummary = reviewFinding && outcome.slot === "coderabbit" ? outcome.review?.diagnostic : undefined;
+  const description = judgeFinding ? (reviewSummary ?? verdict?.summary ?? outcome?.note ?? "Changes requested.")
     : commandFailed ? outcome.exitCode === null ? outcome.note : `The command exited with status ${outcome.exitCode}.`
     : attempt.error || (commandBlock ? lifecycle.block.error : "") || "The attempt could not finish.";
   const requestedChange = judgeFinding && verdict?.verdict === "fail" ? verdict.requestedChanges[0] : undefined;
   const nextStep = requestedChange ? judgeBlock
     ? `${requestedChange.title}. This judge reached its repair limit.` : requestedChange.title
-    : inspectorFinding ? "Repair the blocking Local Inspector findings."
+    : reviewFinding ? `Repair the blocking ${outcome.slot === "coderabbit" ? "CodeRabbit" : "Local Inspector"} findings.`
     : commandFailed ? "Inspect the command failure and repair the reported issue."
     : reason === "cleanup_unresolved" ? "Resolve the check’s worktree lease before retrying."
     : judgeBlock ? "Review the recorded attempts and repair the finding."
@@ -1260,7 +1292,9 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const { tone, disabled } = progress;
     const workingDirectory = typeof output?.workingSubpath === "string" ? readers.redact(output.workingSubpath) || "." : null;
     const failure = attempt && !carried && !disabled ? stageLedgerFailure(attempt, outcome, lifecycle, readers) : null;
-    const words = failure ? {
+    const codeRabbitError = slot === "coderabbit" && status.tone === "failed" && isRecordedCodeRabbitError(attempt);
+    const words = failure && codeRabbitError && failure.reason !== "cleanup_unresolved" ? status.label
+      : failure ? {
       timeout: "Timed out", execution_error: attempt?.sessionAction ? status.label : "Execution error", command_failed: "Failed",
       judge_finding: "Changes requested", command_action_required: "Action required", cleanup_unresolved: "Cleanup unresolved",
     }[failure.reason] : disabled || status.degraded ? "Skipped" : carried ? "Carried pass"
@@ -1280,7 +1314,7 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const members = stage.members.map((row) => member(row.member.nodeId, memberName(walk, row),
       row.member.kind === "check" ? row.member.slot : null, row));
     const status = members.some((row) => row.failure)
-      ? (stage.status.changesRequested ? "Changes requested" : "Blocked")
+      ? (codeRabbitStageStatusLabel(stage) ?? (stage.status.changesRequested ? "Changes requested" : "Blocked"))
       : members.length === 1 ? members[0]!.status
       : stage.status.skipKind === "carried_pass" ? "Carried pass"
       : stageIsComplete(members) && members.some(({ tone }) => tone === "skipped") ? "Complete with skips"
@@ -1299,7 +1333,7 @@ export function workflowStageLedger(detail: WorkflowRunDetail, readers: LedgerRe
     const raw = verdictOf(attempt)?.verdict ?? attempt.state;
     const status = attempt.sessionAction || node?.kind === "session_action"
       ? sessionActionStatus(attempt.state, sessionActionProgress(attempt)?.wait ?? null)
-      : outcome || node?.kind === "check" ? checkStatus(raw, outcome?.status ?? null, false, slot, null,
+      : outcome || node?.kind === "check" ? checkAttemptStatus(raw, outcome, slot, null,
         queuedCheckFate(detail, selectedSubmission(detail, null)?.id ?? null)) : reviewerStatus(raw);
     return member(attempt.nodeId, attempt.persona?.name ?? attempt.sessionAction?.name
       ?? (slot ? checkLabel(slot) : "Recorded stage"), slot, {

@@ -219,7 +219,10 @@ export class CodeRabbitResultParser {
       } else if (emptyComparison) diagnostic = "CodeRabbit completed a review, but the pinned comparison has no changes";
     }
     const status = diagnostic ? "incomplete" : terminal!.status === "review_skipped" ? "skipped" : blocking ? "failed" : "passed";
-    return { status, diagnostic: diagnostic ?? (status === "skipped" ? "Warning: pinned comparison has no changes; review skipped" : `Complete CodeRabbit review: ${blocking} findings at or above ${this.threshold}; all ${this.findings.length} verified findings retained`),
+    const blockingLabel = blocking === 1 ? "finding" : "findings";
+    const verifiedLabel = this.findings.length === 1 ? "finding" : "findings";
+    return { status, diagnostic: diagnostic ?? (status === "skipped" ? "Warning: pinned comparison has no changes; review skipped"
+      : `Complete CodeRabbit review: ${blocking} ${blockingLabel} at or above ${this.threshold}; all ${this.findings.length} verified ${verifiedLabel} retained`),
       counts, titles: this.findings.slice(0, 8).map((f) => `${f.severity}: ${f.title ?? f.comment ?? "Finding"} (${f.displayPath ?? "unsafe path omitted"}:${f.startLine ?? "?"})`.slice(0, 250)),
       unverified,
       unverifiedTitles: this.unverified.slice(0, 8).map((f) => `${CODERABBIT_UNVERIFIED_LABEL}: ${f.comment.replace(/\s+/g, " ").trim()} (${f.displayPath ?? "unsafe path omitted"}:${f.startLine ?? "?"})`.slice(0, 250)),

@@ -17,6 +17,8 @@ import type { Session, Task } from "../../src/shared/types.ts";
  * "Replied to". When the session has ended the card offers Start a follow-up task instead, which
  * dispatches a NEW task (the old session is never resumed) and clears the report once it has
  * been dispatched. A resident that is not running gets a line and a relaunch hint, not a control.
+ * The card's header opens the report's session without reading the report, and says the session
+ * has ended once there is none to open.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. Reports are posted on the
  * exact channel the MCP `post_report` tool uses, and every agent, the follow-up's included, is
@@ -201,6 +203,44 @@ test("Command+Enter sends a report reply, and a follow-up starts a new task once
   await expect(card.getByRole("button", { name: "Retry" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
+});
+
+test("Open session on a report shows that session and leaves the report unread, and an ended session says so", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  const title = "Profile the slow tests";
+  const { task, session } = await startSession(daemon, title);
+  const other = await startSession(daemon, "Tidy the changelog");
+  const posted = await report(daemon, session.cwd!, { title: "Slow tests profiled", body: "Two suites boot a daemon per test." });
+
+  // The operator is looking at the other session when they read the report.
+  const rows = page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row");
+  await rows.filter({ hasText: other.task.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(detail).toContainText(other.task.title);
+
+  let inbox = await openInbox(page);
+  let card = inbox.getByRole("article", { name: "Report: Slow tests profiled" });
+  const open = card.getByRole("button", { name: "Open session" });
+  await expect(open).toBeVisible();
+  await expect(card).not.toContainText("Session ended");
+  await capture(inbox, "09-report-open-session", page);
+  await open.click();
+
+  await expect(inbox).toBeHidden();
+  await expect(detail).toContainText(title);
+  await expect(detail.getByRole("note", { name: "Report: Slow tests profiled" })).toContainText("Waiting to be read");
+  await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
+  expect((await history(daemon, session.id)).find((r) => r.id === posted.id)?.readAt).toBeNull();
+  await capture(page, "10-report-session-opened", page);
+
+  await api(daemon, `/api/tasks/${task.id}/complete`, { outcome: "Profiled" });
+  await expect.poll(async () => (await api<Session[]>(daemon, "/api/sessions")).some((s) => s.id === session.id && s.state !== "exited"),
+    { timeout: 60_000 }).toBe(false);
+  inbox = await openInbox(page);
+  card = inbox.getByRole("article", { name: "Report: Slow tests profiled" });
+  await expect(card.getByText("Session ended", { exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Open session" })).toHaveCount(0);
+  await capture(inbox, "11-report-session-ended", page);
 });
 
 test("a refused reply stays on its card with the draft, and a follow-up whose dispatch is held is retried on the same task", async ({ dashboard: page, daemon }) => {

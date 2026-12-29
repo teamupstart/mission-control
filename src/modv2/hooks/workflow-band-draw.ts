@@ -1,6 +1,6 @@
-import { plain } from "../../mod/pane/text.ts";
-import { fitCells } from "../../mod/pane/workflow-block.ts";
-import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, SESSION_GONE_GLYPH, TAB_NAME_COLUMNS, clip, memberLabel, runMark, tabWindow, type Band, type BandTab } from "./workflow-band-model.ts";
+import { plain, wrap } from "../../mod/pane/text.ts";
+import { cellWidth, fitCells } from "../../mod/pane/workflow-block.ts";
+import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, SESSION_GONE_GLYPH, TAB_NAME_COLUMNS, clip, memberLabel, runMark, tabWindow, type Band, type BandTab, type Role } from "./workflow-band-model.ts";
 
 /**
  * The workflow band as elements (`/mission-control-workflows`), in the question picker's frame: an
@@ -65,27 +65,39 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   const t = (key: string, children: unknown, props: Record<string, unknown> = {}) => ui.Text({ key: `${KEY}:${key}`, ...props, children });
   const inner = Math.max(10, frame.columns - 2);
 
-  const legend = LEGEND.flatMap(({ tone, words }, i) => [
-    t(`legend:${tone}:glyph`, `${i > 0 ? "  " : ""}${GLYPH[tone]}`, { color: ROLE[tone] }),
-    t(`legend:${tone}:words`, ` ${words}`, { dimColor: true }),
-  ]);
+  const legend: Array<{ key: string; glyph: string; words: string; color: Role }> = LEGEND.map(({ tone, words }) => ({
+    key: tone, glyph: GLYPH[tone], words: inner <= 32 && tone === "waiting" ? "waiting" : words, color: ROLE[tone],
+  }));
   if (tabs.some((tab) => tab.group === "gone")) {
-    legend.push(t("legend:gone", `  ${SESSION_GONE_GLYPH} session gone`, { color: "inactive" }));
+    legend.push({ key: "gone", glyph: SESSION_GONE_GLYPH, words: "session gone", color: "inactive" });
   }
-  const hint = ui.Box({
-    key: `${KEY}:hint`,
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    columnGap: 2,
-    children: [t("hint:keys", frame.isFocused ? HINT_FOCUSED : HINT_AT_PROMPT, { dimColor: true }), t("hint:legend", legend)],
-  });
-  // The question picker's frame: one accent rule on top, the content inset a column, a hint line last.
-  const framed = (body: unknown[]) => ui.Box({
+  const legendRows: unknown[][] = [[]];
+  let legendWidth = 0;
+  for (const { key, glyph, words, color } of legend) {
+    const label = ` ${fitCells(words, inner - cellWidth(glyph) - 1)}`;
+    const width = cellWidth(glyph) + cellWidth(label);
+    if (legendWidth > 0 && legendWidth + 2 + width > inner) {
+      legendRows.push([]);
+      legendWidth = 0;
+    }
+    const gap = legendWidth > 0 ? "  " : "";
+    legendRows.at(-1)!.push(t(`legend:${key}:glyph`, gap + glyph, { color }), t(`legend:${key}:words`, label, { dimColor: true }));
+    legendWidth += gap.length + width;
+  }
+  const keyHint = frame.isFocused ? HINT_FOCUSED : HINT_AT_PROMPT;
+  const keys = wrap(keyHint, inner).map((line, index) => t(`hint:keys:${index}`, fitCells(line, inner), { dimColor: true }));
+  const marks = legendRows.map((row, index) => t(`hint:legend:${index}`, row));
+  const hint = keys.length === 1 && marks.length === 1 && cellWidth(keyHint) + 2 + legendWidth <= inner
+    ? [ui.Box({ key: `${KEY}:hint`, justifyContent: "space-between", gap: 2, children: [...keys, ...marks] })]
+    : [...keys, ...marks];
+  // The question picker's frame: one accent rule on top, the content inset a column, and hints last.
+  const framed = (body: unknown[], footerGap = true, footer = hint) => ui.Box({
     key: KEY,
     flexDirection: "column",
     children: [
       t("rule", "─".repeat(Math.max(1, frame.columns)), { color: "suggestion" }),
-      ui.Box({ key: `${KEY}:body`, flexDirection: "column", paddingX: 1, children: [...body, t("gap:hint", " "), hint] }),
+      ui.Box({ key: `${KEY}:body`, flexDirection: "column", paddingX: 1,
+        children: [...body, ...(footerGap ? [t("gap:hint", " ")] : []), ...footer] }),
     ],
   });
 
@@ -177,32 +189,50 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     const lit = i === stage;
     const withPr = i === band.pullRequestStage && pr ? pr : null;
     const k = `${STAGE_KEY}${i}`;
+    const statusLabel = column.statusLabel ? plain(column.statusLabel) : null;
+    const prWidth = withPr ? String(withPr.number).length + 3 : 0;
+    const rowNameWidth = Math.min(nameWidth, Math.max(1, inner - 9 - prWidth));
+    const memberWidth = Math.max(0, inner - rowNameWidth - 11 - prWidth);
+    const separateStatus = statusLabel !== null && statusLabel.length > memberWidth;
+    const inlineStatus = separateStatus ? null : statusLabel;
+    const summary = column.members.map(memberLabel).join(" · ");
+    const summaryWidth = memberWidth - (inlineStatus ? inlineStatus.length + 3 : 0);
     const row = ui.Button({
       key: k,
       plain: true,
-      label: `${i + 1}. ${stageNames[i]}`,
+      label: `${i + 1}. ${stageNames[i]}${statusLabel ? `: ${statusLabel}` : ""}`,
       ...(lit ? { autoFocus: true } : {}),
       onPress: () => onPickStage(i),
       children: [
         ui.Text({ key: `${k}:lead`, color: lit ? "suggestion" : undefined, children: `${lit ? "❯" : " "} ${String(i + 1).padStart(2)}. ` }),
-        ui.Text({ key: `${k}:name`, bold: lit, children: clip(stageNames[i]!, nameWidth).padEnd(nameWidth) }),
+        ui.Text({ key: `${k}:name`, bold: lit, children: clip(stageNames[i]!, rowNameWidth).padEnd(rowNameWidth) }),
         ui.Text({ key: `${k}:glyph`, color: ROLE[column.tone], children: `  ${GLYPH[column.tone]}` }),
-        ui.Text({ key: `${k}:members`, dimColor: true, children: `  ${clip(column.members.map(memberLabel).join(" · "), Math.max(8, inner - nameWidth - 12 - (withPr ? 8 : 0)))}` }),
+        ...(inlineStatus ? [ui.Text({ key: `${k}:status`, dimColor: true, children: `  ${inlineStatus}` })] : []),
+        ...(summary && summaryWidth > 0 ? [ui.Text({ key: `${k}:members`, dimColor: true,
+          children: `${inlineStatus ? " · " : "  "}${clip(summary, summaryWidth)}` })] : []),
       ],
     });
+    const statusIndent = Math.min(6, Math.max(0, inner - (statusLabel?.length ?? 0)));
+    const statusRows = separateStatus
+      ? wrap(statusLabel, inner - statusIndent).map((line, index) => t(
+        `stage-status:${i}:${index}`, `${" ".repeat(statusIndent)}${line}`, { dimColor: true },
+      ))
+      : [];
     // A Link cannot sit inside a Button, so the pull request's number stands beside its row.
-    if (!withPr) return row;
+    if (!withPr) return [row, ...statusRows];
     const number = `#${withPr.number}`;
-    return ui.Box({
+    return [ui.Box({
       key: `${k}:with-pr`,
       gap: 2,
       children: [row, ui.Link ? ui.Link({ key: `${k}:pr`, href: withPr.url, children: number }) : ui.Text({ key: `${k}:pr`, children: number })],
-    });
+    }), ...statusRows];
   };
 
   // The chosen stage opens under its row, as a picker option's description does.
   const lines: unknown[] = [];
-  const rows = (stages[stage]?.rows ?? []).map((row) => ({
+  const headings = new Set<unknown>();
+  const selected = stages[stage];
+  const rows = (selected?.rows ?? []).map((row) => ({
     ...row,
     title: plain(row.title),
     meta: plain(row.meta),
@@ -210,13 +240,22 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     tail: row.tail.map(plain),
   }));
   const titleWidth = Math.min(30, Math.max(0, ...rows.map((row) => row.title.length)));
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     const k = `detail:${row.key}`;
-    lines.push(t(`${k}:title`, [
-      t(`${k}:glyph`, `${INDENT}${GLYPH[row.tone]}`, { color: ROLE[row.tone] }),
-      t(`${k}:text`, ` ${clip(row.title, titleWidth).padEnd(titleWidth)}`),
-      t(`${k}:meta`, `  ${row.meta}`, { dimColor: true }),
-    ], { wrap: "truncate" }));
+    const glyph = GLYPH[row.tone];
+    const [status = "", rest = ""] = row.meta.split(/ · (.*)/s, 2);
+    const member = selected?.members[index];
+    const compact = member && status && INDENT.length + cellWidth(glyph) + titleWidth + 3 + cellWidth(status) > inner;
+    const name = compact ? memberLabel(member) : clip(row.title, titleWidth).padEnd(titleWidth);
+    const nameRoom = inner - cellWidth(glyph) - 2 - cellWidth(status);
+    const heading = t(`${k}:title`, [
+      t(`${k}:glyph`, compact ? glyph : INDENT + glyph, { color: ROLE[row.tone] }),
+      t(`${k}:text`, ` ${compact ? fitCells(name, Math.max(1, nameRoom)) : name}`),
+      t(`${k}:meta`, compact ? ` ${status}` : `  ${row.meta}`, { dimColor: true }),
+    ], { wrap: "truncate" });
+    headings.add(heading);
+    lines.push(heading);
+    if (compact) lines.push(t(`${k}:command`, `${DEEPER}${[row.title, rest].filter(Boolean).join(" · ")}`, { dimColor: true, wrap: "truncate" }));
     if (row.note) lines.push(t(`${k}:note`, `${DEEPER}${row.note}`, { dimColor: true, wrap: "truncate" }));
     row.tail.forEach((line, i) => lines.push(t(`${k}:tail:${i}`, [
       t(`${k}:tail:${i}:bar`, `${DEEPER}│`, { color: ROLE[row.tone] }),
@@ -231,9 +270,22 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     ], { wrap: "truncate" }));
   }
 
-  // Rows: rule, tabs, gap, title, gap, the stages, gap, hint. The opened stage takes what is left.
-  const room = Math.max(2, frame.maxRows - 7 - stages.length);
-  const shown = lines.length > room ? [...lines.slice(0, room - 1), t("more", `${DEEPER}+${lines.length - room + 1} more`, { dimColor: true })] : lines;
-  const list = stages.flatMap((_, i) => (i === stage ? [stageRow(i), ...shown] : [stageRow(i)]));
-  return framed([...head, ...list]);
+  // Keep the keyboard hints and stage captions. Give the selected members' statuses room
+  // before the glyph legend, and fill any space left with details and decorative gaps.
+  const stageRows = stages.map((_, i) => stageRow(i));
+  const available = frame.maxRows - 3 - stageRows.reduce((count, row) => count + row.length, 0);
+  const footer = available - hint.length < headings.size ? keys : hint;
+  const remaining = Math.max(0, available - footer.length);
+  const gaps = Math.min(3, Math.max(0, remaining - Math.min(Math.max(2, headings.size), lines.length)));
+  const room = remaining - gaps;
+  const more = lines.length > room && room > Math.max(1, headings.size);
+  let extras = room - headings.size - Number(more);
+  const shown = room < headings.size
+    ? [...headings].slice(0, room)
+    : lines.filter((line) => headings.has(line) || extras-- > 0);
+  if (more) shown.push(t("more", `${DEEPER}+${lines.length - shown.length} more`, { dimColor: true }));
+  const list = stageRows.flatMap((row, i) => i === stage ? [...row, ...shown] : row);
+  return framed([
+    strip, ...(gaps > 0 ? [t("gap:tabs", " ")] : []), title, ...(gaps > 1 ? [t("gap:title", " ")] : []), ...list,
+  ], gaps > 2, footer);
 }

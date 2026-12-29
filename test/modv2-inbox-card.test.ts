@@ -378,3 +378,74 @@ test("a stall shows the daemon's cause and the time since its verdict clock, ind
   const row = item({ taskId: "stall", state: "blocked", changedAt: 21 * 60_000, run: run({ attention }) });
   assert.ok(read(needsYouCard(row, 60, 23 * 60_000, true)).includes("waiting for a push for 22m"));
 });
+
+test("CodeRabbit change requests are named apart from command failures in compact Inbox cards", () => {
+  const checks = [
+    { name: "lint", state: "failed" },
+    { name: "coderabbit", state: "failed", changesRequested: true },
+  ] as const;
+  const card = sessionCard(item({ taskId: "changes", run: run({ checks: [...checks] }) }), 80);
+  assert.deepEqual(read(card).slice(-2), ["╳ lint", "CodeRabbit · Changes requested"]);
+  assert.match(spansText(historyLine({ slug: "review", version: 1, outcome: "replaced", round: 1, checks: [...checks] }, 100)),
+    /1 failed, changes requested \(1\)$/);
+});
+
+test("a 44-column Inbox card preserves CodeRabbit changes requested alongside a PR and failed lint", () => {
+  const card = sessionCard(item({
+    taskId: "narrow-review",
+    pr: { number: 123, url: "https://example.invalid/123", checks: "failing" },
+    run: run({ checks: [
+      { name: "lint", state: "failed" },
+      { name: "coderabbit", state: "failed", changesRequested: true },
+    ] }),
+  }), 44);
+  assert.ok(read(card).includes("CodeRabbit · Changes requested"));
+  assert.ok(read(card).includes("#123 · checks failing · ╳ lint"));
+  for (const line of read(card)) assert.ok(line.length <= cardColumns(44));
+});
+
+test("compact Inbox cards name a CodeRabbit execution error and show its one-line cause", () => {
+  const cause = "CodeRabbit reported a rate limit.";
+  const row = item({
+    taskId: "review-error",
+    state: "blocked",
+    pr: { number: 123, url: "https://example.invalid/123", checks: "failing" },
+    run: run({
+      checks: [
+        { name: "lint", state: "failed" },
+        { name: "arbitrary-check", state: "failed", codeRabbitError: { cause } },
+      ],
+      attention: { need: "hard", cause, since: 0, stopKey: "rate-limit" },
+    }),
+  });
+  const card = read(sessionCard(row, 44));
+  assert.ok(card.includes("#123 · checks failing · ╳ lint"));
+  assert.deepEqual(card.slice(-2), ["Command failed to run · CodeRabbit", cause]);
+  assert.ok(card.every((line) => line.length <= cardColumns(44)));
+  assert.deepEqual(read(needsYouCard(row, 44, 0)).slice(1, 3), ["Command failed to run · CodeRabbit", cause]);
+});
+
+test("compact Inbox cards attribute each CodeRabbit outcome and cause to its own node", () => {
+  const first = { name: "cr1", state: "failed" as const, codeRabbitError: { cause: "CodeRabbit reported a rate limit." } };
+  const second = { name: "cr2", state: "failed" as const, codeRabbitError: { cause: "CodeRabbit could not start." } };
+  const mixed = { name: "cr1", state: "failed" as const, changesRequested: true as const };
+  const rows = [
+    { checks: [first, second], expected: [
+      "CodeRabbit (cr1) · Command failed to run", first.codeRabbitError.cause,
+      "CodeRabbit (cr2) · Command failed to run", second.codeRabbitError.cause,
+    ] },
+    { checks: [mixed, second], expected: [
+      "CodeRabbit (cr1) · Changes requested",
+      "CodeRabbit (cr2) · Command failed to run", second.codeRabbitError.cause,
+    ] },
+  ];
+  for (const { checks, expected } of rows) {
+    const row = item({ taskId: "two-checks", state: "blocked", run: run({
+      checks, attention: { need: "hard", cause: second.codeRabbitError.cause, since: 0, stopKey: "code-rabbit-stop" },
+    }) });
+    const session = read(sessionCard(row, 44));
+    assert.deepEqual(session.slice(-expected.length), expected);
+    assert.deepEqual(read(needsYouCard(row, 44, 0)).slice(1, 1 + expected.length), expected);
+    assert.deepEqual(read(sessionCard(row, 40)).slice(-3), ["CodeRabbit (cr2)", "Command failed to run", second.codeRabbitError.cause]);
+  }
+});

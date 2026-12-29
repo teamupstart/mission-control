@@ -239,14 +239,17 @@ export async function runCodeRabbit(input: RunCheckInput, deps: CheckRunDeps): P
     if (!review || review.status === "incomplete") return block(review?.diagnostic ?? "CodeRabbit semantic result is missing", review, execution.artifacts,
       !review || isCodeRabbitOperatorActionDiagnostic(review.diagnostic));
     const skipped = review.status === "skipped";
-    // Verified findings at or above the threshold decide the review: a gate-incomplete review
-    // (unverified findings) exits with a code that says nothing about them. Exit 2 is the CLI's own
-    // "gate blocked" and fails a review with nothing unverified; with unverified findings its meaning
-    // is not established, so only the verified findings may decide.
-    const failed = codeRabbitBlockingCount(review.counts, comparison.severity) > 0 || execution.exitCode === 2 && !review.unverified;
+    const changesRequested = review.status === "complete" && codeRabbitBlockingCount(review.counts, comparison.severity) > 0;
+    // The streaming parser already rejects this inconsistency. Keep an inconsistent executor
+    // result blocked without issuing a repair packet for findings it could not substantiate.
+    if (!skipped && execution.exitCode === 2 && !review.unverified && !changesRequested) {
+      const diagnostic = "CodeRabbit reported exit code 2 with no verified blocking findings";
+      return block(diagnostic, { ...review, status: "incomplete", diagnostic }, execution.artifacts, false);
+    }
     const unverifiedWarning = review.unverified ? codeRabbitUnverifiedWarning(review.unverified, Object.values(review.counts).reduce((n, count) => n + count, 0)) : null;
     const note = `${review.diagnostic}. Head ${comparison.head}; base ${comparison.baseRef} at ${comparison.baseTip}; merge-base ${comparison.mergeBase}; threshold ${comparison.severity}. ${Object.entries(review.counts).map(([severity, count]) => `${severity}: ${count}`).join(", ")}. YAML ${comparison.yaml.source}: ${comparison.yaml.state}; digest ${comparison.yaml.digest}. ${review.titles.join("; ")}`.slice(0, WORKFLOW_EXECUTION_LIMITS.verdictSummary);
-    return { kind: "outcome", outcome: { slot: "coderabbit", status: skipped ? "skipped" : failed ? "failed" : "passed", command,
+    return { kind: "outcome", outcome: { slot: "coderabbit", status: skipped ? "skipped" : changesRequested ? "failed" : "passed", command,
+      ...(changesRequested ? { changesRequested: true as const } : {}),
       exitCode: execution.exitCode, output: codeRabbitSessionOutput(execution.output), truncatedBytes: execution.truncatedBytes, artifacts: execution.artifacts ?? [], timeoutMs: comparison.timeoutMs,
       note, review: { ...review, remainingRuns: remainingRuns() }, ...(skipped ? { warning: review.diagnostic } : unverifiedWarning ? { warning: unverifiedWarning } : {}),
       ...(execution.handBack ? { handBack: execution.handBack } : {}),

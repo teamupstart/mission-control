@@ -4112,6 +4112,8 @@ export interface WorkflowCheckOutcome {
   /** See `WorkflowCheckHandBack`. Absent whenever the worktree was handed back. */
   handBack?: WorkflowCheckHandBack;
   status: WorkflowCheckStatus;
+  /** A completed review returned verified blocking findings. The gate still records a failed check. */
+  changesRequested?: true;
   review?: CodeRabbitReviewSummary;
   warning?: string;
   diagnosticError?: string;

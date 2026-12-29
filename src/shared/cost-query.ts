@@ -333,6 +333,8 @@ export interface CostSummaryStatus {
 }
 
 export interface CostStatus extends CostSummaryStatus {
+  /** The days the period covers. Unless the period is custom, the last is the daemon's today. */
+  range: { from: string; to: string };
   /** Every value there is to filter by, most familiar name first. */
   options: Record<CostFilter, string[]>;
   names: CostNames;

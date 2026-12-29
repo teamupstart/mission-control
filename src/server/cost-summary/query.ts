@@ -385,13 +385,14 @@ export function costOverview(db: DatabaseSync, query: CostQuery, scope: CostScop
   const chosen = new Set<CostPart>(query.parts);
   const parts = Object.fromEntries(PR_COST_PARTS.map((part) => [part, new Float64Array(prs.length)])) as Record<PrCostPart, Float64Array>;
   const byPart = Object.fromEntries(PR_COST_PARTS.map((part) => [part, new Tally()])) as Record<PrCostPart, Tally>;
-  const coded = new Uint8Array(prs.length);
+  const coded = new Uint8Array(prs.length), counts = prs.map(hasCountedLines), counted = new Tally();
   eachPrCharge(db, prs, false, (pr, dim, nanos, unpriced) => {
     const { part } = dims[dim]!;
     if (part === "coding" && (nanos > 0 || unpriced > 0)) coded[pr] = 1;
     if (!keep[dim] || !chosen.has(part)) return;
     parts[part as PrCostPart][pr]! += nanos;
     byPart[part as PrCostPart].add(nanos, unpriced, estimated[dim]!);
+    if (counts[pr]) counted.add(nanos, unpriced, estimated[dim]!);
   });
 
   const total = new Tally(), perPr = new Float64Array(prs.length);
@@ -399,13 +400,12 @@ export function costOverview(db: DatabaseSync, query: CostQuery, scope: CostScop
     total.merge(byPart[part]);
     parts[part].forEach((nanos, index) => { perPr[index]! += nanos; });
   }
-  const counted = prs.reduce((sum, pr, index) => sum + (hasCountedLines(pr) ? perPr[index]! : 0), 0);
-  const lines = countedLines(prs), cost = total.amount();
+  const cost = total.amount();
   return {
     range: scope.range, cost, perPr: per(cost, prs.length), medianPerPr: median(perPr), merged: prs.length,
     withoutCoding: coded.reduce((sum, value) => sum + (value ? 0 : 1), 0),
     unknownSize: prs.filter((pr) => pr.size === "unknown").length,
-    perLine: lines > 0 && cost.usd !== null ? counted / NANOS / lines : null,
+    perLine: per(counted.amount(), countedLines(prs)),
     parts: PR_COST_PARTS.filter((part) => chosen.has(part)).map((part) => {
       const amount = byPart[part].amount();
       return { part, cost: amount, perPr: per(amount, prs.length) };
@@ -544,7 +544,7 @@ class Group extends Tally {
   tokens = 0;
   runs = 0;
   /** Cost on pull requests that count toward cost per line. */
-  counted = 0;
+  readonly counted = new Tally();
   /** Every charge a pull request paid here: its place, and the cost. */
   readonly payers: number[] = [];
   readonly paid: number[] = [];
@@ -555,7 +555,7 @@ class Group extends Tally {
     this.merge(other);
     this.tokens += other.tokens;
     this.runs += other.runs;
-    this.counted += other.counted;
+    this.counted.merge(other.counted);
   }
 }
 
@@ -608,7 +608,7 @@ export function costBreakdown(db: DatabaseSync, query: CostBreakdownQuery, scope
       const group = add(ownerCodes[pr]!, dim, nanos, unpriced, tokens, runs);
       group.payers.push(pr);
       group.paid.push(nanos);
-      if (counts[pr]) group.counted += nanos;
+      if (counts[pr]) group.counted.add(nanos, unpriced, estimated[dim]!);
     });
   } else if (ownerBy.length === 0 && !filtersOwner(query)) {
     const none = owners.of([]);
@@ -640,12 +640,12 @@ export function costBreakdown(db: DatabaseSync, query: CostBreakdownQuery, scope
     const cost = group.amount();
     const shared = { cost, share: total.nanos > 0 ? group.nanos / total.nanos : 0, tokens: Math.round(group.tokens), runs: Math.round(group.runs) };
     if (!merged) return { ...shared, ...EMPTY_PR_FIGURES };
-    const used = group === total ? costPerPr(groups.values(), prs.length) : costPerPr([group], prs.length), lines = countedLines(over);
+    const used = group === total ? costPerPr(groups.values(), prs.length) : costPerPr([group], prs.length);
     // Over the group's own pull requests, one that cost nothing counts. Over a model's, only its users do.
     const across = chargeBy.length === 0 || group === total ? [...used, ...Array<number>(over.length - used.length).fill(0)] : used;
     return {
       ...shared, prs: over.length, perPr: per(cost, over.length), usedBy: used.length, perPrUsed: per(cost, used.length),
-      medianPerPr: median(across), perLine: lines > 0 && cost.usd !== null ? group.counted / NANOS / lines : null,
+      medianPerPr: median(across), perLine: per(group.counted.amount(), countedLines(over)),
     };
   };
 
@@ -776,7 +776,7 @@ export function settledPrCosts(
 // ---- Status ------------------------------------------------------------------------------
 
 /** How complete the summary is, and every value there is to filter it by. */
-export function costStatus(db: DatabaseSync): CostStatus {
+export function costStatus(db: DatabaseSync, scope: CostScope): CostStatus {
   const dims = dimensions(db);
   const column = (sql: string) => rows<[string]>(db, sql).map(([value]) => value);
   const found: Record<CostFilter, Iterable<string>> = {
@@ -796,5 +796,5 @@ export function costStatus(db: DatabaseSync): CostStatus {
     values[filter].sort((a, b) => label(a).localeCompare(label(b)));
   }
   values.size = [...PR_SIZE_BANDS];
-  return { ...costSummaryStatus(db), options: values, names };
+  return { ...costSummaryStatus(db), range: scope.range, options: values, names };
 }

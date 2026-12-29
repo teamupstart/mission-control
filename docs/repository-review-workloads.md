@@ -293,7 +293,19 @@ reconciles finished rounds using the same rules, independently of the raw eviden
 After cleanup, query history retains the submission's snapshot digest, retained commit count
 and history boundary. Its snapshot state reads `released`.
 
-Publication records the directory's device and inode. Replacing a missing generation
+Publication records the directory's device and inode. macOS can give the same volume another
+device number after a restart, so a recorded device number identifies an entry only until then.
+The inode does not change. For every recorded identity, cleanup requires the recorded inode on
+the disk that holds the artifact store now. A replaced directory or an entry on another disk is
+refused, even if that disk now has the recorded device number. For a published snapshot, cleanup
+also verifies file contents and refuses changed ones. Staging and lease directories have no such
+check, because an interrupted capture can stop before it has a manifest to compare with. There
+cleanup relies on the directory identities and the ownership marker. Startup and each hourly sweep move the device numbers in
+SQLite to the store's current one, so a snapshot that an earlier daemon could not delete
+recovers without a manual step. Ownership markers, cleanup ticket names and the staging journal
+keep the number they were written with. There it is a label that connects a ticket to its journal.
+
+Replacing a missing generation
 keeps its original charge even while other runs use the new copy. If the directory is missing when
 the final claim and reader lease are released, cleanup records a failure and keeps its
 byte charge through restart. A publication that predates recorded directory identities
@@ -331,7 +343,10 @@ Startup replays interrupted removals by directory identity. Worktrees, command o
 and other workflow evidence keep their own retention policies.
 
 Failed capture, submission deletion and evidence retention also release claims. Cleanup
-records a deletion error for the affected copy so maintenance can retry. Startup releases provisional
+records a deletion error for the affected copy so maintenance can retry. Every sweep retries, and
+logs `repository_digest_cleanup` once for each copy and error code until the daemon restarts or
+the copy is deleted. A capture or reader lease that cannot be removed follows the same rule.
+Startup releases provisional
 claims and reclaims marked pending and lease directories. A submission still capturing
 after restart can replace its released claim in a new promotion transaction, even when
 another active submission holds the original digest. An evidence-recovery child reuses its
@@ -457,15 +472,16 @@ the recorded device and inode to supply a hard link to the marker.
 ln "$owner" "$namespace/$id.$original_dev.$original_ino.$nonce.cleanup.recover"
 ```
 
-Cleanup checks both the directory identity and the hard link against the marker
-inside it. When a pending snapshot has a publication intent, reconciliation first
-recovers the interrupted publication. If verification fails, the proof, rollback
-copy and storage reservation remain available for another attempt. Cleanup can
-issue its removal ticket after publication recovery succeeds. For a supervisor-owned
-lease, maintenance holds the reservation until the supervisor confirms the provider
-group is empty and releases the lease using its recorded nonce. A missing original,
-a replacement carrying the genuine marker, or a copied marker leaves the request
-pending and the bytes reserved.
+Cleanup requires the directory to have the recorded inode on the disk that holds the
+artifact store now. The recorded device number can predate a restart and does not have
+to match. Cleanup also checks the hard link against the marker inside the directory.
+When a pending snapshot has a publication intent, reconciliation first recovers the
+interrupted publication. If verification fails, the proof, rollback copy and storage
+reservation remain available for another attempt. Cleanup can issue its removal ticket
+after publication recovery succeeds. For a supervisor-owned lease, maintenance holds the
+reservation until the supervisor confirms the provider group is empty and releases the
+lease using its recorded nonce. A missing original, a replacement carrying the genuine
+marker, or a copied marker leaves the request pending and the bytes reserved.
 
 Two pending recovery proofs can each hold the full temporary allowance. If both
 publications need additional space to quarantine a damaged digest, both can
@@ -669,7 +685,7 @@ isolation checks: every build
 still faces the Claude initialization inventory check, the Codex MCP server preflight and the
 effort checks, so a build that exposes an extra tool is refused with its own reason. To raise a
 floor, run `node --import tsx scripts/probe-repository-providers.mjs` against the new build, then
-update `MINIMUM_PROVIDER_BUILDS` in `src/server/workflows/persona-workload/providers.ts` after its
+update `MINIMUM_PROVIDER_BUILDS` in `src/server/workflows/persona-workload/provider-build.ts` after its
 isolation assertions pass.
 An unsupported build, tool inventory or effort returns `capability_mismatch` with a closed
 reason code. Script-based CLI launchers resolve `env node` through a private link to the
@@ -715,20 +731,42 @@ blocks review without an automatic retry. Transient capacity failures can use bo
 
 ## Provider sign-in
 
-Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each workload reads the login again and copies only its access token, with identity tokens for Codex, into a private home. Refresh and rotation stay with the original CLI, and the refresh token is never copied. A copy cannot be refreshed, so a login that expires before the review's deadline is not copied and the review does not start. The message says the login has expired or expires too soon, and asks you to open Claude Code (or Codex) so it refreshes the login, or to sign in again. The repository MCP receives a scrubbed environment.
+Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each workload reads the login again and copies only its access token, with identity tokens for Codex, into a private home. Refresh and rotation stay with the original CLI, and the refresh token is never copied. A copy must remain valid through the review deadline. The repository MCP receives a scrubbed environment.
 
-A copied access token can be revoked while a review runs, because another Claude Code or Codex process refreshed the login after the copy. The login itself is still healthy. When the provider refuses a copy after it started, the Local Inspector reads the login again and runs the review once more, in the same attempt and before the same deadline. Both workloads share the attempt's one execution, which is spent only if a provider returns. A retry that succeeds adds a **Local inspector login refreshed** line to the run timeline and raises no operator card. The review keeps a digest of each refused copy, never the token, and does not send a refused copy again:
+### Local Inspector login recovery
 
-- If the fresh read returns the same rejected login, the stage blocks without a second launch. The message says the login this review copied was rejected and a fresh read returned the same credential, and asks you to open Claude Code and sign in again with `/login`, or run `codex login`.
-- If a daemon credential such as `ANTHROPIC_API_KEY` was refused, the message names that variable. Configure a valid one.
-- If the fresh read finds a login that has expired or expires before the deadline, the stage says so and asks you to open the provider's CLI so it refreshes the login.
-- If the fresh read finds no login, or the provider also refuses the fresh copy, the stage asks you to sign in or configure a daemon credential.
+For the standard macOS Claude Code login, Local Inspector can ask the installed CLI to run
+its normal renewal once. It runs `claude auth status --json` outside the checkout with no
+input, discarded output and an eight-second limit including version discovery. It requires
+the same supported CLI build as review. This command starts no model turn. Claude Code
+decides whether it can refresh. Only a fresh Keychain read can establish readiness.
 
-Personas with read access do not retry yet. Their refusal asks you to sign in.
+- For an expired login, Inspector tries the CLI and rereads before dispatch. For a login
+  that is valid now but expires before the deadline, it saves the CLI check for expiry.
+  An earlier renewal can release the wait without starting the CLI.
+- If Claude refuses a copied login, Inspector tries the CLI immediately as part of the
+  existing single fresh read. A refused copy cannot launch again. The comparison uses
+  an in-memory digest. A restart that loses that comparison leaves the rejection blocked.
+- When the preflight still fails, the run stays visibly blocked. The daemon checks
+  once a minute for up to 25 minutes, bounded by the serial operation deadline. An
+  unavailable or unreadable Keychain alone permits passive checks only. Neither a
+  CLI success code nor a failed lookup grants permission to start a provider.
+- With a usable login, the engine queues the same attempt on its frozen submission.
+  It rechecks live grants, owner, repository snapshot and normal review limits.
+  Serial reviews verify their accepted prefix and run the missing work. No repair
+  round or extra Command allowance is granted. Only a successful review can verify
+  the change. Cancellation or a newer submission supersedes the wait.
+- At exhaustion, the run remains blocked. Open Claude Code or sign in with `/login`.
+  Submit fresh evidence for [automatic recovery](workflows.md#automatic-local-inspector-recovery).
+  Under the original policy, retry if Runs offers that option.
 
-If a login is missing, expired or rejected, sign in again with the configured provider or update its credential in the daemon launcher. Restart the daemon after changing its launcher environment. A GUI launch may have different environment variables from an interactive shell.
-
-If [automatic Local Inspector recovery](workflows.md#automatic-local-inspector-recovery) stops at an authentication hold, submit fresh evidence after restoring the login. The attempt has exhausted its login retry. Under the original policy, retry the review if Runs offers that option.
+Explicit daemon credentials, other providers, custom configuration directories and
+repository-reading Personas never start this CLI check or login watch. A provider
+refusal still earns at most one immediate reread within the original deadline. An
+unchanged rejected credential or a second refusal leaves the stage blocked. For
+Codex, sign in with `codex login`. If a daemon credential such as `ANTHROPIC_API_KEY`
+was refused, update it in the daemon launcher and restart the daemon. A GUI launch
+may have a different environment from an interactive shell.
 
 ## Local Inspector inventory contract
 

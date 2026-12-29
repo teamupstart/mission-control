@@ -196,6 +196,7 @@ test("a custom day can be typed, and only a finished one is asked for", async ({
   await expect(from).toBeFocused();
   await expect(page).toHaveURL(/from=2025-01-15/);
   await expect(figure(section(page, "Cost per merged pull request"), "$7.00")).toBeVisible();
+  await expect.poll(() => asked).toContain("2025-01-15");
   expect(asked.filter((day) => day.startsWith("0")), "a half-typed year is not a period").toEqual([]);
   // Another view brings its own days with it.
   await page.goto(`${daemon.baseURL}/#/settings/cost?period=custom&from=2025-02-01&to=2025-03-01`);
@@ -222,6 +223,15 @@ test("a slow answer never mixes two views, and never takes back what was typed",
   await open(page, daemon, "?offset=50");
   await expect(table(page, "Pull requests").getByRole("row", { name: /Add the checkout form/ })).toBeVisible();
 
+  // A link's own page size decides what the pager steps by.
+  await open(page, daemon, "?limit=2");
+  const pages = page.getByRole("navigation", { name: "Pages of pull requests" });
+  await expect(pages).toContainText("1 to 2 of 3");
+  await pages.getByRole("button", { name: "Next" }).click();
+  await expect(pages).toContainText("3 to 3 of 3");
+  await pages.getByRole("button", { name: "Previous" }).click();
+  await expect(pages).toContainText("1 to 2 of 3");
+
   // The total for the last period is not shown beside this period's figures.
   const headline = section(page, "Cost per merged pull request");
   const total = headline.getByText("Spent in the period");
@@ -239,16 +249,21 @@ test("a slow answer never mixes two views, and never takes back what was typed",
   const sizes = section(page, "Pull request sizes");
   const low = sizes.getByRole("spinbutton", { name: "Low, up to" }), medium = sizes.getByRole("spinbutton", { name: "Medium, up to" });
   let save = (): void => {};
-  const sent = new Promise<void>((resolve) => { save = resolve; });
+  let sent = Promise.resolve(), lost = false;
+  const holdSave = () => { sent = new Promise<void>((resolve) => { save = resolve; }); };
+  const settingsRead = () => page.waitForResponse((response) => response.url().endsWith("/api/cost/dashboard") && response.request().method() === "GET");
+  holdSave();
   await page.route("**/api/cost/dashboard", async (route) => {
     if (route.request().method() === "PUT") await sent;
-    await route.continue();
+    if (!lost || route.request().method() !== "PUT") return route.continue();
+    await route.fetch();
+    await route.fulfill({ status: 504, json: { error: "no answer" } });
   });
   await low.fill("150");
   await sizes.getByRole("button", { name: "Save sizes" }).click();
   await expect(sizes.getByRole("button", { name: "Saving…" })).toBeDisabled();
   await medium.fill("2500");
-  const reread = page.waitForResponse((response) => response.url().endsWith("/api/cost/dashboard") && response.request().method() === "GET");
+  const reread = settingsRead();
   save();
   expect((await (await reread).json()).sizeBands).toEqual({ low: 150, medium: 1200 });
   await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeEnabled();
@@ -257,6 +272,100 @@ test("a slow answer never mixes two views, and never takes back what was typed",
   await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeDisabled();
   await expect(low).toHaveValue("150");
   await expect(medium).toHaveValue("2500");
+
+  // Putting the old number back while the new one is being saved is a change too.
+  holdSave();
+  await low.fill("200");
+  await sizes.getByRole("button", { name: "Save sizes" }).click();
+  await expect(sizes.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await low.fill("150");
+  const second = settingsRead();
+  save();
+  expect((await (await second).json()).sizeBands).toEqual({ low: 200, medium: 2500 });
+  await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeEnabled();
+  await expect(low).toHaveValue("150");
+
+  // It is kept as well when the save worked and only its answer was lost.
+  await low.fill("250");
+  holdSave();
+  lost = true;
+  await sizes.getByRole("button", { name: "Save sizes" }).click();
+  await expect(sizes.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await low.fill("200");
+  const third = settingsRead();
+  save();
+  expect((await (await third).json()).sizeBands).toEqual({ low: 250, medium: 2500 });
+  await expect(sizes.getByRole("alert")).toContainText("Not saved: no answer");
+  await expect(low).toHaveValue("200");
+
+  // Values saved elsewhere do reach a field nobody has changed. The next save here reads them.
+  await page.unroute("**/api/cost/dashboard");
+  await api(daemon, "/api/cost/dashboard", { ignoredPaths: ["generated/"] }, "PUT");
+  await sizes.getByRole("button", { name: "Save sizes" }).click();
+  await expect(sizes.getByRole("textbox", { name: /Files that do not count/ })).toHaveValue("generated/");
+  await expect(low).toHaveValue("200");
+  await expect(medium).toHaveValue("2500");
+  await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeDisabled();
+});
+
+test("a new name and a new day reach the figures while the page is open", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "cost-dashboard", true);
+  await seed(daemon);
+  await open(page, daemon, "?by=judge");
+  const judges = section(page, "Breakdown");
+  await expect(judges.getByRole("rowheader", { name: "Skeptic", exact: true })).toBeVisible();
+  // Looking at the page again checks the summary at once, without waiting out the minute.
+  const lookAgain = () => page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  withDaemonDb(daemon, (db) => { db.exec("UPDATE cost_names SET name = 'Doubter', named_at = named_at + 1000 WHERE kind = 'judge' AND key = 'skeptic'"); });
+  await lookAgain();
+  await expect(judges.getByRole("rowheader", { name: "Doubter", exact: true })).toBeVisible();
+
+  // The daemon's own day cannot be moved, so tomorrow's answers are these with a later day and
+  // another merge in them. The browser's day stays, as it does in an earlier time zone.
+  const headline = section(page, "Cost per merged pull request");
+  await expect(headline.getByText("on average, over 3 merged pull requests")).toBeVisible();
+  await page.route("**/api/cost/overview*", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, merged: 4 } });
+  });
+  await page.route("**/api/cost/status", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, range: { ...body.range, to: "2999-01-01" } } });
+  });
+  await lookAgain();
+  await expect(headline.getByText("on average, over 4 merged pull requests")).toBeVisible();
+});
+
+test("while past charges are read, a check that is still on its way is not given up for the next one", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "cost-dashboard", true);
+  await page.clock.install();
+  let checks = 0, held: Promise<void> | null = null, fail = (): void => {};
+  await page.route("**/api/cost/status", async (route) => {
+    checks += 1;
+    if (held) {
+      await held;
+      return route.fulfill({ status: 500, json: { error: "the disk went away" } });
+    }
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, history: { done: false, progress: 0.34 } } });
+  });
+  await open(page, daemon);
+  await expect(page.getByRole("progressbar", { name: "Past charges read" })).toBeVisible();
+
+  held = new Promise<void>((resolve) => { fail = resolve; });
+  checks = 0;
+  // Four times as long as the page waits between checks.
+  await page.clock.runFor(20_000);
+  fail();
+  const failed = page.getByRole("alert").filter({ hasText: "the disk went away" });
+  await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(checks).toBe(1);
+
+  // Reading goes on as soon as the daemon answers again.
+  held = null;
+  await failed.getByRole("button", { name: "Retry" }).click();
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByRole("progressbar", { name: "Past charges read" })).toBeVisible();
 });
 
 test("a link or a search opens the tab that holds the setting, and flashes it", async ({ dashboard: page, daemon }) => {
@@ -310,8 +419,30 @@ test("the dashboard says when there is nothing to show, and when it is still rea
   await page.getByRole("button", { name: "Check cost tracking" }).click();
   await expect(page.getByRole("tab", { name: "Settings", exact: true })).toHaveAttribute("aria-selected", "true");
 
+  // Before the first past charge is found there is nothing to draw either, but the sizes still
+  // wait: the figures that are on their way would push them down the page.
+  const sizes = section(page, "Pull request sizes");
+  let done = false;
+  await page.route("**/api/cost/status", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: done ? body : { ...body, history: { done, progress: 0.1 } } });
+  });
+  await open(page, daemon);
+  const values = page.waitForResponse((response) => response.url().endsWith("/api/cost/dashboard"));
+  await page.reload();
+  // The form's own values are here, so only the unread history keeps it back.
+  await (await values).finished();
+  await expect(page.getByText("Reading past charges: 10%.", { exact: false })).toBeVisible();
+  await expect(sizes).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "No charges yet" })).toHaveCount(0);
+  done = true;
+  await expect(page.getByRole("heading", { name: "No charges yet" })).toBeVisible({ timeout: 10_000 });
+  await expect(sizes).toBeVisible();
+  await page.unroute("**/api/cost/status");
+
   await seed(daemon);
   await open(page, daemon, "?period=7d&repository=acme%2Fnothing");
+  await page.reload();
   await expect(page.getByText("No pull request merged in this period that matches the filters.")).toBeVisible();
   await page.getByRole("button", { name: "Clear filters" }).last().click();
   await expect(figure(section(page, "Cost per merged pull request"), "$1.00")).toBeVisible();

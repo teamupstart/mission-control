@@ -15,9 +15,12 @@ import {
   reportAgeText,
   reportEntryStatus,
   reportReplyText,
+  reportSession,
   resolveMarkReadTarget,
   unseenReportsNote,
   type ReplyTargetSession,
+  type ReportSession,
+  MISSION_CONTROL_REPORT_AUTHOR,
 } from "../src/shared/reports.ts";
 import { mergeConversation } from "../src/web/lib/episodes.ts";
 import { TASK_KINDS } from "../src/shared/types.ts";
@@ -135,6 +138,63 @@ test("a resident's reply reaches whichever run is up now, and says it isn't runn
   assert.deepEqual(replyTarget(report, [], [{ profileId: "steve", taskId: "t-new" }]), { kind: "resident-not-running" });
   // Never a follow-up for a resident, repository or not.
   assert.deepEqual(replyTarget({ ...report, repository: null }, [], []), { kind: "resident-not-running" });
+});
+
+test("Open session shows the reply's session, or one still running that cannot take a message", () => {
+  const report = mkReport({ id: "r-1", sessionId: "s1", repository: "/repo" });
+  const open = { kind: "open", sessionId: "s1" };
+  assert.deepEqual(reportSession(report, [session({ id: "s1" })], []), open);
+  assert.deepEqual(reportSession(report, [session({ id: "s1", runtime: "terminal", terminals: [] })], []), open);
+  assert.deepEqual(reportSession(report, [session({ id: "s1", state: "exited" })], []), { kind: "ended" });
+  assert.deepEqual(reportSession({ ...report, repository: null }, [], []), { kind: "ended" });
+  assert.deepEqual(reportSession({ ...report, author: MISSION_CONTROL_REPORT_AUTHOR }, [session({ id: "s1" })], []), { kind: "none" });
+});
+
+test("Open session on a resident's report shows the run that is up, even one that takes no message", () => {
+  const author = { key: "resident:steve", name: "Steve", residentProfileId: "steve" };
+  const report = mkReport({ id: "r-1", sessionId: "old-run", author, repository: "/ws" });
+  const runs = [{ profileId: "steve", taskId: "t-new" }];
+  const relaunched = session({ id: "new-run", task: mkTaskSummary({ id: "t-new" }) });
+  const open = { kind: "open", sessionId: "new-run" };
+  assert.deepEqual(reportSession(report, [relaunched], runs), open);
+  assert.deepEqual(reportSession(report, [{ ...relaunched, runtime: "terminal", terminals: [] }], runs), open);
+  assert.deepEqual(reportSession(report, [{ ...relaunched, state: "exited" }], runs), { kind: "resident-not-running" });
+  assert.deepEqual(reportSession(report, [], []), { kind: "resident-not-running" });
+});
+
+test("a resident's replaced session that is still open is what its own report opens", () => {
+  const author = { key: "resident:steve", name: "Steve", residentProfileId: "steve" };
+  const report = mkReport({ id: "r-1", sessionId: "old-run", author, repository: "/ws" });
+  // Restart on new profile ends the old run but leaves its session open beside the new one.
+  const runs = [{ profileId: "steve", taskId: "t-new" }];
+  const replaced = session({ id: "old-run", task: mkTaskSummary({ id: "t-old" }) });
+  const current = session({ id: "new-run", task: mkTaskSummary({ id: "t-new" }) });
+  const own = { kind: "open", sessionId: "old-run" };
+  assert.deepEqual(reportSession(report, [current, replaced], runs), own);
+  assert.deepEqual(replyTarget(report, [current, replaced], runs), { kind: "live", sessionId: "old-run" });
+  // Once neither takes a message, the filing session still wins over list order.
+  const mute = { runtime: "terminal" as const, terminals: [] };
+  assert.deepEqual(reportSession(report, [{ ...current, ...mute }, { ...replaced, ...mute }], runs), own);
+});
+
+test("a report's header offers Open session, or says why there is none to open", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ReportCard } = await import("../src/web/components/ReportCard.tsx");
+  const { reportCardProps } = await import("./helpers/report-fixture.ts");
+  const header = (state: ReportSession) => renderToStaticMarkup(createElement(ReportCard, {
+    report: mkReport({ id: "r-1" }), open: false, ...reportCardProps(), session: state, onOpenSession: () => undefined, now: 1,
+  })).match(/<header class="inbox-head">.*?<\/header>/)![0];
+  const paneless = session({ id: "s1", runtime: "terminal", terminals: [] });
+  const report = mkReport({ id: "r-1", sessionId: "s1", repository: "/repo" });
+  assert.equal(replyTarget(report, [paneless], []).kind, "unreachable");
+  const enabled = header(reportSession(report, [paneless], []));
+  assert.match(enabled, /<button[^>]*>Open session<\/button>/);
+  assert.doesNotMatch(enabled, /disabled/);
+  assert.match(header({ kind: "ended" }), />Session ended</);
+  assert.doesNotMatch(header({ kind: "ended" }), /<button/);
+  assert.match(header({ kind: "resident-not-running" }), />Not running</);
+  assert.doesNotMatch(header({ kind: "none" }), /Open session|Session ended|Not running/);
 });
 
 test("the refusal for each target that is not live says what to do instead", () => {

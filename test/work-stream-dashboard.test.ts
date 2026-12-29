@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { WORK_STREAMS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
@@ -6,6 +8,8 @@ import { dispatchForm, voiceForms } from "../src/shared/voice-form-targets.ts";
 import {
   EMPTY_WORK_STREAM_DEFAULT_COUNTS,
   EMPTY_WORK_STREAM_SNAPSHOT,
+  WORK_STREAM_COLORS,
+  WORK_STREAM_PALETTE,
   type WorkStreamDetail,
   type WorkStreamSnapshot,
   type WorkStreamSummary,
@@ -46,7 +50,8 @@ import { createElement } from "react";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
 import { WorkStreamCombobox } from "../src/web/components/work-streams/WorkStreamCombobox.tsx";
 import { WorkStreamFormModal } from "../src/web/components/work-streams/WorkStreamFormModal.tsx";
-import { WorkStreamRail } from "../src/web/components/work-streams/WorkStreamRail.tsx";
+import { WorkStreamRing } from "../src/web/components/work-streams/palette.tsx";
+import { WorkStreamRail, orderWorkStreamRailLists } from "../src/web/components/work-streams/WorkStreamRail.tsx";
 import { WorkStreamsPage } from "../src/web/components/work-streams/WorkStreamsPage.tsx";
 import {
   resolveAsyncVoiceWorkStream,
@@ -825,7 +830,95 @@ test("WorkStreamsPage and WorkStreamRail surface pagination load errors inline",
   assert.match(railHtml, /Rail pagination failed/);
 });
 
-test("WorkStreamFormModal colour radio group uses roving tabIndex", () => {
+test("orderWorkStreamRailLists aligns visible rail slots with unfiltered flyout rows including over-cap active swap", () => {
+  const streams = Array.from({ length: 10 }, (_, idx) =>
+    makeSummary(`ws_01JQ8A000000000000000000${String(idx + 1).padStart(2, "0")}`, `Stream ${idx + 1}`),
+  );
+
+  // Under or at cap: rail and flyout share exact catalogue order.
+  const underCap = orderWorkStreamRailLists(streams.slice(0, 5), streams[2]!.id);
+  assert.deepEqual(
+    underCap.railStreams.map((s) => s.name),
+    ["Stream 1", "Stream 2", "Stream 3", "Stream 4", "Stream 5"],
+  );
+  assert.deepEqual(
+    underCap.flyoutStreams.map((s) => s.name),
+    ["Stream 1", "Stream 2", "Stream 3", "Stream 4", "Stream 5"],
+  );
+
+  // Over cap with All active: rail takes first 7, flyout keeps catalogue order.
+  const overCapAll = orderWorkStreamRailLists(streams, "all");
+  assert.deepEqual(
+    overCapAll.railStreams.map((s) => s.name),
+    ["Stream 1", "Stream 2", "Stream 3", "Stream 4", "Stream 5", "Stream 6", "Stream 7"],
+  );
+  assert.deepEqual(
+    overCapAll.flyoutStreams.map((s) => s.name),
+    streams.map((s) => s.name),
+  );
+
+  // Over cap with active stream beyond slot 7: both rail and unfiltered flyout place Stream 9 in slot 7,
+  // followed by the remaining catalogue streams without dropping or duplicating any stream.
+  const overCapSwapped = orderWorkStreamRailLists(streams, streams[8]!.id);
+  assert.deepEqual(
+    overCapSwapped.railStreams.map((s) => s.name),
+    ["Stream 1", "Stream 2", "Stream 3", "Stream 4", "Stream 5", "Stream 6", "Stream 9"],
+  );
+  assert.deepEqual(
+    overCapSwapped.flyoutStreams.map((s) => s.name),
+    [
+      "Stream 1",
+      "Stream 2",
+      "Stream 3",
+      "Stream 4",
+      "Stream 5",
+      "Stream 6",
+      "Stream 9",
+      "Stream 7",
+      "Stream 8",
+      "Stream 10",
+    ],
+  );
+
+  // Off-page active id not in openStreams falls back cleanly to first 7 / catalogue order.
+  const offPageActive = orderWorkStreamRailLists(streams, STREAM_OFFPAGE_ID);
+  assert.deepEqual(
+    offPageActive.railStreams.map((s) => s.name),
+    ["Stream 1", "Stream 2", "Stream 3", "Stream 4", "Stream 5", "Stream 6", "Stream 7"],
+  );
+  assert.deepEqual(
+    offPageActive.flyoutStreams.map((s) => s.name),
+    streams.map((s) => s.name),
+  );
+
+  // Static markup places the matching collapsed top bands and mirrors slot 7 in the flyout.
+  const html = renderToStaticMarkup(
+    createElement(WorkStreamRail, {
+      activeFilter: streams[8]!.id,
+      openStreams: streams,
+      defaultCounts: EMPTY_WORK_STREAM_DEFAULT_COUNTS,
+      totals: { open: 10, archived: 0 },
+      totalSessions: 0,
+      totalNeedsYou: 0,
+      offPageNeedsYou: 0,
+      hasMoreOpen: false,
+      loadingMoreOpen: false,
+      onSelectFilter: () => undefined,
+      onOpenNew: () => undefined,
+      onOpenManage: () => undefined,
+      onLoadMoreOpen: () => undefined,
+      onLoadAllOpen: () => undefined,
+    }),
+  );
+  assert.match(html, /lc-rail-head/);
+  assert.match(html, /Open work stream search/);
+  const flyListStart = html.indexOf("lc-fly-list");
+  assert.ok(flyListStart > 0);
+  const flyListMarkup = html.slice(flyListStart);
+  assert.ok(flyListMarkup.indexOf("Stream 9") < flyListMarkup.indexOf("Stream 7"));
+});
+
+test("WorkStreamFormModal colour radio group renders all 18 named swatches with theme tokens and roving tabIndex", () => {
   const html = renderToStaticMarkup(
     withOverlayHost(
       createElement(WorkStreamFormModal, {
@@ -838,7 +931,25 @@ test("WorkStreamFormModal colour radio group uses roving tabIndex", () => {
   const tabZero = html.match(/role="radio"[^>]*tabIndex="0"|role="radio"[^>]*tabindex="0"/g) ?? [];
   const tabNeg = html.match(/role="radio"[^>]*tabIndex="-1"|role="radio"[^>]*tabindex="-1"/g) ?? [];
   assert.equal(tabZero.length, 1);
-  assert.equal(tabNeg.length, 5);
+  assert.equal(tabNeg.length, WORK_STREAM_COLORS.length - 1);
+  for (const entry of WORK_STREAM_PALETTE) {
+    assert.ok(html.includes(entry.name), `missing human-readable name ${entry.name}`);
+    assert.ok(html.includes(`var(--ws-color-${entry.id}, ${entry.color})`), `missing theme token for ${entry.name}`);
+  }
+});
+
+test("WorkStreamRing binds border color through .ws-ring var(--ws-c, var(--dim)) for theme-adaptive archived rings", () => {
+  const styles = readFileSync(fileURLToPath(new URL("../src/web/styles.css", import.meta.url)), "utf8");
+  const ringRule = /\.ws-ring\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(ringRule, ".ws-ring rule must exist in src/web/styles.css");
+  assert.match(ringRule[1]!, /border:\s*1\.5px solid var\(--ws-c,\s*var\(--dim\)\);/);
+
+  const coloredHtml = renderToStaticMarkup(createElement(WorkStreamRing, { color: "#22cc64", size: 8 }));
+  assert.match(coloredHtml, /--ws-c:var\(--ws-color-emerald, #22cc64\)/);
+  assert.doesNotMatch(coloredHtml, /border-color:/);
+
+  const defaultHtml = renderToStaticMarkup(createElement(WorkStreamRing, { size: 8 }));
+  assert.doesNotMatch(defaultHtml, /--ws-c:/);
 });
 
 test("work stream API requests always configure a deadline AbortSignal and report mutation timeouts safely", async () => {

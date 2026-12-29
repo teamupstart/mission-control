@@ -27,6 +27,7 @@ const { HomeDispatchInboxSchema, INBOX_STATES } = await import("../src/shared/ho
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { HookIngestSchema } = await import("../src/shared/protocol.ts");
 const { reviewerRowsFor, reviewerFailureClass, runChecksFor } = await import("../src/server/home-dispatch/reviewers.ts");
+const { sessionCard } = await import("../src/modv2/hooks/inbox-card.ts");
 const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.ts");
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
 const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
@@ -930,7 +931,41 @@ test("reviewer failure classes, and check rows from the run's non-reviewer nodes
   assert.deepEqual(runChecksFor("run-checks"), [
     { name: "lint", state: "passed" }, { name: "tests", state: "running" }, { name: "build", state: "failed" }, { name: "docs", state: "pending" },
   ]);
+  db.prepare(
+    `INSERT INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, verdict_json, output_json, input_fingerprint, created_at, updated_at)
+     VALUES ('chk-review', ?, 'coderabbit', 1, 'completed', ?, ?, 'fp', 1, 1)`,
+  ).run(submission, JSON.stringify({ verdict: "fail" }), JSON.stringify({ slot: "coderabbit", status: "failed", changesRequested: true }));
+  assert.deepEqual(runChecksFor("run-checks").at(-1), { name: "coderabbit", state: "failed", changesRequested: true });
   assert.equal(reviewerRowsFor("run-checks").length, 1, "a check is not a reviewer");
+});
+
+test("the compact Inbox renders a recorded CodeRabbit error and its safe cause", () => {
+  const { submission } = seedRun("run-check-error", []);
+  const db = openDb();
+  const insert = db.prepare(
+    `INSERT INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, output_json, error, input_fingerprint, created_at, updated_at)
+     VALUES (?, ?, ?, 1, 'error', ?, ?, 'fp', 1, 1)`,
+  );
+  const error = "CodeRabbit reported a rate limit.\nTOKEN=secret";
+  insert.run("legacy-review-error", submission, "coderabbit-old", JSON.stringify({ review: { status: "incomplete" } }), error);
+  insert.run("new-review-error", submission, "custom-review", JSON.stringify({ codeRabbitExecutionError: true }), error);
+
+  const checks = runChecksFor("run-check-error");
+  assert.deepEqual(checks, [
+    { name: "coderabbit-old", state: "failed" },
+    { name: "custom-review", state: "failed", codeRabbitError: { cause: "CodeRabbit reported a rate limit." } },
+  ]);
+  const card = sessionCard({
+    taskId: "review", title: "Review", kind: "ship", origin: "dashboard",
+    state: "blocked", changedAt: 0, canMessage: false, agent: "codex", runtime: null,
+    run: {
+      workflowId: "review", slug: "review", version: 1, status: "blocked", phase: null, step: 1, of: 2,
+      checks, blockedReason: null, reviewers: [],
+    },
+  }, 44);
+  assert.deepEqual(card.lines.slice(-3).map((line) => line.map(({ text }) => text).join("")), [
+    "╳ coderabbit-old", "Command failed to run · CodeRabbit", "CodeRabbit reported a rate limit.",
+  ]);
 });
 
 test("the global block counts a task with several pending requests as one waiting task", async () => {

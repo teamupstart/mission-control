@@ -7,8 +7,8 @@ import { prepareStagedInstall } from '../../scripts/install-staged-app.mjs';
 import { prepareInPlaceInstall } from '../../scripts/install-migration.mjs';
 import { tempDir } from '../temp-root.mjs';
 
-/** `rename` asks for the app-name migration: the same transaction, published under the new name. */
-export function inPlaceFixture(t: test.TestContext, {rename = false} = {}) {
+/** `prepareCandidate` adds files to the new build before its bytes are accepted. `rename` asks for the app-name migration: the same transaction, published under the new name. */
+export function inPlaceFixture(t: test.TestContext, {rename = false, prepareCandidate}: {rename?: boolean; prepareCandidate?: (bundle: string) => void} = {}) {
   const root = realpathSync(tempDir('in-place-progress-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const stateDirectory = join(root, 'state'); mkdirSync(stateDirectory);
@@ -24,6 +24,7 @@ export function inPlaceFixture(t: test.TestContext, {rename = false} = {}) {
     writeFileSync(join(path, 'Contents/Resources/app/package.json'), JSON.stringify({missionCommit: commit,
       missionInstallMigration: {protocol: 1, automatic: true}, missionInstallTransaction: {protocol: 1, appNaming: 1, receiptSchemas: [1, 2]}}));
   }
+  prepareCandidate?.(candidate);
   const oldReceipt = {schema: 1, repo: 'teamupstart/mission-control', releaseTag: 'v1.26.0', installedVersion: '1.26.0',
     installedCommit: 'a'.repeat(40), sourceClone: '/source-that-must-not-be-executed', appPath: app, installedAt: '2026-10-14T00:00:00.000Z'};
   writeFileSync(join(stateDirectory, 'install-receipt.json'), `${JSON.stringify(oldReceipt, null, 2)}\n`);

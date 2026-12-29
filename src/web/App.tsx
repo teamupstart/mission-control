@@ -54,7 +54,7 @@ import { SpeakerOverlay } from "./components/SpeakerOverlay.tsx";
 import { SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
-import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
+import { mutedAuthorKeys, replyTarget, reportSession, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
@@ -1185,6 +1185,7 @@ export function App(): React.JSX.Element {
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
     // its agent exits or a resident is relaunched.
     targetFor: (report) => replyTarget(report, streamSessions, residentRuns),
+    sessionFor: (report) => reportSession(report, streamSessions, residentRuns),
     onReply: async (report, text) => {
       const result = await api.replyToReport(report.id, text);
       if (!result.ok) return result.error ?? "Could not send the reply";

@@ -157,6 +157,30 @@
   --resident-orange: #f0883e;
   --resident-teal: #2fbf9f;
 
+  /* Work stream identity palette: 18 named hues (`WORK_STREAM_PALETTE` in
+     `@shared/work-stream.ts`). Dark skins inherit these tokens (clearing 3:1 contrast on
+     every dark surface including Blueprint cobalt and Neon Dusk violet); light skins
+     override them so every swatch clears 3:1 on light surfaces as well. */
+  --ws-swatch-check: #111111;
+  --ws-color-coral: #e0714a;
+  --ws-color-crimson: #ff4d5a;
+  --ws-color-amber: #ffa01c;
+  --ws-color-gold: #ffe34d;
+  --ws-color-bronze: #b87c44;
+  --ws-color-sand: #e6d4b3;
+  --ws-color-lime: #b9c33a;
+  --ws-color-emerald: #22cc64;
+  --ws-color-mint: #80f5cc;
+  --ws-color-sage: #86ad82;
+  --ws-color-cyan: #19b3b8;
+  --ws-color-sky: #5cc8ff;
+  --ws-color-cobalt: #4292ff;
+  --ws-color-indigo: #7b7ef0;
+  --ws-color-orchid: #cc66e0;
+  --ws-color-rose: #ee6392;
+  --ws-color-mauve: #f2a6c8;
+  --ws-color-slate: #9aaabe;
+
   /* How wide a board column goes when you widen it to read. Sized to the CONTENT, not
      picked round: at 520px a tile's one-line name and a backlog card's blocked chip
      both stop being ellipsed at the lengths this fleet actually produces (a phase
@@ -7699,7 +7723,9 @@ a.btn {
 .storage-status-grid small { display: block; overflow-wrap: anywhere; }
 .storage-status-grid span { color: var(--muted); font-size: 12px; margin-bottom: 5px; }
 .storage-status-grid strong { font-size: 14px; }
-.storage-status-grid small { color: var(--muted); font-size: 12px; margin-top: 5px; }
+.storage-status-grid small,
+.storage-status-grid summary { color: var(--muted); font-size: 12px; margin-top: 5px; }
+.storage-status-grid summary { cursor: pointer; }
 .storage-status-grid small.storage-failure { color: var(--danger); }
 .storage-primary-action { display: flex; justify-content: flex-end; margin: 12px 0; }
 .storage-copies {
@@ -9393,6 +9419,11 @@ a.wt-inbox-pr:hover {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
+}
+/* Stands where Open session would, once the report's agent has no running session. */
+.agent-report-session-state {
+  font-size: 12px;
+  color: var(--muted);
 }
 /* A report's attached document: Open report, and Publish as scout or its published state. */
 .agent-report-document {
@@ -51611,7 +51642,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12px;
 }
 
-/* A Report or single Reply under `report-briefs` (`InboxReading.tsx`). */
+/* A Report or Reply under `report-briefs` and `reply-briefs` (`InboxReading.tsx`). */
 .inbox-as-written {
   --clip-height: 292px;
 }
@@ -51667,6 +51698,67 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 .report-brief-full > div {
   margin-top: 6px;
+}
+/* A conversation's earlier replies under `reply-briefs`: one line each, opening to the full text.
+   Child selectors, because an opened reply's own headings and lists are inside too. */
+.reply-earlier {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.reply-earlier > h4 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.reply-earlier > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reply-earlier > ul > li > details > summary {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) max-content;
+  align-items: baseline;
+  column-gap: 6px;
+  padding: 4px 0;
+  line-height: 1.5;
+  cursor: pointer;
+  list-style: none;
+}
+.reply-earlier > ul > li > details > summary::-webkit-details-marker {
+  display: none;
+}
+.reply-earlier > ul > li > details > summary::before {
+  content: "›";
+  color: var(--muted);
+  transition: transform 120ms;
+}
+.reply-earlier > ul > li > details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.reply-earlier-line,
+.reply-earlier-needs {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reply-earlier-needs {
+  grid-column: 2;
+  font-size: 12px;
+  color: var(--muted);
+}
+.reply-earlier > ul > li > details[open] > summary > :is(.reply-earlier-line, .reply-earlier-needs) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.reply-earlier > ul > li > details > :not(summary) {
+  margin-left: 18px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reply-earlier > ul > li > details > summary::before {
+    transition: none;
+  }
 }
 
 .voice-reply-summary-disclosure {
@@ -52667,6 +52759,13 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 /* View 01 Option F: 44px left-column swatch rail + 228px hover/focus flyout overlay */
 .lc-rail-shell {
+  --lc-head-h: 32px;
+  --lc-search-h: 32px;
+  --lc-list-pad-top: 8px;
+  --lc-list-pad-bottom: 4px;
+  --lc-row-h: 30px;
+  --lc-row-gap: 4px;
+  --lc-sep-margin: 4px;
   background: var(--shell-frame);
   border-right: 1px solid var(--border);
   flex: 0 0 44px;
@@ -52677,10 +52776,10 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 .lc-rail {
   align-items: center;
+  border-top: 1px solid transparent;
   display: flex;
   flex-direction: column;
   height: 100%;
-  justify-content: space-between;
   padding-bottom: 8px;
   width: 44px;
 }
@@ -52690,21 +52789,51 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .app:has(> .copilot-tab) .lc-rail { padding-bottom: calc(8px + var(--copilot-tab-height)); }
 .app:has(> .copilot-tab) .lc-flyout { padding-bottom: var(--copilot-tab-height); }
 
+.lc-rail-head {
+  align-items: center;
+  border-bottom: 1px solid var(--border-soft);
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  height: var(--lc-head-h);
+  justify-content: center;
+  width: 100%;
+}
+
+.lc-rail-count {
+  color: var(--dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.lc-rail-search {
+  align-items: center;
+  border-bottom: 1px solid var(--border-soft);
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  height: var(--lc-search-h);
+  justify-content: center;
+  width: 100%;
+}
+
 .lc-rail-main,
 .lc-rail-foot {
   align-items: center;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--lc-row-gap);
   width: 100%;
 }
 
 /* In a short window the swatches scroll, so the foot is never pushed off the rail. The padding
    leaves the first and last buttons' focus rings unclipped. */
 .lc-rail-main {
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 0 4px;
+  padding: var(--lc-list-pad-top) 0 var(--lc-list-pad-bottom);
   scrollbar-width: none;
 }
 
@@ -52719,7 +52848,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .lc-sep {
   background: var(--border);
   height: 1px;
-  margin: 4px 0;
+  margin: var(--lc-sep-margin) 0;
   width: 20px;
 }
 
@@ -52728,15 +52857,21 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   background: transparent;
   border: 1px solid transparent;
   border-radius: 7px;
+  box-sizing: border-box;
   color: var(--muted);
   cursor: pointer;
   display: inline-flex;
-  height: 30px;
+  height: var(--lc-row-h);
   justify-content: center;
   padding: 0;
   position: relative;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
   width: 30px;
+}
+
+.lc-rail-btn.lc-rail-search-btn {
+  height: 26px;
+  width: 26px;
 }
 
 .lc-rail-btn:hover,
@@ -52824,9 +52959,12 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .lc-fly-head {
   align-items: center;
   border-bottom: 1px solid var(--border-soft);
+  box-sizing: border-box;
   display: flex;
+  flex-shrink: 0;
+  height: var(--lc-head-h);
   justify-content: space-between;
-  padding: 10px 12px 8px;
+  padding: 0 12px;
 }
 
 .lc-fly-title {
@@ -52838,14 +52976,19 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .lc-fly-count {
   color: var(--dim);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .lc-fly-search {
   align-items: center;
   border-bottom: 1px solid var(--border-soft);
+  box-sizing: border-box;
+  cursor: text;
   display: flex;
-  gap: 6px;
-  padding: 6px 10px;
+  flex-shrink: 0;
+  gap: 8px;
+  height: var(--lc-search-h);
+  padding: 0 10px 0 16px;
 }
 
 .lc-fly-search:focus-within {
@@ -52871,15 +53014,18 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--lc-row-gap);
+  min-height: 0;
   overflow-y: auto;
-  padding: 6px;
+  padding: var(--lc-list-pad-top) 6px var(--lc-list-pad-bottom);
 }
+
+.lc-fly-list > * { flex-shrink: 0; }
 
 .lc-fly-sep {
   background: var(--border-soft);
   height: 1px;
-  margin: 4px 4px;
+  margin: var(--lc-sep-margin) 4px;
 }
 
 .lc-fly-row {
@@ -52887,12 +53033,15 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   background: transparent;
   border: 1px solid transparent;
   border-radius: 6px;
+  box-sizing: border-box;
   color: var(--muted);
   cursor: pointer;
   display: flex;
   font-size: 12px;
   gap: 8px;
-  padding: 6px 8px;
+  height: var(--lc-row-h);
+  min-height: var(--lc-row-h);
+  padding: 0 8px;
   text-align: left;
   width: 100%;
 }
@@ -53296,7 +53445,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   box-shadow: var(--elevation-floating);
   display: flex;
   flex-direction: column;
-  max-height: 360px;
+  max-height: min(400px, calc(100vh - 20px));
   overflow: hidden;
   position: fixed;
   z-index: 1200;
@@ -53482,9 +53631,22 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   gap: 5px;
 }
 
+.ws-inline-field-head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
 .ws-inline-label {
   color: var(--muted);
   font-size: 11px;
+  font-weight: 600;
+}
+
+.ws-inline-color-name,
+.ws-color-selected {
+  color: var(--fg);
+  font-size: 11.5px;
   font-weight: 600;
 }
 
@@ -53500,25 +53662,39 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 .ws-swatch-row {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  gap: 7px;
+  grid-template-columns: repeat(6, 26px);
+  justify-content: space-between;
+  padding: 2px 1px;
 }
 
 .ws-swatch-dot {
   align-items: center;
   border: 2px solid transparent;
   border-radius: 999px;
-  color: var(--on-attention);
+  color: var(--ws-swatch-check);
   cursor: pointer;
   display: inline-flex;
-  height: 22px;
+  height: 26px;
   justify-content: center;
   padding: 0;
-  width: 22px;
+  transition: transform 110ms ease, box-shadow 110ms ease;
+  width: 26px;
+}
+
+.ws-swatch-dot:hover:not(:disabled) {
+  transform: scale(1.08);
 }
 
 .ws-swatch-dot.is-selected {
-  border-color: var(--fg);
+  border-color: var(--panel);
+  box-shadow: 0 0 0 2px var(--fg);
+}
+
+.ws-swatch-dot:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
 }
 
 .ws-inline-foot {
@@ -53991,8 +54167,8 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 /* Views 16, 17, 18: Work stream modals */
 .ws-form-modal {
-  max-width: 440px;
-  width: min(440px, calc(100vw - 32px));
+  max-width: 460px;
+  width: min(460px, calc(100vw - 32px));
 }
 
 .ws-delete-modal,
@@ -54057,10 +54233,15 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 .sw-pill-grid {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 380px) {
+  .sw-pill-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .sw-pill {
@@ -54071,9 +54252,11 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   color: var(--muted);
   cursor: pointer;
   display: inline-flex;
-  font-size: 11px;
-  gap: 5px;
-  padding: 3px 8px;
+  font-size: 11.5px;
+  gap: 6px;
+  justify-content: flex-start;
+  min-width: 0;
+  padding: 4px 9px;
   white-space: nowrap;
 }
 
@@ -54092,8 +54275,14 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .sw-pill-dot {
   border-radius: 999px;
   flex-shrink: 0;
-  height: 8px;
-  width: 8px;
+  height: 9px;
+  width: 9px;
+}
+
+.sw-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ws-modal-lead {

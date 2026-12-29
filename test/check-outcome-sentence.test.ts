@@ -1,7 +1,7 @@
 // The sentence under a check outcome must agree with the exit code the card shows beside it.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkOutcomeSentence } from "../src/web/workflows/run-model.ts";
+import { checkOutcomeSentence, eventLine } from "../src/web/workflows/run-model.ts";
 
 test("a pass whose command exited non-zero says so instead of claiming it exited zero", () => {
   const review = checkOutcomeSentence({ status: "passed", exitCode: 1, slot: "coderabbit" });
@@ -28,4 +28,15 @@ test("a CodeRabbit review failed by a verified finding reports the code the CLI 
     assert.match(sentence, /verified finding at or above the threshold, not the exit code, failed this review/);
     assert.doesNotMatch(sentence, /non-zero|exited zero/, `exit ${code}`);
   }
+});
+
+
+test("the timeline and outcome explanation acknowledge completed CodeRabbit change requests", () => {
+  const payload = { slot: "coderabbit", status: "failed", exitCode: 1, changesRequested: true } as const;
+  const event = { id: 1, runId: "run", timestamp: 0, kind: "check_outcome", payload };
+  const names = { node: () => null, round: () => null };
+  assert.match(checkOutcomeSentence(payload), /review completed with verified findings.*exited with code 1/);
+  assert.match(eventLine(event, names, 1).detail, /Changes requested/);
+  assert.doesNotMatch(eventLine(event, names, 1).detail, /status failed/);
+  assert.match(eventLine({ ...event, payload: { ...payload, changesRequested: false } }, names, 1).detail, /status failed/);
 });

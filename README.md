@@ -510,6 +510,8 @@ Across that loop, Mission Control follows a few durable rules:
 - App-owned model calls use local CLIs you are already logged into, with no API key stored in
   Mission Control.
 - Settings, Library definitions, and the product database have recovery paths.
+  [Settings > Storage](docs/storage.md#backups) explains overdue scheduled backups and
+  how to make room when disk space runs low.
 
 That is the meta-harness: your agents and tools can change while the operating loop, quality bar,
 and control surface stay coherent.

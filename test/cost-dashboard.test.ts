@@ -94,6 +94,10 @@ test("an answer is kept until the summary changes, and asked for once at a time"
     assert.notEqual(reader.ask("overview", query, DEFAULT_SIZES, new Date(NOW + 86_400_000)), first, "so is the day");
     assert.equal((await first).perPr, 5);
     assert.equal(reader.ask("overview", query, DEFAULT_SIZES), first);
+    // The page asks for its figures again when the status names a new day, so the day is this machine's.
+    const lastDay = async (now: Date) => (await reader.ask("status", query, DEFAULT_SIZES, now)).range.to;
+    assert.equal(await lastDay(new Date(2026, 5, 10, 23, 59)), "2026-06-10");
+    assert.equal(await lastDay(new Date(2026, 5, 11, 0, 1)), "2026-06-11");
     charge(db, { conversation: "a", usd: 1, ts: NOW });
     await settle(db);
     assert.equal((await reader.ask("overview", query, DEFAULT_SIZES)).perPr, 6);

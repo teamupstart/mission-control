@@ -1543,6 +1543,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     const reason = error instanceof Error ? error.message : String(error);
     console.warn(`[mission-control] database backup leftovers were not removed: ${reason}`);
   }
+  databaseBackups.startSchedule();
   stopDatabaseBackups = startDatabaseBackupLoop(databaseBackups);
   // After the shaping events are wired at module load. With either flag off it reads nothing.
   stopShaperSignIns = startShaperSignIns();

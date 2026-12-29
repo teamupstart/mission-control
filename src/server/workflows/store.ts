@@ -12117,6 +12117,22 @@ export class WorkflowStore {
     return !!this.db.prepare("SELECT 1 FROM workflow_node_attempts WHERE id=? AND check_run_slot='inspector'").get(id);
   }
 
+  inspectorLoginWaits() {
+    return this.db.prepare(`SELECT a.id, r.id AS runId, a.retry_at AS retryAt FROM workflow_runs r
+      JOIN workflow_submissions s ON s.run_id=r.id AND s.status='failed'
+      JOIN workflow_node_attempts a ON a.submission_id=s.id AND a.check_run_slot='inspector'
+      WHERE r.status='blocked' AND r.current_phase='command_action_required'
+        AND a.state='error' AND a.retry_at IS NOT NULL`).all() as Array<{ id: string; runId: string; retryAt: number }>;
+  }
+
+  /** Move the login check without rewriting the time the preflight failed. */
+  rescheduleInspectorLogin(id: string, output: WorkflowJson, retryAt: number, now: number) {
+    this.mutate(() => {
+      this.db.prepare(`UPDATE workflow_node_attempts SET retry_at=?, output_json=?, updated_at=?
+        WHERE id=? AND state='error' AND check_run_slot='inspector'`).run(retryAt, JSON.stringify(output), now, id);
+    }, () => ({ kind: "attempt", id, now }));
+  }
+
   dueInspectorAttempts(now: number) {
     return this.db.prepare(`SELECT a.id FROM workflow_inspector_recovery p
       JOIN workflow_node_attempts a ON a.id=p.attempt_id

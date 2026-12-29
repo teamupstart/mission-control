@@ -26,7 +26,7 @@ interface Ownership {
 }
 
 const checkpointBytes = 32 << 20;
-type Recovery = FollowUp | { kind: "login" } | { kind: "transport"; error: ProviderFailure };
+type Recovery = FollowUp | { kind: "login" | "login_wait" } | { kind: "transport"; error: ProviderFailure };
 
 interface Operation {
   version: number;
@@ -48,6 +48,21 @@ interface Operation {
 function readOperation(db: DatabaseSync, attempt: string) {
   return db.prepare("SELECT * FROM workflow_inspector_operations WHERE attempt_id=?")
     .get(attempt) as unknown as Operation | undefined;
+}
+
+function gapRecord(identity: string, gap: ReviewGap) {
+  return { id: digest([identity, gap.code, gap.item]), code: gap.code, item: gap.item, detail: gap.detail };
+}
+
+/** Only the exact, settled preflight may end this operation while its driver is parked. */
+export function exhaustInspectorLogin(db: DatabaseSync, attempt: string, call: string, detail: string) {
+  const row = readOperation(db, attempt);
+  const retry = db.prepare(`SELECT unit_id FROM workflow_inspector_retries
+    WHERE attempt_id=? AND call_id=? AND kind='login_wait'`).get(attempt, call);
+  if (!row || !retry || row.active_call || row.state !== "running") return;
+  const gap = new ReviewGap("authentication", String(retry.unit_id), detail);
+  db.prepare("UPDATE workflow_inspector_operations SET state='incomplete',gap_json=? WHERE attempt_id=?")
+    .run(JSON.stringify(gapRecord(row.identity, gap)), attempt);
 }
 
 function live(row: Operation | undefined): row is Operation {
@@ -116,7 +131,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
     db.prepare(`INSERT INTO workflow_inspector_retries(attempt_id,unit_id,call_id,kind,instruction_json,digest)
       VALUES(?,?,?,?,?,?)`).run(attempt, unit, call, kind, body, sha256(body ?? ""));
     db.prepare(`UPDATE workflow_inspector_recovery SET wake=?,login_retry=max(login_retry,?),
-      pending=max(pending,?) WHERE attempt_id=?`).run(wake ?? null, Number(kind === "login"),
+      pending=max(pending,?) WHERE attempt_id=?`).run(wake ?? null, Number(kind === "login" || kind === "login_wait"),
       step ? Math.max(1, step.gaps.length) : 0, attempt);
     return true;
   }
@@ -197,14 +212,13 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
     });
   }
   function recordGap(db: DatabaseSync, gap: ReviewGap, rejectedCall?: string) {
-    const id = digest([identity, gap.code, gap.item]);
-    const body = JSON.stringify({ id, code: gap.code, item: gap.item, detail: gap.detail });
+    const record = gapRecord(identity, gap);
     // Only a settled rejection can release a call. An interruption with no
     // confirmed result must keep its outstanding call for reconciliation.
     db.prepare(`UPDATE workflow_inspector_operations SET state='incomplete',gap_json=?,
       active_call=CASE WHEN active_call=? THEN NULL ELSE active_call END
-      WHERE attempt_id=? AND generation=? AND state='running'`).run(body, rejectedCall ?? null, attempt, generation);
-    return id;
+      WHERE attempt_id=? AND generation=? AND state='running'`).run(JSON.stringify(record), rejectedCall ?? null, attempt, generation);
+    return record.id;
   }
   return {
     generation, deadline, current, lookup, save,
@@ -251,7 +265,12 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         if (workload && workload.state !== "failed") throw new ReviewGap("unreconciled", row.active_unit);
         if (request.kind === "login" && (db.prepare("SELECT login_retry FROM workflow_inspector_recovery WHERE attempt_id=?").get(attempt)?.login_retry ||
             db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))) return false;
-        return retry(db, row, gap.code, request);
+        // A failed preflight can wait for rotation even if it was the reread after
+        // a refusal. A second launch, spent allowance or prior wait cannot buy another.
+        if (request.kind === "login_wait" && (!workload || row.calls >= row.work_limit ||
+            db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind IN ('persona_started','persona_returned')").get(call) ||
+            db.prepare("SELECT 1 FROM workflow_inspector_retries WHERE attempt_id=? AND kind='login_wait'").get(attempt))) return false;
+        return retry(db, row, request.kind === "login_wait" ? "provider_authentication_required" : gap.code, request);
       });
     },
     interrupt(call: string, gap: ReviewGap, errorCode: string, transport?: ProviderFailure) {

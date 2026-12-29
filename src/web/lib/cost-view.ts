@@ -42,7 +42,7 @@ export function costViewParams({ tab, ...query }: CostView): string {
 
 /** The part of the view every figure depends on, as each request's parameters. */
 export function costRequests(view: CostView): Record<"overview" | "spending" | "breakdown" | "prs", string> {
-  const { period, from, to, filters, parts, exact, by, basis, state, order, offset } = view;
+  const { period, from, to, filters, parts, exact, by, basis, state, order, offset, limit } = view;
   const shared = { period, from, to, filters, parts, exact };
   // What was spent does not depend on which parts a pull request is charged for.
   const spent = { period, from, to, filters, exact };
@@ -54,8 +54,14 @@ export function costRequests(view: CostView): Record<"overview" | "spending" | "
     overview: address("overview", shared),
     spending: address("spending", spent),
     breakdown: address("breakdown", basis === "spent" ? { ...spent, by, basis } : { ...shared, by, basis }),
-    prs: address("prs", { ...shared, state, order, offset }),
+    prs: address("prs", { ...shared, state, order, offset, limit }),
   };
+}
+
+/** The local day, which every period but a custom one ends on. */
+export function today(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 }
 
 /** Change what the figures cover. The list of pull requests starts again at its first page. */

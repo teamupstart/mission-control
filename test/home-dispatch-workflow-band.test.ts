@@ -144,6 +144,36 @@ test("a command's colour codes and control characters never reach the wire", () 
   assert.equal([row.title, row.meta, row.note ?? "", ...row.tail].some(dirty), false);
 });
 
+test("the workflow band preserves the CodeRabbit error cause while redacting the credential", () => {
+  const detail = ladderDetail("reviewing");
+  const version = detail.version!;
+  detail.version = {
+    ...version,
+    graph: {
+      ...version.graph,
+      nodes: version.graph.nodes.map((node) => node.kind === "check" && node.id === LADDER_NODE.test
+        ? { ...node, slot: "coderabbit" }
+        : node),
+    },
+  };
+  const fixtureValue = "fixture-coderabbit-token";
+  detail.attempts = detail.attempts.map((row) => row.nodeId === LADDER_NODE.test
+    ? { ...row, state: "error", verdict: null, output: { codeRabbitExecutionError: true },
+      error: `CodeRabbit could not authenticate: token=${fixtureValue}` }
+    : row);
+  const row = workflowBandView(detail, undefined, 0).stages![0]!.rows.find((r) => r.key === LADDER_NODE.test)!;
+  assert.match(row.meta, /^Command failed to run/);
+  assert.equal(row.note?.includes(fixtureValue), false, "the headless projection does not expose the credential");
+  assert.equal(row.note, "CodeRabbit could not authenticate: token=[redacted]");
+
+  detail.attempts = detail.attempts.map((entry) => entry.nodeId === LADDER_NODE.test
+    ? { ...entry, output: null }
+    : entry);
+  const historical = workflowBandView(detail, undefined, 0).stages![0]!.rows.find((r) => r.key === LADDER_NODE.test)!;
+  assert.equal(historical.meta, row.meta);
+  assert.equal(historical.note, null, "historical errors keep their previous workflow band presentation");
+});
+
 test("a reviewer's call count and cost are marked as a floor when the detail holds only a page of the calls", () => {
   const detail = ladderDetail("changes");
   const reviewing = detail.attempts.find((a) => a.nodeId !== LADDER_NODE.test && a.nodeId !== LADDER_NODE.typecheck && a.model)!;

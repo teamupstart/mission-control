@@ -2,7 +2,7 @@ import { projectInboxStageLedger, redactStageEvidence } from "../src/server/work
 import { CommandArtifactReadError } from "../src/server/workflows/command-artifacts.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { walkWorkflowStages, workflowStageLedger, workflowStageProgress } from "../src/shared/workflow-stage-status.ts";
+import { reviewerStatus, stageStatus, walkWorkflowStages, workflowStageLedger, workflowStageProgress } from "../src/shared/workflow-stage-status.ts";
 import { workflowLadderStages } from "../src/web/workflows/WorkflowLadderPeek.tsx";
 import { LADDER_NODE, attempt, ladderDetail, submission } from "./helpers/workflow-ladder.ts";
 
@@ -654,7 +654,7 @@ test("Stage evidence preserves carriage-return line boundaries for prompt redact
   assert.equal(redactStageEvidence("Build stopped\r\nsystem prompt:\r\nfixture-prompt-body"), expected);
 });
 
-function inspectorDetail(inspectorAttempt: Partial<ReturnType<typeof attempt>>) {
+function inspectorDetail(inspectorAttempt: Partial<ReturnType<typeof attempt>>, slot: "inspector" | "coderabbit" = "inspector") {
   const detail = stopped(ladderDetail("changes"));
   const inspectorNodeId = "30000000-0000-4000-8000-000000000901";
   const session = detail.version!.graph.nodes.find((node) => node.kind === "session")!;
@@ -664,7 +664,7 @@ function inspectorDetail(inspectorAttempt: Partial<ReturnType<typeof attempt>>) 
     graph: {
       nodes: [
         session,
-        { id: inspectorNodeId, kind: "check", slot: "inspector", position: { x: 200, y: 0 } },
+        { id: inspectorNodeId, kind: "check", slot, position: { x: 200, y: 0 } },
         end,
       ],
       edges: [
@@ -785,4 +785,63 @@ test("Stage ledger marks change-request-only Persona stages as Changes requested
   const peer = mixed.attempts.find(({ nodeId }) => nodeId === LADDER_NODE.docs)!;
   Object.assign(peer, { state: "error", verdict: null, error: "Provider lost its connection" });
   assert.equal(ledgerOf(mixed).stages[2]?.status, "Blocked");
+});
+
+test("a recorded CodeRabbit change request folds like a judge, and a failed command wins a mixed stage", () => {
+  const output = {
+    slot: "coderabbit",
+    status: "failed",
+    command: ["coderabbit", "review"],
+    exitCode: 2,
+    output: "",
+    truncatedBytes: 0,
+    note: "One verified blocking finding.",
+  };
+  const detail = inspectorDetail({
+    state: "completed",
+    verdict: {
+      verdict: "fail", confidence: 1, summary: output.note,
+      requestedChanges: [{ title: "Verify the finding", rationale: output.note, evidence: [{ kind: "check", path: "att-review", quote: output.note }] }],
+    },
+    output: { ...output, changesRequested: true },
+  }, "coderabbit");
+  const stage = walkWorkflowStages(detail)?.stages?.[0];
+  assert.ok(stage);
+  assert.equal(stage.status.label, "Changes requested");
+  const check = stage.members[0]!.status;
+  assert.deepEqual(check, reviewerStatus("fail"));
+  assert.equal(stageStatus([check, reviewerStatus("fail")]).label, "Changes requested");
+  assert.equal(stageStatus([check, { label: "Failed", tone: "failed" }]).label, "Failed");
+  assert.equal(ledgerOf(detail).stages[0]?.status, "Changes requested");
+  assert.equal(ledgerOf(detail).stages[0]?.members[0]?.failure?.reason, "judge_finding");
+
+  detail.attempts[0]!.output = output;
+  assert.equal(walkWorkflowStages(detail)?.stages?.[0]?.status.label, "Failed");
+  assert.equal(ledgerOf(detail).stages[0]?.status, "Blocked");
+});
+
+test("a CodeRabbit execution error keeps its cause and folds to Failed in the Inbox", () => {
+  const error = "Error: CodeRabbit reported a rate limit. Open Settings > Setup.";
+  const detail = inspectorDetail({
+    state: "error", verdict: null, error, output: { codeRabbitExecutionError: true, review: { status: "incomplete" } },
+  }, "coderabbit");
+  detail.run.status = "blocked";
+  detail.run.currentPhase = "command_action_required";
+  detail.run.gateState = {
+    nodeId: detail.attempts[0]!.nodeId,
+    attempts: detail.attempts[0]!.attempt,
+    error,
+    failedAttemptId: detail.attempts[0]!.id,
+  };
+  const stage = ledgerOf(detail).stages[0];
+  assert.equal(stage?.status, "Failed");
+  assert.equal(stage.members[0]?.status, "Command failed to run");
+  assert.equal(stage.members[0]?.failure?.reason, "command_action_required");
+  assert.equal(stage.members[0]?.failure?.description, error);
+
+  detail.attempts[0]!.output = { review: { status: "incomplete" } };
+  const historical = ledgerOf(detail).stages[0];
+  assert.equal(historical?.status, "Blocked");
+  assert.equal(historical.members[0]?.status, "Action required");
+  assert.equal(historical.members[0]?.failure?.description, error);
 });

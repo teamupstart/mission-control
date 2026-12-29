@@ -674,7 +674,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.ok(found.matches.some(match => match.key === key));
       const read = await call(claude, { ...get, key });
       assert.ok(read.ok && read.operation === "get" && read.version);
-      assert.deepEqual(read.value, []);
+      assert.deepEqual(read.value, [{ word: "Sidekick", heardAs: ["Side Kick"], boost: "strong" }]);
       const next = [{ word: "MySQL", heardAs: ["my sequel"], boost: "strong" }];
       await call(claude, { ...set, key, expectedVersion: read.version, value: [{ word: "Kansas", heardAs: ["cancel"], boost: "normal" }] },
         "invalid_value");
@@ -688,7 +688,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key, expectedVersion: fresh.version, value: [] }, "stale_version");
       assert.deepEqual(getVoiceConfig().customWords, next);
     } finally {
-      setVoiceConfig({ customWords: [], endOfSpeechMs: VOICE_CONFIG_DEFAULTS.endOfSpeechMs });
+      setVoiceConfig({ customWords: [...VOICE_CONFIG_DEFAULTS.customWords], endOfSpeechMs: VOICE_CONFIG_DEFAULTS.endOfSpeechMs });
       applyFeatureFlagIntent({ kind: "flag", id: "voice-custom-words", enabled: false });
     }
   });

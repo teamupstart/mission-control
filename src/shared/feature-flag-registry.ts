@@ -255,6 +255,14 @@ export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
  */
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 
+/**
+ * The one owner of the Reply briefs preview's id. While it and `focused-inbox` are on, new sessions'
+ * `spoken_reply` asks for a `brief` with the final reply, and the inbox opens a long voice Reply, and
+ * a conversation of several, on that brief. Automatic summaries are not written while it is on.
+ * Off, a stored brief is kept and never drawn. Independent of `report-briefs`.
+ */
+export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
@@ -686,9 +694,9 @@ export const FEATURE_FLAGS = [
     id: VOICE_CUSTOM_WORDS_FLAG,
     label: "Voice custom words",
     description:
-      "Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, " +
-      "such as \"MySQL: my sequel\", and voice writes the word in dictation, routed messages and the live preview. " +
-      "Only whole words you list are replaced, never sound-alikes. The list stays on this machine.",
+      "Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead " +
+      "(starts with \"Sidekick: Side Kick\", Strong boost), applied to dictation, routed messages and the live preview. " +
+      "Exact whole words only, never sound-alikes; stays on this machine.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
@@ -742,8 +750,8 @@ export const FEATURE_FLAGS = [
     label: "Spoken answer length",
     description:
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
-      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
-      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+      "Say \"in detail\" to hear a longer answer to one message. " +
+      "Pressing the talk key stops it. Requires Spoken inbox announcements.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
@@ -886,6 +894,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Operator only: it changes what new sessions must send with a report.",
     keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
+  },
+  {
+    id: REPLY_BRIEFS_FLAG_ID,
+    label: "Reply briefs",
+    description: "Long Replies open on their agent's brief. Needs Focused Inbox.",
+    stage: "preview",
+    sessionSetting: "Operator only: it changes what new sessions are asked to send with a reply.",
+    keywords: ["inbox", "reply", "replies", "brief", "summary", "caveats", "references", "conversation", "voice"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

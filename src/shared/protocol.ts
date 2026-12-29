@@ -5346,6 +5346,10 @@ export const UI_CONFIG_DEFAULTS = {
   sessionRailFolded: false,
   /** Custom dragged width of the session rail in pixels, or null to use the layout's responsive default. */
   sessionRailWidth: null as number | null,
+  /** The Scouts reader opens with its header and prompt context shown, not in full reader view. */
+  scoutHeaderCollapsed: false,
+  /** Custom dragged height of the scout prompt text in pixels, or null for the reader's own cap. */
+  scoutPromptHeight: null as number | null,
   /**
    * Empty, both of them: the bar ships the way its predecessor drew it - every item present
    * and every control at full size, with the measured ladder still shedding labels when the
@@ -5395,6 +5399,21 @@ export const SESSION_RAIL_MIN_DETAIL_WIDTH = 440;
 /** Clamp a finite width into the session rail's bounds, rounded to a whole pixel. */
 export function clampSessionRailWidth(width: number): number {
   return Math.round(Math.min(SESSION_RAIL_WIDTH_MAX, Math.max(SESSION_RAIL_WIDTH_MIN, width)));
+}
+
+/**
+ * The scout prompt text's dragged height bounds, and the room the report below the divider keeps
+ * (the prompt section's own bottom padding, the sandbox note and a readable slice of the report).
+ * Shared by the schema, the cache reader, and the divider. The height is a ceiling: a prompt
+ * shorter than it takes only what it needs.
+ */
+export const SCOUT_PROMPT_HEIGHT_MIN = 48;
+export const SCOUT_PROMPT_HEIGHT_MAX = 2000;
+export const SCOUT_REPORT_MIN_HEIGHT = 280;
+
+/** Clamp a finite height into the scout prompt's bounds, rounded to a whole pixel. */
+export function clampScoutPromptHeight(height: number): number {
+  return Math.round(Math.min(SCOUT_PROMPT_HEIGHT_MAX, Math.max(SCOUT_PROMPT_HEIGHT_MIN, height)));
 }
 
 /**
@@ -5706,6 +5725,24 @@ export const UiConfigSchema = z.object({
     .default(UI_CONFIG_DEFAULTS.sessionRailWidth)
     .catch(UI_CONFIG_DEFAULTS.sessionRailWidth),
   /**
+   * Whether the Scouts reader hides its header and prompt context so the report gets the pane.
+   * Saved per machine, like the session rail's fold: it is how someone likes to read, so it holds
+   * while the arrows walk from report to report. Read only while `scout-reader-layout` is on.
+   */
+  scoutHeaderCollapsed: z.boolean().default(UI_CONFIG_DEFAULTS.scoutHeaderCollapsed),
+  /**
+   * The ceiling, in pixels, a drag of the Scouts reader's divider gave the prompt text, or `null`
+   * for the reader's own cap. Lenient on load, strict in `UiConfigPatchSchema`, like
+   * `sessionRailWidth`. See `src/web/lib/scout-reader.ts`.
+   */
+  scoutPromptHeight: z
+    .number()
+    .finite()
+    .transform(clampScoutPromptHeight)
+    .nullable()
+    .default(UI_CONFIG_DEFAULTS.scoutPromptHeight)
+    .catch(UI_CONFIG_DEFAULTS.scoutPromptHeight),
+  /**
    * The topbar's optional items the operator has hidden - the session counts, search, the cost
    * estimate, product feedback, and alerts and away mode.
    *
@@ -5823,6 +5860,13 @@ export const UiConfigPatchSchema = z.preprocess(
       .int()
       .min(SESSION_RAIL_WIDTH_MIN)
       .max(SESSION_RAIL_WIDTH_MAX)
+      .nullable()
+      .optional(),
+    scoutPromptHeight: z
+      .number()
+      .int()
+      .min(SCOUT_PROMPT_HEIGHT_MIN)
+      .max(SCOUT_PROMPT_HEIGHT_MAX)
       .nullable()
       .optional(),
     // Partial inbox update: preserves untouched sibling categories, `writtenDetail`, and

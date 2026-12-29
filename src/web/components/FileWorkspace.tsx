@@ -2309,8 +2309,8 @@ function FileWorkspaceBody({
         containerRef={workspaceRef}
         leadingPaneRef={fileNavRef}
         label="Resize file list"
-        widthProperty="--file-list-width"
-        minLeadingWidthProperty="--file-list-min-width"
+        sizeProperty="--file-list-width"
+        minLeadingSizeProperty="--file-list-min-width"
       />
 
       <div className="file-main">

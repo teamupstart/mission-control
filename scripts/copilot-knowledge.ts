@@ -263,7 +263,7 @@ function byLabel<T>(label: (item: T) => string): (a: T, b: T) => number {
 function renderKeyboard(): string {
   const rows = [...ACTIONS].sort(byLabel((action) => action.label)).map((action) => {
     const key = action.defaultBinding ? `\`${formatChord(action.defaultBinding)}\`` : "unbound";
-    const where = action.group === "global" ? "anywhere" : "with a card selected";
+    const where = action.group === "global" ? "anywhere" : "selected card";
     const gate = action.featureFlag ? ` Needs the \`${action.featureFlag}\` flag.` : "";
     return `|${key}|${cell(action.label)}|${where}|${cell(action.description)}${gate}|`;
   });

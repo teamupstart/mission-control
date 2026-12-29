@@ -6250,6 +6250,40 @@ body.is-pane-resizing {
   cursor: col-resize;
   user-select: none;
 }
+/* The same boundary lying down, between stacked panes. */
+.pane-divider.is-horizontal {
+  min-width: 0;
+  height: 9px;
+  min-height: 9px;
+  cursor: row-resize;
+}
+.pane-divider.is-horizontal::before {
+  inset-block: auto;
+  inset-inline: 0;
+  top: 50%;
+  width: auto;
+  height: 1px;
+  transform: translateY(-50%);
+  transition: height 0.12s ease, background 0.12s ease;
+}
+.pane-divider.is-horizontal:hover::before,
+.pane-divider.is-horizontal:focus-visible::before { width: auto; height: 2px; }
+.pane-divider.is-horizontal.is-dragging::before { width: auto; height: 3px; }
+/* A grip, as the docked console's handle has: nothing else says a rule under text can move. */
+.pane-divider.is-horizontal::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border);
+}
+.pane-divider.is-horizontal:is(:hover, :focus-visible, .is-dragging)::after { background: var(--working); }
+body.is-pane-resizing.is-pane-resizing-rows { cursor: row-resize; }
+/* A sandboxed report would otherwise swallow the pointer as the drag crosses into it. */
+body.is-pane-resizing-rows iframe { pointer-events: none; }
 .file-nav-tools {
   display: flex;
   align-items: center;
@@ -45278,7 +45312,9 @@ body.foreman-sidecar-open .modal-backdrop {
    inside, which is what `.scouts-prompt-list::before` measures its spine against. */
 .scouts-prompt-scroll {
   max-width: 78ch;
-  max-height: clamp(104px, 15vh, 156px);
+  /* `--scout-prompt-height` is what a drag of the reader's divider saved (`scout-reader-layout`).
+     A ceiling, not a height, so a short request never holds room it has nothing to put in. */
+  max-height: var(--scout-prompt-height, clamp(104px, 15vh, 156px));
   /* The pair leaves the ledger exactly where it was while giving the scroll box 4px of clip
      room on the left: a scroller clips ink at its padding edge, and the entry dots ring
      themselves 3px past the spine. Without it every dot loses its left edge. */
@@ -45390,6 +45426,46 @@ body.foreman-sidecar-open .modal-backdrop {
   border: 1px solid color-mix(in oklab, var(--attention) 32%, var(--border));
   border-radius: 8px;
 }
+
+/* The `scout-reader-layout` preview: a top row carrying the full reader toggle, and the
+   divider under the prompt ledger. */
+.scouts-head-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 3px;
+}
+.scouts-head-bar .scouts-eyebrow { margin: 0; }
+/* Taller than the eyebrow beside it, so it takes its extra height out of the padding around the
+   row: the toggle that exists to give the report room must not take any from it. */
+.scouts-reader-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* `.btn` sets a 28px floor, which would cost the row 7px at any `height`. */
+  min-height: 0;
+  height: 21px;
+  padding-block: 0;
+  margin-block: -5px;
+}
+/* Full reader view: one row, so everything under it is the report's. */
+.scouts-head.is-reader-view { padding-block: 8px; }
+.scouts-head.is-reader-view .scouts-head-bar { margin-bottom: 0; }
+.scouts-head.is-reader-view .scouts-reader-toggle { margin-block: 0; }
+.scouts-reader-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 640;
+}
+.scouts-head-bar .badge { flex: none; }
+/* Sits on the prompt section's bottom rule, taking no room of its own. */
+.scouts-prompt-divider { flex: none; margin-block: -5px -4px; }
 
 .scouts-doc {
   flex: 1;
@@ -45573,6 +45649,12 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .scout-delete-field { margin-top: 14px; }
 .scout-delete-error { margin: 12px 0 0; font-size: 12.5px; color: var(--danger); }
+
+/* Side by side with the rail, a dragged prompt takes its room from the report rather than
+   pushing it off the pane. Stacked (below), the page scrolls and the report keeps its height. */
+@media (min-width: 901px) {
+  .scouts-reader.is-resizable .scouts-preview { min-height: 200px; }
+}
 
 /* ---- Scouts: the narrow fold ----
    The rail is the first screen, selecting replaces it with the report, and the

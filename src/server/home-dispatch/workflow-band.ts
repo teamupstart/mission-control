@@ -15,6 +15,7 @@ import type { Session } from "@shared/types.ts";
 import { workflowRunIsOpen, type WorkflowBindingSummary, type WorkflowRunDetail, type WorkflowRunSummary, type WorkflowSubmission } from "@shared/workflow.ts";
 import {
   codeRabbitStageStatusLabel,
+  isRecordedCodeRabbitError,
   orderedSubmissions,
   walkWorkflowStages,
   workflowStageProgress,
@@ -201,7 +202,7 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
       title: bandText(command ? `$ ${command}` : name),
       meta: [skipped ? "skipped" : status.label, exit, ran].filter(Boolean).join(" · "),
       note: skipped ? bandNote(outcome.note)
-        : walked.member.slot === "coderabbit" && attempt?.state === "error" ? bandNote(redactStageEvidence(attempt.error ?? ""))
+        : isRecordedCodeRabbitError(attempt) ? bandNote(redactStageEvidence(attempt?.error ?? ""))
         : command ? bandNote(name) : null,
       tail: outcome && (tone === "failed" || tone === "running") ? lastLines(outcome.output, TAIL_LINES) : [],
     };

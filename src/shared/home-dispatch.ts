@@ -340,7 +340,7 @@ export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCoun
 export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed", "skipped"] as const satisfies readonly PipelineStatusTone[];
 export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
 
-/** One reviewer, check or session action of a stage. */
+/** The outcome of a check displayed on a compact Inbox card. */
 const HomeDispatchWorkflowCheckSchema = z.object({
   name: z.string(),
   state: z.enum(["passed", "running", "failed", "pending"]),
@@ -349,6 +349,7 @@ const HomeDispatchWorkflowCheckSchema = z.object({
 });
 export type HomeDispatchWorkflowCheck = z.infer<typeof HomeDispatchWorkflowCheckSchema>;
 
+/** One reviewer, check or session action of a stage. */
 export const HomeDispatchStageMemberSchema = z.object({
   name: z.string(),
   kind: z.enum(["reviewer", "check", "action"]),

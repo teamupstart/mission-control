@@ -10,7 +10,7 @@ import { isDragSelection } from "../lib/pointer.ts";
 import type { PipelineStatus } from "./pipeline-bits.tsx";
 import type { InheritedPass } from "./run-model.ts";
 import { RepairRoundMeter, WorkflowStageMeter } from "./WorkflowStageMeter.tsx";
-import { walkWorkflowStages, type StageWalk } from "@shared/workflow-stage-status.ts";
+import { isRecordedCodeRabbitError, walkWorkflowStages, type StageWalk } from "@shared/workflow-stage-status.ts";
 import {
   actionBlockSentence,
   sessionActionRecheckOffered,
@@ -123,9 +123,8 @@ function projectWorkflowLadderStages(
         const summary = outcome?.changesRequested ? outcome.review?.diagnostic ?? verdict.summary : verdict.summary;
         sentence = `${name}: ${summary}`;
       }
-      if (sentence === null && member.kind === "check" && member.slot === "coderabbit"
-          && attempt?.state === "error" && !status.degraded) {
-        const cause = errorView(attempt.error)?.sentence;
+      if (sentence === null && member.kind === "check" && !status.degraded && isRecordedCodeRabbitError(attempt)) {
+        const cause = errorView(attempt?.error)?.sentence;
         if (cause) sentence = `${name}: ${cause}`;
       }
       // The peek shows ONE sentence, and a running action's is the most useful thing on the

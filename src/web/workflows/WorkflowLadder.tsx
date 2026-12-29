@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useNow } from "../useNow.ts";
-import { queuedCheckFate } from "@shared/workflow-stage-status.ts";
+import { isRecordedCodeRabbitError, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { Check, ChevronDown, Circle, CircleDot, Workflow, X } from "lucide-react";
 import type { Session } from "@shared/types.ts";
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
@@ -383,9 +383,9 @@ export function WorkflowLadder({
                     // without running; an action explains what the run is waiting for, or
                     // why it stopped. The ladder is the Board's compact view, so this is
                     // often the only place an operator sees the reason at all.
-                    const commandError = member.member.kind === "check" && member.member.slot === "coderabbit"
-                      && member.attempt?.state === "error" && !member.status.degraded
-                      ? errorView(member.attempt.error)?.sentence : null;
+                    const commandError = member.member.kind === "check" && !member.status.degraded
+                      && isRecordedCodeRabbitError(member.attempt)
+                      ? errorView(member.attempt?.error)?.sentence : null;
                     const checkExplanation = commandError ?? (member.status.degraded
                       && member.outcome
                       ? checkStatusView(member.outcome.status).sentence

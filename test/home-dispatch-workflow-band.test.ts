@@ -165,6 +165,13 @@ test("the workflow band preserves the CodeRabbit error cause while redacting the
   assert.match(row.meta, /^Command failed to run/);
   assert.equal(row.note?.includes(fixtureValue), false, "the headless projection does not expose the credential");
   assert.equal(row.note, "CodeRabbit could not authenticate: token=[redacted]");
+
+  detail.attempts = detail.attempts.map((entry) => entry.nodeId === LADDER_NODE.test
+    ? { ...entry, output: null }
+    : entry);
+  const historical = workflowBandView(detail, undefined, 0).stages![0]!.rows.find((r) => r.key === LADDER_NODE.test)!;
+  assert.equal(historical.meta, row.meta);
+  assert.equal(historical.note, null, "historical errors keep their previous workflow band presentation");
 });
 
 test("a reviewer's call count and cost are marked as a floor when the detail holds only a page of the calls", () => {

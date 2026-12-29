@@ -7,13 +7,7 @@ import { HomeDispatchInboxSchema } from "../../src/shared/home-dispatch.ts";
 import { HomeDispatchWorkflowBandViewSchema } from "../../src/shared/home-dispatch-workflow-band.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 
-// Optional standalone comparison against an already built checkout of the pre-fix revision.
-const baseline = process.env.MC_E2E_CODERABBIT_BASELINE;
-const baselineEnv: Record<string, string> = baseline ? {
-  MISSION_WEB_DIR: join(baseline, "dist/web"),
-  MC_E2E_FEATURE_FLAGS_BUNDLE: join(baseline, "dist/server/index.mjs"),
-} : {};
-test.use({ legacyInbox: false, screenshot: "off", trace: "off", daemonEnv: baselineEnv });
+test.use({ legacyInbox: false, screenshot: "off", trace: "off" });
 
 for (const scenario of [
   { id: "clean", outcome: "passed", script: { mode: "clean" }, invocations: 1, exitCode: 0 },
@@ -27,7 +21,7 @@ for (const scenario of [
 ] as const) {
   test.describe(scenario.id, () => {
     if (scenario.id === "missing-cli") test.use({
-      daemonEnv: { ...baselineEnv, MISSION_CODERABBIT_BIN: "/nonexistent/mission-e2e-coderabbit" },
+      daemonEnv: { MISSION_CODERABBIT_BIN: "/nonexistent/mission-e2e-coderabbit" },
     });
     test("CodeRabbit operational status", async ({ dashboard, daemon }) => {
       test.setTimeout(120_000);
@@ -52,7 +46,7 @@ for (const scenario of [
       const output = attempt.output as { codeRabbitExecutionError?: true; changesRequested?: true; exitCode?: number };
       if ("cause" in scenario) expect(scenario.cause.test(attempt.error ?? "")).toBe(true);
       if ("exitCode" in scenario) expect(output.exitCode).toBe(scenario.exitCode);
-      expect(output.codeRabbitExecutionError).toBe(error && !baseline ? true : undefined);
+      expect(output.codeRabbitExecutionError).toBe(error ? true : undefined);
       expect(output.changesRequested).toBeUndefined();
       const verdict = (attempt.verdict as { verdict?: string } | null)?.verdict ?? null;
       expect(verdict).toBe(error ? null : "pass");
@@ -65,21 +59,19 @@ for (const scenario of [
       const stageStatus = error ? "Failed" : budget ? "Passed, 1 not run" : scenario.outcome === "passed" ? "Passed" : "Skipped";
       const memberStatus = error ? "Command failed to run" : scenario.id === "advisory-only" ? "Passed with warning"
         : scenario.outcome === "passed" ? "Passed" : "Skipped";
-      const pipelineMemberStatus = baseline && scenario.id === "advisory-only" ? "Passed" : memberStatus;
       await dashboard.goto(`${daemon.baseURL}/#/runs/${id}`);
       const stage = dashboard.locator(".wf-pipeline-stage").filter({ hasText: "coderabbit" });
       const stageChip = stage.locator(".wf-pipeline-stage-head .wf-pipeline-status");
       await expect(stageChip).toHaveText(stageStatus);
       const pipelineMembers = stage.locator(".wf-pipeline-reviewer .wf-pipeline-status");
-      await expect(pipelineMembers).toContainText([pipelineMemberStatus]);
+      await expect(pipelineMembers).toContainText([memberStatus]);
       const observedPipelineMembers = await pipelineMembers.allTextContents();
       const worklist = dashboard.locator(".wf-run-worklist-row").filter({ hasText: /Command · coderabbit/i });
       const row = worklist.filter({ has: dashboard.getByText(memberStatus, { exact: true }) });
       await expect(row.locator(".workflow-chip")).toHaveText(memberStatus);
       await row.click();
       const header = dashboard.getByRole("article").filter({ hasText: /Command · coderabbit/i }).locator(".wf-run-card-head");
-      const cardWord = error && baseline ? "errored · attempt 1" : memberStatus;
-      await expect(header.getByText(cardWord, { exact: true })).toBeVisible();
+      await expect(header.getByText(memberStatus, { exact: true })).toBeVisible();
 
       const ledger = await dashboard.evaluate(async (runId) => {
         const response = await fetch(`/api/workflow-runs/${runId}?inbox=stage-ledger`);
@@ -87,7 +79,7 @@ for (const scenario of [
           stage: stage.status, members: stage.members.map((member) => member.status),
         })) ?? null;
       }, id);
-      expect(ledger).toEqual(error ? [{ stage: baseline ? "Blocked" : "Failed", members: [baseline ? "Action required" : memberStatus] }] : null);
+      expect(ledger).toEqual(error ? [{ stage: "Failed", members: [memberStatus] }] : null);
 
       const headers = { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim(), "x-harness-surface": "cli" };
       const repo = encodeURIComponent(daemon.repo);
@@ -97,7 +89,7 @@ for (const scenario of [
       const bandWord = band?.rows.find((row) => row.key === attempt.nodeId)?.meta.split(" · ")[0];
       // The headless route is session-scoped. The operator-only advisory warning is redacted.
       expect(bandWord?.toLowerCase()).toBe((scenario.id === "advisory-only" ? "Passed" : memberStatus).toLowerCase());
-      expect(band?.statusLabel).toBe(error && !baseline ? "Failed" : undefined);
+      expect(band?.statusLabel).toBe(error ? "Failed" : undefined);
 
       const inboxResponse = await fetch(`${daemon.baseURL}/dispatch/inbox?repo=${repo}`, { headers });
       expect(inboxResponse.ok).toBe(true);
@@ -106,7 +98,7 @@ for (const scenario of [
       const compact = inboxItem ? sessionCard(inboxItem, 44).lines.flatMap((line) => line.map((span) => span.text)) : [];
       if (error) {
         expect(inboxItem).toBeDefined();
-        expect(compact.some((line) => line.includes(memberStatus))).toBe(!baseline);
+        expect(compact.some((line) => line.includes(memberStatus))).toBe(true);
       }
 
       await dashboard.goto(`${daemon.baseURL}/#/fleet`);
@@ -127,10 +119,10 @@ for (const scenario of [
       await expect(caption).toHaveText(stageStatus);
 
       if (process.env.MC_E2E_EVIDENCE) console.log(JSON.stringify({
-        build: baseline ? "baseline" : "repaired", caseId: scenario.id, runId: id, attemptId: attempt.id,
+        build: "repaired", caseId: scenario.id, runId: id, attemptId: attempt.id,
         outcome: scenario.outcome, attemptState: attempt.state, verdict, reviewInvocations: invocations, exitCode: output.exitCode ?? null,
         repairPackets: recorded.deliveries.length,
-        pipeline: stageStatus, pipelineMembers: observedPipelineMembers, worklist: memberStatus, checkCard: cardWord,
+        pipeline: stageStatus, pipelineMembers: observedPipelineMembers, worklist: memberStatus, checkCard: memberStatus,
         ladder: stageStatus, ladderMembers: observedLadderMembers, boardMeter: await meter.getAttribute("aria-label"),
         boardPeek: await caption.textContent(), ledger,
         band: band?.tone, bandStage: band?.statusLabel ?? null, bandMember: bandWord ?? null,

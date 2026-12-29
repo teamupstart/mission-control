@@ -3,6 +3,7 @@ import { prepareSourceUpdate, validateStagedInstall, type StagedInstallDescripto
 import { readReceipt } from "../shared/install-receipt.mjs";
 import { assertSafeAppLaunch } from "../../scripts/mac-app-lifecycle.mjs";
 import { UPDATE_HELPER_FILES } from "../../scripts/update-helper-files.mjs";
+import { runDatabasePreparation } from "../../scripts/migration-runtime.mjs";
 import { prepareInPlaceInstall, prepareMigration, keepSystemInstallation, readMigrationJournal, receiptDigest, type MigrationPlan } from "../../scripts/install-migration.mjs";
 import { PORT } from "../shared/harness-runtime.mjs";
 import { APP_BUNDLE_NAME, LEGACY_APP_BUNDLE_NAME, binaryBundleName } from "../shared/app-naming.mjs";
@@ -177,6 +178,8 @@ export interface UpdaterPort {
   helperSource(): string;
   stateDirectory(): string;
   launchPreflight(appPath: string): Promise<void>;
+  /** Why the prepared build could not back up the database here, or null when it could or cannot say. */
+  databaseProblem?(stagedBundle: string): Promise<string | null>;
   handoff(args: HelperHandoff): Promise<void>;
   stage(request: UpdateStageRequest): Promise<BinaryStageOutcome>;
   /** What is at a staged bundle's path now, so a caller can tell it is still the same build. */
@@ -1198,6 +1201,10 @@ export class UpdateController {
       } catch (error) {
         throw new UpdateError(error instanceof Error ? error.message : "Could not verify macOS launch state.");
       }
+      // Asked while this version is still running, so a shortage costs nothing. The helper makes
+      // the backup itself before it installs anything, so no answer here is not a refusal.
+      const databaseProblem = await this.port.databaseProblem?.(stagedBundle);
+      if (databaseProblem) throw new UpdateError(`${databaseProblem} Then install the update again. Your current version is still running.`);
       await this.port.handoff({
         descriptor: this.descriptor,
         receipt: this.receipt!,
@@ -1401,6 +1408,12 @@ export function createDefaultUpdaterPort(options: {
     helperSource: () => options.helperSource,
     stateDirectory: () => options.stateDirectory,
     launchPreflight: (bundle) => assertSafeAppLaunch(bundle),
+    databaseProblem: async (bundle) => {
+      const answer = await runDatabasePreparation({ bundle, stateDirectory: options.stateDirectory, mode: "check" });
+      if (answer.result === "refused") return answer.message ?? null;
+      if (answer.result === "unknown") log(`database check before the update gave no answer: ${answer.message}`);
+      return null;
+    },
     handoff: (args) =>
       spawnDetachedUpdateHelper({ ...args, helperSource: options.helperSource, logPath, processNames: options.processNames?.(), userDataDirectory: options.userDataDirectory }),
     stage: async (request) => {

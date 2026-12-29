@@ -54,6 +54,8 @@ export interface MigrationPorts {
   stopService?(labels: readonly string[]): Promise<{ok: boolean; failures: Array<{label: string; message: string}>}>;
   resumeService?(labels: readonly string[], appPath: string, from?: string): Promise<{ok: boolean; failures: Array<{label: string; message: string}>} | void>;
   log?: (line: string) => void;
+  /** Back up the database for the new build's migration, before that build is installed. Rejecting rolls the update back. */
+  prepareDatabase?(plan: MigrationPlan): Promise<void>;
   /** Every check that can refuse the launch, run before `target-launching` is recorded. Optional: `launchTarget` may do its own. */
   prepareTargetLaunch?(plan: MigrationPlan): Promise<void>;
   launchTarget(plan: MigrationPlan): Promise<ProcessRecord>; waitForReady(journal: MigrationJournal): Promise<void>;

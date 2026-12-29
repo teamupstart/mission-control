@@ -633,7 +633,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   session_action_capture: ["nodeId", "attemptId", "submissionId"],
   session_action_parallel_unsupported: ["error"],
   session_disappeared: ["reason"],
-  stale_capture: ["error"],
+  stale_capture: ["error", "code"],
   unchanged_evidence: ["evidenceFingerprint", "unchangedRefusals", ...DELIVERY_CARRIED_KEYS],
   unchanged_evidence_exhausted: ["evidenceFingerprint", "unchangedRefusals"],
   unchanged_repository: ["round", "evidenceFingerprint"],
@@ -728,6 +728,7 @@ export interface WorkflowCaptureFailure {
 export const WORKFLOW_CAPTURE_REPAIR_LIMIT = 3;
 export const WORKFLOW_MAPPING_RECOVERY_DELAYS = [30_000, 120_000] as const;
 export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = 15 * 60_000;
+export const REVIEWED_BASE_CHANGED_CODE = "reviewed_base_changed" as const;
 export const PULL_REQUEST_DRAFT_MISSING_CODE = "pull_request_draft_missing" as const;
 export const PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE = "pull_request_draft_stale_checkout" as const;
 

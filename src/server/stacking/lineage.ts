@@ -251,6 +251,9 @@ export async function reviewedStackBase(
   if (!snapshot.headSha || snapshot.headSha !== pr.headSha) return "current";
   const tip = snapshot.baseSha || null;
   if (!tip) return "unknown";
+  // A stacked child may have changed branches without changing the tip.
+  // The legacy default-branch assumption cannot establish which diff it reviewed.
+  if (stacked && base && !pr.reviewedBaseRef) return "changed";
   if (pr.reviewedBaseSha === tip) return "current";
   if (!pr.reviewedBaseSha) return "changed";
   const current = await github.mergeBase(dir, pr.owner, pr.repo, tip, snapshot.headSha);

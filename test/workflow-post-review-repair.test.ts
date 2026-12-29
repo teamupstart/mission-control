@@ -826,6 +826,7 @@ test("verifyPostReviewRepairProof rejects unproven initial match, unexplained ed
   });
   assert.equal(changedBase.kind, "rejected");
   assert.equal(changedBase.reason, "base_changed");
+  assert.equal(changedBase.baseBranchMismatch, "release");
 
   const changedBaseSha = verifyPostReviewRepairProof({
     ...base,
@@ -834,6 +835,7 @@ test("verifyPostReviewRepairProof rejects unproven initial match, unexplained ed
   });
   assert.equal(changedBaseSha.kind, "rejected");
   assert.equal(changedBaseSha.reason, "base_changed");
+  assert.equal(changedBaseSha.baseBranchMismatch, undefined);
 
   const baseShaMovedMidRead = verifyPostReviewRepairProof({
     ...base,
@@ -1605,6 +1607,7 @@ process.exit(1);
   });
   assert.equal(retargetedVerdict.kind, "rejected");
   assert.equal(retargetedVerdict.reason, "base_changed");
+  assert.equal(retargetedVerdict.baseBranchMismatch, undefined);
 
   // Mid-read CI rerun starting is caught by the post-batch fresh PR read (never reports stale passing).
   writeFileSync(prReadCountFile, "0");
@@ -4947,21 +4950,33 @@ test("post-review repair gate holds when only baseRefOid changes while PR, head,
   }
 });
 
-test("post-review repair gate preserves verifiedBaseSha across attempts and holds if base SHA changes between attempts", async () => {
+for (const [number, scenario, description] of [
+  [2452, "advance", "preserves verifiedBaseSha across attempts and holds if base SHA changes between attempts"],
+  [3201, "merge", "re-pins a merged stack parent on main and waits for Inspector on that base"],
+  [3202, "unexplained", "blocks an unexplained base change with a reason and Resubmit"],
+  [3203, "conflict", "retries disagreeing base reads without masking Inspector errors"],
+  [3204, "wrong-base", "blocks a confirmed branch mismatch at publication readback"],
+  [3205, "retarget-error", "blocks a move with an unresolved retarget error"],
+  [3206, "changed-review", "blocks a move when the saved reviewed tree no longer matches"],
+  [3207, "legacy-review", "requires the reviewed branch and commit after re-pinning a stacked child"],
+  [3208, "auto", "waits for fresh review after GitHub moves an unpinned stacked child"],
+] as const) test(`post-review repair gate ${description}`, async (t) => {
   const { updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
   setInspectorConfig({ enabled: true });
 
   const BASE_OLD = "99".repeat(20);
   const BASE_NEW = "88".repeat(20);
-  const number = 2452;
+  const parentUrl = `https://github.com/owner/repo/pull/${number + 100}`;
+  const stacked = scenario !== "advance";
+  let branch = stacked ? "stack-parent" : "main";
   const key = `owner/repo#${number}`;
   const url = `https://github.com/owner/repo/pull/${number}`;
   let deliveryTime = 0;
   let currentRemoteBaseSha = BASE_OLD;
   let currentChecks: "pending" | "passing" = "pending";
 
-  const h = await harness("base-oid-preserved-across-attempts", {
+  const h = await harness(`base-change-${scenario}`, {
     pullRequest: true,
     inspector: true,
     inspectorFindingsPolicy: "inspector_only",
@@ -4979,7 +4994,7 @@ test("post-review repair gate preserves verifiedBaseSha across attempts and hold
           headTreeOid: TREE_FIX3,
           headRefName: BRANCH,
           headRepository: "owner/repo",
-          baseRefName: "main",
+          baseRefName: branch,
           baseSha: currentRemoteBaseSha,
           defaultBranch: "main",
           createdAt: baseAt + 6_000,
@@ -4999,6 +5014,13 @@ test("post-review repair gate preserves verifiedBaseSha across attempts and hold
   });
 
   try {
+    if (stacked) {
+      t.mock.method(h.registry, "taskForSession", () => ({
+        id: key, status: "running", kind: "ship", repoRoot: h.repository.root, worktreePath: h.repository.root,
+        extraRepos: [], intent: "Ship the child change.", stackParentTaskId: "parent",
+        stackBaseBranch: "stack-parent", stackPrUrl: parentUrl,
+      }));
+    }
     h.contentTree.oid = TREE_R22;
     h.commitTrees.set(A96_HEAD, TREE_R22);
     h.commitTrees.set(FIX3_HEAD, TREE_FIX3);
@@ -5014,10 +5036,10 @@ test("post-review repair gate preserves verifiedBaseSha across attempts and hold
     await h.manager.sweepSessionActions(SETTLED());
     await waitFor(() => h.store.getRun(runId)?.gateState != null, "gate never entered");
 
-    // Attempt 1: FIX3_HEAD is verified on baseRefName: "main" and baseSha: BASE_OLD while CI is pending.
+    // Pin the first base while CI is pending.
     const tAttempt1 = deliveryTime + 60_000;
     await observeCleanInspectorReview(h, number, FIX3_HEAD, tAttempt1);
-    updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_OLD }, tAttempt1);
+    updateInspectorPr(key, { baseRefName: branch, reviewedBaseSha: BASE_OLD }, tAttempt1);
     h.registry.inspectionUpdated(key, FIX3_HEAD, "OPEN", tAttempt1);
     await waitFor(
       () => WorkflowInspectorGateStateSchema.safeParse(h.store.getRun(runId)?.gateState).data?.postReviewRepair?.verifiedBaseSha === BASE_OLD,
@@ -5025,13 +5047,108 @@ test("post-review repair gate preserves verifiedBaseSha across attempts and hold
     );
     assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
 
-    // Between attempts: main advances to BASE_NEW, CI goes passing, and Inspector re-reviews FIX3_HEAD
-    // against BASE_NEW so both remote reads and the updated ledger agree on BASE_NEW.
+    const gateState = () => WorkflowInspectorGateStateSchema.parse(h.store.getRun(runId)?.gateState);
+    const prior = gateState().postReviewRepair!;
+    assert.equal(prior.verifiedBaseRef, branch);
     const unverifiedBefore = h.store.listEvents(runId).filter((e) => e.kind === "pull_request_readback_unverified").length;
     currentRemoteBaseSha = BASE_NEW;
     currentChecks = "passing";
     const tAttempt2 = deliveryTime + 80_000;
-    updateInspectorPr(key, { baseRefName: "main", reviewedBaseSha: BASE_NEW, observedAt: tAttempt2 }, tAttempt2);
+    if (stacked) {
+      const { recordInspectorPrLineage, recordStackObservation, noteInspectorPrStack } = await import("../src/server/db.ts");
+      const parent = number + 100;
+      await observeCleanInspectorReview(h, parent, BASE_OLD, tAttempt2);
+      updateInspectorPr(`owner/repo#${parent}`, { headRefName: branch, observedState: "MERGED", mergedAt: tAttempt2 }, tAttempt2);
+      assert.ok(recordInspectorPrLineage(key, {
+        taskId: key, episode: null, adoptedAt: tAttempt1, parentPrUrl: parentUrl, baseSha: BASE_OLD, history: [],
+        observation: null, awaitReplacementAt: null,
+      }));
+      recordStackObservation(key, {
+        observedAt: tAttempt2, childState: "OPEN", childHeadSha: FIX3_HEAD, baseRefName: "main", defaultBranch: "main",
+        parentUrl, parentState: "MERGED", parentHeadSha: BASE_OLD, parentHeadRefName: branch,
+        parentMergeCommitSha: BASE_NEW, parentHeadInChild: null, baseBehindBy: null, parentMergedAt: tAttempt2,
+        parentTaskStopped: null, parentTaskId: "parent", parentEpisodeId: null,
+        retargetError: scenario === "retarget-error" ? "Edit refused" : null,
+      }, tAttempt2);
+      if (scenario !== "unexplained" && scenario !== "auto") noteInspectorPrStack(key, "base moved from stack-parent to main", tAttempt2);
+      if (scenario === "changed-review") {
+        h.store.setRunState(runId, "waiting_for_inspector", "inspector_awaiting_fresh_observation", {
+          ...gateState(), postReviewRepair: { ...prior, reviewedTreeOid: TREE_EXTRA },
+        });
+      }
+      branch = scenario === "wrong-base" ? "release" : "main";
+      const readbackBranch = branch;
+      h.manager.pullRequestWriting.readback = async () => {
+        const observation = { state: "OPEN" as const, headOid: FIX3_HEAD, baseRefName: readbackBranch, baseSha: BASE_NEW };
+        return readbackBranch === "main" ? { ...observation, kind: "verified", observedAt: Date.now() }
+          : { kind: "failed", observation, baseBranchMismatch: readbackBranch, detail: "Wrong destination" };
+      };
+      let at = tAttempt2;
+      const poll = (patch: Parameters<typeof updateInspectorPr>[1]) => {
+        updateInspectorPr(key, { observedAt: ++at, ...patch }, at);
+        h.registry.inspectionUpdated(key, FIX3_HEAD, "OPEN", at);
+      };
+      if (scenario === "auto") {
+        // GitHub moved the base before the publication target caught up. There was
+        // no previous repair proof to replace and no Mission Control move note.
+        const unpinned = gateState();
+        delete unpinned.postReviewRepair;
+        h.store.setRunState(runId, "waiting_for_inspector", "inspector_awaiting_fresh_observation", unpinned);
+        const confirmedRead = h.manager.pullRequestWriting.readback;
+        h.manager.pullRequestWriting.readback = async () => ({
+          kind: "failed", baseBranchMismatch: "main", detail: "Publication target still names the parent",
+        });
+        poll({ baseRefName: "main", observedDefaultBranch: "main", reviewedBaseRef: "stack-parent" });
+        await h.manager.settleBackgroundWork();
+        assert.equal(h.store.getRun(runId)?.currentPhase, "inspector_awaiting_fresh_observation");
+        h.manager.pullRequestWriting.readback = confirmedRead;
+      }
+      if (scenario === "conflict") branch = "release";
+      poll({ baseRefName: readbackBranch, observedDefaultBranch: "main", reviewedBaseRef: "stack-parent",
+        lastError: "review failed", nextAttemptAt: at + 120_000 });
+      await h.manager.settleBackgroundWork();
+      if (scenario !== "merge" && scenario !== "legacy-review" && scenario !== "conflict" && scenario !== "auto") {
+        const run = h.store.getRun(runId)!;
+        assert.equal(run.status, "blocked");
+        assert.equal(run.currentPhase, "stale_capture");
+        assert.partialDeepStrictEqual(run.gateState, { code: "reviewed_base_changed" });
+        assert.match(JSON.stringify(run.gateState), /pull request base changed/i);
+        assert.ok(h.store.runSummary(runId)?.recovery?.operations.includes("resubmit"));
+        return;
+      }
+      assert.equal(h.store.getRun(runId)?.currentPhase, "inspector_review_backoff");
+      assert.equal(gateState().waitReason, "review_backoff");
+      if (scenario !== "conflict") {
+        assert.equal(gateState().postReviewRepair?.verifiedBaseRef, "main");
+        assert.equal(gateState().postReviewRepair?.verifiedBaseSha, BASE_NEW);
+      } else {
+        assert.deepEqual(gateState().postReviewRepair, prior);
+        poll({ nextAttemptAt: null });
+        await waitFor(() => gateState().waitReason === "review_error", "readback hid the Inspector error");
+        branch = "main";
+      }
+      poll({ lastError: null, nextAttemptAt: null,
+        ...(scenario === "legacy-review" && { reviewedBaseRef: null, reviewedBaseSha: null }) });
+      await h.manager.settleBackgroundWork();
+      assert.equal(gateState().waitReason, "review_pending", "old parent review must not clear main");
+      if (scenario === "legacy-review") {
+        for (const incomplete of [{ reviewedBaseRef: "main", reviewedBaseSha: null },
+          { reviewedBaseRef: null, reviewedBaseSha: BASE_NEW }]) {
+          poll(incomplete);
+          await h.manager.settleBackgroundWork();
+          assert.equal(gateState().lastObservedAt, at);
+          assert.equal(gateState().waitReason, "review_pending");
+        }
+      }
+      assert.equal(gateState().postReviewRepair?.verifiedBaseRef, "main");
+      assert.equal(gateState().postReviewRepair?.verifiedBaseSha, BASE_NEW);
+      poll({ reviewedBaseRef: "main", reviewedBaseSha: BASE_NEW });
+      await waitFor(() => h.store.getRun(runId)?.status === "completed", "fresh Inspector review did not complete");
+      assert.equal(gateState().postReviewRepair?.reviewedTreeOid, prior.reviewedTreeOid);
+      assert.equal(gateState().postReviewRepair?.verifiedHeadSha, FIX3_HEAD);
+      return;
+    }
+    updateInspectorPr(key, { baseRefName: branch, reviewedBaseSha: BASE_NEW, observedAt: tAttempt2 }, tAttempt2);
     h.registry.inspectionUpdated(key, FIX3_HEAD, "OPEN", tAttempt2);
     await waitFor(
       () => h.store.listEvents(runId).filter((e) => e.kind === "pull_request_readback_unverified").length > unverifiedBefore,

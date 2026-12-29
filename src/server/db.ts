@@ -69,6 +69,7 @@ import { DATABASE_BACKUPS_DIR, DB_PATH, envVar } from "./config.ts";
 import { CURRENT_DATABASE_SCHEMA_VERSION, databaseHasPendingMigration, databaseSchemaVersion } from "./database-schema-version.ts";
 import { existingDatabaseFile } from "./database-upgrade.ts";
 import { clearPreparedBackup, readPreparedBackup } from "./database-backups/prepared.ts";
+import { recordPreMigrationBackupFailureNotification } from "./database-backups/notifications.ts";
 import { clearDatabaseStartupFailure, recordDatabaseStartupFailure } from "./database-startup-failure.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
@@ -681,6 +682,11 @@ function openAndUpgrade(): DatabaseSync {
       try {
         opened.close();
       } catch {}
+      recordPreMigrationBackupFailureNotification(error, {
+        backupDir: DATABASE_BACKUPS_DIR,
+        dbPath: DB_PATH,
+        stage: "startup-migration",
+      });
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(
         `Database startup stopped before migrations because its recovery backup failed: ${reason}`,

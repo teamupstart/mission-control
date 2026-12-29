@@ -222,6 +222,13 @@ Both tabs warn when more than two intervals have elapsed since the last schedule
 or the start of scheduling. A manual success leaves that
 warning in place. See [Storage](storage.md#backups).
 
+Failed scheduled backups also raise a `database-backup:scheduled`
+[system alert](attention-and-alerts.md#system-alerts-preview) in the Attention Inbox automatically
+(persisted even while the `system-notifications` preview is off, surfaced when it is on), with a
+stable failure fingerprint so repeating failures collapse in place, **Acknowledge** / **Remind me
+later**, **Retry**, **Open backup settings**, **Fix with agent**, and automatic resolution as soon
+as a scheduled or manual backup succeeds.
+
 ### The backup an update takes
 
 A build cannot be rolled back once it has migrated the database, because the previous build refuses
@@ -248,7 +255,12 @@ confirms readiness, and a shortage makes the old helper roll back.
 If a daemon still cannot back up or open its database, it writes the reason to
 `database-startup-failure.json` in the state home and removes it once the database opens. The app's
 startup screen shows that reason in place of "Getting your workspace ready". The daemon is retried,
-so the app continues on its own once there is room.
+so the app continues on its own once there is room. Both `prepare-database.mjs --prepare` and a
+failed pre-migration backup in `openDb()` also record a best-effort `database-backup:pre-migration`
+entry in `$MISSION_HOME/diagnostics/boot-notifications.json` (`--check` remains strictly read-only
+and writes nothing). When a rolled-back or subsequent daemon starts, `ingestBootHandoff()` raises
+that alert in the Attention Inbox automatically, and a later startup that completes the migration
+auto-clears it.
 
 ## Recovering the product database
 

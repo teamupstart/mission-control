@@ -30,9 +30,16 @@ With `inspector_only`, the opening can contain changes after a [proven reviewed
 commit](workflows.md#repairs-pushed-after-review). Inspector reviews those changes just as
 it reviews later pushes. The gate follows later pushes even while a review
 or repair round is in progress. The gate checks the current PR, source repository, head, tree
-and intended base branch. A new commit on that base branch is allowed. If the base changes
-during a read or the result conflicts with Inspector's reviewed base, the gate waits for fresh
-proof. A clean review of a superseded head cannot clear a newer one.
+and intended base branch. A new commit on that base branch is allowed. If reads disagree
+or the base commit moves during verification, the gate waits for fresh proof. Runs keeps
+showing an Inspector error or retry backoff for the current head during that wait.
+
+When a stack parent merges, the gate can update the saved base branch and commit for the
+unchanged child head and reviewed tree. The stack record must confirm a successful move
+from that parent branch to the default branch, and GitHub must confirm the new base.
+Inspector must review the child against that base before the gate clears. Any other
+confirmed change to the pinned branch blocks the run. Open **Runs** and submit a fresh
+review against the intended base.
 
 The gate records the opening and the current head separately in `postReviewRepair`. **Runs**
 and the [PR note](workflows.md#repairs-pushed-after-review) identify changes after the

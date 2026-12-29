@@ -8,7 +8,7 @@ interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["s
 export type PullRequestReadbackResult =
   | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string; openingChanges?: OpeningChanges; unreviewedHeadOid?: string })
   | { kind: "unavailable"; detail: string }
-  | { kind: "failed"; detail: string; contentMismatch?: boolean; observation?: PullRequestReadbackObservation };
+  | { kind: "failed"; detail: string; contentMismatch?: boolean; baseBranchMismatch?: string; observation?: PullRequestReadbackObservation };
 
 const unavailable: PullRequestReadbackResult = {
   kind: "unavailable",
@@ -30,10 +30,17 @@ export function publicationTreeMatches(pr: Pick<PrSnapshot, "headSha" | "headTre
   return typeof reviewedTree === "string" && FULL_SHA.test(pr.headSha) && pr.headTreeOid === reviewedTree;
 }
 
+/** A missing branch is retryable. Only two known, different names establish a retarget. */
+export function publicationBaseStatus(base: PullRequestPublicationBase, actual: string | null | undefined,
+  defaultBranch: string | null | undefined): "unknown" | "match" | "mismatch" {
+  const expected = base.kind === "default" ? defaultBranch : base.kind === "branch" ? base.name : null;
+  if (!expected || !actual) return "unknown";
+  return actual === expected ? "match" : "mismatch";
+}
+
 export function publicationBaseMatches(base: PullRequestPublicationBase, actual: string | null | undefined,
   defaultBranch: string | null | undefined): boolean {
-  const expected = base.kind === "default" ? defaultBranch : base.kind === "branch" ? base.name : null;
-  return Boolean(expected) && actual === expected;
+  return publicationBaseStatus(base, actual, defaultBranch) === "match";
 }
 
 /** Confirm the adopted head or a replacement with the same reviewed tree. */
@@ -64,8 +71,11 @@ export async function readPullRequestPublication(
   if (!publicationRepositoryMatches(source.repository, pr) || (movedHead && !reviewedTree)) {
     return failed("GitHub could not confirm the reviewed repository and head of the pull request.");
   }
-  if (!publicationBaseMatches(base, pr.baseRefName, pr.defaultBranch)) {
-    return failed("GitHub could not confirm the intended base of the reviewed pull request.");
+  const baseStatus = publicationBaseStatus(base, pr.baseRefName, pr.defaultBranch);
+  if (baseStatus !== "match") {
+    const failure = failed("GitHub could not confirm the intended base of the reviewed pull request.");
+    return pr.state === "OPEN" && !movedHead && baseStatus === "mismatch"
+      ? { ...failure, baseBranchMismatch: pr.baseRefName } : failure;
   }
   if (treePending) return unavailable;
   if (movedHead && !publicationTreeMatches(pr, reviewedTree)) {

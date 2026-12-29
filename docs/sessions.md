@@ -3038,6 +3038,9 @@ within seconds, without asking GitHub again. Both are also available to sessions
 
 After an upgrade the page fills in as past charges are read, and says how far it has got.
 
+A session can ask the same questions with the read-only [`cost_report` tool](#review-channel-mcp).
+Its answers come from the same summary, so they match the page.
+
 ### Remote Control
 
 Remote Control lets you reach a running Claude Code session from
@@ -3698,6 +3701,15 @@ The MCP tools are:
   [Blocked sessions](#blocked-sessions)
 - `clear_blocker(resolution?)` - clear this session's own blocker. A session with none is a
   no-op success
+- `cost_report(view?, period?, from?, to?, by?, basis?, filters?, parts?, exact?, state?, order?, offset?, limit?)` -
+  **read-only** cost figures, the same ones the [cost dashboard](#cost-dashboard-preview) shows.
+  `view: "breakdown"` groups cost by one or two dimensions, and `view: "prs"` lists merged or closed
+  pull requests with their links. Every figure is an API-equivalent estimate, not a bill, and each
+  answer says so. It also gives the share of charges with no known price and the share of cost that
+  is estimated. An answer holds at most 32 KiB: `cut` says when rows were left out, and `nextOffset`
+  asks for more pull requests. It never returns titles, prompts, conversation text, or the ids of
+  tasks and sessions. It covers everything Mission Control has recorded, not only the caller's
+  work. With the **Cost dashboard** preview off it answers that it is unavailable
 - `respond_to_file_comments(commentId, body, addressed?)` - answer one line comment a human
   left on a file, in the thread it was written in (non-blocking). `commentId` is the handle
   the delivered message printed - `MC-a41f.2`, the comment's per-session short id plus which

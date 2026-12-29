@@ -32,10 +32,9 @@ import {
   compareOrphanedCheckout,
   containsNestedRepository,
   hashFile,
+  isRegenerableIgnoredSegment,
   isolatedGit,
   looksLikeBareRepository,
-  REGENERABLE_IGNORED_DIRECTORIES,
-  REGENERABLE_IGNORED_PREFIX,
   type LocalOnlyFile,
 } from "./orphaned-task-checkout.ts";
 import { canonicalWorktreePath } from "./path.ts";
@@ -225,10 +224,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GiB`;
 }
 
-function regenerableName(name: string): boolean {
-  return REGENERABLE_IGNORED_DIRECTORIES.includes(name) || name.startsWith(REGENERABLE_IGNORED_PREFIX);
-}
-
 async function listRoot(root: string) {
   const paths: string[] = [];
   try {
@@ -291,7 +286,7 @@ async function readResidue(path: string): Promise<Content> {
         if (entry.name === ".git") return { kind: "blocked", reason: "it holds a nested repository" };
         if (entry.name.includes("�")) return { kind: "blocked", reason: "it holds a path that is not representable as text" };
         if (entry.isDirectory()) {
-          if (regenerableName(entry.name)) regenerable.push(child);
+          if (isRegenerableIgnoredSegment(entry.name)) regenerable.push(child);
           else pending.push(child);
           continue;
         }

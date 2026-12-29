@@ -5,6 +5,7 @@ import type { FleetCost } from "@shared/types.ts";
 import { getCostDashboardConfig } from "../cost-dashboard.ts";
 import { openDb } from "../db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
+import { exportPrCosts } from "./pr-export.ts";
 import { CostReader } from "./reader.ts";
 import { drainCostSummaries, hasCostWork } from "./refresher.ts";
 import { costState, historyDone } from "./state.ts";
@@ -13,6 +14,7 @@ const WAKE_MS = 2_000;
 const RETRY_MS = 60_000;
 /** How old the 7-day figure can get. The summary can change every few seconds, and nobody reads this one that closely. */
 const FIGURE_MS = 60_000;
+const EXPORT_MS = 60_000;
 
 /** The daemon's one reader of the summary. */
 export const costReader = new CostReader(openDb);
@@ -68,11 +70,21 @@ export class PerMergedPr {
   }
 }
 
+/** Telemetry is never a reason to stop keeping the summary current. */
+function exportSettled(db: ReturnType<typeof openDb>): void {
+  try {
+    exportPrCosts(db);
+  } catch (error) {
+    console.warn("[cost] could not export what pull requests cost:", error);
+  }
+}
+
 /** Keep the cost summary current until the returned function is called, which also stops its reader. */
 export function startCostSummaries(publishPerMergedPr: PublishFigure): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
   const perMergedPr = new PerMergedPr(publishPerMergedPr);
+  let exportAt = 0;
   const schedule = (ms: number) => {
     if (stopped) return;
     timer = setTimeout(() => void tick(), ms);
@@ -82,8 +94,13 @@ export function startCostSummaries(publishPerMergedPr: PublishFigure): () => voi
     try {
       const db = openDb();
       if (hasCostWork(db)) await drainCostSummaries(db, () => stopped);
+      if (stopped) return;
       // Not waited for, so that a slow reader never holds up the summary.
-      if (!stopped) void perMergedPr.refresh(db);
+      void perMergedPr.refresh(db);
+      if (Date.now() >= exportAt) {
+        exportAt = Date.now() + EXPORT_MS;
+        exportSettled(db);
+      }
       schedule(WAKE_MS);
     } catch (error) {
       // The failed slice rolled back, so its marks are still there for the next try.

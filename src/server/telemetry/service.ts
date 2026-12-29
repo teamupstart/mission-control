@@ -15,6 +15,7 @@ import { captureTelemetryHealth } from "./health.ts";
 import { runDeliveryPass, type DeliveryDeps } from "./delivery.ts";
 import { registerDaemonTelemetrySource } from "./diagnostics.ts";
 import { CATALOG_PROJECTION, runProjectionPass } from "./projection.ts";
+import { registerPrCostTelemetrySource } from "./pr-cost.ts";
 import { registerPrTelemetrySource } from "./pr-observations.ts";
 import { registerTelemetryProjection, registeredSources } from "./registration.ts";
 import { continuePressureRelief, noteTelemetryRunStart, noteTelemetryRunStopped, runRetentionPass } from "./retention.ts";
@@ -53,6 +54,7 @@ export function registerBuiltinTelemetry(): void {
   registerSessionTelemetrySource();
   registerWorkflowTelemetrySource();
   registerPrTelemetrySource();
+  registerPrCostTelemetrySource();
   registerExperienceTelemetrySource();
 }
 

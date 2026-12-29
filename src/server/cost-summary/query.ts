@@ -820,6 +820,36 @@ export function insightPrs(db: DatabaseSync, query: CostQuery, scope: CostScope)
   return facts;
 }
 
+// ---- Exported telemetry ------------------------------------------------------------------
+
+export interface SettledPrCost {
+  key: string;
+  state: "merged" | "closed";
+  size: PrSizeBand;
+  parts: Record<PrCostPart, CostAmount>;
+}
+
+/** What the longest settled of the pull requests not yet exported cost, by every part. */
+export function settledPrCosts(
+  db: DatabaseSync, due: { settledBefore: number; unsizedBefore: number; limit: number }, sizes: PrSizeLimits,
+): SettledPrCost[] {
+  const prs = rows<PrColumns>(db, `SELECT ${PR_COLUMNS} FROM cost_prs p ${PR_TASK}
+      WHERE p.exported_at IS NULL AND p.state <> 'open' AND p.settled_at <= ? AND (p.sized_at IS NOT NULL OR p.settled_at <= ?)
+      ORDER BY p.settled_at LIMIT ?`, due.settledBefore, due.unsizedBefore, due.limit).map((row) => toPr(row, sizes));
+  if (prs.length === 0) return [];
+  const dims = dimensions(db);
+  const tallies = prs.map(() => Object.fromEntries(PR_COST_PARTS.map((part) => [part, new Tally()])) as Record<PrCostPart, Tally>);
+  eachPrCharge(db, prs, false, (pr, id, nanos, unpriced) => {
+    const { part, guessedOwner } = dims[id]!;
+    // A pull request never pays for overhead or pipelines.
+    tallies[pr]![part as PrCostPart]?.add(nanos, unpriced, guessedOwner);
+  });
+  return prs.map((pr, index) => ({
+    key: pr.key, state: pr.state as "merged" | "closed", size: pr.size,
+    parts: Object.fromEntries(PR_COST_PARTS.map((part) => [part, tallies[index]![part].amount()])) as Record<PrCostPart, CostAmount>,
+  }));
+}
+
 // ---- Status ------------------------------------------------------------------------------
 
 /** How complete the summary is, and every value there is to filter it by. */

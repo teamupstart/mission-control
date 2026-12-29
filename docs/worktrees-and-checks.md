@@ -2598,16 +2598,37 @@ get the corrected value.
 
 ### Ignored files in disposable Git checkouts
 
-At the retention deadline, guarded cleanup moves the entries Git marks ignored, including
+At the retention deadline, guarded cleanup handles the entries Git marks ignored before unforced
+worktree removal.
+
+With the `worktree-evidence-cleanup` [preview flag](feature-flags.md#worktree-evidence-cleanup)
+off (the default during preview), guarded cleanup moves every entry Git marks ignored, including
 dependencies, to `MISSION_HOME/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/`.
-Relative paths and symlink text are preserved. For an absolute symlink pointing into the old
-checkout, strip the checkout directory from the start of the link target and look for the
-remaining relative path in the same evidence batch. A partial move leaves saved entries in
+
+With `worktree-evidence-cleanup` on, guarded cleanup partitions the collapsed ignored roots using
+the shared regenerable matcher (`node_modules`, `dist`, `.build`, `test-results`, `.evidence`,
+`.pipeline`, and `.tmp*`, matching at any path segment such as `native/voice-listener/.build`):
+
+- **Recognised regenerable entries** are deleted in place after safety checks. A symbolic link
+  (such as a symlinked `node_modules`) is unlinked directly without following its target. A
+  directory must stay on the checkout's device, have no volume mounted at or beneath it, and
+  contain no nested or bare Git repository before it is removed with `removeTree`; a directory
+  holding a nested repository (or whose walk cannot complete) is preserved as unrecognised
+  instead of deleted.
+- **Unrecognised ignored entries** are moved to
+  `MISSION_HOME/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/` alongside an
+  atomic `.manifest.json` (`mode 0600`) recording `version`, `createdAt`, `checkoutName`,
+  `originalCheckoutPath`, and `state`. When all ignored entries were recognised regenerable, no
+  evidence batch directory is created.
+
+Relative paths and symlink text are preserved for moved entries. For an absolute symlink pointing
+into the old checkout, strip the checkout directory from the start of the link target and look for
+the remaining relative path in the same evidence batch. A partial move leaves saved entries in
 evidence and leaves the checkout in place for a retry. If the checkout and evidence are on
 different volumes, the rename fails and retention keeps the checkout. Before unforced removal,
 the daemon rechecks publication, occupancy, Git activity and cleanliness. A new ignored file
-holds that attempt. Report-only mode moves nothing. The evidence stays on disk until the operator
-removes it.
+holds that attempt. Report-only mode deletes and moves nothing. The evidence stays on disk until
+the operator removes it.
 
 ## Residents without a repository
 

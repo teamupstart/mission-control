@@ -397,8 +397,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
+  // Phase 2 adds `inbox.categories.systemAlerts: true` and `alerts.notify.systemAlerts: false` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "aee0b15f83f8f2fb059377dfe8488cf9e12a37b7996ff503f0c524e98753d168");
+    "912514e60e5105e02ae23254a8a68a161c6b6d7af7a6ba7b7f90abe134e7bc1b");
 });
 
 function sourceFiles(dir: string): string[] {

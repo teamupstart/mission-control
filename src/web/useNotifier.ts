@@ -26,7 +26,7 @@ function notify(
   body: string,
   tag: string,
   silent: boolean,
-  deepLink?: { workflowRunId?: string | null; ensembleId?: string | null; reportId?: string; openInput?: () => void },
+  deepLink?: { workflowRunId?: string | null; ensembleId?: string | null; reportId?: string; openTarget?: () => void },
   onOpenReport?: (reportId: string) => void,
 ): Notification | null {
   // Some platforms (e.g. Android Chrome) throw from `new Notification` even when
@@ -46,7 +46,8 @@ function notify(
         // A report toast opens the inbox at its report.
         onOpenReport?.(deepLink.reportId);
       } else {
-        deepLink?.openInput?.();
+        // A question opens its session, a system alert its inbox row.
+        deepLink?.openTarget?.();
       }
       n.close();
     };
@@ -73,6 +74,8 @@ export interface NotifierDelivery {
   /** What a click on a report notification does, read when the click lands. */
   onOpenReport: (reportId: string) => void;
   onOpenInput?: (sessionId: string) => void;
+  /** What a click on a system alert's notification does, read when the click lands. */
+  onOpenSystemAlert?: (notificationId: string) => void;
   /**
    * Author keys whose reports are muted: their report alerts are not raised. Read at delivery, so
    * a notification raised before the mute stays where it is, and still opens its report.
@@ -90,6 +93,7 @@ const DELIVER_AS_BEFORE: NotifierDelivery = { notify: null, away: false, onOpenR
 function raiseBatch(
   alerts: Alert[], settings: AlertSettings, openReport: (reportId: string) => void,
   openInput?: (sessionId: string) => void, onNotification?: (alert: Alert, notification: Notification) => void,
+  openSystemAlert?: (notificationId: string) => void,
 ): void {
   if (alerts.length === 0) return;
   const severity = batchSeverity(alerts);
@@ -98,9 +102,11 @@ function raiseBatch(
     for (const [index, a] of alerts.entries()) {
       const audible = fallbackSound && index === 0;
       const inputSession = a.kind === "needs-input" ? a.sessionId : null;
+      const systemAlert = a.systemNotificationId;
       const notification = notify(a.title, a.body, a.id, !audible, {
         workflowRunId: a.workflowRunId, ensembleId: a.ensembleId, reportId: a.reportId,
-        openInput: inputSession ? () => openInput?.(inputSession) : undefined,
+        openTarget: inputSession ? () => openInput?.(inputSession)
+          : systemAlert ? () => openSystemAlert?.(systemAlert) : undefined,
       }, openReport);
       if (notification) {
         onNotification?.(a, notification);
@@ -236,6 +242,7 @@ export function useNotifier(
         && shouldDeliver(a, switches, away ?? false, muted);
     };
     const openReport = (reportId: string) => deliveryRef.current.onOpenReport(reportId);
+    const openSystemAlert = (notificationId: string) => deliveryRef.current.onOpenSystemAlert?.(notificationId);
     const justConnected = ready && !wasReadyRef.current;
     wasReadyRef.current = ready;
 
@@ -269,9 +276,10 @@ export function useNotifier(
       // Reconnect: summarize the attention-level events that happened during the
       // gap (coalesced so a long disconnect doesn't storm) instead of dropping them.
       const delivered = detectAlerts(withKnownStalls(prev, scope), scope).filter(deliver);
-      // Reports need a deep link and each workflow notice needs to stay independently
+      // Reports and system alerts need a deep link, and a restarted daemon is exactly when a
+      // failure from its boot arrives. Each workflow notice needs to stay independently
       // closable when its stop clears. Other missed alerts share the catch-up.
-      const individual = (alert: Alert) => alert.kind === "report" || alert.workflowStopKey !== undefined;
+      const individual = (alert: Alert) => alert.kind === "report" || alert.kind === "system-alert" || alert.workflowStopKey !== undefined;
       const missed = delivered.filter(a => !individual(a));
       if (missed.length > 0) {
         const fallbackSound = settings.sound && playChime("attention") === "unavailable";
@@ -280,7 +288,7 @@ export function useNotifier(
           if (raised && fallbackSound) recordFallbackSound("attention");
         }
       }
-      raiseBatch(delivered.filter(individual), settings, openReport, undefined, rememberWorkflowNotice);
+      raiseBatch(delivered.filter(individual), settings, openReport, undefined, rememberWorkflowNotice, openSystemAlert);
       return;
     }
 
@@ -288,6 +296,6 @@ export function useNotifier(
     prevRef.current = scope;
 
     raiseBatch(detectAlerts(withKnownStalls(prev, scope), scope).filter(deliver), settings, openReport,
-      sessionId => deliveryRef.current.onOpenInput?.(sessionId), rememberWorkflowNotice);
+      sessionId => deliveryRef.current.onOpenInput?.(sessionId), rememberWorkflowNotice, openSystemAlert);
   }, [scope, settings, ready]);
 }

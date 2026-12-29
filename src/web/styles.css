@@ -8683,6 +8683,37 @@ a.btn {
 .inbox-error {
   color: var(--danger);
 }
+/* A system alert: what failed reads as body text, its count as a figure, and the source's own
+   output keeps its line breaks in a box that scrolls rather than pushing the actions away. */
+.system-alert-summary {
+  font-size: 13px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.system-alert-meta {
+  font-variant-numeric: tabular-nums;
+}
+.system-alert-details {
+  margin-top: 8px;
+}
+/* Its words line up with the summary above, not its unseen edge. */
+.system-alert-details > .btn-ghost {
+  margin-inline-start: -11px;
+}
+.system-alert-details pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .inbox-empty {
   margin: 18px 0;
   text-align: center;

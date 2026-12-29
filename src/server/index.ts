@@ -100,6 +100,7 @@ import { resolveEvaluatorExecution } from "./ensembles/reviews/execution.ts";
 import { ReviewManager } from "./reviews.ts";
 import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { SystemNotificationService } from "./system-notifications/index.ts";
+import { startSystemNotificationFixture } from "./system-notifications/test-fixture.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
@@ -1139,6 +1140,18 @@ const stopAgyQuota = startAgyQuota(registry, FLEET_COST_IDLE_INTERVAL_MS);
 // The refiner files intent cards for judged sessions while `editable-intent` is on.
 const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
 const stopIntentSummaries = startIntentSummaries(registry);
+// Generic daemon system alerts: persists open/acknowledged/resolved rows in SQLite, links
+// repo-less remediation chats, and publishes SSE updates while `system-notifications` is on.
+// Startup pruning and early-boot handoff ingestion run once this process wins the port below.
+// Before the Away watcher, whose first pass is its baseline: read without this, every alert
+// already open would be counted as new on the next one.
+const systemNotifications = new SystemNotificationService({
+  registry,
+  tasks,
+});
+registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
+let stopSystemNotificationFixture: (() => void) | null = null;
+
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {
@@ -1366,15 +1379,6 @@ const managedReturns = new ManagedReturnCoordinator({
 });
 managedReturns.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
 
-// Generic daemon system alerts: persists open/acknowledged/resolved rows in SQLite, links
-// repo-less remediation chats, and publishes SSE updates while `system-notifications` is on.
-// Startup pruning and early-boot handoff ingestion run once this process wins the port below.
-const systemNotifications = new SystemNotificationService({
-  registry,
-  tasks,
-});
-registry.setSystemNotificationsReader(() => systemNotifications.listOpen());
-
 const app = buildApp({
   recovery,
   managedReturns,
@@ -1546,6 +1550,8 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   try {
     systemNotifications.pruneOldResolved();
     systemNotifications.ingestBootHandoff();
+    // Browser specs only: refused unless the state directory is a temporary one.
+    stopSystemNotificationFixture = startSystemNotificationFixture(systemNotifications, STATE_DIR);
   } catch (error) {
     console.warn("[system-notifications] startup maintenance failed:", error);
   }
@@ -1813,6 +1819,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  stopSystemNotificationFixture?.();
   systemNotifications.stop();
   inboxSummaries.stop();
   replies.stop();

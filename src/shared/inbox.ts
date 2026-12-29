@@ -8,11 +8,11 @@ import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
 
 /**
  * Why an inbox control has no spoken form. A control that only moves you somewhere else, only
- * shows or hides text, only hides a row, acts on a whole section without naming an agent, or
- * starts audio is reached by a click and never by speech. Speech that starts playback would talk
+ * shows or hides text, only hides a row, acts on a whole section without naming an agent, acts on
+ * a row no agent raised, or starts audio is reached by a click and never by speech. Speech that starts playback would talk
  * over the microphone that heard it.
  */
-export const INBOX_CLICK_ONLY_REASONS = ["navigation", "dismissal", "disclosure", "section-wide", "playback"] as const;
+export const INBOX_CLICK_ONLY_REASONS = ["navigation", "dismissal", "disclosure", "section-wide", "playback", "no-agent"] as const;
 export type InboxClickOnlyReason = (typeof INBOX_CLICK_ONLY_REASONS)[number];
 
 /**
@@ -169,6 +169,13 @@ export const INBOX_ACTIONS = [
   { id: "disable-automatic-summaries", label: "Turn off automatic summaries", spoken: null, clickOnly: "dismissal" },
   { id: "open-inbox-settings", label: "Inbox settings", spoken: null, clickOnly: "navigation" },
   { id: "dismiss-summary-notice", label: "Got it", spoken: null, clickOnly: "dismissal" },
+  // A Mission Control system alert's controls (`system-notifications`). No agent raised it, so
+  // there is no name a voice command could address.
+  { id: "fix-system-alert", label: "Fix with agent", spoken: null, clickOnly: "no-agent" },
+  { id: "retry-system-alert", label: "Retry", spoken: null, clickOnly: "no-agent" },
+  { id: "open-system-alert-settings", label: "Open settings", spoken: null, clickOnly: "navigation" },
+  { id: "acknowledge-system-alert", label: "Acknowledge", spoken: null, clickOnly: "dismissal" },
+  { id: "toggle-system-alert-details", label: "Show technical details", spoken: null, clickOnly: "disclosure" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

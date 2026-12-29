@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SYSTEM_NOTIFICATIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   isSystemNotificationId,
@@ -116,6 +117,17 @@ function truncateText(value: string, maxLength: number): string {
   const trimmed = value.trim();
   if (trimmed.length <= maxLength) return trimmed;
   return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+/**
+ * Bound a fingerprint without losing its identity: it decides whether a failure is the one already
+ * acknowledged, so two long ones that share a prefix must stay different.
+ */
+function boundFingerprint(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= MAX_FINGERPRINT) return trimmed;
+  const digest = createHash("sha256").update(trimmed).digest("hex");
+  return `${trimmed.slice(0, MAX_FINGERPRINT - digest.length - 1)}#${digest}`;
 }
 
 function serializeContext(context: unknown): string | null {
@@ -282,7 +294,7 @@ export class SystemNotificationService {
       descriptor?.label ?? valid.sourceLabel ?? valid.source,
       MAX_LABEL,
     );
-    const fingerprint = truncateText(valid.fingerprint, MAX_FINGERPRINT);
+    const fingerprint = boundFingerprint(valid.fingerprint);
     if (!fingerprint) {
       throw new SystemNotificationValidationError(
         `System notification "${id}" requires a non-empty fingerprint`,

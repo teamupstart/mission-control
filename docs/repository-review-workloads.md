@@ -293,7 +293,17 @@ reconciles finished rounds using the same rules, independently of the raw eviden
 After cleanup, query history retains the submission's snapshot digest, retained commit count
 and history boundary. Its snapshot state reads `released`.
 
-Publication records the directory's device and inode. Replacing a missing generation
+Publication records the directory's device and inode. macOS can give the same volume another
+device number after a restart, so a recorded device number identifies an entry only until then.
+The inode does not change. For every recorded identity, cleanup requires the recorded inode on
+the disk that holds the artifact store now, and it verifies file contents before removal. A
+replaced directory, changed contents or an entry on another disk is refused, even if that disk
+now has the recorded device number. Startup and each hourly sweep move the device numbers in
+SQLite to the store's current one, so a snapshot that an earlier daemon could not delete
+recovers without a manual step. Ownership markers, cleanup ticket names and the staging journal
+keep the number they were written with. There it is a label that connects a ticket to its journal.
+
+Replacing a missing generation
 keeps its original charge even while other runs use the new copy. If the directory is missing when
 the final claim and reader lease are released, cleanup records a failure and keeps its
 byte charge through restart. A publication that predates recorded directory identities
@@ -331,7 +341,10 @@ Startup replays interrupted removals by directory identity. Worktrees, command o
 and other workflow evidence keep their own retention policies.
 
 Failed capture, submission deletion and evidence retention also release claims. Cleanup
-records a deletion error for the affected copy so maintenance can retry. Startup releases provisional
+records a deletion error for the affected copy so maintenance can retry. Every sweep retries, and
+logs `repository_digest_cleanup` once for each copy and error code until the daemon restarts or
+the copy is deleted. A capture or reader lease that cannot be removed follows the same rule.
+Startup releases provisional
 claims and reclaims marked pending and lease directories. A submission still capturing
 after restart can replace its released claim in a new promotion transaction, even when
 another active submission holds the original digest. An evidence-recovery child reuses its
@@ -457,15 +470,16 @@ the recorded device and inode to supply a hard link to the marker.
 ln "$owner" "$namespace/$id.$original_dev.$original_ino.$nonce.cleanup.recover"
 ```
 
-Cleanup checks both the directory identity and the hard link against the marker
-inside it. When a pending snapshot has a publication intent, reconciliation first
-recovers the interrupted publication. If verification fails, the proof, rollback
-copy and storage reservation remain available for another attempt. Cleanup can
-issue its removal ticket after publication recovery succeeds. For a supervisor-owned
-lease, maintenance holds the reservation until the supervisor confirms the provider
-group is empty and releases the lease using its recorded nonce. A missing original,
-a replacement carrying the genuine marker, or a copied marker leaves the request
-pending and the bytes reserved.
+Cleanup requires the directory to have the recorded inode on the disk that holds the
+artifact store now. The recorded device number can predate a restart and does not have
+to match. Cleanup also checks the hard link against the marker inside the directory.
+When a pending snapshot has a publication intent, reconciliation first recovers the
+interrupted publication. If verification fails, the proof, rollback copy and storage
+reservation remain available for another attempt. Cleanup can issue its removal ticket
+after publication recovery succeeds. For a supervisor-owned lease, maintenance holds the
+reservation until the supervisor confirms the provider group is empty and releases the
+lease using its recorded nonce. A missing original, a replacement carrying the genuine
+marker, or a copied marker leaves the request pending and the bytes reserved.
 
 Two pending recovery proofs can each hold the full temporary allowance. If both
 publications need additional space to quarantine a damaged digest, both can

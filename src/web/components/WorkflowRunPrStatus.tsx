@@ -44,9 +44,12 @@ function inspectorWords(view: InspectorChipView): string {
   }
 }
 
+/** Counts only a whole check list: a truncated one would understate how many failed. */
 function failingWords(session: Session): string {
-  const failed = session.prCheckDetails?.results
-    .filter((result) => result.conclusion === "FAILURE" || result.conclusion === "ERROR").length ?? 0;
+  const details = session.prCheckDetails;
+  const failed = details?.complete
+    ? details.results.filter((result) => result.conclusion === "FAILURE" || result.conclusion === "ERROR").length
+    : 0;
   return failed ? `CI failing · ${failed} ${failed === 1 ? "check" : "checks"}` : "CI failing";
 }
 
@@ -105,7 +108,7 @@ export function WorkflowRunPrStatus({ run, session }: {
             href={shown.inspector.url}
             target="_blank"
             rel="noreferrer"
-            aria-label={inspector.title}
+            aria-label={`${inspectorWords(inspector)}. ${inspector.title}`}
           >
             <span className="insp-glyph" aria-hidden>⌕</span>
             <span className="insp-label">{inspectorWords(inspector)}</span>

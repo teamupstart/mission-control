@@ -39,7 +39,7 @@ test("a workflow card shows its pull request, CI and GitHub Inspector status", a
   await page.getByRole("button", { name: /^Inbox, 1 to answer/ }).click();
   const card = page.getByRole("region", { name: "Workflow run: E2E workflow fixes" });
   const status = card.getByRole("group", { name: "Pull request status" });
-  const inspector = status.getByRole("link", { name: /^GitHub Inspector: / });
+  const inspector = status.getByRole("link", { name: /GitHub Inspector: / });
 
   await expect(status).toHaveText("No pull request yet");
   await expect(status.getByRole("link")).toHaveCount(0);
@@ -70,12 +70,12 @@ test("a workflow card shows its pull request, CI and GitHub Inspector status", a
   const link = status.getByRole("link", { name: "#41 · Open" });
   await expect(link).toHaveAttribute("href", URL);
   await expect(status.getByText("CI running")).toBeVisible();
-  await expect(inspector).toHaveAccessibleName(/adopted for review, not looked at yet/);
+  await expect(inspector).toHaveAccessibleName(/^Queued\. GitHub Inspector: .*adopted for review, not looked at yet/);
   await expect(inspector).toContainText("Queued");
   await capture(page, "checks-running", card);
 
   report("OPEN", ["build", "FAILURE"], ["lint", "SUCCESS"]);
-  const alarm = status.getByRole("button", { name: "1 CI check reported failure - view check results" });
+  const alarm = status.getByRole("button", { name: "CI failing · 1 check. 1 CI check reported failure - view check results" });
   await expect(alarm).toHaveText("CI failing · 1 check");
   await writeReview(daemon, db => {
     db.prepare(`UPDATE inspector_prs SET round = 2, last_reviewed_at = ?, review_posture = 'live',

@@ -714,14 +714,15 @@ the run reviews, in the board card's colours:
 | Pill | Reads |
 | --- | --- |
 | Pull request | **No pull request yet**, or its number with **Open**, **Merged** or **Closed** |
-| CI checks | **CI running**, **CI passing** or **CI failing** with the number of failed checks |
+| CI checks | **CI running**, **CI passing** or **CI failing**, with the number of failed checks when the check list is complete |
 | GitHub Inspector | **Queued**, **Review pending**, **Clean**, the open findings or **Review failed** |
 
 **CI failing** opens the check results and shows whenever the board card would raise its alarm.
 **CI running** and **CI passing**, which the board card leaves unmarked, show only while the pull
 request is open. The pull request and GitHub Inspector pills open GitHub. A dashed Inspector pill
-is a dry run, and no Inspector pill means it has not adopted the pull request. A branch update in
-progress or blocked is noted beside the pull request.
+is a dry run. No Inspector pill means the Inspector has not adopted the pull request, or an attached
+repository's pull request has closed or merged and its feedback is gone. A branch update in progress
+or blocked is noted beside the pull request.
 
 Choose a recovery move directly. Adjust the extra rounds before granting them, or expand
 a fresh capture to supply evidence. **Open run** goes to Runs. **Cancel and open PR** detaches

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { InspectorSummary, Session, TaskRepoPrSummary } from "../src/shared/types.ts";
 import { WorkflowRunPrStatus } from "../src/web/components/WorkflowRunPrStatus.tsx";
@@ -15,9 +16,12 @@ const inspector = (over: Partial<InspectorSummary> = {}): InspectorSummary => ({
 const open = (over: Partial<Session> = {}) =>
   mkSession({ prUrl: URL, prNumber: 41, prState: "open", ...over });
 
+const render = (session: Session, repoRoot?: string): string =>
+  renderToStaticMarkup(createElement(WorkflowRunPrStatus, { run: { repoRoot }, session }));
+
 /** The visible words, one entry per pill, in the order they are drawn. */
 function words(session: Session, repoRoot?: string): string[] {
-  const html = renderToStaticMarkup(<WorkflowRunPrStatus run={{ repoRoot }} session={session} />);
+  const html = render(session, repoRoot);
   return [...html.matchAll(/<span class="(?:pr-num|insp-label)">(.*?)<\/span>/g)]
     .map((match) => match[1]!.replaceAll("<!-- -->", ""));
 }
@@ -39,6 +43,16 @@ test("an open pull request words its CI result", () => {
   assert.deepEqual(words(open({ prChecks: "failing", prCheckDetails: { complete: true, results: [
     { name: "build", conclusion: "CANCELLED", url: null },
   ] } })), ["#41 · Open", "CI failing"]);
+  // A truncated list may hide more failures, so the pill gives no number.
+  assert.deepEqual(words(open({ prChecks: "failing", prCheckDetails: { complete: false, results: [
+    { name: "build", conclusion: "FAILURE", url: null },
+  ] } })), ["#41 · Open", "CI failing"]);
+});
+
+test("the CI control's accessible name starts with its visible words", () => {
+  assert.match(render(open({ prChecks: "failing", prCheckDetails: { complete: true, results: [
+    { name: "build", conclusion: "FAILURE", url: null },
+  ] } })), /aria-label="CI failing · 1 check\. 1 CI check reported failure - view check results"/);
 });
 
 test("a finished pull request drops stale CI progress but keeps the board's failure alarm", () => {
@@ -61,12 +75,12 @@ test("the Inspector is said in words and keeps the board's tone, dry-run mark an
   ] as const) {
     const session = open({ inspector: inspector(over) });
     assert.deepEqual(words(session), ["#41 · Open", word]);
-    const html = renderToStaticMarkup(<WorkflowRunPrStatus run={{}} session={session} />);
-    assert.match(html, new RegExp(`class="insp-chip ${tone}"[^>]*aria-label="GitHub Inspector: `));
+    assert.match(render(session), new RegExp(`class="insp-chip ${tone}"[^>]*aria-label="${word}\\. GitHub Inspector: `));
   }
-  assert.match(renderToStaticMarkup(
-    <WorkflowRunPrStatus run={{}} session={open({ inspector: inspector({ failed: true, mode: "dry-run" }) })} />,
-  ), /class="insp-chip insp-failed insp-dry"/);
+  assert.match(
+    render(open({ inspector: inspector({ failed: true, mode: "dry-run" }) })),
+    /class="insp-chip insp-failed insp-dry"/,
+  );
 });
 
 test("a run on an attached repository reads that repository's pull request", () => {

@@ -236,6 +236,7 @@ import type {
 } from "@shared/workflow.ts";
 import {
   freezeWorkflowRunIntent,
+  publicationIntentFingerprint,
   workflowRunIntentFingerprint,
   type WorkflowRunIntentInput,
 } from "./intent-fingerprint.ts";
@@ -3272,6 +3273,8 @@ export type WorkflowContinuationReservation =
     };
 
 export interface ForemanCompletionStoreInput {
+  /** Exact non-human transcript records excluded during the current freeze, by native id. */
+  excludedDecisions?: ReadonlyMap<string, string>;
   continuationStillMatches?: (deadline: number) => boolean;
   /** Includes targets without a publication of their own when a sibling's probe yielded. */
   expectedLatestRunId?: string | null;
@@ -9216,7 +9219,9 @@ export class WorkflowStore {
         // The manager froze the current ask after the async checkout probe. This also
         // catches new human decisions that did not advance the Goal's prompt revision.
         if (latest.evidencePrunedAt !== null || latest.intent?.sourceNoteKey !== noteKey
-          || latest.intent.fingerprint !== workflowRunIntentFingerprint(input.intent)) comparison = undefined;
+          || publicationIntentFingerprint(latest.intent, input.excludedDecisions) !== workflowRunIntentFingerprint(input.intent)) {
+          comparison = undefined;
+        }
       }
       if (comparison && (reusePublication?.() ?? (performance.now() < deadline
         && comparison.stillMatches(deadline) && performance.now() < deadline))) {

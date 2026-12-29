@@ -369,6 +369,11 @@ export function transcriptFor(session: Pick<Session, "agent">): TranscriptSpec |
   return HARNESSES[session.agent].transcript;
 }
 
+/** Only compare text after the caller has identified a delivery by its receipt or send boundary. */
+export function matchesDeliveredText(session: Pick<Session, "agent">, sent: string, recorded: string): boolean {
+  return sent.trim() === recorded.trim() || transcriptFor(session)?.matchesUserMessage?.(sent, recorded) === true;
+}
+
 /** A session's durable request-usage capability, if its harness records one locally. */
 export function usageFor(session: Session): UsageSpec | null {
   return HARNESSES[session.agent].usage;

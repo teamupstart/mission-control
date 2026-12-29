@@ -2117,6 +2117,7 @@ export class WorkflowManager {
   private freezeRunIntent(
     binding: WorkflowBinding,
     now: number,
+    excludedDecisions?: Map<string, string>,
   ): WorkflowRunIntentSnapshot | null {
     // The daemon is the only writer, and the snapshot reads synchronously in this turn.
     const decisionOrderAtFreeze = workflowDecisionRecordingOrder();
@@ -2125,6 +2126,8 @@ export class WorkflowManager {
       binding,
       this.store.listDeliveredTranscriptAnchors(binding.sessionId ?? "", binding.noteKey),
       now,
+      undefined,
+      excludedDecisions,
     );
     return snapshot && { ...snapshot, decisionOrderAtFreeze };
   }
@@ -5887,7 +5890,8 @@ export class WorkflowManager {
       assertTargetsCurrent(session);
     }
     // One conversation supplies the frozen ask and one generation to all its repositories.
-    const intent = this.freezeRunIntent(anchor, now);
+    const excludedDecisions = comparisons.length ? new Map<string, string>() : undefined;
+    const intent = this.freezeRunIntent(anchor, now, excludedDecisions);
     if (!intent) return { claimed: false, reason: "no_binding" };
     const inputs: ForemanCompletionStoreInput[] = targets.map((binding, index) => ({
       binding,
@@ -5896,6 +5900,7 @@ export class WorkflowManager {
         validated !== null && this.continuationStillMatches(sessionId, validated.packet, validated.checkoutRevision, deadline),
       } : {}),
       publicationComparison: comparisons.find(comparison => comparison.bindingId === binding.id),
+      excludedDecisions,
       completionKind: claim.completionKind,
       marker: claim.marker,
       expectedWorkCycle: claim.expectedWorkCycle,
@@ -12035,7 +12040,7 @@ export class WorkflowManager {
         }
       } else {
         if (uncontested) {
-          terminalTurn = confirmedTerminalWorkflowTurn(submitBoundary, receipt.fingerprint);
+          terminalTurn = confirmedTerminalWorkflowTurn(submitBoundary, session, sending.payload);
         }
         submitState.closed = true;
       }

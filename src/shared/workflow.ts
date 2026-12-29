@@ -5620,6 +5620,8 @@ export interface WorkflowRunSummary {
   bindingState?: WorkflowBindingState;
   /** Latest scheduled retry, in epoch milliseconds. */
   wakeAt?: number | null;
+  /** Short explanation for an interrupted capture that failed its restart check. */
+  captureRestartRefusal?: string;
   /** A classified Persona infrastructure pause and its pending automatic retry, if any. */
   infrastructureFailure?: { cause: string; retryAt: number | null };
   /** Absent outside the preview. Null is a daemon verdict that no person is needed. */

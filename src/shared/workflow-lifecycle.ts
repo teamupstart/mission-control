@@ -561,7 +561,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   activating: [],
   binding_archived: ["reason"],
   capture_error: ["error", "code"],
-  capture_interrupted: ["error"],
+  capture_interrupted: ["error", "code", "restartSubmissionId"],
   capturing: [],
   check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention", "failedAttemptId"],
   command_action_required: ["nodeId", "attempts", "error", "failedAttemptId"],
@@ -716,6 +716,8 @@ export const WORKFLOW_CAPTURE_FAILURE_PHASES = [
  * `opaque` rather than becoming a refusal a header would print as a blank claim.
  */
 export interface WorkflowCaptureFailure {
+  /** The reservation awaiting a restart check. Absent on historical and transfer holds. */
+  restartSubmissionId?: string;
   error: string;
   code: string | null;
   /** Null together on a row written before the throw site attached them; degrade, never guess. */
@@ -958,10 +960,12 @@ function captureFailure(
   detail: { [key: string]: WorkflowJson },
 ): WorkflowCaptureFailure | null {
   const { error, code, itemName, itemClientId } = detail;
+  const restartSubmissionId = optionalText(detail.restartSubmissionId);
   if (typeof error !== "string" || error === "") return null;
   return {
     error,
     code: optionalText(code),
+    ...(restartSubmissionId && { restartSubmissionId }),
     itemName: optionalText(itemName),
     itemClientId: optionalText(itemClientId),
   };

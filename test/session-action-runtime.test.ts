@@ -2177,7 +2177,7 @@ for (const submitVerified of [false, true]) test(`a paste without a native recei
   } finally { await h.stop(); }
 });
 
-for (const mode of ["packet echo", "hook before append", "human copy", "competing human send", "two matching turns"] as const) {
+for (const mode of ["packet echo", "skill echo", "hook before append", "human copy", "competing human send", "two matching turns"] as const) {
   test(`verified terminal submission freezes only a corroborated native turn after restart: ${mode}`, async () => {
     const { bindSession } = await import("../src/server/terminal/registry.ts");
     const { stubRun } = await import("../src/server/util/exec.ts");
@@ -2193,6 +2193,7 @@ for (const mode of ["packet echo", "hook before append", "human copy", "competin
     let entered = false;
     const h = await harness(sessionId, {
       pullRequest: true,
+      actions: mode === "skill echo" ? [{ id: "publish", skillId: "pull-request", prompt: "Publish." }] : undefined,
       terminal: {
         pane: session => bindSession(session, async (_bin, args, opts) => {
           if (args.includes("load-buffer") && opts?.input) packet = opts.input;
@@ -2202,7 +2203,12 @@ for (const mode of ["packet echo", "hook before append", "human copy", "competin
               const live = h.registry.getSession(sessionId)!;
               noteOtherSend({ key: live.agentSessionId!, transcript: sessionMessages(live) }, packet);
             }
-            if (mode !== "hook before append") append(mode === "human copy" || mode === "competing human send" ? "human" : "packet", packet);
+            if (mode === "skill echo") {
+              append("packet", packet.replace("/mission-pull-request\n\n",
+                "<command-name>/mission-pull-request</command-name>\n        <command-args>") + "</command-args>");
+            } else if (mode !== "hook before append") {
+              append(mode === "human copy" || mode === "competing human send" ? "human" : "packet", packet);
+            }
             if (mode !== "human copy") {
               h.registry.applyHook({ agent: "claude", event: "UserPromptSubmit", sessionId: `agent-${sessionId}`,
                 cwd: "/repo", transcriptPath: path, env: { tmuxPane: `%${sessionId.length}` }, prompt: packet, ts: Date.now() });
@@ -2229,7 +2235,7 @@ for (const mode of ["packet echo", "hook before append", "human copy", "competin
       forgetInjections(h.sessionId);
       const binding = h.store.getBinding(h.store.getRun(run)!.bindingId)!;
       const anchors = h.store.listDeliveredTranscriptAnchors(h.sessionId, binding.noteKey);
-      const observed = mode === "packet echo" || mode === "hook before append";
+      const observed = mode === "packet echo" || mode === "skill echo" || mode === "hook before append";
       assert.equal(anchors[0]?.turn?.id, observed ? "packet" : undefined);
       const ids = readWorkflowIntentSnapshot(h.registry, binding, anchors)!.decisions
         .filter(d => d.source.kind === "transcript").map(d => d.source.id);

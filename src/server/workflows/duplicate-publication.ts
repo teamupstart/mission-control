@@ -7,7 +7,7 @@ import { workflowPullRequestCiContract } from "./agent-contract.ts";
 import { sanitizeWorkflowFeedback } from "./packet-text.ts";
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
-import { transcriptFor } from "../harness/index.ts";
+import { matchesDeliveredText } from "../harness/index.ts";
 import type { MergedCiWitness } from "../inspector/github.ts";
 import type { WorkflowStore } from "./store.ts";
 
@@ -93,10 +93,9 @@ export function duplicatePublicationProof(store: WorkflowStore, run: WorkflowRun
     })?.payload;
     if (!delivered || Array.isArray(delivered) || typeof delivered !== "object" || typeof delivered.clientMessageId !== "string") return null;
     const agent = AGENT_TYPES.find(type => type === duplicate.agent);
-    const transcriptText = agent && transcriptFor({ agent })?.userMessageText?.(delivery.payload);
-    const sentText = delivery.payload.trim();
+    if (!agent) return null;
     const decisions = intent.decisions.filter(d => !(d.source.kind === "transcript" && d.source.id === delivered.clientMessageId
-      && d.rationale === null && (d.decision === sentText || d.decision === transcriptText)));
+      && d.rationale === null && matchesDeliveredText({ agent }, delivery.payload, d.decision)));
     if (workflowRunIntentFingerprint({ ...intent, decisions }) !== earlier.fingerprint
       || !isDeepStrictEqual(earlier.decisions, decisions)) return null;
   }

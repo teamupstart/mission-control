@@ -1,5 +1,6 @@
 import { ATTENTION_SNOOZE_RULES, type AttentionSnooze } from "@shared/protocol.ts";
 import { workflowItemId, workflowSnoozePrefix } from "@shared/inbox/workflow-keys.ts";
+import { systemAlertItemId } from "@shared/system-notifications.ts";
 import { stallRuleDismissalPrefix } from "@shared/inbox/index.ts";
 import { reviewSnoozeDelay, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { cleanupCaseItemId, CLEANUP_CARD_ITEM_ID, CLEANUP_SNOOZE_DELAYS, type CleanupSnoozeDelayId } from "@shared/worktree-automatic-cleanup.ts";
@@ -97,6 +98,22 @@ export function forgetWorkflowAttention(runId: string, announce: () => void): vo
     + Number(db.prepare("DELETE FROM attention_snoozes WHERE rule = 'workflow-run' AND instr(item_id, ?) = 1")
       .run(workflowSnoozePrefix(runId)).changes));
   if (count) announce();
+}
+
+/** Delete any active snooze or dismissal rows for a system notification inside an active DB transaction. */
+export function deleteSystemNotificationAttentionRows(notificationId: string): number {
+  const itemId = systemAlertItemId(notificationId);
+  const db = openDb();
+  return (
+    Number(db.prepare("DELETE FROM attention_snoozes WHERE item_id = ?").run(itemId).changes) +
+    Number(db.prepare("DELETE FROM attention_dismissals WHERE item_id = ?").run(itemId).changes)
+  );
+}
+
+/** Clear any active snooze or dismissal for a system notification (on resolve, acknowledge, or reopen). */
+export function forgetSystemNotificationAttention(notificationId: string, announce: () => void): void {
+  const count = inTransaction(() => deleteSystemNotificationAttentionRows(notificationId));
+  if (count > 0) announce();
 }
 
 /** A positive whole number of milliseconds, or null for anything else. */

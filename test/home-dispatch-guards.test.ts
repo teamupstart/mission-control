@@ -321,7 +321,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Work streams Phase 3 adds POST /mcp/work-streams/list, which answers 401 without the MCP token.
   // The cost dashboard adds GET /api/cost/overview, /insights, /spending, /breakdown, /prs, /status and /dashboard,
   // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
-  assert.equal(others.length, 658);
+  // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
+  // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
+  assert.equal(others.length, 661);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -388,8 +390,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // lists in its 400 body (no new route).
   // The cost dashboard's eight routes answer 404 with their preview off, and resizing the
   // session rail adds `sessionRailWidth: null` to GET /api/ui/config.
+  // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
+  // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4aae1227a91f763932805f6a947f93fd74d92ee812387df93210f113b184ee18");
+    "2f9a0a07d058517a94e089b9e9bda3e7626f811177591935fb5ba172329a093e");
 });
 
 function sourceFiles(dir: string): string[] {

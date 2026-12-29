@@ -12,10 +12,13 @@ export function databaseImageBytes(source: DatabaseSync): bigint {
   return BigInt(Number(pages.page_count)) * BigInt(Number(size.page_size));
 }
 
+/** Only an actual capacity refusal can trigger scheduled reclamation, never a failed probe. */
+export class InsufficientBackupSpaceError extends Error {}
+
 export function requireBackupSpace(available: bigint, remaining: bigint, stage: string): void {
   // Even a tiny database needs room for headers, directory entries and journal sectors.
   const needed = remaining + 65536n;
   if (available < needed) {
-    throw new Error(`Insufficient backup workspace for ${stage}: need ${needed} bytes, ${available} available`);
+    throw new InsufficientBackupSpaceError(`Insufficient backup workspace for ${stage}: need ${needed} bytes, ${available} available`);
   }
 }

@@ -107,7 +107,7 @@ export type StorageProblemKind = (typeof STORAGE_PROBLEM_KINDS)[number];
 
 /** Where a problem's fix lives: one of Storage's own tabs. */
 export const StorageProblemLinkSchema = z.discriminatedUnion("target", [
-  z.object({ target: z.literal("backups") }),
+  z.object({ target: z.literal("backups"), kind: z.enum(RECORDED_DATABASE_BACKUP_KINDS).optional() }),
   z.object({ target: z.literal("cleanup") }),
   z.object({ target: z.literal("limits") }),
 ]);
@@ -152,23 +152,38 @@ export function storageProblem(
   };
 }
 
-const KIND_LABEL = { scheduled: "Scheduled", manual: "Manual" } as const;
+/** Older persisted failures have only a message and no backup-folder measurement. */
+function scheduledGuidance(reason: string, overdueHours?: number): string {
+  const overdue = overdueHours ? `No scheduled backup has succeeded in more than ${overdueHours} hours. ` : "";
+  const space = /Insufficient backup workspace for [^:]+: need (\d+) bytes, (\d+) available(?:\. Backup folder holds (\d+) bytes)?/.exec(reason);
+  if (space || /ENOSPC|no space left on device|database or disk is full/i.test(reason)) {
+    const detail = space
+      ? `The last attempt needed ${formatBytes(Number(space[1]))} free and had ${formatBytes(Number(space[2]))}.`
+      : "Scheduled backup failed because the disk is full.";
+    const held = space?.[3] ? ` The backup folder held ${formatBytes(Number(space[3]))}.` : "";
+    return `${overdue}${detail}${held} Free up disk space. Mission Control retries automatically.`;
+  }
+  const failure = reason ? `Scheduled database backup failed: ${reason}` : "";
+  if (!overdue) return failure || "Scheduled database backup failed";
+  return `${overdue}Check disk space and backup folder permissions.${failure ? " " + failure : ""}`;
+}
 
-/**
- * `backup-failed:<kind>:<failingSince>`, present exactly while that kind's `failingSince` is
- * set, so its id is never built from an empty value and a success clears it.
- */
-export function backupFailedProblems(status: DatabaseBackupStatus): StorageProblem[] {
+/** One problem per kind. An overdue schedule can outlive a failure streak cleared by a manual copy. */
+export function backupFailedProblems(
+  status: DatabaseBackupStatus,
+  overdue?: { hours: number; deadline: number },
+): StorageProblem[] {
   return RECORDED_DATABASE_BACKUP_KINDS.flatMap((kind) => {
     const { failingSince, lastFailure } = status[kind];
-    if (failingSince === null) return [];
+    const occurrence = failingSince ?? (kind === "scheduled" ? overdue?.deadline : undefined);
+    if (occurrence === undefined) return [];
     const reason = lastFailure?.message ? `: ${lastFailure.message}` : "";
     return [storageProblem(
       "backup-failed",
       kind,
-      failingSince,
-      `${KIND_LABEL[kind]} database backup failed${reason}`,
-      { target: "backups" },
+      occurrence,
+      kind === "scheduled" ? scheduledGuidance(lastFailure?.message ?? "", overdue?.hours) : `Manual database backup failed${reason}`,
+      { target: "backups", kind },
     )];
   });
 }

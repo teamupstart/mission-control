@@ -12,7 +12,7 @@ cleanup preview offers, and nothing is removed until that preview is executed.
 
 ## Overview
 
-The **Problems** list comes first: a failed backup, low free space, and the storage limit, each
+The **Problems** list comes first. It shows failed or overdue backups, low free space and the storage limit, each
 with a button to the tab where it is fixed.
 
 Under **Disk use**, **Measure now** shows when the request is starting and when the scan
@@ -299,6 +299,23 @@ newest pre-migration copies and the newest manual copy) is never deleted by an a
 limit, so there is always a recent point to restore to. Each kind's own count still decides how
 many copies it keeps, so a pre-migration count of 1 keeps and protects only the newest one; the
 Always kept line follows the count you are editing.
+
+When a scheduled backup lacks workspace, Mission Control checks the newest scheduled copies
+for integrity until it finds a good one. It can then remove older scheduled copies, oldest
+first, checking free space after each removal. This can shorten the history even if the new
+capture fails. It never deletes the last verified scheduled copy, a manual copy or a
+pre-migration copy to make room. Normal retention limits still apply after publication.
+
+If there is still too little space, **Overview > Problems** and **Backups > Scheduled** show
+how much space the attempt needed, how much was available and how much the backup folder
+held. Free space on the volume holding the state directory. The daemon retries automatically.
+Expand **Last failure** for the exact error.
+
+Both views also warn when more than two backup intervals have passed without a scheduled
+success. On a new installation the clock starts when scheduling begins. Check disk space
+and folder permissions. **Back up now** can give you a manual recovery point, but the
+overdue warning remains until a scheduled backup succeeds or the saved interval makes it
+current again.
 
 While you edit, the tab says what saving would delete and how far back the scheduled and
 pre-migration copies would still reach afterwards, and lists the exact copies it would delete,

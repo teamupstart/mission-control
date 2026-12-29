@@ -9,7 +9,7 @@ import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 export interface CostRead<T> {
   /** The last answer, which stays on screen while the next one loads. */
   data: T | null;
-  /** The charges that answer covers. Two answers with the same value cover the same ones. */
+  /** The charges that answer covers, and as of when. Two answers with the same value belong together. */
   covers: string | null;
   /** Why the newest read failed, or null. */
   error: string | null;
@@ -18,7 +18,7 @@ export interface CostRead<T> {
 }
 
 /** Read `path` now, and again whenever it or `revision` changes. Null waits. */
-function useCostRead<T>(path: string | null, revision: string | number, covers = path): CostRead<T> {
+function useCostRead<T>(path: string | null, revision: string | number, covers: string | null = path): CostRead<T> {
   const [state, setState] = useState<{ data: T | null; covers: string | null; error: string | null; answered: string }>({ data: null, covers: null, error: null, answered: "" });
   const [attempt, setAttempt] = useState(0);
   const request = `${path} ${revision} ${attempt}`;
@@ -78,11 +78,12 @@ export function useCostDashboard(view: CostView, settings: string): CostDashboar
   const requests = costRequests(view);
   // The generation comes first, so that the figures are not asked for twice.
   const path = (route: keyof typeof requests) => status.data || status.error ? requests[route] : null;
+  // The headline's cost depends on the chosen parts too, but its period and filters are the spending's.
+  const covers = `${requests.spending} ${revision}`;
   return {
     status,
-    // Its cost depends on the chosen parts too, but the period and filters are the spending's.
-    overview: useCostRead(path("overview"), revision, requests.spending),
-    spending: useCostRead(path("spending"), revision),
+    overview: useCostRead(path("overview"), revision, covers),
+    spending: useCostRead(path("spending"), revision, covers),
     breakdown: useCostRead(path("breakdown"), revision),
     prs: useCostRead(path("prs"), revision),
   };

@@ -11,7 +11,7 @@ import { COST_FILTERS, type CostAmount, type CostBreakdown, type CostOverview, t
 import { CostDashboardPage } from "../src/web/components/cost/CostDashboard.tsx";
 import { SizeForm } from "../src/web/components/cost/CostSizeSettings.tsx";
 import { axisTop } from "../src/web/components/cost/CostTrend.tsx";
-import { api } from "../src/web/lib/api.ts";
+import { api, fetchCostRead } from "../src/web/lib/api.ts";
 import { costRequests, costView, costViewParams, fmtSmallUsd, parseCostView, withFilter, type CostView } from "../src/web/lib/cost-view.ts";
 import { missionRouteHash, parseMissionRoute } from "../src/web/workflows/useWorkflowRoute.ts";
 import type { CostDashboardReads, CostRead } from "../src/web/useCostDashboard.ts";
@@ -117,6 +117,8 @@ test("the size form comes after the figures above it, so a link to it stays in p
   assert.match(page(all), /data-anchor="cost\/size-bands"/, "a figure that failed holds nothing up");
   assert.doesNotMatch(page({ ...all, prs: answered<CostPrs>(null, { loading: true }) }), /cost\/size-bands/);
   assert.match(page({ status: answered({ ...status, firstDay: null }) }), /cost\/size-bands/);
+  assert.doesNotMatch(page({ status: answered({ ...status, firstDay: null, history: { done: false, progress: 0.1 } }) }), /cost\/size-bands/,
+    "the first charge read brings the figures in above it");
 });
 
 test("work streams are offered only while they are on, or while one is still chosen", () => {
@@ -133,8 +135,9 @@ test("the size form names what is wrong before anything is saved", () => {
   assert.match(form({ low: 0, medium: 300 }), /whole number of lines/);
 });
 
-test("a save that is never answered ends, and says why", async (t) => {
+test("a save or a read that is never answered ends, and says why", async (t) => {
   t.mock.method(AbortSignal, "timeout", () => AbortSignal.abort(new DOMException("signal timed out", "TimeoutError")));
   t.mock.method(globalThis, "fetch", async (_path: string, init: RequestInit) => { init.signal!.throwIfAborted(); return new Response("{}"); });
   assert.deepEqual(await api.setCostDashboardConfig({ ignoredPaths: [] }), { ok: false, error: "The daemon did not answer in time." });
+  assert.deepEqual(await fetchCostRead("/api/cost/overview", new AbortController().signal), { ok: false, error: "The daemon did not answer in time." });
 });

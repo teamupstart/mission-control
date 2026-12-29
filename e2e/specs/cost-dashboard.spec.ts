@@ -196,6 +196,7 @@ test("a custom day can be typed, and only a finished one is asked for", async ({
   await expect(from).toBeFocused();
   await expect(page).toHaveURL(/from=2025-01-15/);
   await expect(figure(section(page, "Cost per merged pull request"), "$7.00")).toBeVisible();
+  await expect.poll(() => asked).toContain("2025-01-15");
   expect(asked.filter((day) => day.startsWith("0")), "a half-typed year is not a period").toEqual([]);
   // Another view brings its own days with it.
   await page.goto(`${daemon.baseURL}/#/settings/cost?period=custom&from=2025-02-01&to=2025-03-01`);
@@ -221,6 +222,15 @@ test("a slow answer never mixes two views, and never takes back what was typed",
   // A page past the end, from an old link, is the last one there is.
   await open(page, daemon, "?offset=50");
   await expect(table(page, "Pull requests").getByRole("row", { name: /Add the checkout form/ })).toBeVisible();
+
+  // A link's own page size decides what the pager steps by.
+  await open(page, daemon, "?limit=2");
+  const pages = page.getByRole("navigation", { name: "Pages of pull requests" });
+  await expect(pages).toContainText("1 to 2 of 3");
+  await pages.getByRole("button", { name: "Next" }).click();
+  await expect(pages).toContainText("3 to 3 of 3");
+  await pages.getByRole("button", { name: "Previous" }).click();
+  await expect(pages).toContainText("1 to 2 of 3");
 
   // The total for the last period is not shown beside this period's figures.
   const headline = section(page, "Cost per merged pull request");
@@ -271,10 +281,16 @@ test("a new name and a new day reach the figures while the page is open", async 
   await lookAgain();
   await expect(judges.getByRole("rowheader", { name: "Doubter", exact: true })).toBeVisible();
 
-  const asked = page.waitForRequest((request) => request.url().includes("/api/cost/overview"));
+  // The daemon's own day cannot be moved, so tomorrow's answer is this one with another merge in it.
+  const headline = section(page, "Cost per merged pull request");
+  await expect(headline.getByText("on average, over 3 merged pull requests")).toBeVisible();
+  await page.route("**/api/cost/overview*", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, merged: 4 } });
+  });
   await page.clock.setFixedTime(Date.now() + DAY);
   await lookAgain();
-  await asked;
+  await expect(headline.getByText("on average, over 4 merged pull requests")).toBeVisible();
 });
 
 test("a link or a search opens the tab that holds the setting, and flashes it", async ({ dashboard: page, daemon }) => {

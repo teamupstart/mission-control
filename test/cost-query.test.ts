@@ -107,6 +107,14 @@ test("the headline is everything ever spent on the period's merged pull requests
   near(trend.points[3]!.parts.coding, 5); // PR 2's 10, over two pull requests.
 });
 
+test("cost per line is unknown when nothing on the counted lines has a price", () => {
+  // PR 2's coding has no known price, and PR 3's dollar bought only documentation.
+  const query = { parts: ["coding", "foreman"], filters: { model: ["mystery", "claude-opus-5-6"], size: ["high", "documentation"] } };
+  const { cost, perLine } = overview(query);
+  assert.deepEqual([cost.usd, cost.unpriced, perLine], [1, 1, null]);
+  assert.equal(breakdown({ ...query, by: ["repository"] }).total.perLine, null);
+});
+
 test("switching a part changes what a pull request costs", () => {
   near(overview({ parts: ["coding", "reviews", "foreman", "planning"] }).perPr, 9); // The plan's 6 belongs to PR 1.
   near(overview({ parts: ["coding"] }).cost.usd, 16);

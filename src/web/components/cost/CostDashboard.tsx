@@ -31,8 +31,9 @@ export function CostDashboardPage({ view, onView, reads, settings, streams }: {
   const { status, overview, spending, breakdown, prs } = reads;
   const nothingYet = status.data !== null && status.data.firstDay === null;
   // The size form waits for the first figures above it, which would push it away from a link to it.
+  // Before the first charge there are none, unless past charges are still being read.
   const drawn = useRef(false);
-  drawn.current ||= nothingYet || [overview, spending, breakdown, prs].every(({ data, error }) => data !== null || error !== null);
+  drawn.current ||= nothingYet ? status.data!.history.done : [overview, spending, breakdown, prs].every(({ data, error }) => data !== null || error !== null);
   return (
     <div className="cost-dashboard">
       {status.error && <ReadError what="the cost summary" error={status.error} retry={status.retry} />}

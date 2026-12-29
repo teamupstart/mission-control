@@ -929,10 +929,10 @@ export const FEATURE_FLAGS = [
   {
     id: SYSTEM_NOTIFICATIONS_FLAG_ID,
     label: "System alerts",
-    description: "Daemon errors.",
+    description: "Daemon errors, including failed database backups.",
     stage: "preview",
     sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
-    keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors"],
+    keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors", "database", "backup", "backups"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

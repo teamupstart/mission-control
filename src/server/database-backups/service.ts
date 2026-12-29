@@ -144,6 +144,11 @@ export interface DatabaseBackupRecord {
   createdAt: string;
 }
 
+/** One settled online capture outcome, carrying the original error and cause chain on failure. */
+export type DatabaseBackupOutcome =
+  | { kind: RecordedDatabaseBackupKind; ok: true; record: DatabaseBackupRecord; at: number }
+  | { kind: RecordedDatabaseBackupKind; ok: false; error: unknown; at: number };
+
 interface OwnedCopy {
   filename: string;
   /** The capture time its filename names, in epoch milliseconds. */
@@ -236,6 +241,7 @@ export class DatabaseBackupService {
   private queueTail: Promise<unknown> = Promise.resolve();
   private stopping = false;
   private readonly changeListeners = new Set<() => void>();
+  private readonly outcomeListeners = new Set<(outcome: DatabaseBackupOutcome) => void>();
 
   constructor(
     private readonly source: DatabaseSync,
@@ -309,6 +315,25 @@ export class DatabaseBackupService {
         listener();
       } catch (error) {
         console.warn(`[mission-control] database backup change listener failed: ${errorMessage(error)}`);
+      }
+    }
+  }
+
+  /**
+   * Call `listener` once for each settled online capture (scheduled or manual), with the exact
+   * outcome and original error chain. A throwing listener is logged and never alters the capture.
+   */
+  onOutcome(listener: (outcome: DatabaseBackupOutcome) => void): () => void {
+    this.outcomeListeners.add(listener);
+    return () => this.outcomeListeners.delete(listener);
+  }
+
+  private notifyOutcome(outcome: DatabaseBackupOutcome): void {
+    for (const listener of this.outcomeListeners) {
+      try {
+        listener(outcome);
+      } catch (error) {
+        console.warn(`[mission-control] database backup outcome listener failed: ${errorMessage(error)}`);
       }
     }
   }
@@ -722,8 +747,10 @@ export class DatabaseBackupService {
         await Promise.all(temporaryFiles(temporary).map(path =>
           unlink(path).catch(error => reportRemovalFailure(path, error))));
       }
-      this.record(() => this.recordSuccess(kind, this.now().getTime()));
+      const completedAt = this.now().getTime();
+      this.record(() => this.recordSuccess(kind, completedAt));
       await this.pruneAfterOnlinePublish();
+      this.notifyOutcome({ kind, ok: true, record, at: completedAt });
       return record;
     } catch (error) {
       const label = kind === "manual" ? "Manual" : "Scheduled";
@@ -731,6 +758,7 @@ export class DatabaseBackupService {
         cause: error,
       });
       this.record(() => this.recordFailure(kind, attemptedAt, error));
+      this.notifyOutcome({ kind, ok: false, error, at: attemptedAt });
       throw failure;
     } finally {
       this.notifyChange();

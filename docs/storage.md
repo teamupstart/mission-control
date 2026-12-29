@@ -340,7 +340,12 @@ pre-migration copy to make room. Normal retention limits still apply after publi
 If there is still too little space, **Overview > Problems** and **Backups > Scheduled** show
 how much space the attempt needed, how much was available and how much the backup folder
 held. Free space on the volume holding the state directory. The daemon retries automatically.
-Expand **Last failure** for the exact error.
+Expand **Last failure** for the exact error. Failed scheduled backups (and failed pre-migration
+upgrade backups reported after a rollback) also raise a
+[System alert](attention-and-alerts.md#system-alerts-preview) in the Attention Inbox while the
+`system-notifications` preview is on, with **Acknowledge**, **Retry**, **Open backup settings**,
+and **Fix with agent**. A successful scheduled or manual backup clears the scheduled alert, while
+a completed migration clears the pre-migration alert.
 
 Both views also warn when more than two backup intervals have passed without a scheduled
 success. On a new installation the clock starts when scheduling begins. Check disk space

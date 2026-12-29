@@ -4623,6 +4623,312 @@ test("a Persona skipped by judge repair limit settles immediately while the only
   }
 });
 
+test("pump() withdraws a queued check waiter when its run becomes non-runnable without recording a failure", async () => {
+  const singleCheckGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "gate", kind: "check", slot: "test", position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-gate", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+      { id: "gate-pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "gate-fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const schedule = createCheckScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = schedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  let executed = 0;
+  const store = new WorkflowStore();
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy({ checkConcurrency: 1 }),
+    workflowCommand: checkCatalog(),
+    checkDeps: () => ({
+      checkoutSubpath: async () => null,
+      execute: async () => {
+        executed += 1;
+        return { kind: "exited", exitCode: 0, output: "ok", truncatedBytes: 0 };
+      },
+    }),
+  });
+  engine.start();
+  try {
+    seedSubmission("withdraw-nonrunnable", singleCheckGraph);
+    engine.activateSubmission("submission-withdraw-nonrunnable");
+    await waitFor(() =>
+      store.latestAttemptForNode("submission-withdraw-nonrunnable", "gate")?.state === "queued");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(engine.hasInFlightWork(), true);
+    assert.equal(engine.runWork("run-withdraw-nonrunnable")?.live, true);
+
+    // Make the queued waiter non-runnable while the external occupant still holds the only slot.
+    store.cancelRun("run-withdraw-nonrunnable", "operator_cancelled");
+    engine.wake();
+
+    await waitFor(() => !engine.hasInFlightWork());
+    assert.equal(engine.runWork("run-withdraw-nonrunnable")?.live, false);
+    assert.equal(executed, 0);
+    assert.equal(
+      store.listEvents("run-withdraw-nonrunnable").some((e) => e.kind === "workflow_advancement_failed"),
+      false,
+    );
+  } finally {
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
+});
+
+test("stop() withdraws a parked check waiter cleanly while the only check slot is externally held", async () => {
+  const singleCheckGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "gate", kind: "check", slot: "test", position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-gate", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+      { id: "gate-pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "gate-fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const schedule = createCheckScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = schedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  let executed = 0;
+  const store = new WorkflowStore();
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy({ checkConcurrency: 1 }),
+    workflowCommand: checkCatalog(),
+    checkDeps: () => ({
+      checkoutSubpath: async () => null,
+      execute: async () => {
+        executed += 1;
+        return { kind: "exited", exitCode: 0, output: "ok", truncatedBytes: 0 };
+      },
+    }),
+  });
+  engine.start();
+  try {
+    seedSubmission("withdraw-on-stop", singleCheckGraph);
+    engine.activateSubmission("submission-withdraw-on-stop");
+    await waitFor(() =>
+      store.latestAttemptForNode("submission-withdraw-on-stop", "gate")?.state === "queued");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(engine.hasInFlightWork(), true);
+
+    // Stop while the external occupant still holds the slot: stop() must withdraw the waiter
+    // and settle cleanly without hanging or recording an advancement failure.
+    await engine.stop();
+    assert.equal(engine.hasInFlightWork(), false);
+    assert.equal(engine.runWork("run-withdraw-on-stop")?.live, false);
+    assert.equal(store.latestAttemptForNode("submission-withdraw-on-stop", "gate")?.state, "queued");
+    assert.equal(executed, 0);
+    assert.equal(
+      store.listEvents("run-withdraw-on-stop").some((e) => e.kind === "workflow_advancement_failed"),
+      false,
+    );
+  } finally {
+    store.cancelRun("run-withdraw-on-stop", "test_cleanup");
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
+});
+
+test("a parked check waiter whose run budget becomes spent is withdrawn and settles immediately", async () => {
+  const singleCheckGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "gate", kind: "check", slot: "test", position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-gate", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+      { id: "gate-pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "gate-fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const schedule = createCheckScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = schedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  let maxRuns = 2;
+  let executed = 0;
+  const store = new WorkflowStore();
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 3,
+    checkSchedule: schedule,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+    workflowPolicy: () => checkPolicy({ checkConcurrency: 1 }),
+    workflowCommand: (slot) => ({
+      ...emptyWorkflowCommandView(slot),
+      maxRuns,
+      defaultCommand: null,
+      overrides: slot === "test" ? [{ repoRoot: "/repo", command: ["npm", "test"] }] : [],
+    }),
+    checkDeps: () => ({
+      checkoutSubpath: async () => null,
+      execute: async () => {
+        executed += 1;
+        return { kind: "exited", exitCode: 0, output: "ok", truncatedBytes: 0 };
+      },
+    }),
+  });
+  engine.start();
+  try {
+    seedSubmission("withdraw-budget-spent", singleCheckGraph);
+    // Record 1 prior spent run so with maxRuns = 2 the new round starts needing a check slot.
+    const priorAttemptId = randomUUID();
+    store.insertAttempt({
+      id: priorAttemptId,
+      submissionId: "submission-withdraw-budget-spent",
+      nodeId: "gate",
+      attempt: 1,
+      state: "completed",
+      persona: null,
+      inputFingerprint: "fp-prior-budget",
+      now: 4,
+    });
+    store.reserveCheckRun("run-withdraw-budget-spent", priorAttemptId, "test", 2, null);
+    const repair = store.createRepairSubmission({
+      id: "submission-withdraw-budget-spent-r2",
+      runId: "run-withdraw-budget-spent",
+      round: 2,
+      triggerSource: "manual",
+      triggerKey: "manual:withdraw-budget-spent:round-2",
+      context: {},
+      evidence: {},
+      now: 10,
+    });
+    store.updateSubmissionCapture(repair.submission.id, {
+      context: workflowJson(context),
+      evidence: workflowJson(context.evidence),
+      fingerprint: "fp-withdraw-budget-spent-r2",
+      status: "running",
+    }, 11);
+
+    engine.activateSubmission(repair.submission.id);
+    await waitFor(() => store.latestAttemptForNode(repair.submission.id, "gate")?.state === "queued");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(store.latestAttemptForNode(repair.submission.id, "gate")?.state, "queued");
+
+    // Spend the remaining budget (by lowering maxRuns to 1) while the slot is still held.
+    maxRuns = 1;
+    engine.wake();
+
+    await waitFor(() => store.getRun("run-withdraw-budget-spent")?.status === "completed");
+    await waitFor(() => !engine.hasInFlightWork());
+    const gate = store.latestAttemptForNode(repair.submission.id, "gate")!;
+    assert.equal(gate.state, "completed");
+    assert.equal((gate.output as { status?: string }).status, "budget_spent");
+    assert.equal(executed, 0);
+  } finally {
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
+});
+
+test("reviewLimitHeld guard returns unclaimed and reschedules a Persona under the review limiter when a bypass hint goes stale", async (t) => {
+  const singlePersonaGraph: PublishedWorkflowGraph = {
+    nodes: [
+      { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "p1", kind: "persona", persona: persona("p1", "Reviewer", "claude", "PASS_PERSONA"), position: { x: 100, y: 0 } },
+      { id: "end", kind: "end", outcome: "Complete", position: { x: 300, y: 0 } },
+    ],
+    edges: [
+      { id: "s-p1", source: "session", sourcePort: "submitted", target: "p1", targetPort: "activate" },
+      { id: "p1-pass", source: "p1", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "p1-fail", source: "p1", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const reviewSchedule = createReviewScheduler(1);
+  const occupied = deferred();
+  const releaseSlot = deferred();
+  const occupant = reviewSchedule(async () => {
+    occupied.resolve();
+    await releaseSlot.promise;
+  });
+  await occupied.promise;
+
+  let runnerCalls = 0;
+  const store = new WorkflowStore();
+  // Return a skip hint on the first read (inside `pump()` -> `shouldSkipLimiter()`) so the
+  // attempt enters `runAttempt()` with `reviewLimitHeld = false`, then return `null` on every
+  // later read (inside `runAttempt()` and the subsequent `pump()`).
+  let skipReads = 0;
+  t.mock.method(store, "skippedJudgeRepairLimit", () => (++skipReads === 1 ? 1 : null));
+
+  const engine = new WorkflowEngine(store, () => {}, {
+    schedule: reviewSchedule,
+    runnerFor: (id) => ({
+      ...passingRunner(id),
+      async run() {
+        runnerCalls += 1;
+        return JSON.stringify({
+          verdict: "pass",
+          summary: "Approved",
+          approvalDetails: { reason: "Intent is met", evidence: [] },
+          confidence: 0.9,
+        });
+      },
+    }),
+    resolveExecution: passingExecution,
+    retryBaseMs: 1,
+  });
+  engine.start();
+  try {
+    seedSubmission("stale-persona-bypass", singlePersonaGraph);
+    engine.activateSubmission("submission-stale-persona-bypass");
+    // Wait until the stale bypass has been rejected and the attempt has been rescheduled under `this.limit`.
+    await waitFor(() => skipReads >= 3);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(runnerCalls, 0, "the Persona must not call the LLM runner while the only review slot is held");
+    assert.equal(store.latestAttemptForNode("submission-stale-persona-bypass", "p1")?.state, "queued");
+
+    // Once the held review slot opens, the rescheduled attempt runs and completes normally.
+    releaseSlot.resolve();
+    await occupant;
+    await waitFor(() => store.getRun("run-stale-persona-bypass")?.status === "completed");
+    assert.equal(runnerCalls, 1);
+  } finally {
+    releaseSlot.resolve();
+    await occupant;
+    await engine.stop();
+  }
+});
+
 /**
  * A daemon restart must not wait out somebody's test suite.
  *

@@ -555,7 +555,7 @@ test("with evidence cleanup on, report-only mode deletes nothing", async (t) => 
   assert.equal(existsSync(w.evidence), false);
 });
 
-for (const change of ["process", "file", "ignored file", "commit"] as const) {
+for (const change of ["process", "file", "ignored file", "file in a kept folder", "commit"] as const) {
   test(`with evidence cleanup on, ${change === "ignored file" ? "an" : "a"} ${change} that arrives between deletions stops the rest`, async (t) => {
     let path = "";
     let arrived = false;
@@ -569,6 +569,7 @@ for (const change of ["process", "file", "ignored file", "commit"] as const) {
             mkdirSync(join(path, "late", "private-notes"), { recursive: true });
             writeFileSync(join(path, "late", "private-notes", "draft"), "late ignored work");
           }
+          if (change === "file in a kept folder") writeFileSync(join(path, "private-notes", "late"), "late ignored work");
           if (change === "commit") gitIn(path, "commit", "--allow-empty", "-m", "late commit");
         }
         return new Map(paths.map((entry) => [entry, {
@@ -580,9 +581,10 @@ for (const change of ["process", "file", "ignored file", "commit"] as const) {
     assert.deepEqual(await w.due(), { failed: 1 });
     assert.equal(arrived, true);
     assert.match(w.row()?.lastError ?? "", change === "process" ? /process still uses/
-      : change === "ignored file" ? /ignored work changed during cleanup/ : /Git activity changed|unpublished/);
+      : change === "ignored file" || change === "file in a kept folder" ? /ignored work changed during cleanup/ : /Git activity changed|unpublished/);
     assert.deepEqual(w.present(), ["node_modules", "native/listener/.build/out.o", "private-notes/draft"]);
     if (change === "ignored file") assert.ok(existsSync(join(w.path, "late", "private-notes", "draft")));
+    if (change === "file in a kept folder") assert.ok(existsSync(join(w.path, "private-notes", "late")));
     assert.equal(w.registry.getTask(w.task.id)?.worktreePath, w.path);
     assert.equal(existsSync(w.evidence), false);
   });

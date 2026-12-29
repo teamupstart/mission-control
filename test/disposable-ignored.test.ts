@@ -246,8 +246,9 @@ test("a link or folder replaced by a new folder during the recheck is not delete
 
 test("a repository that appears in a later folder stops the cleanup, and the retry keeps it", async (t) => {
   const w = checkout(t, ["dist/app.js", "node_modules/dep/index.js"]);
-  assert.equal(await preserveDisposableIgnored(w.root, ["dist", "node_modules"], go, { ...ON, remove: async (path) => {
-    await removeTree(path);
+  assert.equal(await preserveDisposableIgnored(w.root, ["dist", "node_modules"], go, { ...ON, remove: async (path, options) => {
+    assert.equal(options.oneFileSystem, true, "the deletion itself refuses to enter another volume");
+    await removeTree(path, options);
     gitIn(join(w.root, "node_modules/dep"), "init", "-q");
   } }), "an ignored checkout path changed before it could be preserved");
   assert.equal(existsSync(join(w.root, "dist")), false);

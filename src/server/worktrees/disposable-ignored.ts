@@ -9,7 +9,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { readFailureClass } from "../git/worktree-activity.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { removeTree } from "../util/remove-tree.ts";
+import { removeTree, type RemoveTreeOptions } from "../util/remove-tree.ts";
 import { mountWithin, systemMountPoints } from "./lease-output.ts";
 import { measureLeftoverBytes } from "./leftovers.ts";
 import { answered, containsNestedRepository, regenerableIgnoredDirectory } from "./orphaned-task-checkout.ts";
@@ -68,7 +68,7 @@ export interface DisposableIgnoredOptions {
   recheck?: (deleted: ReadonlySet<string>) => Promise<string | null>;
   now?: () => number;
   mountPoints?: () => Promise<string[]>;
-  remove?: (path: string) => Promise<void>;
+  remove?: (path: string, options: RemoveTreeOptions) => Promise<void>;
   measure?: (path: string) => Promise<number | null>;
 }
 
@@ -128,7 +128,8 @@ export async function preserveDisposableIgnored(
         const held = filtering() ? blocker() : "worktree evidence cleanup was turned off during cleanup";
         if (held) throw new Refusal(held);
         // `unlink` removes a link itself. Its target, such as the main checkout's install, stays.
-        await (info.isDirectory() ? (options.remove ?? removeTree)(source) : unlink(source));
+        // A volume mounted below the entry since the mount check stops `rm` instead of being emptied.
+        await (info.isDirectory() ? (options.remove ?? removeTree)(source, { oneFileSystem: true }) : unlink(source));
         deleted.add(entry);
         add(tally.deleted, 1, bytes);
       }

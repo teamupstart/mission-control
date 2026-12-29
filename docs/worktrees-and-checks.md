@@ -2637,11 +2637,12 @@ Every other ignored entry is kept: it moves to evidence as before, in a batch wi
 `.manifest.json` that records when it was made and which checkout it came from. A plain file named
 `dist` or `.tmpnotes` is kept too. If everything was rebuildable, no batch is created. A volume
 mounted in a rebuildable directory, or a directory on another volume, holds the checkout before
-anything is deleted. When `node_modules` is a symbolic link, only the link is removed.
+anything is deleted. A volume mounted inside one after that check is not emptied: the deletion itself
+does not enter another volume, so it fails and the checkout stays. When `node_modules` is a symbolic link, only the link is removed.
 
-Before each deletion the daemon checks the task's ownership, process occupancy, Git activity, the
-remaining ignored entries, report-only mode and the preview flag again. Before the first one it
-also requires the ignored file list to be unchanged. If a check or a deletion fails part-way, the
+Before each deletion the daemon checks the task's ownership, process occupancy, Git activity,
+report-only mode and the preview flag again. It also requires the list of ignored files, less the
+entries it has already deleted, to be unchanged. If a check or a deletion fails part-way, the
 checkout and whatever has not been cleared stay in place, and the next attempt takes a new inventory
 and finishes the job. Turning the preview off returns to keeping everything.
 

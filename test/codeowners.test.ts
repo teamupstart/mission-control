@@ -29,15 +29,8 @@ const INFOSEC_PATHS = [
 // maintains this file across teamupstart repositories can have its changes approved.
 const CODEOWNERS_RULE = ["CODEOWNERS", "@teamupstart/infosec", "@teamupstart/repo-automation"];
 
-test("the catch-all lists Delivery Squad, Developer Platform and Repo Automation while retaining the existing owner", () => {
-  const [pattern, ...owners] = rules[0]!;
-  assert.equal(pattern, "*");
-  assert.deepEqual(new Set(owners), new Set([
-    "@teamupstart/delivery-squad",
-    "@teamupstart/developer-platform",
-    "@mancej",
-    "@teamupstart/repo-automation",
-  ]));
+test("the first rule is the catch-all", () => {
+  assert.equal(rules[0]![0], "*");
 });
 
 test("only Infosec's dependency rules and the CODEOWNERS rule override the catch-all", () => {

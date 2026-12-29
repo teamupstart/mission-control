@@ -249,13 +249,15 @@ test("a slow answer never mixes two views, and never takes back what was typed",
   const sizes = section(page, "Pull request sizes");
   const low = sizes.getByRole("spinbutton", { name: "Low, up to" }), medium = sizes.getByRole("spinbutton", { name: "Medium, up to" });
   let save = (): void => {};
-  let sent = Promise.resolve();
+  let sent = Promise.resolve(), lost = false;
   const holdSave = () => { sent = new Promise<void>((resolve) => { save = resolve; }); };
   const settingsRead = () => page.waitForResponse((response) => response.url().endsWith("/api/cost/dashboard") && response.request().method() === "GET");
   holdSave();
   await page.route("**/api/cost/dashboard", async (route) => {
     if (route.request().method() === "PUT") await sent;
-    await route.continue();
+    if (!lost || route.request().method() !== "PUT") return route.continue();
+    await route.fetch();
+    await route.fulfill({ status: 504, json: { error: "no answer" } });
   });
   await low.fill("150");
   await sizes.getByRole("button", { name: "Save sizes" }).click();
@@ -282,6 +284,28 @@ test("a slow answer never mixes two views, and never takes back what was typed",
   expect((await (await second).json()).sizeBands).toEqual({ low: 200, medium: 2500 });
   await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeEnabled();
   await expect(low).toHaveValue("150");
+
+  // It is kept as well when the save worked and only its answer was lost.
+  await low.fill("250");
+  holdSave();
+  lost = true;
+  await sizes.getByRole("button", { name: "Save sizes" }).click();
+  await expect(sizes.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await low.fill("200");
+  const third = settingsRead();
+  save();
+  expect((await (await third).json()).sizeBands).toEqual({ low: 250, medium: 2500 });
+  await expect(sizes.getByRole("alert")).toContainText("Not saved: no answer");
+  await expect(low).toHaveValue("200");
+
+  // Values saved elsewhere do reach a field nobody has changed. The next save here reads them.
+  await page.unroute("**/api/cost/dashboard");
+  await api(daemon, "/api/cost/dashboard", { ignoredPaths: ["generated/"] }, "PUT");
+  await sizes.getByRole("button", { name: "Save sizes" }).click();
+  await expect(sizes.getByRole("textbox", { name: /Files that do not count/ })).toHaveValue("generated/");
+  await expect(low).toHaveValue("200");
+  await expect(medium).toHaveValue("2500");
+  await expect(sizes.getByRole("button", { name: "Save sizes" })).toBeDisabled();
 });
 
 test("a new name and a new day reach the figures while the page is open", async ({ dashboard: page, daemon }) => {

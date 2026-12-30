@@ -74,6 +74,7 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     afterWork: [{ value: "wf-bug", label: "Bug Fix Review", default: true, needsLive }],
     agents: [{ value: "claude", label: "Claude Code", defaultModel: "opus-5-5", defaultEfforts: [], defaultEffort: null, models: [model] }],
   };
+  const timers: (() => void)[] = [];
   // Set to hold the next registration until the test lets it go.
   let held: Promise<void> | null = null;
   const answers: Record<string, (argument: unknown, options?: unknown) => unknown> = {
@@ -82,6 +83,7 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     "env.get": (name) => ({ MISSION_API_TOKEN: "test-token", HOME: "/home/test" } as Record<string, string>)[String(name)],
     "clock.now": () => 1_000,
     "clock.after": () => ({ cancel: () => undefined }),
+    "clock.every": (_ms: unknown, run?: unknown) => (timers.push(run as () => void), { cancel: () => undefined }),
     "store.get": () => undefined,
     "fs.read": (path: unknown) => (path === "/home/test/.claude/keybindings.json" ? JSON.stringify({ bindings: [{ context: "Chat", bindings }] }) : "{}"),
     "prompt.read": () => ({ text: "the retry test flakes", cursor: 0 }),
@@ -115,7 +117,7 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
       get: (__, verb) => {
         const answer = (argument: unknown, options?: unknown) => answers[`${String(noun)}.${String(verb)}`]?.(argument, options);
         // A timer is handed back at once; every other verb is awaited.
-        return `${String(noun)}.${String(verb)}` === "clock.after" ? answer : async (argument: unknown, options?: unknown) => answer(argument, options);
+        return ["clock.after", "clock.every"].includes(`${String(noun)}.${String(verb)}`) ? answer : async (argument: unknown, options?: unknown) => answer(argument, options);
       },
     }),
   });
@@ -149,6 +151,11 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
 
   await raise("session.start", { cwd: "/repo", surface: "terminal", isInteractive: true }, { cwd: "/repo" });
   return {
+    /** Every repeating timer comes due once. */
+    tick: async () => {
+      for (const run of timers) run();
+      await settle();
+    },
     hidden: async (command: string) => ((await raise("command.describe", { command, isHidden: false })).handed as { isHidden: boolean }).isHidden,
     holdRegistration: () => {
       let release = () => {};
@@ -219,6 +226,21 @@ for (const [name, command] of [["its own", "mission-key-launcher"], ["another sc
     assert.deepEqual(mod.filed, []);
     // The question is gone: Enter is an ordinary prompt again, not one the launcher holds.
     assert.equal((await mod.submit("an ordinary prompt")).reachedEngine, true);
+  });
+}
+
+for (const pane of [PANE, "retro-memory"]) {
+  test(`a combination rebound while the ${pane} pane is up is the one it takes after the next read`, async () => {
+    const mod = await start();
+    if (pane === PANE) await mod.command("mission-key-sessions");
+    else mod.shown.add(pane);
+
+    delete mod.bindings["ctrl+l"];
+    mod.bindings["ctrl+y"] = "command:mission-key-launcher";
+    await mod.tick();
+
+    assert.equal((await mod.paneKey("l", { requestId: pane })).reachedEngine, true, "the old chord");
+    assert.equal((await mod.paneKey("y", { requestId: pane })).reachedEngine, false, "the saved chord");
   });
 }
 

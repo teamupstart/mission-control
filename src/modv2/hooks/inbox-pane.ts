@@ -3,9 +3,10 @@ import { SCOPED_STAGE_FIX_CONTRACT, type HomeSessionRegistrationAnswer } from "@
 import { SCREEN_COMMANDS, keycap, type Screen } from "@shared/headless-shortcuts.ts";
 import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
-import { createInboxController, type InboxController, type InboxControllerDeps, type JumpOutcome } from "./inbox-controller.ts";
+import { createInboxController, POLL, type InboxController, type InboxControllerDeps, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
 import { composerKey, inboxNodes, landingKey, type FollowTarget, type InboxActions } from "./inbox-view.ts";
+import { RETRO_READER_PANE } from "./retro-reader-draw.ts";
 import { readBoundChords } from "./shortcuts.ts";
 
 /**
@@ -28,6 +29,7 @@ const DOCK_COLUMNS = 48;
 
 /** The session's wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let controller: InboxController | null = null;
+let chordWatch: { cancel: () => void } | null = null;
 
 export interface InboxSession {
   fetcher: DaemonFetcher;
@@ -69,6 +71,8 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   void refreshInboxChords($);
+  chordWatch?.cancel();
+  chordWatch = $.clock.every(POLL.listMs, () => void refreshDockedChords($).catch(logFailure($, "reading the shortcuts")));
 }
 
 /** Reads the person's keybindings again, so the keycaps and the sheet show the chords bound now. */
@@ -77,12 +81,23 @@ export async function refreshInboxChords($: EngineInterface): Promise<void> {
   controller?.setChords(chords);
 }
 
+/**
+ * A pane holding the keyboard matches keys against the chords read last, and a save in Settings or a
+ * hand edit raises no event here. So they are read again while such a pane is up.
+ */
+async function refreshDockedChords($: EngineInterface): Promise<void> {
+  const panes = await $.ui.panes();
+  if (panes.some((pane) => pane.isShown && (pane.id === INBOX_PANE_ID || pane.id === RETRO_READER_PANE))) await refreshInboxChords($);
+}
+
 /** Reads the inbox list now, as after a pane action; nothing when the pane is not polling. */
 export function refreshInbox(): void {
   controller?.refresh();
 }
 
 export function stopInbox(): void {
+  chordWatch?.cancel();
+  chordWatch = null;
   controller?.stop();
   controller = null;
 }

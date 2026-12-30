@@ -6,22 +6,23 @@ import type { V2SectionProps } from "./section.ts";
 /** What a member's row says in the newest round. */
 export function memberStatus(member: V2MemberView, open: boolean): PipelineStatus {
   const { result } = member;
+  const command = member.kind === "command";
   if (member.off) return { tone: "stopped", label: "Switched off" };
   if (!result) return open ? { tone: "waiting", label: "Not yet" } : { tone: "stopped", label: "Didn't run" };
   switch (result.state) {
-    case "running": return { tone: "running", label: "Reviewing" };
+    case "running": return { tone: "running", label: command ? "Running" : "Reviewing" };
     case "retry": return { tone: "waiting", label: "Trying again" };
     case "asking": return { tone: "waiting", label: "Asking you" };
     case "done": break;
   }
-  if (result.outcome === "failed") return { tone: "failed", label: "Changes asked" };
+  if (result.outcome === "failed") return { tone: "failed", label: command ? "Failed" : "Changes asked" };
   if (result.outcome === "skipped") return { tone: "stopped", label: "Skipped" };
   return { tone: "passed", label: result.reusedRound ? `Passed in round ${result.reusedRound}` : "Passed" };
 }
 
 const KIND = { judge: "persona", command: "check", step: "session_action" } as const;
 
-/** The workflow's stages in order, with what each judge said in the newest round. */
+/** The workflow's stages in order, with what each judge and Command said in the newest round. */
 export function StagesSection({ details }: V2SectionProps): React.JSX.Element | null {
   if (details.stages.length === 0) return null;
   const open = v2RunIsOpen(details.state);

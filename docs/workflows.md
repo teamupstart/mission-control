@@ -1312,6 +1312,10 @@ work resumes, and dependency edges still require their own bound episode's merge
 
 ### Command nodes
 
+This section describes V1. In a [Workflows V2](workflows-v2.md#commands) workflow a Command uses the same
+settings, but runs in the session's own checkout, and a timeout or a crash goes back to the session
+instead of stopping the run.
+
 A **Command** represents a deterministic command gate instead of a model review. **A
 configured, authorized Command runs its argv, and a non-zero exit fails the submission** - the
 failing output comes back to the session as a repair packet, exactly the way a Persona's

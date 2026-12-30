@@ -6,7 +6,7 @@ import { readRepoDoc, realpathOr } from "../util/repo-doc.ts";
 // when the repo hasn't written one.
 
 /** Cap on the brief, so an enormous INSPECTOR.md can't crowd the diff out of the prompt. */
-const MAX_BRIEF_BYTES = 24 * 1024;
+export const MAX_BRIEF_BYTES = 24 * 1024;
 
 /**
  * Where a repo may keep its brief, in the order they are consulted. First non-empty wins.

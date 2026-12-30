@@ -4,6 +4,7 @@ import {
 } from "@shared/workflow-v2/cards.ts";
 import { v2RunIsOpen, type V2CardKind } from "@shared/workflow-v2/lists.ts";
 import type { ReviewManager } from "../reviews.ts";
+import type { CommandParts } from "./command-rows.ts";
 import type { BindingRow, RunRow, V2Store } from "./store.ts";
 
 // The inbox cards a run opens when it can't go on without you. A card and the run's state are
@@ -128,10 +129,13 @@ export class V2Cards {
     if (!row || row.state !== "asking") return;
     const at = this.deps.now();
     this.deps.store.results.update(row.id, answer.choice === "skip"
-      ? { state: "done", outcome: "skipped", note: "You skipped it for this run.", finishedAt: at, updatedAt: at }
-      : { state: "retry", nextAt: at, error: null, updatedAt: at });
+      ? { state: "done", outcome: "skipped", note: SKIPPED, finishedAt: at, updatedAt: at }
+      // One more run is allowed, whatever it has used up.
+      : { state: "retry", nextAt: at, error: null, parts: { again: true } satisfies CommandParts, updatedAt: at });
   }
 }
+
+const SKIPPED = "You skipped it for this run.";
 
 const NO_CARD = { cardReviewId: null, cardKind: null, cardNodeId: null } as const;
 
@@ -148,6 +152,10 @@ function answered(run: RunRow, answer: V2CardAnswer, at: number): Partial<RunRow
   if (answer.choice === "accept") return { state: "judging", acceptedAt: at };
   if (answer.choice === "switch_off" && member) {
     return { state: "judging", members: { ...run.members, [run.cardNodeId!]: { ...member, off: true, offNote: "You switched it off after it reached its limit." } } };
+  }
+  // For this run, so its later rounds don't ask you the same again.
+  if (answer.choice === "skip" && member) {
+    return { state: "judging", members: { ...run.members, [run.cardNodeId!]: { ...member, off: true, offNote: SKIPPED } } };
   }
   if (answer.choice === "continue") return { state: "judging", result: "not_reviewed" };
   if (answer.choice === "stop") return { state: "stopped", endedReason: "You stopped it.", endedAt: at };

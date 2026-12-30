@@ -2609,6 +2609,11 @@ button.wf-run-version:focus-visible {
 .wf-v2-stages .wf-pipeline-stage { width: 300px; margin-right: 10px; }
 .wf-v2-said { color: var(--muted); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wf-v2-message :is(p, pre) { margin: 0; }
+.wf-v2-command { display: grid; gap: 4px; }
+.wf-v2-command code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.wf-v2-command small { color: var(--muted); font-size: 11.5px; }
+.wf-run-card .wf-v2-output { margin: 0; overflow-wrap: anywhere; }
+.wf-v2-output:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .wf-v2-events { display: grid; gap: 6px; font-size: 12.5px; line-height: 1.5; }
 .wf-v2-events li { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
 .wf-v2-events time { flex: none; color: var(--muted); font-size: 11.5px; }

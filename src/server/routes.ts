@@ -2980,7 +2980,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
-    (runId) => workflowsV2?.readForSession(runId) ?? null);
+    () => workflowsV2 ?? null);
   registerWorkflowV2Routes(app, {
     registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
     authed: (c) => checkToken(c.req.header("x-harness-token")),

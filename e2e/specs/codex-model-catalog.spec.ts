@@ -6,6 +6,7 @@ import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { writeCodexCatalogMode } from "../fixtures/fake-agents.ts";
 import { recordsIn } from "../fixtures/records.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 const CODEX_DEFAULT = "Default model for dispatched Codex sessions";
@@ -128,6 +129,7 @@ test("Codex pickers show its discovered catalog and retain selection through dis
   // Harness Settings suppresses hints to keep every card the same width. Dispatch has room
   // for them, so verify the built-in fallback copy on the surface from the reported defect.
   await dashboard.getByRole("button", { name: "← Fleet" }).click();
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   await dialog.getByLabel("Agent").selectOption("codex");
   const fallbackModel = dialog.getByLabel("Model");

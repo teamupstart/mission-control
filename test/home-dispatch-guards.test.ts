@@ -400,8 +400,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Phase 2 adds `inbox.categories.systemAlerts: true` and `alerts.notify.systemAlerts: false` to GET /api/ui/config.
   // The Scouts reader layout adds `scoutHeaderCollapsed: false` and `scoutPromptHeight: null` to
   // GET /api/ui/config.
+  // Raising the default workflow stall threshold from 15 to 30 minutes updates
+  // `inbox.workflowRuns.stallMinutes` to 30 and adds `workflowStallDefaultApplied: true` in GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "5c5bdd1126b92f2e2ca34d72ae83a0d3ae4aa9167079e256bc36662927f2e8f3");
+    "c72766fb325756ecb622a8536e7d8f6e67b5e70ffbf0709297d3b742e93c65d9");
 });
 
 function sourceFiles(dir: string): string[] {

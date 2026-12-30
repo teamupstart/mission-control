@@ -428,6 +428,10 @@ test("a timeout before the supervisor is ready leaves no held shim behind", asyn
   });
 
   assert.equal(outcome.result.kind, "infrastructure");
+  assert.equal(outcome.result.supervisorTimedOut, true);
+  if (process.platform === "darwin") {
+    assert.match(outcome.result.reason, /macOS (utility|direct) launch, supervisor priority unavailable, load averages/);
+  }
   assert.equal(outcome.supervisor, null, "the gate never opened, so there is no owner to report");
   assert.equal(existsSync(marker), false, "and no branch code may run");
   assert.deepEqual(

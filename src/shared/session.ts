@@ -210,12 +210,12 @@ export function hasBlocker(s: Pick<Session, "blocker">): boolean {
  * Like `hasBlocker`, deliberately not folded into `reportBucket`: an awaiting session is not
  * asking you, so it must not reach Foreman triage or count as work the operator owes.
  */
-export function isAwaiting(s: Pick<Session, "awaiting">, now = Date.now()): boolean {
+export function isAwaiting(s: Partial<Pick<Session, "awaiting">>, now = Date.now()): boolean {
   return s.awaiting != null && now < s.awaiting.expectedBy;
 }
 
 /** Whether this session's declared wait has passed its deadline without the session waking. */
-export function awaitingOverdue(s: Pick<Session, "awaiting">, now = Date.now()): boolean {
+export function awaitingOverdue(s: Partial<Pick<Session, "awaiting">>, now = Date.now()): boolean {
   return s.awaiting != null && now >= s.awaiting.expectedBy;
 }
 

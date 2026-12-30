@@ -5,6 +5,7 @@ import type { BinaryStageOutcome } from "../../src/main/update-binary.ts";
 import { latestStableBinary, binaryForCommit } from "../../src/main/update-binary-release.ts";
 import { binaryOffer, binaryStaged, binaryReceipt, binaryRenamePlan } from "../../test/helpers/binary-update.ts";
 import { connectUpdateController } from "../fixtures/update-controller.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 for (const colorScheme of ["dark", "light"] as const) {
@@ -303,6 +304,7 @@ for (const [alpha, availability] of [
       await capture("automatic-ready");
 
       ready = false;
+      await waitForDashboardReady(dashboard);
       await dashboard.getByRole("button", { name: "Settings" }).click();
       await dashboard.getByRole("tab", { name: "Setup" }).click();
       await dashboard.getByRole("region", { name: "Application updates" }).getByRole("button", { name: "Check for updates" }).click();

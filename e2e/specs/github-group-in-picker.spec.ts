@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { writeGhCloneScript, type FakeGhCloneScript } from "../fixtures/fake-agents.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -63,6 +64,7 @@ async function start(page: Page, daemon: DaemonHandle, over: FakeGhCloneScript =
 }
 
 async function openPicker(page: Page): Promise<{ dialog: Locator; field: Locator }> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

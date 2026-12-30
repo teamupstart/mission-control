@@ -1,6 +1,7 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectRowStatus, openRepositorySetup, openSetupFamily } from "../fixtures/setup-panel.ts";
@@ -58,6 +59,7 @@ test.describe("config-backed repository indexing", () => {
     await expect(directoryRow(dashboard, "~/dev")).toHaveCount(0);
 
     await dashboard.goto(`${daemon.baseURL}/#/fleet`);
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: "Dispatch" }).click();
     const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
     const repo = dialog.getByPlaceholder("search repos or type a path…");

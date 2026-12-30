@@ -118,7 +118,7 @@ test("workflow alerts and stall minutes are preview-only, session readable and o
   assert.deepEqual(dispatchSetting({ operation: "set", key: visibility, value: false }, catalog, () => null), settingsFailure("read_only"));
   const result = get();
   assert.ok(result.ok && result.operation === "get");
-  assert.equal(result.value, 15);
+  assert.equal(result.value, 30);
   assert.deepEqual(dispatchSetting({ operation: "set", key, value: 20 }, catalog, () => null), settingsFailure("read_only"));
   const alerts = "inbox.workflowRuns.alerts";
   const initial = dispatchSetting({ operation: "get", key: alerts }, catalog, () => null);

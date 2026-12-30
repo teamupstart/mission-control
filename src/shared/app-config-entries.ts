@@ -326,6 +326,7 @@ const uiFields = {
   alerts: "setting",
   inbox: "setting",
   inboxCategoriesSeeded: "setting",
+  workflowStallDefaultApplied: "setting",
   richText: "setting",
   keybindingHints: "setting",
   guidedDispatch: "setting",

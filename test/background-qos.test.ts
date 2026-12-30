@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { ChildProcess, spawnSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -349,7 +350,7 @@ test("spawnSdkChild preserves fd 3 handshake, exact PID recording, exit code, an
   );
 });
 
-test("spawnCheckProcess executes, propagates exit codes, and cleans up its process group under workflow QoS", async (t) => {
+test("spawnCheckProcess executes, propagates exit codes, and cleans up its process group", async (t) => {
   const dir = tempDir("mission-qos-check-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -363,8 +364,10 @@ test("spawnCheckProcess executes, propagates exit codes, and cleans up its proce
   assert.equal(ok.result.kind, "exited");
   const { scheduling, ...result } = ok.result;
   assert.deepEqual(result, { kind: "exited", exitCode: 3, output: "check-ok", truncatedBytes: 0 });
-  if (process.platform === "darwin") assert.match(scheduling ?? "", /supervisor priority -?\d+, load averages/);
-  else assert.equal(scheduling, undefined);
+  if (process.platform === "darwin") {
+    const policy = isBackgroundQosAvailable({ tier: "utility" }) ? "utility" : "direct";
+    assert.ok(scheduling?.startsWith(`macOS ${policy} launch, supervisor priority `));
+  } else assert.equal(scheduling, undefined);
   assert.equal(ok.emptiness, "empty");
   assert.ok(ok.supervisor);
   assert.equal(checkGroupAnswers(ok.supervisor.pid), false);
@@ -423,7 +426,44 @@ test(
 );
 
 test(
-  "macOS command checks use utility, repository providers stay background, and opt-out launches directly",
+  "on macOS workflow checks launch the supervisor at utility priority without backgrounding the command",
+  { skip: process.platform !== "darwin" || !existsSync("/usr/bin/python3") },
+  async (t) => {
+    if (!isBackgroundQosAvailable({ tier: "utility" })) return t.skip("utility is unavailable or disabled");
+    const direct = spawnSync("/usr/bin/python3", ["-c", PYTHON_DARWIN_BG_SCRIPT, "0"], { encoding: "utf8" });
+    assert.equal(direct.status, 0, direct.stderr);
+    const inherited = direct.stdout.trim().split(":")[1];
+    // Observe the actual launch before taskpolicy replaces itself with the shim.
+    const launches: ChildProcess[] = [];
+    const children = channel("child_process");
+    const observe = (message: unknown) => {
+      const { process: child } = message as { process: ChildProcess };
+      launches.push(child);
+    };
+    children.subscribe(observe);
+    t.after(() => { children.unsubscribe(observe); });
+    const dir = tempDir("mission-qos-check-darwin-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const check = await spawnCheckProcess({
+      attemptId: `darwin-qos-check-${process.pid}`,
+      command: ["/usr/bin/python3", "-c", PYTHON_DARWIN_BG_SCRIPT, "0"],
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "" },
+      timeoutMs: 20_000,
+    });
+    assert.equal(check.emptiness, "empty");
+    assert.equal(check.result.kind, "exited");
+    assert.ok(check.supervisor);
+    const supervisor = launches.find(child => child.pid === check.supervisor?.pid);
+    assert.deepEqual(supervisor?.spawnargs.slice(0, 6),
+      [MACOS_TASKPOLICY_PATH, "-c", "utility", "--", process.execPath, "-e"]);
+    assert.equal(check.result.exitCode, 0);
+    assert.equal(check.result.output.trim().split(":")[1], inherited);
+  },
+);
+
+test(
+  "macOS repository providers stay background and command checks honor the scheduling opt-out",
   { skip: process.platform !== "darwin" || !existsSync("/usr/bin/python3") },
   async (t) => {
     const dir = tempDir("mission-qos-check-darwin-");
@@ -451,8 +491,6 @@ test(
       });
     }
 
-    const utility = isBackgroundQosAvailable({ tier: "utility", env: {} });
-    assert.match(await probe("command", false) ?? "", utility ? /macOS utility launch/ : /macOS direct launch/);
     assert.match(await probe("command", true) ?? "", /macOS direct launch/);
     assert.equal(await probe("repository-provider", false), undefined);
   },

@@ -98,7 +98,7 @@ export interface CheckSpawnOutcome {
   supervisor: CheckSupervisorIdentity | null;
 }
 
-/** How long the shim gets to say "ready". Generous: it is one `node` start, nothing else. */
+/** Bound a stuck supervisor start independently of the command's longer deadline. */
 const DEFAULT_READY_MS = 30_000;
 
 /**
@@ -334,6 +334,7 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     request.attemptId,
     ...request.command,
   ];
+  // Background priority can starve even the shim's readiness handshake on a busy Mac.
   const isCommand = request.purpose !== "repository-provider";
   const reportScheduling = isCommand && process.platform === "darwin";
   const launch = applyBackgroundQos(runtime.command, argv, { tier: isCommand ? "utility" : "background" });
@@ -429,20 +430,20 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
    * abandoned, always abandoned.
    */
   let aborted = false;
-  const abortBeforeRelease = (reason: string): void => {
+  const abortBeforeRelease = (reason: string, details?: { supervisorTimedOut: true }): void => {
     if (aborted) return;
     aborted = true;
-    failure ??= infrastructure(reason);
+    failure ??= { kind: "infrastructure", reason, ...details };
     gate.destroy();
     child.kill("SIGKILL");
   };
 
   // Both deadlines count awake time, not wall time: a host that idle-sleeps mid-check must not
   // spend the check's whole budget while nothing ran (issue #1734, `host-suspend.ts`).
-  const startupTimeout = (reason: string) => abortBeforeRelease(reportScheduling ? `${reason}. ${scheduling()}` : reason);
   const readyTimer = setAwakeTimeout(() => {
-    startupTimeout(
+    abortBeforeRelease(
       `the check supervisor did not start within ${request.readyMs ?? DEFAULT_READY_MS}ms`,
+      { supervisorTimedOut: true },
     );
   }, request.readyMs ?? DEFAULT_READY_MS);
 
@@ -460,8 +461,9 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     // neither the durable row nor the exit hook. It has to be aborted directly, exactly as a
     // readiness timeout would.
     if (!supervisor) {
-      startupTimeout(
+      abortBeforeRelease(
         `the check supervisor did not start within the command's ${request.timeoutMs}ms timeout`,
+        { supervisorTimedOut: true },
       );
       return;
     }
@@ -594,7 +596,7 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     const result = failure ?? resultFrom(shimReport, ring);
     if (reportScheduling) {
       if (result.kind === "exited" && result.exitCode !== 0) result.scheduling = scheduling();
-      if (result.kind === "infrastructure" && (result.commandTimeoutMs || shimReport?.signal)) {
+      if (result.kind === "infrastructure" && (result.supervisorTimedOut || result.commandTimeoutMs || shimReport?.signal)) {
         result.reason += `. ${scheduling()}`;
       }
     }

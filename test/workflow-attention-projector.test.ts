@@ -298,6 +298,43 @@ test("raising the threshold clears an automatic cleanup block but keeps an expli
   }
 });
 
+test("a declared wait holds off stalls until expectedBy passes and clears an active stall on sessionChanged", t => {
+  thresholdOverride(t)(100);
+  const { state, projector } = fixture();
+  const awaiting = {
+    id: "wait-1",
+    what: "Background build",
+    wakeSource: "command" as const,
+    startedAt: 10,
+    updatedAt: 10,
+    expectedBy: 500,
+    referenceUrl: null,
+    details: null,
+  };
+  state.session = { ...state.session, awaiting };
+  state.now = 499;
+  state.run = projector.stamp(state.run);
+  assert.equal(state.run.attention, null);
+  projector.tick();
+  assert.equal(state.events.length, 0);
+
+  // Crossing expectedBy lifts the hold; the stall clock applies immediately because 500 - 10 > 100.
+  state.now = 500;
+  projector.tick();
+  assert.deepEqual(state.events.map(run => run.attention?.need), ["stall"]);
+  assert.equal(state.events[0]?.attention?.since, 10);
+
+  // Re-declaring a future wait clears the stall immediately on sessionChanged.
+  state.session = { ...state.session, awaiting: { ...awaiting, id: "wait-2", expectedBy: 800, updatedAt: 500 } };
+  projector.sessionChanged(state.session.id);
+  assert.equal(state.events[1]?.attention, null);
+
+  // Clearing the wait early re-applies the stall clock immediately.
+  state.session = { ...state.session, awaiting: null };
+  projector.sessionChanged(state.session.id);
+  assert.equal(state.events[2]?.attention?.need, "stall");
+});
+
 test("readiness and check cleanup get a bounded hold unless cleanup explicitly requires help", () => {
   for (const phase of ["capture_interrupted", "preflight_refinement_exhausted", "check_cleanup_unresolved"]) {
     const { state, detail, projector } = fixture();
@@ -305,6 +342,9 @@ test("readiness and check cleanup get a bounded hold unless cleanup explicitly r
     detail.run.gateState = phase === "check_cleanup_unresolved" ? { nodeId: "check", attempts: 1, error: "busy" } : null;
     const run = { ...detail.summary, phase, bindingState: "active" as const };
     assert.equal(projector.stamp(run).attention, null, phase);
+    state.now += 15 * 60_000;
+    projector.tick();
+    assert.equal(state.events.length, 0, `${phase} must not stall at the prior 15-minute threshold`);
     state.now += 15 * 60_000;
     projector.tick();
     assert.equal(state.events[0]?.attention?.need, "hard", phase);

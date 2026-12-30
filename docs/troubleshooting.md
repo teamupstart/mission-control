@@ -682,11 +682,10 @@ again to capture a new artifact. Confirm the checkout contains the work you want
 
 ## SDK sessions, checks or Git subprocesses run slowly on macOS
 
-Mission Control launches managed SDK agents and workflow command supervisors with
-`/usr/sbin/taskpolicy -c utility`. Commands inherit the supervisor's priority. This lets checks
-yield to interactive work without putting builds and tests in the background class, where
-they can get too little CPU to meet their deadlines. Repository Persona workers and background
-Git readers still use `taskpolicy -b`. The policies apply at launch. Relaunch existing sessions
+Mission Control launches managed SDK agents and workflow check supervisors with
+`/usr/sbin/taskpolicy -c utility`. Their commands inherit that priority. This lets them yield CPU
+to interactive work while reducing startup delays on a busy Mac. Repository Persona workers and
+background Git readers still use `taskpolicy -b`. The policies apply at launch. Relaunch existing sessions
 or run a new check to pick up the change.
 
 On macOS a nonzero exit, signal or timeout includes the launch policy (utility or direct),
@@ -695,9 +694,14 @@ load averages at failure. Look in the failed command summary or the attempt erro
 A command can change its priority after launch. High load can help explain a timeout but
 does not establish its cause. The command's own output is unchanged.
 
-Builds and tests that a session starts inherit its utility priority and can run on the performance
-cores. The Mac voice listener therefore runs speech recognition at user-interactive priority, above
-that work. If dictation still feels slow while sessions are busy, look in `daemon.log` for
+If a check reports **the check supervisor did not start within 30000ms**, its command never
+started. The supervisor has 30 seconds of awake time to report ready. If the run blocks, let
+other builds finish and retry the failed step. This timeout does not indicate a missing tool
+or a CodeRabbit sign-in problem.
+
+Builds and tests at utility priority can run on the performance cores. The Mac voice listener
+runs live previews and final recognition at user-interactive priority, above that work.
+If dictation still feels slow while sessions are busy, look in `daemon.log` for
 `event=phrase-decoded` lines (see [Voice](voice.md)). Large `decodeMs` values mean the recognition call itself was slow.
 Small ones rule out only that call: a released hold can also wait behind an earlier hold and for
 vocabulary priming before it decodes, and for the POST and the daemon afterwards.

@@ -3,8 +3,8 @@ import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
 // Git readers and repository providers yield CPU to local voice inference with PRIO_DARWIN_BG.
-// Managed SDK sessions and workflow commands use a utility clamp so their tools and checks
-// can meet deadlines under load. Both modes exec the target in place, preserving the recorded PID.
+// Managed SDK sessions and workflow checks use a utility clamp because startup can stall
+// under that background policy. Both modes exec the target in place, preserving the recorded PID.
 //
 // Like `process-lifetime.ts` and `executable-environment.ts`, this module stays a pure leaf:
 // Node builtins only, so both the daemon and isolated bundles (such as `repository-mcp`) can

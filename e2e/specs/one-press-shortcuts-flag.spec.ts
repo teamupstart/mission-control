@@ -7,7 +7,13 @@ import { join } from "node:path";
 
 test("one-press shortcuts: its Settings row reaches the mod's inbox answer only with Headless mode on", async ({ dashboard: page, daemon }) => {
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
-  const inbox = async () => (await (await fetch(`${daemon.baseURL}/dispatch/inbox?repo=${encodeURIComponent(daemon.repo)}`, { headers: { "x-harness-token": token } })).json()) as { onePressShortcuts?: boolean };
+  // The command-line surface may name a repository; a mod caller would need a registered session.
+  const inbox = async () => {
+    const answer = await fetch(`${daemon.baseURL}/dispatch/inbox?repo=${encodeURIComponent(daemon.repo)}`, { headers: { "x-harness-token": token, "x-harness-surface": "cli" } });
+    // 404 is the Headless mode gate. Any other refusal carries no flag and must not read as "off".
+    expect([200, 404]).toContain(answer.status);
+    return (await answer.json()) as { onePressShortcuts?: boolean };
+  };
 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const row = page.getByRole("button", { name: /^One-press shortcuts:/ });

@@ -634,7 +634,7 @@ export const FEATURE_FLAGS = [
   {
     id: ONE_PRESS_SHORTCUTS_FLAG_ID,
     label: "One-press shortcuts",
-    description: "In Claude Code, open each Mission Control screen with one key combination, and call the right pane Sessions. Needs Headless mode. Run mctl setup after changing this.",
+    description: "One key opens each screen in Claude Code, and the right pane is Sessions. Needs Headless mode. Then run mctl setup.",
     stage: "preview",
     sessionSetting: "Changes which keys Claude Code gives Mission Control, once mctl setup runs.",
     keywords: ["shortcut", "keybinding", "ctrl+s", "ctrl+q", "headless", "claude code", "sessions", "inbox", "mctl setup"],

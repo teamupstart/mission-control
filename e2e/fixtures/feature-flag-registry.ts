@@ -21,6 +21,7 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; the private builds that substitute it keep the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
+export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;

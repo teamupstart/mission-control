@@ -54,7 +54,8 @@ import {
   type MissionMcpDescriptor,
 } from "../mission-mcp.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { EDITABLE_INTENT_FLAG_ID, REMOTE_CONTROL_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { sessionSubmitsWork } from "../workflow-engines/submits-work.ts";
 import { remoteControlNameForSession, remoteControlSessionName, REMOTE_CONTROL_SDK_MISSING, REMOTE_CONTROL_TIMEOUT_MESSAGE } from "@shared/remote-control.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
@@ -2458,7 +2459,7 @@ export class SdkSupervisor {
       ...(owner
         ? [...intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)), ...guidanceSetupLaunchTools(owner.id)]
         : []),
-      ...(row.agent ? submitWorkTools(row.agent, featureEnabled(WORKFLOWS_V2_FLAG_ID)) : []),
+      ...(row.agent ? submitWorkTools(row.agent, sessionSubmitsWork(owner?.workflowId)) : []),
     ];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])

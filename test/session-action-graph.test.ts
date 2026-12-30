@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { workflowDraftValidation } from "../src/web/workflows/WorkflowLibrary.tsx";
 import assert from "node:assert/strict";
 import type { Persona, SessionAction, WorkflowDraftGraph } from "../src/shared/workflow.ts";
 import { SESSION_ACTION_COMPLETION_CAPABILITIES, addableSessionActions } from "../src/shared/workflow.ts";
@@ -285,4 +286,23 @@ test("the publish gate is per ADAPTER, and says why on the node", () => {
     ],
   };
   assert.deepEqual(validate(withoutAction), { valid: true, diagnostics: [] });
+});
+
+test("an action for one engine is refused in the other's workflows, and only offered in its own", () => {
+  const evidence: SessionAction = { ...actions[0]!, completion: { kind: "session_turn" }, requiredSkillId: null, workflowEngine: "v2" };
+  const found = (engine?: "v1" | "v2") => validateWorkflowGraph({
+    graph: graph(), personas, sessionActions: [evidence], completionPolicy: { kind: "none" }, ...(engine ? { engine } : {}),
+  }).diagnostics.map((item) => [item.code, item.nodeId]);
+  const refused = [["engine_unsupported_node", "act"]];
+  assert.deepEqual([found(), found("v1"), found("v2")], [refused, refused, []]);
+  // The builder checks the open workflow with the same rule.
+  const built = (engine: "v1" | "v2") => workflowDraftValidation({
+    graph: graph(), personas, sessionActions: [evidence], completionPolicy: { kind: "none" }, engine,
+  })!.diagnostics.map((item) => [item.code, item.nodeId]);
+  assert.deepEqual([built("v1"), built("v2")], [refused, []]);
+
+  const all = new Set(["session_turn", "pull_request"] as const);
+  assert.deepEqual(addableSessionActions([evidence], all), []);
+  assert.deepEqual(addableSessionActions([evidence], all, "v2"), [evidence]);
+  assert.deepEqual(addableSessionActions(actions, all, "v2"), actions, "an action for both is offered in both");
 });

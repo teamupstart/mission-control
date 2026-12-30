@@ -1,7 +1,22 @@
-import type { WorkflowVersion } from "@shared/workflow.ts";
+import type { SessionActionSnapshot, WorkflowVersion } from "@shared/workflow.ts";
+import { pullRequestPolicyContract, pullRequestWritingPublication } from "../skills/pull-request-policy.ts";
 
-// The short messages V2 types into a session besides the findings. Each starts with a line that
-// only it has, so a message of ours is recognised as ours for good.
+// What V2 tells a session besides the findings: at launch, when it stops, and for each step. Every
+// message has a line that only it has, so a message of ours is recognised as ours for good.
+
+/** The heading a launch prompt has when its session was told how V2 takes its work. */
+export const LAUNCH_HEADING = "## How this work is reviewed";
+
+/** Added to the prompt of a task with a V2 workflow. */
+export function launchInstructions(workflowName: string, version: WorkflowVersion | null): string {
+  return [
+    LAUNCH_HEADING,
+    `The workflow ${workflowName} reviews this work before it is done. When the work is finished and you have checked it, call the Mission Control \`submit_work\` tool with a summary of what you did, and then end your turn. The result comes to you as a message. If judges want changes, make them and call \`submit_work\` again.`,
+    howToAttach(version),
+    "Keep evidence to what shows that the work is right: the last run of a focused test, or a screenshot of what changed. Never commit evidence files.",
+    "You may commit. Don't push, and don't open or update a pull request, until a message from Mission Control asks you to.",
+  ].join("\n\n");
+}
 
 export interface ReminderInput {
   /** Something no other reminder has. */
@@ -36,9 +51,87 @@ function howToAttach(version: WorkflowVersion | null): string {
       "These judges review it:",
       ...judges.map((judge) => `- ${judge.name}${judge.description ? `: ${judge.description.replaceAll("\n", " ").slice(0, 300)}` : ""}`),
     ].join("\n")] : []),
-    "Attach evidence with submit_work: a screenshot or a file by its path, or a command with its output and exit code. Give each one a caption that says what it shows.",
+    "Attach evidence with submit_work, in its `evidence` list: a screenshot or a file by its path, or a command with its output and exit code. Give each one a caption that says what it shows. Results you only describe in the summary don't count as evidence, so if you ran tests, attach their last run the first time you submit.",
   ].join("\n\n");
 }
+
+export interface StepRepo {
+  slot: string;
+  name: string;
+  root: string;
+  branch: string | null;
+  /** Which branch its pull request goes to, and what else its stack needs. Null for the default. */
+  base: string | null;
+}
+
+export interface StepMessageInput {
+  id: string;
+  workflowName: string;
+  action: Pick<SessionActionSnapshot, "name" | "promptMarkdown" | "completion">;
+  /** The line that runs the step's skill, or null when it has none or it can't be used. */
+  skillCommand: string | null;
+  /** The repositories the work changed. */
+  repos: readonly StepRepo[];
+  /** The operator wants sessions to follow a pull request's checks. */
+  followCi: boolean;
+  /** Judges look at the work again after this step. */
+  judgesFollow: boolean;
+}
+
+/** One step, for every repository at once. The step's own words are never changed or cut. */
+export function stepMessage(input: StepMessageInput): string {
+  const { action, repos } = input;
+  const opens = action.completion.kind === "pull_request";
+  const commits = opens || action.completion.kind === "repo_commit";
+  return [
+    // A skill only runs when its command comes first.
+    ...(input.skillCommand ? [input.skillCommand] : []),
+    `[Mission Control step ${input.id}]\n${input.workflowName} asks you for its next step: ${action.name}. Do it now.`,
+    ...(commits ? [opens
+      ? "You may commit this work, push its branch, and open or update its pull request without asking. Don't merge anything, and leave other repositories alone."
+      : "You may commit this work without asking. Don't push it."] : []),
+    ...(repos.length > 0 && commits ? [`${repos.length === 1 ? "The repository" : "The repositories"} you changed:\n${repos.map(place).join("\n")}`] : []),
+    ...(opens ? [
+      pullRequestPolicyContract(),
+      ...repos.map((repo) => [
+        repos.length > 1 ? `For ${repo.slot} (${repo.name}):` : "", pullRequestWritingPublication(repo.slot),
+        `Pass repoSlot ${repo.slot} to get_pull_request_policy before creation.`, repo.base ?? "",
+      ].filter(Boolean).join("\n")),
+      "List every note that get_pull_request_writing returns under publicationRequirements in the description.",
+      ...(input.followCi ? [FOLLOW_CI] : []),
+    ] : []),
+    action.promptMarkdown.trim(),
+    ...(input.judgesFollow ? ["Judges look at the work again after this step. Attach what they should see with submit_work before you end your turn."] : []),
+    opens ? `When ${repos.length > 1 ? "every repository above has an open pull request" : "the pull request is open"}, end your turn. Mission Control looks for ${repos.length > 1 ? "them" : "it"} on GitHub.`
+      : commits ? "This step is done when there is a new commit. Make it, then end your turn."
+      : "When you are done, end your turn.",
+  ].join("\n\n");
+}
+
+const place = (repo: StepRepo): string =>
+  `- ${repo.slot}: ${repo.name}, ${repo.branch ? `branch ${repo.branch}` : "on no branch, so make one first"}, in ${repo.root}`;
+
+const FOLLOW_CI = [
+  "## Follow the checks",
+  "The operator wants you to follow each pull request's checks before you end your turn. Wait for them, and read the log of one that fails. Fix what this work caused: run the tests for that failure, commit and push, then check the new head again.",
+  "Stop when the checks pass, or when something outside this work holds them up. Say which it was. Don't merge, don't switch checks off, and don't change CI itself. Review comments aren't part of this.",
+].join("\n");
+
+/** The session stopped before the step was done. */
+export function stepReminder(input: { id: string; action: StepMessageInput["action"]; missing: readonly StepRepo[] }): string {
+  const { action, missing } = input;
+  const what = action.completion.kind === "pull_request"
+    ? missing.length === 0 ? "Its pull request was open before you were asked, so your last changes may not be in it. Push them and update it now." : `Mission Control found no open pull request for:\n${missing.map(place).join("\n")}\n\nPush the branch and open it now. If it is open already, check that it was opened from that branch.`
+    : "Mission Control found no new commit. Commit the work now.";
+  return [
+    `[Mission Control step reminder ${input.id}]\nYou stopped, but the step ${action.name} isn't done yet. ${what}`,
+    "If you can't, say why and end your turn. If you are waiting for something, say so with report_awaiting or report_blocker.",
+  ].join("\n\n");
+}
+
+/** The same step once more, after its run has finished. */
+export const askedAgain = (text: string, id: string): string =>
+  text.replace(/\[Mission Control step [^\]\n]*\]/, `[Mission Control step ${id}]\nNo pull request appeared the last time, so the operator asks you again.`);
 
 /** After a usage limit or an error. `id` is something no other message has. */
 export const continueMessage = (id: string): string => [

@@ -71,6 +71,19 @@ test("the run page says where the run stands, with the buttons that work now", a
   assert.match(text, /Notes/);
   assert.match(text, /Review again/);
   assert.doesNotMatch(text, /Submit now/);
+
+  // After the end only a step you asked for again is shown, by the rule the daemon sends it by.
+  const over = details(f);
+  assert.deepEqual(over.rounds.map((round) => round.round), [2, 1]);
+  assert.equal(over.endedAt, f.run().endedAt);
+  const Messages = V2_RUN_SECTIONS.find(({ Section }) => Section.name === "MessagesSection")!.Section;
+  const shown = (createdAt: number, kind: "step" | "findings" = "step") => renderToStaticMarkup(createElement(Messages, {
+    details: { ...over, messages: [{ ...over.messages[0]!, kind, state: "preview", createdAt }] },
+    session: f.session(), busy: null, act: () => {}, onOpenSession: () => {},
+  }));
+  assert.equal(shown(over.endedAt! - 1), "", "sent before the end of a run that is over");
+  assert.match(shown(over.endedAt!), /Message for the session/, "sent in the millisecond it ended");
+  assert.equal(shown(over.endedAt! + 1, "findings"), "", "only a step can be asked for again");
 });
 
 test("the run page shows what each Command ran, how it ended, and its last answer when it isn't run again", async () => {

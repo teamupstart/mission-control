@@ -377,6 +377,8 @@ export class Dispatcher {
       repoSetupRecheck?: typeof repoSetupLaunchRecheck;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
+      /** What the task's workflow tells its session about `submit_work`, or null when it isn't used. */
+      submitWorkText?: (task: Pick<Task, "workflowId">) => string | null;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *
@@ -689,6 +691,7 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
+      const submitWork = this.deps.submitWorkText?.(task) ?? null;
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
@@ -697,7 +700,7 @@ export class Dispatcher {
         withOperatorInputTools(
           withGuidanceSetupTools(kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent), task.id),
           capabilitiesFor(task.agent).missionTools?.mechanism,
-          featureEnabled(WORKFLOWS_V2_FLAG_ID),
+          submitWork !== null || featureEnabled(WORKFLOWS_V2_FLAG_ID),
         ),
         task.kind === "resident" && isSystemResidentTask(task.id),
       );
@@ -990,11 +993,12 @@ export class Dispatcher {
         : null;
       const contractTurnOne = (standingBlock: string) =>
         claimNote +
-        withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
+        withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock, submitWork !== null), {
           planSkills: planSkills?.ok ? planSkills.commands : null,
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           repoSetupFirstStep: repoSetup?.firstStepBlock ?? null,
           workflowEvidence,
+          submitWork,
           planDiscovery,
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
@@ -4143,8 +4147,8 @@ async function teardownOneWorktree(
  * The repo manifest (`taskRepoManifest`) prepended to a multi-repo task's intent, or the
  * intent unchanged.
  */
-export function intentWithRepoManifest(task: Task, standingBlock = ""): string {
-  const manifest = taskRepoManifest(task);
+export function intentWithRepoManifest(task: Task, standingBlock = "", publishesWhenAsked = false): string {
+  const manifest = taskRepoManifest(task, publishesWhenAsked);
   // Manifest, then standing instructions, then the intent - all three, in that order. The
   // manifest names the checkouts these rules are ABOUT, so putting the instructions above it
   // would invert the reason they are next to each other; putting them below the intent would

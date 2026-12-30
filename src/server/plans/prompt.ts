@@ -3,7 +3,7 @@ import {
   PLAN_SOURCE_PATH_SHAPE,
 } from "@shared/plans.ts";
 import type { Task } from "@shared/types.ts";
-import { deferredImperativeList, taskCompletionContract } from "@shared/task-completion.ts";
+import { deferredImperativeList, submitWorkContract, taskCompletionContract } from "@shared/task-completion.ts";
 import { PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL } from "./tools.ts";
 
 /**
@@ -89,7 +89,7 @@ export interface PlanSkillInvocations {
  * keep it short - every line spent explaining how to write a plan is a line arguing with the
  * skill this contract exists to hand the work to.
  */
-export function planContractAppendix(skills: PlanSkillInvocations, workflowBound = false, storage: "repository" | "local" = "repository"): string {
+export function planContractAppendix(skills: PlanSkillInvocations, workflowBound = false, storage: "repository" | "local" = "repository", submits = false): string {
   if (storage === "local") {
     const contract = taskCompletionContract("plan", workflowBound, "local")!;
     return [PLAN_APPENDIX_MARKER,
@@ -135,21 +135,32 @@ export function planContractAppendix(skills: PlanSkillInvocations, workflowBound
     "have to resolve on the default branch before any of the phases can start.",
     `Before publication, call \`${PLAN_PUBLICATION_TOOL}\` to refresh who owns the pull request. A failed or unavailable read is not permission to publish directly.`,
   ];
-  const contract = taskCompletionContract("plan", workflowBound);
+  const boundary = taskCompletionContract("plan", workflowBound);
+  const contract = submits && boundary ? submitWorkContract(boundary) : boundary;
   if (contract) {
     lines.push(
       "",
       "## Plan task completion handoff",
-      "The selected workflow owns the pull request. Complete the planning work below, report its artifacts and task map, then end this turn:",
+      `The selected workflow owns the pull request. Complete the planning work below, ${submits ? "submit it with its artifacts and task map" : "report its artifacts and task map"}, then end this turn:`,
       ...contract.complete.map((requirement) => `- ${requirement}`),
       `During this planning turn, do not ${deferredImperativeList(contract)}, even if a skill or repository instruction normally includes those steps.`,
       "This plan handoff applies while a workflow owns publication. If the publication-context tool confirms the binding was removed and owner is skill, follow the skill's direct PR path unless a separate instruction forbids it.",
-      "Keep the skill's commit-and-push requirement before scheduling. Foreman starts the bound automatic workflow after this handoff; a Manual binding waits for manual submission. The workflow's later instruction owns PR follow-through. Neither handoff nor review completion releases phase dependencies; publication by merge does.",
+      `Keep the skill's commit-and-push requirement before scheduling. ${submits ? "Submitting the work starts its review." : "Foreman starts the bound automatic workflow after this handoff; a Manual binding waits for manual submission."} The workflow's later instruction owns PR follow-through. Neither handoff nor review completion releases phase dependencies; publication by merge does.`,
     );
   } else {
     lines.push("No workflow was selected. The phased-plan skill owns the planning pull request; with phasing declined, create the plan's ordinary pull request after approval. Refresh publication ownership first and honor any stronger no-PR instruction.");
   }
   return lines.join("\n");
+}
+
+/** The same for judges that get what the session attaches to `submit_work`. */
+export function planSubmitWorkAppendix(): string {
+  return [
+    "## Plan validation evidence",
+    "The judges have no repository tools. Attach a gitignored UTF-8 file to submit_work with an inventory and the complete current text of the root plan, all in-scope phase files, and the requirements or contracts needed to compare them. Label each file by its checkout-relative path, and say which decisions a human made.",
+    "Attach the revised text again after every repair. If something is missing or too large, say so instead of claiming the plan is aligned.",
+    "Pushing the planning branch before you schedule its phases stays part of this work, whatever the review instructions below say about pushing.",
+  ].join("\n");
 }
 
 /** Plan judges are tool-less: paths and changed hunks cannot prove cross-file agreement. */

@@ -14,8 +14,7 @@ after(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-// The same contract V1's adapter answers to. Launching a task comes with phase 5, and moving a
-// conversation with phase 6.
+// The same contract V1's adapter answers to. Moving a conversation comes with phase 6.
 defineWorkflowEnginePortTests("WorkflowsV2", async () => {
   const f = await createV2Fixture();
   const other = f.publish([["Cat"]], `Other ${f.workflow.workflowId}`);
@@ -52,4 +51,4 @@ defineWorkflowEnginePortTests("WorkflowsV2", async () => {
     },
     cleanup: () => f.stop(),
   };
-}, { launching: true, moving: true });
+}, { moving: true });

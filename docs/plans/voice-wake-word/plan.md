@@ -184,7 +184,8 @@ The daemon checks these in order and stops at the first that applies:
 1. An open voice form takes it. As today, "Inbox" and "focus Steve" still act instead.
 2. "cancel", if something is counting down.
 3. "Inbox", or "focus", "switch to" or "swap to" with one clear, running agent.
-4. A focused text field: nothing is typed. List a near miss, then stop.
+4. A focused text field: nothing is typed. List a near miss, or a phrase whose live transcript had the
+   word, then stop.
 5. "Dispatch", "Settings" and the other words that open a form or page.
 6. A name that answers an open "Who is this for?".
 7. A near miss, or a phrase whose live transcript had the word: list it in Recently heard and stop.
@@ -218,7 +219,7 @@ roughly a second after you say the word.
 
 The finished transcription decides routing. If it has the word but no live decode did, the phrase is
 still sent. If a live decode had it but the finished one does not, nothing is sent and the words are
-listed, as step 7 above says.
+listed, as steps 4 and 7 above say.
 
 With the live transcript turned off, live words are still decoded while the gate applies, so that
 the indicator can light up. They are not shown.
@@ -265,6 +266,8 @@ Under **Settings > Voice > Listening**, visible while the preview flag is on:
 
 Both are disabled in Push-to-talk, with a line that says why.
 
+In this plan, the wake word is "required" only while the preview flag and the switch are both on.
+
 | Check | Result |
 | --- | --- |
 | More than one word, or longer than 32 characters | Refused |
@@ -274,13 +277,14 @@ Both are disabled in Push-to-talk, with a line that says why.
 
 The checks run in the daemon, so they also apply when an agent changes the setting. The reverse
 holds too: a separator word, call sign or reference name that sounds the same as the wake word is
-refused while the wake word is required, and automatic call signs skip it. If an existing agent
+refused while the preview flag is on and the wake word is required, and automatic call signs skip it.
+With either one off, these names are accepted as they are today. If an existing agent
 already has such a name when you turn the switch on, Settings refuses and names the agent.
 
 Both settings are searchable, included in settings backups, and readable and writable through
 `mission_settings`. That means an agent you ask can also turn the requirement off.
 
-Custom words warns when a "heard as" form would replace the wake word.
+While the wake word is required, Custom words warns when a "heard as" form would replace it.
 
 ### Practice and hints
 

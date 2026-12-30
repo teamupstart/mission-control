@@ -85,6 +85,9 @@ Phase 1 owns these. Phases 2 and 3 use them and must not change them.
 | `WakePhrases` in `src/server/voice/wake-phrases.ts` | Per-phrase state: undecided or open |
 | Rules `near-wake-word` and `wake-word-unconfirmed` | Stored in the 7-day log, so never renamed |
 
+In every phase file, "the word is required" means that the `voice-wake-word` flag and `wakeWordRequired`
+are both on. `wakeWordRequired` alone is never enough, because it stays saved when the flag is turned off.
+
 Phase 2 adds the voice state field `wakeWord: { word, heard }`. Phase 3 adds the listener directive
 field `wakeWord` and the joined-phrase state. Neither uses the other's addition.
 
@@ -130,3 +133,5 @@ Checked over the complete set on 2026-12-30:
 - Phases 2 and 3 do not read each other's additions, so either can merge first.
 - The first draft put the live transcript in phase 2. It moved to phase 1, for the reason under
   "Size and why three phases".
+- After review of the pull request, two rules were made explicit: a phrase heard live but not confirmed is
+  listed even when a text field is focused, and every refusal needs the flag as well as the switch.

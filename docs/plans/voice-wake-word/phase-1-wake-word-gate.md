@@ -83,12 +83,13 @@ them from `voice-routing.ts`. The new module then has no import cycle.
   `voice-wake-word-required` and `voice-wake-word`, each with the flag), and
   `session-settings-specialized.ts` (both readable and writable while the flag is on).
 - Add `wakeWordConfigProblem(next, roster)` for checks between settings: the wake word against the
-  separator word and every name on the voice roster. Run it when a patch changes `wakeWord`, turns
-  `wakeWordRequired` on, or changes `separatorWord` while the word is required. An unrelated save must
-  never fail because of it. The config route answers 409 with the sentence. Session settings return the same
-  sentence.
-- A conflict that arrives another way, such as a restored backup, does not disable the gate. The wake
-  word is matched before any name.
+  separator word and every name on the voice roster. Run it only while the `voice-wake-word` flag is on,
+  when a patch changes `wakeWord`, turns `wakeWordRequired` on, or changes `separatorWord` while
+  `wakeWordRequired` is on. With the flag off, a separator word is accepted as it is today, even if
+  `wakeWordRequired` is still saved as on. An unrelated save must never fail because of this check. The
+  config route answers 409 with the sentence. Session settings return the same sentence.
+- A conflict that arrives another way, such as a restored backup or a change made while the flag was off,
+  does not disable the gate. The wake word is matched before any name.
 
 ### 3. When the gate applies
 
@@ -122,7 +123,7 @@ If nothing or only a filler remains, stop with no trace. Otherwise:
 | 1 | A voice form is open and does not leave the phrase to "Inbox" or a focus command | `finishFormCapture` |
 | 2 | "cancel", including "um, cancel", with something counting down | `routeUtterance`, `cancelLatestAt` |
 | 3 | "Inbox", or a focus command with one running agent and only fillers before the verb | `isUnaddressedInboxCommand`, `parseVoiceVerbCommand`, `leadOnlyFillers`, `focusRequestTarget` |
-| 4 | A text field is focused: type nothing, list a near miss, stop | |
+| 4 | A text field is focused: type nothing, list a near miss or a phrase that opened live, stop | |
 | 5 | Words that open a form or page | `finishFormCapture` |
 | 6 | A name that picks a recipient on an open "Who is this for?" card | the `pick` control |
 | 7 | A near miss, or a phrase that opened live: list it, stop | |
@@ -135,14 +136,15 @@ phrase, a name near miss, a suggestion and "send that to" all count as addressed
 A dropped phrase returns `accepted: true`, is remembered by id so that a retry is ignored, and leaves
 no Recently heard row, log row, notice, resend source, model call or logged words.
 
-Rows for step 7 use the rules `near-wake-word` and `wake-word-unconfirmed`. They show the phrase as
+Rows for steps 4 and 7 use the rules `near-wake-word` and `wake-word-unconfirmed`. They show the phrase as
 heard, so that you can see what voice wrote. "Send that to" sends the text after the near miss, or
 the whole phrase if the word was not in it. Add labels in `src/web/components/RecentlyHeard.tsx`, and
 reword "push-to-talk without a clear recipient", which now also covers a phrase with the wake word.
 
-**Around routing.** Keep the "heard while speaking" and "cut off" rows only for a phrase with the word
-or a near miss. At the capture limit, show the notice only if the phrase opened live. Still cancel the
-card the phrase was holding back, as today, because the lost words may have been "cancel".
+**Around routing.** Keep the "heard while speaking" and "cut off" rows only for a phrase with the word,
+a near miss, or a phrase that opened live. At the capture limit, show the notice only if the phrase
+opened live. Still cancel the card the phrase was holding back, as today, because the lost words may
+have been "cancel".
 
 ### 5. Speech start and dictation
 
@@ -150,7 +152,8 @@ card the phrase was holding back, as today, because the lost words may have been
 - While a phrase is undecided, do not claim a text field and do not release that reservation. Answer
   the listener's focus check with `accepted: false`.
 - Once the phrase is open, claim the field and type previews of the text after the word.
-- If the finished phrase does not have the word, take back the previews with `retractPreviews`.
+- If the finished phrase does not have the word, take back the previews with `retractPreviews`. Step 4
+  above then lists the phrase in Recently heard.
 - Offer `commandPreview` to a conversation start only for an open phrase, with the text after the
   word. The same applies to `call.input.command` when no conversation is active.
 
@@ -191,8 +194,8 @@ The published voice state and the listener directive gain no field in this phase
 | File | Covers |
 | --- | --- |
 | new `test/voice-wake-word.test.ts` | Each of the three positions and the fourth, sound-alikes, "history" and "host", near misses, possessives, relay words, punctuation, timings, a custom word, word problems and warnings |
-| new `test/voice-wake-word-http.test.ts` | The proof below, through the real routes with fake delivery and decision ports |
-| new `test/voice-wake-word-settings.test.ts` | Both save paths, checks between settings, an unrelated save with a conflict present, backup, older stored config |
+| new `test/voice-wake-word-http.test.ts` | The proof below, through the real routes with fake delivery and decision ports. Also a phrase whose live words had the word but whose finished words did not, with and without a text field focused: it is listed, not sent or typed |
+| new `test/voice-wake-word-settings.test.ts` | Both save paths, checks between settings, no such check with the flag off and `wakeWordRequired` still saved as on, an unrelated save with a conflict present, backup, older stored config |
 | new `e2e/specs/voice-wake-word.spec.ts` | Settings, both halves of the proof in the dashboard, dictation, a form, the separator word, near miss and resend |
 
 **The proof, first half.** With nothing waiting, send each phrase as live words and as a finished
@@ -243,3 +246,5 @@ run `test/voice-wake-word-http.test.ts` without changing its expected results.
 - Checks on the word itself are here. Checks on agent names are in phase 2, because they touch task and
   resident code this phase does not need.
 - Joining phrases is in phase 3. `WakePhrases` is keyed so that phase 3 can start the next phrase open.
+- After review of the pull request, step 4 of the "Not heard" table also lists a phrase that opened live,
+  and the checks between settings need the flag as well as the switch.

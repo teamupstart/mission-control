@@ -1,11 +1,11 @@
 import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
-import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_CHECK_CONTROLS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
 import { stageExceptionReceipt, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
 import { isRecordedCodeRabbitError, judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
-import { workflowCommandName } from "@shared/workflow.ts";
+import { wasWorkflowMemberDisabled, workflowCommandName } from "@shared/workflow.ts";
 import {
   EDITABLE_INTENT_FLAG_ID,
   LOCAL_INSPECTOR_FLAG_ID,
@@ -878,6 +878,7 @@ function AttemptCard({
  */
 export type WorklistItem =
   | { kind: "change"; key: string; row: ChangeWorklistRow }
+  | { kind: "disabled-check"; key: string; attempt: WorkflowNodeAttempt; name: string; reason: string }
   | { kind: "check"; key: string; attempt: WorkflowNodeAttempt; outcome: WorkflowCheckOutcome }
   | { kind: "verdict"; key: string; attempt: WorkflowNodeAttempt; verdict: PersonaVerdict }
   | { kind: "attempt"; key: string; attempt: WorkflowNodeAttempt; name: string; checkSlot?: WorkflowCheckSlot | null };
@@ -1096,6 +1097,13 @@ function WorklistRailRow({
           ],
         };
       }
+      case "disabled-check":
+        return {
+          chip: { label: "Skipped", tone: "stopped" },
+          title: item.name,
+          hint: `Show why ${item.name} was skipped`,
+          lines: ["Disabled for this run"],
+        };
       case "check": {
         /*
          * The OUTCOME decides the chip, because the outcome decides the segment.
@@ -1314,12 +1322,14 @@ export function runWorklistSegments(
   const passed: WorklistItem[] = [
     ...verdicts
       .filter(({ attempt, verdict }) => verdict.verdict === "pass" && !judgeRepairSkipped(attempt))
-      .map(({ attempt, verdict }): WorklistItem => ({
-        kind: "verdict",
-        key: attemptKey(attempt),
-        attempt,
-        verdict,
-      })),
+      .map(({ attempt, verdict }): WorklistItem => {
+        // A disabled Command has a routing verdict but neither a process outcome nor a Persona.
+        const slot = checkSlots.get(attempt.nodeId);
+        const row = { key: attemptKey(attempt), attempt };
+        return slot && wasWorkflowMemberDisabled(attempt)
+          ? { kind: "disabled-check", ...row, name: `Command · ${workflowCommandName(slot)}`, reason: verdict.summary }
+          : { kind: "verdict", ...row, verdict };
+      }),
     ...checks
       .filter(({ outcome }) => outcome.status !== "failed")
       .map(({ attempt, outcome }): WorklistItem => ({
@@ -1610,6 +1620,15 @@ function RunWorklist({
         {selected !== null && (
           <>
             <div className="wf-run-worklist-detail-body">
+              {selected.kind === "disabled-check" && (
+                <article className="wf-run-card wf-run-check is-skipped">
+                  <header className="wf-run-card-head">
+                    <span className="workflow-chip workflow-stopped">Skipped</span>
+                    <strong>{selected.name}</strong>
+                  </header>
+                  <p className="wf-run-summary">{selected.reason}</p>
+                </article>
+              )}
               {selected.kind === "check" && (
                 <CheckCard
                   runId={detail.run.id}
@@ -3736,6 +3755,7 @@ export function WorkflowRunView({
   onLoadEvents = async () => {},
   onLoadCalls = async () => {},
   onToggleNodesDisabled,
+  onToggleCheckDefault,
   onSetPersonaDirective,
   onRemovePersonaDirective,
   onApplyIntent,
@@ -3827,6 +3847,7 @@ export function WorkflowRunView({
    * terminal, because a finished run can no longer be affected.
    */
   onToggleNodesDisabled?: (nodeIds: string[], disabled: boolean) => void;
+  onToggleCheckDefault?: (nodeId: string, disabled: boolean) => void;
   onSetPersonaDirective?: (nodeId: string, feedback: string, intentKey: string) => void;
   onRemovePersonaDirective?: (nodeId: string, revision: number) => void;
   /**
@@ -3844,6 +3865,7 @@ export function WorkflowRunView({
   isActionPending?: (id: RunActionId) => boolean;
 }): React.JSX.Element {
   const version = detail.version;
+  const checkControls = useFeatureFlag(WORKFLOW_CHECK_CONTROLS_FLAG_ID);
   const decisionRecordingPreview = useFeatureFlag(WORKFLOW_DECISION_RECORDING_FLAG);
   // Declared before the scrubber rather than beside the timeline, because a continuation
   // entry names the action it came from and a published action node carries its own snapshot
@@ -4533,6 +4555,8 @@ export function WorkflowRunView({
             // Scoped to the VIEWED round via `latestAttemptByNode`: scrubbing to an
             // earlier round shows that round's real outcomes under the red row treatment.
             disabledStatusFor(detail.run.disabledNodeIds, nodeId, latestAttemptByNode.get(nodeId))}
+          defaultDisabledNodeIds={detail.binding.defaultDisabledNodeIds}
+          onToggleCheckDefault={checkControls && detail.binding.state !== "archived" ? onToggleCheckDefault : undefined}
           onToggleNodes={onToggleNodesDisabled
             && !["completed", "cancelled", "failed"].includes(detail.run.status)
             ? onToggleNodesDisabled
@@ -5887,6 +5911,12 @@ export function WorkflowRuns({
                   acknowledgedRisk: true,
                 },
               );
+            }}
+            onToggleCheckDefault={(nodeId, disabled) => {
+              actionController.run(`check-default:${nodeId}:${disabled}`, () =>
+                workflowRequest(`/api/workflow-bindings/${encodeURIComponent(detail.binding.id)}`, {
+                  method: "PATCH", body: JSON.stringify({ checkDefault: { nodeId, disabled } }),
+                }));
             }}
             onToggleNodesDisabled={(nodeIds, disabled) => {
               // One action id per target set AND direction. The action store retains a

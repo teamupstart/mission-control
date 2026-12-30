@@ -33,6 +33,24 @@ test("a limit of two admits two checks and queues the third in arrival order", a
   await Promise.all([a.done, b.done, c.done, d.done]);
 });
 
+test("priority moves one waiter ahead without preemption, withdrawal or duplication", async () => {
+  const schedule = createCheckScheduler(1);
+  const order: string[] = [];
+  const running = holder(schedule, order, "running");
+  const waiting = ["a", "b", "c"].map(attemptId => schedule(async () => {
+    order.push(attemptId);
+  }, { attemptId }));
+  await tick();
+  assert.equal(schedule.prioritize("c"), true);
+  assert.deepEqual(order, ["running"]);
+  assert.deepEqual([...schedule.snapshot().positions], [["c", 1], ["a", 2], ["b", 3]]);
+  running.release();
+  await Promise.all([running.done, ...waiting]);
+  assert.deepEqual(order, ["running", "c", "a", "b"]);
+  assert.equal(schedule.prioritize("c"), false);
+  assert.equal(schedule.snapshot().active, 0);
+});
+
 test("raising the limit admits every waiter it now has room for, without a release", async () => {
   let limit = 1;
   const schedule = createCheckScheduler(() => limit);
@@ -162,4 +180,83 @@ test("a raised limit reaches waiting checks on its own, without a refresh", asyn
   assert.deepEqual(order, ["a", "b"], "the waiter noticed the new ceiling by itself");
   for (const h of held) h.release();
   await Promise.all(held.map((h) => h.done));
+});
+
+test("aborting a queued waiter's signal removes it without claiming a slot or disturbing later waiters", async () => {
+  const schedule = createCheckScheduler(1);
+  const order: string[] = [];
+  const first = holder(schedule, order, "a");
+  await tick();
+  assert.deepEqual(order, ["a"]);
+
+  const abort = new AbortController();
+  const reason = Symbol("withdrawn");
+  let cancelledRan = false;
+  const withdrawn = schedule(async () => {
+    cancelledRan = true;
+    order.push("b");
+  }, { signal: abort.signal });
+  const third = holder(schedule, order, "c");
+  await tick();
+
+  abort.abort(reason);
+  await assert.rejects(withdrawn, (err) => err === reason);
+  assert.equal(cancelledRan, false);
+
+  first.release();
+  await tick();
+  assert.deepEqual(order, ["a", "c"], "the freed slot went straight to c");
+  third.release();
+  await Promise.all([first.done, third.done]);
+});
+
+test("an already-aborted signal rejects without taking a free check slot", async () => {
+  const schedule = createCheckScheduler(1);
+  const abort = new AbortController();
+  const reason = Symbol("already-aborted");
+  abort.abort(reason);
+  let ran = false;
+  await assert.rejects(
+    schedule(async () => { ran = true; }, { signal: abort.signal }),
+    (err) => err === reason,
+  );
+  assert.equal(ran, false);
+  // The free slot is still available.
+  const order: string[] = [];
+  const next = holder(schedule, order, "next");
+  await tick();
+  assert.deepEqual(order, ["next"]);
+  next.release();
+  await next.done;
+});
+
+test("aborting a signal after admission does not break slot release", async () => {
+  const schedule = createCheckScheduler(1);
+  const order: string[] = [];
+  const first = holder(schedule, order, "a");
+  await tick();
+
+  const abort = new AbortController();
+  let releaseSecond!: () => void;
+  const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  const second = schedule(async () => {
+    order.push("b");
+    await secondGate;
+  }, { signal: abort.signal });
+  const third = holder(schedule, order, "c");
+  await tick();
+
+  first.release();
+  // Abort synchronously right after first finishes releasing (in the same turn after admission).
+  await first.done;
+  abort.abort(Symbol("too-late"));
+  await tick();
+  assert.deepEqual(order, ["a", "b"]);
+
+  releaseSecond();
+  await second;
+  await tick();
+  assert.deepEqual(order, ["a", "b", "c"]);
+  third.release();
+  await third.done;
 });

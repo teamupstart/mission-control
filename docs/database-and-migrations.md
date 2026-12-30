@@ -121,7 +121,7 @@ archives the binding. Existing databases start with an empty table. The request 
 retries, and the session ID and conversation key keep a pending packet with its original owner.
 
 `workflow_definitions.engine`, `workflow_definitions.copied_from`, and the shared views
-`workflow_owners` and `workflow_open_runs` (schema 195) prepare the database for multiple workflow
+`workflow_owners` and `workflow_open_runs` (schema 196) prepare the database for multiple workflow
 engines. Existing definitions are marked `engine = 'v1'` and `copied_from = NULL`, and the unique
 name index moves from `(normalized_name)` to `(engine, normalized_name)`
 (`idx_workflow_definitions_engine_normalized_name`) so separate engines may hold same-named

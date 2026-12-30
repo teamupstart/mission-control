@@ -285,7 +285,7 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
       return detail.deliveries.some((delivery) => delivery.kind === "evidence_capture_repair" && delivery.state === "delivered");
     }).toBe(true);
     // The daemon tests exercise these durable outcomes. Seed only their clock/budget
-    // disposition here to cover the operator's explanation without a real 15-minute wait.
+    // disposition here to cover the operator's explanation without a real 30-minute wait.
     const originalGate = withDaemonDb(daemon, (db) =>
       (db.prepare("SELECT gate_state_json FROM workflow_runs WHERE id = ?").get(runId) as { gate_state_json: string }).gate_state_json);
     const saved = JSON.parse(originalGate) as { preparationRecovery: Record<string, unknown> };
@@ -293,7 +293,7 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
       withDaemonDb(daemon, (db) => db.prepare("UPDATE workflow_runs SET gate_state_json = ? WHERE id = ?").run(
         JSON.stringify({ ...saved, preparationRecovery: { ...saved.preparationRecovery, state, ...(state === "exhausted" ? { attempts: 3 } : {}) } }), runId));
       await dashboard.reload();
-      await expect(header).toContainText(state === "stalled" ? "no new evidence was registered within 15 minutes" : "stopped after 3 attempts");
+      await expect(header).toContainText(state === "stalled" ? "no new evidence was registered within 30 minutes" : "stopped after 3 attempts");
     }
     for (const state of ["pending", "exhausted"]) {
       withDaemonDb(daemon, (db) => db.prepare("UPDATE workflow_runs SET current_phase = 'evidence_reconciliation_error', gate_state_json = ? WHERE id = ?").run(

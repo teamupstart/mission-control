@@ -9,6 +9,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { seedRepo, type DaemonHandle } from "../fixtures/daemon.ts";
 import { writeGhCloneScript, type FakeGhCloneScript } from "../fixtures/fake-agents.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
 import { offered } from "../fixtures/voice-form.ts";
@@ -1060,6 +1061,7 @@ test.describe("on a first run, with nothing indexed", () => {
       }
     });
     await dashboard.reload();
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: "Dispatch", exact: true }).click();
     const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
     await expect(dialog).toBeVisible();

@@ -3551,6 +3551,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdateWorkflowBindingSchema);
     if (!parsed.ok) return parsed.res;
+    if (parsed.data.checkDefault && !isIntentOperator(c)) return c.json({ error: "Only the operator can change check defaults." }, 403);
     const result = router.updateBinding(c.req.param("id"), parsed.data);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });

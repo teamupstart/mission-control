@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 
 import type { Locator, Page } from "@playwright/test";
 
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -175,6 +176,7 @@ async function seedParkedRun(
     (await api<Array<{ id: string }>>(daemon, "/api/sessions")).map((s) => s.id),
   );
 
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

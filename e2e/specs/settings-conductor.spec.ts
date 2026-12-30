@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
 
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { FAKE_CONDUCTOR_VERSION, readConductorInvocations } from "../fixtures/conductor.ts";
@@ -163,6 +164,7 @@ test("an installed engine registers a workspace and observes it through one hone
   await expect(detail(page).getByText("Ready", { exact: true })).toBeVisible();
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   const repo = dialog.getByPlaceholder("search repos or type a path…");
@@ -701,6 +703,7 @@ test.describe("with a verified local Conductor checkout", () => {
     await expect(conductorFact(page, "Dispatch ready")).toContainText("Yes", { timeout: 15_000 });
 
     await page.goto(`${daemon.baseURL}/#/fleet`);
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: "Dispatch" }).click();
     const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
     const repo = dialog.getByPlaceholder("search repos or type a path…");

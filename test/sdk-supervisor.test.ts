@@ -32,9 +32,13 @@ process.env.HARNESS_HOME = join(home, "state");
 
 const { closeDb, openDb, workCycleFor, openTaskSessionClosure, getTaskSessionClosure, clearTaskSessionClosure, getTask } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { MAX_RESUME_DEFERRALS, RESTART_CONTINUATION_PROMPT, SdkSupervisor } = await import(
-  "../src/server/sdk/supervisor.ts"
-);
+const {
+  MAX_RESUME_DEFERRALS,
+  RESTART_CONTINUATION_PROMPT,
+  SDK_LOOPBACK_TOKEN_CHECK_INTERVAL_MS,
+  SdkSupervisor,
+  startSdkLoopbackTokenMaintenance,
+} = await import("../src/server/sdk/supervisor.ts");
 const { CAPACITY_CONTINUATION_PROMPT, CAPACITY_RETRY_MAX_ATTEMPTS, capacityRetryPlan } = await import(
   "../src/server/sdk/capacity-retry.ts"
 );
@@ -1558,6 +1562,97 @@ test("an embedded session releases its disposable state home when its driver end
   } finally {
     fake.restore();
   }
+});
+
+test("restoreLiveLoopbackTokens heals a deleted token for a live embedded session and never recreates ended homes", async (t) => {
+  const tokenPath = join(home, "state", "token");
+  mkdirSync(join(home, "state"), { recursive: true });
+  const daemonToken = "sdk-live-restore-token-abc";
+  writeFileSync(tokenPath, `${daemonToken}\n`, { mode: 0o600 });
+  t.after(() => rmSync(tokenPath, { force: true }));
+
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  await supervisor.start(START);
+  const stateHome = fake.calls[0]?.stateHome;
+  assert.ok(stateHome);
+  const tokenFile = join(stateHome, "loopback-token");
+
+  // Delete loopback-token while the SDK session is live, then verify restoreLiveLoopbackTokens heals it.
+  rmSync(tokenFile, { force: true });
+  assert.equal(existsSync(tokenFile), false);
+  assert.equal(supervisor.restoreLiveLoopbackTokens(), 1);
+  assert.equal(existsSync(tokenFile), true);
+  assert.equal(fs.readFileSync(tokenFile, "utf8").trim(), daemonToken);
+  assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
+  assert.equal(supervisor.restoreLiveLoopbackTokens(), 0, "present token needs no rewrite");
+
+  // Once the driver ends, the home is removed and restoreLiveLoopbackTokens leaves it gone.
+  handle.end();
+  await waitFor(() => !existsSync(stateHome));
+  assert.equal(supervisor.restoreLiveLoopbackTokens(), 0);
+  assert.equal(existsSync(stateHome), false);
+});
+
+test("startSdkLoopbackTokenMaintenance restores deleted embedded session tokens on its 30s interval and survives tick errors", async (t) => {
+  const tokenPath = join(home, "state", "token");
+  mkdirSync(join(home, "state"), { recursive: true });
+  const daemonToken = "sdk-interval-restore-token-xyz";
+  writeFileSync(tokenPath, `${daemonToken}\n`, { mode: 0o600 });
+  t.after(() => rmSync(tokenPath, { force: true }));
+
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  await supervisor.start(START);
+  const stateHome = fake.calls[0]?.stateHome;
+  assert.ok(stateHome);
+  const tokenFile = join(stateHome, "loopback-token");
+  rmSync(tokenFile, { force: true });
+
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let ticks = 0;
+  const originalError = console.error;
+  const errors: unknown[][] = [];
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  const stop = startSdkLoopbackTokenMaintenance({
+    restoreLiveLoopbackTokens() {
+      ticks += 1;
+      if (ticks === 1) throw new Error("transient failure");
+      return supervisor.restoreLiveLoopbackTokens();
+    },
+  });
+  t.after(() => {
+    stop();
+    console.error = originalError;
+    handle.end();
+  });
+
+  // First tick throws, gets caught and logged without stopping the interval.
+  t.mock.timers.tick(SDK_LOOPBACK_TOKEN_CHECK_INTERVAL_MS);
+  assert.equal(ticks, 1);
+  assert.equal(errors.length, 1);
+  assert.equal(existsSync(tokenFile), false);
+
+  // Second tick runs restoreLiveLoopbackTokens and recreates the missing token file.
+  t.mock.timers.tick(SDK_LOOPBACK_TOKEN_CHECK_INTERVAL_MS);
+  assert.equal(ticks, 2);
+  assert.equal(existsSync(tokenFile), true);
+  assert.equal(fs.readFileSync(tokenFile, "utf8").trim(), daemonToken);
+
+  // Stopping the interval prevents further ticks.
+  stop();
+  rmSync(tokenFile, { force: true });
+  t.mock.timers.tick(SDK_LOOPBACK_TOKEN_CHECK_INTERVAL_MS);
+  assert.equal(ticks, 2);
+  assert.equal(existsSync(tokenFile), false);
 });
 
 test("an acknowledged human follow-up updates Goal only for its original conversation", async () => {

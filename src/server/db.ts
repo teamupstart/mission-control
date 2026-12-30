@@ -616,7 +616,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 192: the brief an agent wrote with its final voice reply, nullable like the report brief in 189.
 // 193: generic Mission Control system alerts (`system_notifications` table + status index).
 // 194: bounded Foreman hold claims per task-owned pull request.
-// 195: workflow engine marker (`workflow_definitions.engine`, `copied_from`), per-engine unique
+// 195: optional per-binding Command defaults for new workflow runs.
+// 196: workflow engine marker (`workflow_definitions.engine`, `copied_from`), per-engine unique
 //      workflow names (`idx_workflow_definitions_engine_normalized_name`), and shared
 //      `workflow_owners` / `workflow_open_runs` views.
 // The number itself lives in `database-schema-version.ts`.
@@ -5635,6 +5636,7 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
     addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
     addColumn(d, "workflow_bindings", "judge_repair_policy_json", "TEXT");
+    addColumn(d, "workflow_bindings", "default_disabled_nodes_json", "TEXT");
     addColumn(d, "workflow_evidence_staging", "retained_submission_id", "TEXT");
     addColumn(d, "workflow_submissions", "owner_note_key", "TEXT");
     addColumn(d, "workflow_events", "owner_session_id", "TEXT");

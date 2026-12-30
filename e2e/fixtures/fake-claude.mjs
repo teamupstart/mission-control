@@ -1681,11 +1681,18 @@ function scoutCredential() {
     .find((server) => server.env?.MISSION_SCOUT_SESSION_LOCATOR)?.env.MISSION_SCOUT_SESSION_LOCATOR;
   const identity = locator ? `session:${locator}` : `pid:${process.pid}`;
   const key = createHash("sha256").update(identity).digest("hex");
-  try {
-    // oxlint-disable-next-line repository/test-temp-dirs -- This fake agent reads the capability dir the daemon wrote, which follows the inherited TMPDIR exactly as production does.
-    return readFileSync(join(tmpdir(), "mission-control-agent-capabilities",
-      `scouts-${process.env.MISSION_PORT ?? "7317"}`, key), "utf8").trim();
-  } catch { /* Legacy scout fixtures retain their original credential path below. */ }
+  const capabilitiesRoot = process.env.MISSION_AGENT_CAPABILITIES_DIR
+    ?? Object.values(servers).find((server) => server.env?.MISSION_AGENT_CAPABILITIES_DIR)?.env.MISSION_AGENT_CAPABILITIES_DIR;
+  const port = process.env.MISSION_PORT ?? "7317";
+  for (const dir of [
+    ...(capabilitiesRoot ? [join(capabilitiesRoot, `scouts-${port}`)] : []),
+    // oxlint-disable-next-line repository/test-temp-dirs -- Legacy fallback for pre-upgrade capability paths in TMPDIR.
+    join(tmpdir(), "mission-control-agent-capabilities", `scouts-${port}`),
+  ]) {
+    try {
+      return readFileSync(join(dir, key), "utf8").trim();
+    } catch { /* Try next candidate. */ }
+  }
   const direct = process.env.MISSION_SCOUT_SUBMISSION_CREDENTIAL;
   if (direct) return direct;
   const isolatedFile = process.env.MISSION_SCOUT_SUBMISSION_CREDENTIAL_FILE;

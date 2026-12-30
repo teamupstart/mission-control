@@ -7,6 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { CONVERSATION_TEXT_MAX_LENGTH } from "../../src/shared/protocol.ts";
 import { WRAPUP_PR } from "../../src/shared/queue.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { argvValue, recordsIn } from "../fixtures/records.ts";
@@ -660,6 +661,7 @@ test("Foreman removes automatic review and separates CI follow-through from GitH
   }, "PUT");
   await dashboard.goto(daemon.baseURL);
 
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: /Foreman - the auto-responder/ }).click();
   const popover = dashboard.getByRole("dialog", { name: "Foreman settings" });
   await expect(popover).toBeVisible();
@@ -701,6 +703,7 @@ test("Foreman removes automatic review and separates CI follow-through from GitH
   }).toEqual({ comments: true, ci: false, recovery: false });
 
   await dashboard.reload();
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: /Foreman - the auto-responder/ }).click();
   const reopened = dashboard.getByRole("dialog", { name: "Foreman settings" });
   await expect(reopened.getByRole("checkbox", {
@@ -984,6 +987,7 @@ test.describe(() => {
   }) => {
     await api(daemon, "/api/foreman/config", { enabled: true, trackCiFailures: true }, "PUT");
     await dashboard.goto(daemon.baseURL);
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: /Foreman - the auto-responder/ }).click();
 
     const popover = dashboard.getByRole("dialog", { name: "Foreman settings" });
@@ -1291,7 +1295,7 @@ test("the dispatched agent resolves normal Mission Control state to a disposable
   expect(record.fleetHome).toBeNull();
   expect(record.harnessHome).toBeNull();
   expect(record.resolvedMissionState).toBe(record.missionHome);
-  expect(record.stateProbe).toContain("mission-control-agent-state");
+  expect(record.stateProbe).toContain(join("runtime", "agent-state"));
   expect(existsSync(record.stateProbe)).toBe(true);
   expect(record.hasMissionApiToken).toBe(false);
   expect(record.missionApiTokenFile).toContain(record.missionHome!);

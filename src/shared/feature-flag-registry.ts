@@ -11,6 +11,9 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
+/** Preview for the Scouts reader's prompt divider and full reader view. */
+export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
+
 /** Preview for the fenced code block Copy button. */
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 
@@ -82,6 +85,7 @@ export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_CHECK_CONTROLS_FLAG_ID = "workflow-check-controls" as const;
 export const WORKFLOW_STAGE_LEDGER_FLAG_ID = "workflow-inbox-stage-ledger" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
 export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
@@ -398,6 +402,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change which workflow runs call for attention.",
     keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
+  },
+  {
+    id: WORKFLOW_CHECK_CONTROLS_FLAG_ID,
+    label: "Workflow check controls",
+    description: "Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.",
+    stage: "preview",
+    sessionSetting: "Only the operator can authorize changes to workflow coverage and check priority.",
+    keywords: ["workflow", "checks", "queue", "disabled", "commands"],
   },
   {
     id: WORKFLOW_STAGE_LEDGER_FLAG_ID,
@@ -933,6 +945,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
     keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors", "database", "backup", "backups"],
+  },
+  {
+    id: SCOUT_READER_LAYOUT_FLAG_ID,
+    label: "Scout reader layout",
+    description: "Size a scout's prompt or open a full reader.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["scouts", "scout", "report", "reader", "prompt", "divider", "resize", "collapse", "full screen"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

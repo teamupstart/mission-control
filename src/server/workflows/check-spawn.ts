@@ -95,7 +95,7 @@ export interface CheckSpawnOutcome {
   supervisor: CheckSupervisorIdentity | null;
 }
 
-/** How long the shim gets to say "ready". Generous: it is one `node` start, nothing else. */
+/** Bound a stuck supervisor start independently of the command's longer deadline. */
 const DEFAULT_READY_MS = 30_000;
 
 /**
@@ -331,7 +331,9 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     request.attemptId,
     ...request.command,
   ];
-  const launch = applyBackgroundQos(runtime.command, argv);
+  // Background priority can starve even the shim's readiness handshake on a busy Mac.
+  // Clamp the whole tree to utility so the shim can still spawn the command directly.
+  const launch = applyBackgroundQos(runtime.command, argv, { tier: "utility" });
 
   let child: ChildProcess;
   try {
@@ -416,10 +418,10 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
    * abandoned, always abandoned.
    */
   let aborted = false;
-  const abortBeforeRelease = (reason: string): void => {
+  const abortBeforeRelease = (reason: string, details?: { supervisorTimedOut: true }): void => {
     if (aborted) return;
     aborted = true;
-    failure ??= infrastructure(reason);
+    failure ??= { kind: "infrastructure", reason, ...details };
     gate.destroy();
     child.kill("SIGKILL");
   };
@@ -429,6 +431,7 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
   const readyTimer = setAwakeTimeout(() => {
     abortBeforeRelease(
       `the check supervisor did not start within ${request.readyMs ?? DEFAULT_READY_MS}ms`,
+      { supervisorTimedOut: true },
     );
   }, request.readyMs ?? DEFAULT_READY_MS);
 
@@ -448,6 +451,7 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     if (!supervisor) {
       abortBeforeRelease(
         `the check supervisor did not start within the command's ${request.timeoutMs}ms timeout`,
+        { supervisorTimedOut: true },
       );
       return;
     }

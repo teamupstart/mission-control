@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
 
-// Schema 195: workflow_definitions gains engine + copied_from, unique workflow names scope per
+// Schema 196: workflow_definitions gains engine + copied_from, unique workflow names scope per
 // engine, and shared SQL views workflow_owners and workflow_open_runs expose active owners and
 // unfinished runs across engines.
 
@@ -69,8 +69,8 @@ function viewsOf(d: DatabaseSync): string[] {
   ).map((v) => v.name);
 }
 
-test("a fresh database gains schema 195 engine columns, per-engine name index and both shared views", () => {
-  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 195);
+test("a fresh database gains schema 196 engine columns, per-engine name index and both shared views", () => {
+  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 196);
   const fresh = new DatabaseSync(join(home, "fresh.db"));
   try {
     db.upgradeDatabaseToCurrentSchema(fresh);
@@ -112,7 +112,7 @@ test("a fresh database gains schema 195 engine columns, per-engine name index an
   }
 });
 
-test("a schema 194 database upgrades with workflows marked v1, views populated accurately, and legacy settings backups parsing cleanly", () => {
+test("a schema 195 database upgrades with workflows marked v1, views populated accurately, and legacy settings backups parsing cleanly", () => {
   const d = db.openDb();
   const store = new WorkflowStore(d);
   const graph = JSON.stringify({
@@ -207,13 +207,13 @@ test("a schema 194 database upgrades with workflows marked v1, views populated a
   );
   store.setRunState("run-done", "completed", "complete", null, 33);
 
-  // Roll the database back to schema 194 (before engine/copied_from and the shared views existed).
+  // Roll the database back to schema 195 (before engine/copied_from and the shared views existed).
   d.exec(`
     PRAGMA foreign_keys = OFF;
     DROP VIEW IF EXISTS workflow_owners;
     DROP VIEW IF EXISTS workflow_open_runs;
     DROP INDEX IF EXISTS idx_workflow_definitions_engine_normalized_name;
-    CREATE TABLE workflow_definitions_194 (
+    CREATE TABLE workflow_definitions_195 (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       normalized_name TEXT NOT NULL,
@@ -227,7 +227,7 @@ test("a schema 194 database upgrades with workflows marked v1, views populated a
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
-    INSERT INTO workflow_definitions_194 (
+    INSERT INTO workflow_definitions_195 (
       id, name, normalized_name, description, draft_graph_json, completion_policy_json,
       binding_defaults_json, draft_revision, current_version_id, archived_at, created_at, updated_at
     )
@@ -236,11 +236,11 @@ test("a schema 194 database upgrades with workflows marked v1, views populated a
       binding_defaults_json, draft_revision, current_version_id, archived_at, created_at, updated_at
     FROM workflow_definitions;
     DROP TABLE workflow_definitions;
-    ALTER TABLE workflow_definitions_194 RENAME TO workflow_definitions;
+    ALTER TABLE workflow_definitions_195 RENAME TO workflow_definitions;
     CREATE UNIQUE INDEX idx_workflow_definitions_normalized_name
       ON workflow_definitions(normalized_name);
     PRAGMA foreign_keys = ON;
-    PRAGMA user_version = 194;
+    PRAGMA user_version = 195;
   `);
   assert.equal(columnsOf(d, "workflow_definitions").includes("engine"), false);
   assert.equal(viewsOf(d).includes("workflow_owners"), false);
@@ -364,7 +364,7 @@ test("a schema 194 database upgrades with workflows marked v1, views populated a
     1,
   );
 
-  // A pre-195 settings backup entry (omitting engine and copiedFrom) parses cleanly with defaults.
+  // A pre-196 settings backup entry (omitting engine and copiedFrom) parses cleanly with defaults.
   const legacyBackup = SettingsBackupWorkflowDefinitionSchema.parse({
     id: "wf-from-backup",
     name: "Backup Review",

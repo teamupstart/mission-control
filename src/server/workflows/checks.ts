@@ -152,6 +152,8 @@ export type CheckExecutionResult =
    */
   | (CheckInfrastructureFailure & {
     started?: boolean;
+    /** Either deadline expired while the supervisor still held the launch gate. */
+    supervisorTimedOut?: true;
     ranNothing?: boolean;
     /** The executor withheld the result because it could not account for the worktree. */
     cleanupFailed?: true;
@@ -219,12 +221,27 @@ export interface CheckSlot {
   reacquire(): Promise<void>;
 }
 
+type CheckQueueControls = {
+  snapshot(): { active: number; limit: number; depth: number; positions: Map<string, number> };
+  prioritize(attemptId: string): boolean;
+};
+
+export interface CheckScheduleOptions {
+  /** Only the initial admission has an identity. Reacquisition belongs to a started check. */
+  attemptId?: string;
+  /** Withdraws an unstarted wait from the queue without claiming a slot. */
+  signal?: AbortSignal;
+}
+
 /**
  * Runs `fn` once the shared check budget has a slot. Same shape as `ReviewScheduler`, with the
  * held slot handed to `fn`. A scheduler that hands none, such as a test's pass-through, simply
  * keeps the slot for the whole attempt.
  */
-export type CheckScheduler = <T>(fn: (slot?: CheckSlot) => Promise<T>) => Promise<T>;
+export type CheckScheduler = (<T>(
+  fn: (slot?: CheckSlot) => Promise<T>,
+  options?: CheckScheduleOptions,
+) => Promise<T>) & Partial<CheckQueueControls>;
 
 /**
  * The daemon's scheduler: a `CheckScheduler` whose ceiling can change while it runs.
@@ -236,7 +253,7 @@ export type CheckScheduler = <T>(fn: (slot?: CheckSlot) => Promise<T>) => Promis
  * a session, a settings restore - without each write path having to know this scheduler.
  * `refresh` does the same read at once, for a caller that wants it sooner.
  */
-export type LiveCheckScheduler = CheckScheduler & { refresh(): void };
+export type LiveCheckScheduler = CheckScheduler & CheckQueueControls & { refresh(): void };
 
 /** How often a waiting check looks at the ceiling again. */
 const CEILING_POLL_MS = 1_000;
@@ -251,17 +268,9 @@ export function createCheckScheduler(
 ): LiveCheckScheduler {
   const limit = (): number => usableConcurrency(typeof concurrency === "function" ? concurrency() : concurrency);
   let active = 0;
-  const waiting: Array<() => void> = [];
+  const waiting: Array<{ attemptId?: string; wake: () => void }> = [];
   let poll: ReturnType<typeof setInterval> | null = null;
-  // A waiter is admitted by whoever frees capacity, in arrival order, and the slot is counted
-  // for it BEFORE it wakes. A woken waiter that re-checked the count on its own could lose the
-  // slot to a newcomer and rejoin the queue behind everyone who arrived after it.
-  const admit = (): void => {
-    const ceiling = limit();
-    while (waiting.length > 0 && active < ceiling) {
-      active++;
-      waiting.shift()!();
-    }
+  const syncPoll = (): void => {
     if (waiting.length > 0 && !poll) {
       // Unreferenced: a daemon that is stopping must not be held open by a queue.
       poll = setInterval(admit, CEILING_POLL_MS);
@@ -271,13 +280,38 @@ export function createCheckScheduler(
       poll = null;
     }
   };
-  const take = (): Promise<void> => {
+  // A waiter is admitted by whoever frees capacity, in arrival order, and the slot is counted
+  // for it BEFORE it wakes. A woken waiter that re-checked the count on its own could lose the
+  // slot to a newcomer and rejoin the queue behind everyone who arrived after it.
+  const admit = (): void => {
+    const ceiling = limit();
+    while (waiting.length > 0 && active < ceiling) {
+      active++;
+      waiting.shift()!.wake();
+    }
+    syncPoll();
+  };
+  const take = ({ signal, attemptId }: CheckScheduleOptions = {}): Promise<void> => {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Check wait aborted"));
     if (waiting.length === 0 && active < limit()) {
       active++;
       return Promise.resolve();
     }
-    return new Promise<void>((resolve) => {
-      waiting.push(resolve);
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        const index = waiting.indexOf(waiter);
+        if (index === -1) return;
+        waiting.splice(index, 1);
+        syncPoll();
+        reject(signal?.reason ?? new Error("Check wait aborted"));
+      };
+      const wake = (): void => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const waiter = { attemptId, wake };
+      waiting.push(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
       admit();
     });
   };
@@ -285,8 +319,11 @@ export function createCheckScheduler(
     active--;
     admit();
   };
-  const schedule = async function schedule<T>(fn: (slot?: CheckSlot) => Promise<T>): Promise<T> {
-    await take();
+  const schedule = async function schedule<T>(
+    fn: (slot?: CheckSlot) => Promise<T>,
+    options?: CheckScheduleOptions,
+  ): Promise<T> {
+    await take(options);
     const state: { held: boolean; taking: Promise<void> | null } = { held: true, taking: null };
     const slot: CheckSlot = {
       release() {
@@ -316,7 +353,20 @@ export function createCheckScheduler(
       }
     }
   };
-  return Object.assign(schedule, { refresh: admit });
+  return Object.assign(schedule, {
+    refresh: admit,
+    snapshot() {
+      const positions = new Map<string, number>();
+      waiting.forEach(({ attemptId }, index) => { if (attemptId) positions.set(attemptId, index + 1); });
+      return { active, limit: limit(), depth: waiting.length, positions };
+    },
+    prioritize(attemptId: string) {
+      const index = waiting.findIndex(waiter => waiter.attemptId === attemptId);
+      if (index < 0) return false;
+      waiting.unshift(waiting.splice(index, 1)[0]!);
+      return true;
+    },
+  });
 }
 
 /** The sentence a build with no execution runtime gives, in one place so tests can name it. */

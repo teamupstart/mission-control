@@ -705,6 +705,7 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
       if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
       const parsed = await parseBody(c, schema);
       if (!parsed.ok) return parsed.res;
+      if (workflowAuthorization(c)?.() === false) return c.json({ error: "Workflow authority changed" }, 403);
       const result = await execute(manager, c.req.param("id")!, parsed.data, c);
       if (!result.ok) return workflowRuntimeFailure(c, result);
       const response = c.json({ ...present(manager, result.value), idempotent: result.idempotent ?? false });

@@ -1,4 +1,5 @@
 import {
+  clampScoutPromptHeight,
   clampSessionRailWidth,
   CONVERSATION_VIEWS,
   LAYOUT_MODES,
@@ -7,6 +8,7 @@ import {
   BLOCKED_PLACEMENTS,
   seedHiddenDisplayItems,
   seedLineHiddenDefault,
+  seedWorkflowStallDefault,
   TASK_KIND_CARD_STYLES,
   BACKGROUND_AGENTS_STYLES,
   CALL_SIGN_CARD_STYLES,
@@ -270,6 +272,10 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
         : UI_CONFIG_DEFAULTS.inbox.automaticSummaries,
     },
     inboxCategoriesSeeded: raw?.inboxCategoriesSeeded === true,
+    workflowStallDefaultApplied:
+      typeof raw?.workflowStallDefaultApplied === "boolean"
+        ? raw.workflowStallDefaultApplied
+        : UI_CONFIG_DEFAULTS.workflowStallDefaultApplied,
     richText: raw?.richText ?? UI_CONFIG_DEFAULTS.richText,
     keybindingHints: raw?.keybindingHints ?? UI_CONFIG_DEFAULTS.keybindingHints,
     guidedDispatch: raw?.guidedDispatch ?? UI_CONFIG_DEFAULTS.guidedDispatch,
@@ -324,6 +330,12 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     sessionRailWidth:
       typeof raw?.sessionRailWidth === "number" && Number.isFinite(raw.sessionRailWidth)
         ? clampSessionRailWidth(raw.sessionRailWidth)
+        : null,
+    // Only a stored `true` opens in reader view: anything else is the header every build drew.
+    scoutHeaderCollapsed: raw?.scoutHeaderCollapsed === true,
+    scoutPromptHeight:
+      typeof raw?.scoutPromptHeight === "number" && Number.isFinite(raw.scoutPromptHeight)
+        ? clampScoutPromptHeight(raw.scoutPromptHeight)
         : null,
     // Fresh arrays, for the reason above: the Top bar panel builds its next patch from what
     // it reads here, and a miss means the shipped bar - nothing hidden, nothing minimized.
@@ -389,7 +401,7 @@ export function readLegacySettings(): UiConfig | null {
  */
 export function readCache(): UiConfig {
   const raw = parseJson<Partial<UiConfig>>(read(CACHE_KEY));
-  return coerce(seedLineHiddenDefault(seedHiddenDisplayItems(raw)) as Partial<UiConfig> | null);
+  return coerce(seedWorkflowStallDefault(seedLineHiddenDefault(seedHiddenDisplayItems(raw))) as Partial<UiConfig> | null);
 }
 
 /** Mirror the daemon's copy locally, so the next load paints it without waiting. */

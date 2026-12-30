@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agyReviewBytes, chunkedReview } from "../src/server/inspector/chunked-review.ts";
+import { withPromptSchema } from "../src/server/llm/gemini.ts";
+import { agyReviewBytes, chunkedReply, chunkedReview } from "../src/server/inspector/chunked-review.ts";
 import { prepareInspectorReview } from "../src/server/inspector/review-core.ts";
 import { DEFAULT_SERIAL_WINDOW } from "../src/server/inspector/serial-review.ts";
 import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
@@ -111,5 +112,74 @@ test("serial review propagates account, spawn, network and timeout errors withou
       return '{"summary":"first"}';
     }, "fixture", 240000, 1000), error => error === failure);
     assert.equal(calls, 2);
+  }
+});
+
+function replyInput() {
+  const { brief, diff } = inputFor(6);
+  return {
+    brief, diff, diffTruncated: false,
+    original: { path: "source-0.ts", line: 17, title: "Check caller", body: "Original finding" },
+    thread: [{ author: "author", ours: false, body: "Did the caller change too?" }],
+  };
+}
+
+test("serial Gemini reply covers all UTF-8 sections before drafting, with bounded schemas and corrections", async () => {
+  const input = replyInput();
+  const parts: string[] = [];
+  let correction = false;
+  let drafts = 0;
+  const answer = await chunkedReply(input, async (prompt, _deadline, schema) => {
+    assert.ok(Buffer.byteLength(withPromptSchema(prompt, schema)) <= DEFAULT_SERIAL_WINDOW);
+    assert.match(prompt, /Did the caller change too/);
+    assert.match(prompt, /Do not call tools/);
+    if (!prompt.includes("## Reply evidence")) {
+      drafts++;
+      assert.equal(parts.join(""), input.diff);
+      assert.match(prompt, /group 1-4.*group 5-6/);
+      assert.match(JSON.stringify(schema), /"reply"/);
+      return '{"reply":"The caller changed too.","resolved":true}';
+    }
+    assert.doesNotMatch(JSON.stringify(schema), /"reply"|"resolved"/);
+    assert.match(prompt, /Original finding line: 17/);
+    if (prompt.includes("## Cross-file synthesis")) {
+      if (prompt.includes("file 1")) {
+        assert.match(prompt, /file 1.*file 2.*file 3.*file 4/);
+        return '{"summary":"group 1-4"}';
+      }
+      assert.match(prompt, /file 5.*file 6/);
+      return '{"summary":"group 5-6"}';
+    }
+    if (!correction) {
+      correction = true;
+      return "invalid";
+    }
+    if (parts.length === 0) assert.match(prompt, /previous reply was not valid JSON/);
+    parts.push(prompt.split("<untrusted-data>\n")[1]!.split("\n</untrusted-data>")[0]!);
+    return JSON.stringify({ summary: "file " + parts.length });
+  }, "fixture", 500000, 1000);
+  assert.equal(parts.length, 6);
+  assert.equal(drafts, 1);
+  assert.deepEqual(answer, { reply: "The caller changed too.", resolved: true });
+});
+
+test("serial Gemini reply fails closed on unfit evidence or an invalid final answer", async () => {
+  for (const failure of ["context", "synthesis", "draft"]) {
+    const input = replyInput();
+    if (failure === "context") input.thread[0]!.body = "界".repeat(50000);
+    let calls = 0;
+    let drafts = 0;
+    const answer = await chunkedReply(input, async (prompt, _deadline, schema) => {
+      calls++;
+      assert.ok(Buffer.byteLength(withPromptSchema(prompt, schema)) <= DEFAULT_SERIAL_WINDOW);
+      if (prompt.includes("## Reply evidence")) {
+        return JSON.stringify({ summary: failure === "synthesis" ? "界".repeat(15000) : "Examined" });
+      }
+      drafts++;
+      return "invalid";
+    }, "fixture", 500000, 1000);
+    assert.equal(answer, null);
+    if (failure === "context") assert.equal(calls, 0);
+    assert.equal(drafts, failure === "draft" ? 2 : 0);
   }
 });

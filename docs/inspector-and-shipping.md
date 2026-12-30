@@ -475,32 +475,49 @@ An explicit quota or account refusal calls for waiting for quota or restoring ac
 
 #### When the same Gemini review keeps failing
 
-After three consecutive empty review attempts with the same head and prompt byte count,
-Inspector stops sending the whole prompt. A changed size starts a new count. Follow-up
-replies and GitHub errors do not count as empty reviews. The count survives daemon restarts.
-There is no assumed Gemini failure threshold. A successful first review still takes one call.
+A new PR starts with a whole prompt. After three consecutive empty review attempts
+on the same head with the same prompt byte count, Inspector switches to serial review.
+Changing the head or byte count resets that streak. Follow-ups and GitHub errors do
+not count toward it.
 
-Inspector keeps the configured Gemini runner and tool restrictions. It groups files into
-up to 32 sections, splitting large files between lines. Each request, including guidance,
-prior findings and the agy response schema, must fit within 128,000 UTF-8 bytes. Inspector
-reviews sections in order and combines up to four results at a time for cross-file review.
-Each section and each synthesis has its own review timeout. A correction or fresh session
-uses the time remaining for that step. Inspector retains earlier findings through the
-final synthesis. Only the complete result can advance a review round
-or publish comments. The decision in `daemon.log` includes the PR key, `promptBytes` and
-`chunks`. A zero count means Inspector could not safely start the split review.
+For prompts over 128,000 UTF-8 bytes, two other failures trigger a serial pass in
+the same sweep. A follow-up can return no text even after the fresh session, or
+Gemini can return an answer that fails JSON or schema validation for either step.
+Inspector skips the oversized correction in that case. Once either large prompt
+needs a serial pass, Inspector remembers the choice for that PR across successful
+rounds, pushes and daemon restarts. Later reviews and replies over the budget go
+straight to sections. Smaller prompts keep their normal behavior. The budget is a
+packing rule, not a known Gemini failure threshold.
 
-Quota and account refusals, runner or connection failures and timeouts keep the normal
-retry backoff. For the same head and prompt size, Inspector restarts the split review
-without sending the whole prompt again. Partial results are discarded.
+Inspector keeps the configured Gemini runner and tool restrictions. It groups the
+entire diff into up to 32 sections, splitting large files between lines. Each serial
+request must fit within 128,000 UTF-8 bytes, including context, the agy response
+schema and any correction. Inspector reads sections in order and combines up to
+four results at a time. Each section and synthesis has its own timeout. A correction
+or fresh session uses the time remaining for that step.
+
+- **Review** retains earlier findings through cross-file synthesis. Only a complete
+  verdict can advance the round or publish findings.
+- **Reply** gives each section the original finding and thread. These calls collect
+  evidence only. After every section succeeds, Inspector asks for one reply using
+  the combined evidence and checks the head and base again before posting. A reply
+  does not count as a review. Failure leaves the question unanswered.
+
+For large prompts, `daemon.log` records the PR key, whole or serial mode, the step
+(`review` or `reply`), the original `promptBytes` including the schema, and `chunks`.
+Zero chunks means Inspector could not start safely. These decisions omit prompt text,
+reply content and tool arguments. Quota and account refusals, runner or connection
+failures and timeouts keep the normal retry backoff. Interrupted serial work restarts
+from the first section.
 
 If the Gemini diff was truncated, a request cannot fit, or a section or synthesis
-ends without a usable verdict after its allowed retries,
+ends without usable evidence, a verdict or a reply after its allowed retries,
 automatic review stops. **Runs** and the workflow **Inbox** show **too large for the Inspector**.
 Push a smaller change, or review the change yourself and choose **Waive Inspector for this head**
 in Runs. Check the pull request and commit in the confirmation and select **Waive review**.
 Mission Control checks GitHub again and refuses a stale head or unresolved feedback.
-The waiver applies only to that run and commit. It records **Waived**, leaves other workflow
+Resolve outstanding findings separately. A waiver never posts a reply or marks a question answered.
+It applies only to that run and commit. It records **Waived**, leaves other workflow
 checks in force and supplies no clean review for automatic merge. A push releases the size
 block. The new head needs its own review and may require a fresh workflow submission.
 

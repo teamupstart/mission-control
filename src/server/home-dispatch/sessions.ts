@@ -20,6 +20,7 @@ import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { onePressShortcutsEnabled } from "./one-press.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { REPO_SETUP_FLAG_ID, type RepoSetupRegistrationBlock } from "@shared/repo-setup.ts";
 import {
@@ -357,6 +358,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     offerLauncher: offered,
     launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    onePressShortcuts: onePressShortcutsEnabled(),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,

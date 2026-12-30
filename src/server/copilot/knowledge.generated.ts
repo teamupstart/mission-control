@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44944 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44978 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1453,6 +1453,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`local-inspector-opt-in\`|Local Inspector|opt-in preview|Review the submitted checkout in a workflow before opening a pull request.|
 |\`local-inspector-recovery\`|Automatic Local Inspector recovery|opt-in preview|Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.|
 |\`managed-session-completion\`|Managed session completion|default-on|Keep managed conversations recoverable until you explicitly complete them.|
+|\`one-press-shortcuts\`|One-press shortcuts|preview|One key per screen; needs Headless, mctl setup.|
 |\`outcome-ledger\`|Outcome ledger|preview|Record a learning outcome for every finished task, for headless mode and other harnesses to read.|
 |\`persona-repository-access\`|Persona repository access|default-on|Give selected workflow reviewers read-only access to the submitted checkout.|
 |\`pull-request-writing\`|Pull request writing instructions|default-on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
@@ -1916,4 +1917,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "ecac1712c36a6376ce4455acb622b355daa40a759c7ffa3b1674b8fdb1759db2";
+export const COPILOT_DIGEST_HASH = "4fed316848de2053f7dc477df764ef99db7f801909d70ce410486050ca6ff78a";

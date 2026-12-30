@@ -1,5 +1,5 @@
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import { CURRENT_MARK, LIVE_ASK, NEARBY_HEADING, NO_MATCH_LINE, NO_REPOS_LINE, NO_STREAM_MATCH_LINE, STEPS_LOADING, STEP_KEYS, STEP_TITLE, describePromptLine } from "@shared/launcher-wording.ts";
+import { CURRENT_MARK, LIVE_ASK, NEARBY_HEADING, NO_MATCH_LINE, NO_REPOS_LINE, NO_STREAM_MATCH_LINE, STEPS_LOADING, STEP_KEYS, STEP_TITLE, describePromptLine, type BacklogKey } from "@shared/launcher-wording.ts";
 import { workStreamColorLabel } from "@shared/work-stream.ts";
 import { drawProgress, type LauncherElements } from "./launcher-draw.ts";
 import type { LauncherState } from "./launcher-model.ts";
@@ -35,6 +35,10 @@ export const LIST_WINDOW = 8;
 export const PATH_COLUMNS = 90;
 
 export interface StepControls {
+  /** The launcher's one-press combination as a keycap, shown over the steps; absent while the preview is off. */
+  chord?: string;
+  /** Null where the Prompt takes no backlog key, so its hint names none. */
+  backlog?: BacklogKey;
   /** A row was pressed with the mouse: it becomes the choice. */
   onPick: (index: number) => void;
   /** The Prompt step's Save to backlog control was pressed: the same save as the backlog key. */
@@ -207,6 +211,7 @@ export function drawSteps(
   const lines: unknown[] = [
     ui.Text({ key: "step:summary", children: [ui.Text({ key: "step:dot", color: "claude", children: "● " }), ui.Text({ key: "step:what", bold: true, children: stepSummary(flow) })] }),
   ];
+  if (controls.chord) lines.unshift(ui.Text({ key: "step:screen", dimColor: true, children: `Launcher ${controls.chord}` }));
   const frame = (): unknown => ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
   if (state.phase === "running") {
     if (state.liveAsk !== undefined) {
@@ -241,7 +246,7 @@ export function drawSteps(
   }
   if (flow.error !== undefined) lines.push(ui.Text({ key: "step:error", color: "warning", children: `  ${flow.error}` }));
   const ask = flow.at === "prompt" ? `${describePromptLine(flow.kind)} · ` : "";
-  lines.push(ui.Text({ key: "step:keys", dimColor: true, children: `  ${ask}${STEP_KEYS[flow.at]}` }));
+  lines.push(ui.Text({ key: "step:keys", dimColor: true, children: `  ${ask}${flow.at === "prompt" && controls.backlog === null ? STEP_KEYS.promptNoBacklogKey : STEP_KEYS[flow.at]}` }));
   // The backlog key's twin for a pointer: one pressable row, so saving never needs the chord.
   if (flow.at === "prompt" && controls.onBacklog) {
     lines.push(ui.Box({ key: "step:backlog:row", flexDirection: "row", paddingLeft: 2, children: ui.Button({ key: "step:backlog", label: BACKLOG_BUTTON, plain: true, dimColor: true, onPress: controls.onBacklog }) }));

@@ -9,6 +9,13 @@ import { REPO_SETUP_FLAG_ID } from "./repo-setup.ts";
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
+/**
+ * The one owner of the One-press shortcuts preview's id: one combination per headless screen, and the
+ * right pane renamed Sessions. It does nothing without Headless mode.
+ * See `docs/headless-mode.md#one-press-shortcuts-preview`.
+ */
+export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
+
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
 /** Preview for the Scouts reader's prompt divider and full reader view. */
@@ -634,6 +641,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod", "background service", "launchd", "foreman"],
+  },
+  {
+    id: ONE_PRESS_SHORTCUTS_FLAG_ID,
+    label: "One-press shortcuts",
+    description: "One key per screen; needs Headless, mctl setup.",
+    stage: "preview",
+    sessionSetting: "Changes which keys Claude Code gives Mission Control, once mctl setup runs.",
+    keywords: ["shortcut", "keybinding", "ctrl+s", "ctrl+q", "headless", "claude code", "sessions", "inbox", "mctl setup"],
   },
   {
     id: TASK_SHAPING_FLAG_ID,

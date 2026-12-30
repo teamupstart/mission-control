@@ -378,11 +378,14 @@ export const PANE_TOGGLE_CLOSE = `${PANE_TOGGLE_HOTKEY} Close inbox`;
 export interface PaneToggle {
   open: boolean;
   onToggle: () => void;
+  /** The pane is called Sessions, under one-press shortcuts. */
+  sessions?: true;
 }
 
 /** The toggle's label: the band's own hotkey and what a press does. */
-export function paneToggleLabel(pane: Pick<PaneToggle, "open">): string {
-  return pane.open ? PANE_TOGGLE_CLOSE : PANE_TOGGLE_OPEN;
+export function paneToggleLabel(pane: Pick<PaneToggle, "open" | "sessions">): string {
+  const label = pane.open ? PANE_TOGGLE_CLOSE : PANE_TOGGLE_OPEN;
+  return pane.sessions ? label.replace("inbox", "sessions") : label;
 }
 
 /**

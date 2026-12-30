@@ -537,3 +537,9 @@ test("a failed Live enablement lands on After work even when it has one choice",
   assert.equal(refused.state.phase === "steps" && refused.state.flow.error, "Live delivery was not turned on.");
   assert.deepEqual(refused.effects, [{ type: "fillPrompt", text: "go" }]);
 });
+
+test("under one-press shortcuts the Prompt takes no backlog key, so ctrl+q goes on to the Inbox binding", () => {
+  const prompt = STEPS(press(loaded(), { type: "jump" }));
+  for (const letter of ["q", "s", "l", "f", "g", "o"]) assert.equal(decideKey(prompt, { key: letter, ctrl: true }, [], null), null, letter);
+  assert.ok(decideKey(prompt, { key: "return", action: "chat:submit" }, [], null), "Enter still starts the task");
+});

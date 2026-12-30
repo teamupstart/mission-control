@@ -1,6 +1,6 @@
 import type { DispatchIntent } from "@shared/home-dispatch.ts";
 import { launcherMenuRows, type LauncherMenuRow } from "@shared/launcher-menu.ts";
-import { CHECKING_TRUST_LINE, LAUNCHER_BACKLOG_KEY, PROMPT_EMPTY_LINE, savingLine, startingLine } from "@shared/launcher-wording.ts";
+import { CHECKING_TRUST_LINE, LAUNCHER_BACKLOG_KEY, PROMPT_EMPTY_LINE, savingLine, startingLine, type BacklogKey } from "@shared/launcher-wording.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { advance, landingStep, openFlow, repoChosen, type StepEvent, type StepFlow, type StepId } from "./launcher-steps.ts";
 
@@ -286,10 +286,10 @@ const PRINTABLE = /^.$/u;
  * the list. On the Prompt Enter starts the task and the backlog key saves it; every other key goes on
  * into the prompt box, which is the input. The box is never touched by these keys: Esc keeps what was typed.
  */
-function decideStepKey(flow: StepFlow, e: PromptKey): KeyDecision | null {
+function decideStepKey(flow: StepFlow, e: PromptKey, backlog: BacklogKey): KeyDecision | null {
   const back: KeyDecision = { event: { type: "flow", event: { type: "back" } }, take: true };
   if (flow.at === "prompt") {
-    if (e.ctrl && !e.meta && !e.shift && e.key === LAUNCHER_BACKLOG_KEY.key) return { event: { type: "submitSteps", when: "backlog", words: "" }, take: true, withPromptText: true };
+    if (e.ctrl && !e.meta && !e.shift && e.key === backlog?.key) return { event: { type: "submitSteps", when: "backlog", words: "" }, take: true, withPromptText: true };
     if (e.ctrl || e.meta) return null;
     if (e.key === "escape") return back;
     if (e.key === "return" && !e.shift && e.action === "chat:submit") return { event: { type: "submitSteps", when: "now", words: "" }, take: true, withPromptText: true };
@@ -312,8 +312,8 @@ function decideStepKey(flow: StepFlow, e: PromptKey): KeyDecision | null {
   return PRINTABLE.test(e.key) ? { event: null, take: true } : null;
 }
 
-export function decideKey(state: LauncherState, e: PromptKey, rows: readonly LauncherMenuRow[]): KeyDecision | null {
-  if (state.phase === "steps") return decideStepKey(state.flow, e);
+export function decideKey(state: LauncherState, e: PromptKey, rows: readonly LauncherMenuRow[], backlog: BacklogKey = LAUNCHER_BACKLOG_KEY): KeyDecision | null {
+  if (state.phase === "steps") return decideStepKey(state.flow, e, backlog);
   const plain = !e.ctrl && !e.meta;
   if (!plain) return null;
   if (state.phase === "menu") {

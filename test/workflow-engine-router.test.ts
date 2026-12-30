@@ -1191,3 +1191,178 @@ test("router routes recordRecoveryMove by run owner and stop() delegates to ever
   await router.stop();
   assert.deepEqual(stopped.sort(), ["v1", "v2"]);
 });
+
+test("archived primary V1 binding keeps active secondary binding visible for resumeNeedsEvidence and liveIntentRuns", async () => {
+  const suffix = randomUUID();
+  const db = openDb();
+  const registry = new Registry();
+  const store = new WorkflowStore(db);
+  const manager = new WorkflowManager(registry, store);
+  const v1Adapter = new V1WorkflowEngineAdapter(manager);
+  const router = new WorkflowEngineRouter(v1Adapter, null, registry);
+
+  try {
+    const sessionId = `s-sec-${suffix}`;
+    const noteKey = `nk-sec-${suffix}`;
+    const cwd = `/repo/sec-primary-${suffix}`;
+    const secondaryRepo = `/repo/sec-other-${suffix}`;
+    registry.applyDiscovery([discovered(sessionId, noteKey, cwd)]);
+    const session = registry.getSession(sessionId)!;
+
+    // Pick a shipped evidence-capable V1 workflow version (one containing a persona node).
+    const evidenceVersion = store
+      .workflowCatalog()
+      .map((wf) => (wf.currentVersionId ? store.getWorkflowVersionById(wf.currentVersionId) : null))
+      .find((ver) => ver !== null && ver.graph.nodes.some((node) => node.kind === "persona"));
+    assert.ok(evidenceVersion, "expected a shipped V1 workflow version with a persona node");
+    const verId = evidenceVersion.id;
+
+    const primaryBinding = store.insertBinding({
+      id: `b-sec-primary-${suffix}`,
+      workflowVersionId: verId,
+      noteKey,
+      sessionId,
+      sessionAgent: "claude",
+      sessionName: session.name,
+      sessionCwd: cwd,
+      sessionRepoRoot: cwd,
+      repoRoot: "",
+      triggerMode: "manual",
+      deliveryMode: "preview",
+      maxRepairRounds: 2,
+      now: 100,
+    });
+    const secondaryBinding = store.insertBinding({
+      id: `b-sec-other-${suffix}`,
+      workflowVersionId: verId,
+      noteKey,
+      sessionId,
+      sessionAgent: "claude",
+      sessionName: session.name,
+      sessionCwd: cwd,
+      sessionRepoRoot: cwd,
+      repoRoot: secondaryRepo,
+      triggerMode: "manual",
+      deliveryMode: "preview",
+      maxRepairRounds: 2,
+      now: 101,
+    });
+    const runId = `run-sec-${suffix}`;
+    store.createInitialSubmission(
+      {
+        id: runId,
+        binding: secondaryBinding,
+        intent: FIXTURE_RUN_INTENT,
+        triggerSource: "manual",
+        triggerKey: `trig-sec-${suffix}`,
+        now: 102,
+      },
+      {
+        id: `sub-sec-${suffix}`,
+        triggerSource: "manual",
+        triggerKey: `trig-sec-${suffix}`,
+        context: {},
+        evidence: {},
+        now: 102,
+      },
+    );
+
+    // Archive only the primary binding; the secondary binding and its live run remain active.
+    const archived = router.unbind(primaryBinding.id);
+    assert.equal(archived.ok, true);
+
+    const owner = router.ownership(noteKey);
+    assert.ok(owner);
+    assert.equal(owner.engine, "v1");
+    assert.equal(owner.bindingId, secondaryBinding.id);
+    assert.equal(owner.state, "active");
+    assert.equal(owner.acceptsEvidence, true);
+
+    assert.equal(router.resumeNeedsEvidence(session), true);
+
+    seedGoal(registry, sessionId, {
+      objective: "Keep secondary runs visible.",
+      prompt: "Keep secondary runs visible.",
+      promptRevision: 1,
+      objectiveVersion: 1,
+      resolvedPromptRevision: 1,
+      relationship: "initial",
+    });
+    const goal = registry.getGoal(sessionId)!;
+    const liveRuns = router.liveIntentRuns(sessionId, noteKey, goal);
+    assert.deepEqual(
+      liveRuns.map((run) => run.runId),
+      [runId],
+    );
+  } finally {
+    await manager.stop();
+  }
+});
+
+test("router launchBlock refuses stored v2 workflows when no V2 port is wired and ownsLastPrompt skips runs() enumeration", async () => {
+  const suffix = randomUUID();
+  const registry = new Registry();
+  const store = new WorkflowStore(openDb());
+  const manager = new WorkflowManager(registry, store);
+  const v1Adapter = new V1WorkflowEngineAdapter(manager);
+
+  try {
+    const v2WfId = `wf-unwired-v2-${suffix}`;
+    const v2VerId = `ver-unwired-v2-${suffix}`;
+    seedWorkflowRow(v2WfId, v2VerId, "v2");
+
+    const v1OnlyRouter = new WorkflowEngineRouter(v1Adapter, null, registry);
+    const v2Block = v1OnlyRouter.launchBlock(v2WfId);
+    assert.deepEqual(v2Block, { message: "Workflow engine v2 is not available" });
+
+    const missingBlock = v1OnlyRouter.launchBlock(`wf-nonexistent-${suffix}`);
+    assert.deepEqual(missingBlock, { message: "Choose a workflow with a published version" });
+
+    // ownsLastPrompt must invoke targeted per-engine checks without enumerating runs().
+    const { port: baseV1 } = createFakeV2Port(registry);
+    const { port: baseV2 } = createFakeV2Port(registry);
+    let runsCalls = 0;
+    let v1Checks = 0;
+    let v2Checks = 0;
+    const v1Port: WorkflowEnginePort = {
+      ...baseV1,
+      engine: "v1",
+      runs: () => {
+        runsCalls++;
+        return [];
+      },
+      ownsLastPrompt: () => {
+        v1Checks++;
+        return false;
+      },
+    };
+    const v2Port: WorkflowEnginePort = {
+      ...baseV2,
+      engine: "v2",
+      runs: () => {
+        runsCalls++;
+        return [];
+      },
+      ownsLastPrompt: (prompt) => {
+        v2Checks++;
+        return prompt.runId === "run-v2-targeted";
+      },
+    };
+    const router = new WorkflowEngineRouter(v1Port, v2Port, registry);
+    assert.equal(
+      router.ownsLastPrompt({
+        runId: "run-v2-targeted",
+        sessionId: "s-1",
+        episodeId: "ep-1",
+        promptedAt: 100,
+        promptRevision: 1,
+      }),
+      true,
+    );
+    assert.equal(runsCalls, 0);
+    assert.equal(v1Checks, 1);
+    assert.equal(v2Checks, 1);
+  } finally {
+    await manager.stop();
+  }
+});

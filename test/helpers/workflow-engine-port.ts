@@ -250,6 +250,18 @@ export function defineWorkflowEnginePortTests(
       assert.ok(f.port.runs().some((r) => r.id === runId));
       assert.ok(f.port.runs({ noteKey: f.noteKey }).some((r) => r.id === runId));
       assert.ok(f.port.runs({ sessionId: f.session.id }).some((r) => r.id === runId));
+      assert.equal(f.port.runs({ noteKey: "nk-unmatched-filter" }).length, 0);
+      assert.equal(f.port.runs({ sessionId: "session-unmatched-filter" }).length, 0);
+      assert.equal(
+        f.port.runs({ noteKey: "nk-unmatched-filter", sessionId: "session-unmatched-filter" }).length,
+        0,
+      );
+      assert.ok(
+        f.port.runs({ noteKey: f.noteKey, sessionId: "session-unmatched-filter" }).some((r) => r.id === runId),
+      );
+      assert.ok(
+        f.port.runs({ noteKey: "nk-unmatched-filter", sessionId: f.session.id }).some((r) => r.id === runId),
+      );
 
       const missing = f.port.cancel("run-does-not-exist", "req-missing");
       assert.equal(missing.ok, false);

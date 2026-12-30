@@ -2059,6 +2059,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         `dropped most of what it was given.`,
     );
   }
+  const resolvedDeps = resolveRouteDeps(deps);
   const {
     registry,
     reviews,
@@ -2111,12 +2112,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     voiceDecider,
     workStreams,
     systemNotifications,
-  } = resolveRouteDeps(deps);
+  } = resolvedDeps;
   const resolvedWorkflowRouter =
     suppliedWorkflowRouter ?? (suppliedWorkflows ? wrapWorkflowManager(suppliedWorkflows, registry) : null);
   const workflows = suppliedWorkflows;
   const effectiveDeps: RouteDeps = {
-    ...deps,
+    ...resolvedDeps,
     ...(resolvedWorkflowRouter ? { workflowRouter: resolvedWorkflowRouter } : {}),
     ...(workflows ? { workflows } : {}),
   };

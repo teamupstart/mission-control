@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dispatchIntentFor, mentionsMissionControl, startModeIn } from "../src/shared/home-dispatch.ts";
+import { dispatchIntentFor, followUpTiming, mentionsMissionControl, startModeIn, startTimingFor } from "../src/shared/home-dispatch.ts";
 import {
   DISPATCH_BACKLOG_LINE,
   MCTL_RUN_PERMISSION_RULE,
@@ -22,6 +22,7 @@ import {
   runGateFiled,
   runGatePrompt,
   runGateTaskRefusal,
+  runGateTurn,
   runGateTurnComplete,
 } from "../src/modv2/hooks/run-gate.ts";
 
@@ -487,7 +488,7 @@ test("an untyped prompt closes the gate its turn would have inherited, and the o
 test("a request is carried forward only while something is still needed to finish it", () => {
   const after = (answer: string, filed: boolean) => {
     say("run these in Mission Control");
-    if (filed) runGateFiled();
+    if (filed) runGateFiled(runGateTurn());
     runGateTurnComplete(answer, undefined);
     runGatePrompt(typed("now tidy the README"));
     return runGateTaskRefusal(START);
@@ -552,4 +553,43 @@ test("the Bash guard reads a quoted executable path and the substitutions of an 
     "cat <<EOF\nuse mctl run for that, today is $(date)\nEOF",
     'git commit -m "explain what /usr/bin/mctl does"',
   ]) assert.ok(!namesMctlRun(command), command);
+});
+
+test("a preview request holds every real call until the operator replies", () => {
+  say("Run this in Mission Control, but show me a preview first");
+  assert.match(runGateTaskRefusal(START)!, /dryRun true/);
+  assert.equal(runGateTaskRefusal({ ...START, dryRun: true }), null);
+  assert.match(runGateDispatchRefusal()!, /preview first/);
+  assert.match(runHint("now", true), /dryRun true/);
+  runGateTurnComplete("Here is the preview.", undefined);
+  runGatePrompt(typed("go ahead"));
+  assert.equal(runGateTaskRefusal(START), null);
+});
+
+test("a late result of an earlier request does not mark the newer one filed", () => {
+  say("run this in Mission Control");
+  const earlier = runGateTurn();
+  runGatePrompt(typed("run the other one in Mission Control"));
+  runGateFiled(earlier);
+  runGateTurnComplete("Should I go on?", undefined);
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(START), null);
+});
+
+test("handing work over after a save starts it, and a lone run order belongs to the task before it", () => {
+  for (const words of ["Hand this to Mission Control", "Send the docs fix to Mission Control", "Delegate it to Mission Control"]) {
+    assert.equal(followUpTiming("backlog", words), "now", words);
+  }
+  assert.equal(startTimingFor("Create task A in Mission Control. Run it now. File task B in Mission Control."), "each");
+});
+
+test("trust needs a question that asks about trust and a reply that does not hold back", () => {
+  assert.equal(approvesTrust("yes", "backend is not trusted. Should I use Codex?", "backend"), false);
+  for (const words of ["yes, do not proceed", "yes, stop", "trust it, but do not run it"]) {
+    assert.equal(approvesTrust(words, TRUST_QUESTION, "backend"), false, words);
+  }
+});
+
+test("heredoc-like text inside a quoted argument hides nothing", () => {
+  assert.ok(namesMctlRun("echo '<<EOF'\nmctl run x\nEOF"));
 });

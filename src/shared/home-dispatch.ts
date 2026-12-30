@@ -168,9 +168,12 @@ const RUN_VERBS = String.raw`(?:run|start|launch|kick\s+off|fire\s+off|dispatch|
 /** An order to run the work already named, not only to file it: "and start it", "run these". With a start-now order, it outranks a filing verb. */
 const RUNS_THAT = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:it|this|that|these|those|them)\b`, "i");
 /** An order to run something: "Run the docs task in Mission Control". */
-const ORDERS_WORK = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\b`, "i");
 /** An order to start at once: "start the fix now". */
 const ORDERS_NOW = new RegExp(String.raw`${ORDER_AT}(?:run|start|launch)\b[^.!?]*\b(?:now|immediately)\b`, "i");
+/** An order, after a save, that hands the work over: every verb that would start it in a fresh request. */
+const ORDERS_HANDOVER = new RegExp(String.raw`${ORDER_AT}(?:${RUN_VERBS}|send|hand|delegate|submit|offload)\b`, "i");
+/** A request to see the plan before anything is filed. */
+const PREVIEW_FIRST = /\b(?:(?:show|give)\s+me\s+(?:a\s+|the\s+)?preview|preview\s+(?:(?:it|this|that|them)\s+)?(?:first|before)|with\s+a\s+preview\s+first|dry[- ]run\s+(?:it|this|that|them|first))\b/i;
 /** Words that hand over more work beside the request already standing. */
 const SEPARATE_WORK = /\b(?:also|another|separately|as well|in addition)\b/i;
 /** A sentence that is nothing but the order to run it, which may follow the sentence that filed it: "Run it now." */
@@ -341,8 +344,15 @@ export type StartTiming = DispatchIntent | "each";
 /** `dispatchIntentFor`, telling a prompt that both runs and saves apart from one that only saves. */
 export function startTimingFor(prompt: string): StartTiming | null {
   const sentences = withoutQuotedText(prompt).split(/(?<=[.!?])(?=\s)|\n+/);
-  const ordersARun = sentences.some((sentence) => ONLY_A_RUN_ORDER.test(sentence));
-  const found = sentences.map((sentence) => sentenceIntent(sentence, ordersARun));
+  // A sentence that is only a run order belongs to the request before it, not to one filed after it.
+  const ordered = (from: number): boolean => {
+    for (const later of sentences.slice(from + 1)) {
+      if (ONLY_A_RUN_ORDER.test(later)) return true;
+      if (mentionsMissionControl(later)) return false;
+    }
+    return false;
+  };
+  const found = sentences.map((sentence, at) => sentenceIntent(sentence, ordered(at)));
   if (found.includes("backlog")) return found.includes("now") ? "each" : "backlog";
   return found.includes("now") ? "now" : null;
 }
@@ -358,8 +368,13 @@ export function followUpTiming(previous: StartTiming, reply: string): StartTimin
   if (matched === "each") return "each";
   if (matched !== null && matched !== previous && SEPARATE_WORK.test(own)) return "each";
   if (matched === "backlog") return "backlog";
-  if (matched === "now") return previous === "now" || ORDERS_WORK.test(own) || ORDERS_NOW.test(own) ? "now" : previous;
+  if (matched === "now") return previous === "now" || ORDERS_HANDOVER.test(own) || ORDERS_NOW.test(own) ? "now" : previous;
   return startModeIn(own) ?? (RUNS_THAT.test(own) ? "now" : previous);
+}
+
+/** Whether the person asked to see a preview before anything starts. */
+export function asksPreview(message: string): boolean {
+  return PREVIEW_FIRST.test(withoutQuotedText(message));
 }
 
 /** A reply that calls a request off. A substantive answer that also declines an option ("No, use backend", "don't run a review") is not one. */

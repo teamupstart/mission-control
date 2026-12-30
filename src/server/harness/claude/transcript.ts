@@ -264,9 +264,20 @@ function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
  * The words a person typed (at the terminal or through Remote Control) in this record, or null for
  * everything else: tool results, injected and meta records, notifications, peer messages and summaries.
  */
-export function assistantTextOf(o: unknown): string | null {
+export function assistantTurnOf(o: unknown): { text: string | null; ended: boolean; calls: string[] } | null {
   const record = decodeClaudeRecord(o);
-  return record?.role === "assistant" && record.text ? record.text : null;
+  if (record?.role !== "assistant") return null;
+  return { text: record.text || null, ended: record.final === true, calls: record.tools.flatMap((tool) => (tool.id && TASK_FILING_TOOL.test(tool.name) ? [tool.id] : [])) };
+}
+
+const TASK_FILING_TOOL = /^mcp__mission-control__(?:run_task|dispatch_task)$/;
+
+/** The ids of the tool calls a record answers without an error. */
+export function succeededCallsOf(o: unknown): string[] {
+  const content = (o as { type?: unknown; message?: { content?: unknown } } | null)?.message?.content;
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block: { type?: unknown; tool_use_id?: unknown; is_error?: unknown } | null) =>
+    block?.type === "tool_result" && block.is_error !== true && typeof block.tool_use_id === "string" ? [block.tool_use_id] : []);
 }
 
 export function typedPromptOf(o: unknown): string | null {

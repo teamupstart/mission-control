@@ -25,6 +25,7 @@ export const RUN_GUARD_MARKER = "has not asked for a Mission Control task";
 export const RUN_BACKLOG_LINE = "The operator asked for the backlog, or did not clearly ask to run it, so nothing was created: call run_task with shelve true.";
 export const RUN_NOW_LINE = "The operator asked to run it, so nothing was created: call run_task without shelve.";
 export const DISPATCH_BACKLOG_LINE = "The operator asked for the backlog, or did not clearly ask to run it, so nothing was started.";
+export const RUN_PREVIEW_LINE = "The operator asked for a preview first, so nothing was created: call run_task with dryRun true, show it, and wait for their reply.";
 /** What Claude's shell call to the `run` subcommand of `mctl` is answered with, dry run or not. */
 export const RUN_BASH_LINE = "Start Mission Control tasks with the run_task tool.";
 
@@ -85,7 +86,11 @@ function executableText(command: string): string {
       continue;
     }
     kept.push(line);
-    for (const match of line.matchAll(HEREDOC)) pending.push({ tag: match[2]!, runs: SHELL_WORD.test(line), expands: match[1] === "" });
+    for (const match of line.matchAll(HEREDOC)) {
+      // `<<EOF` inside a quoted argument opens nothing.
+      if (/['"]/.test(line.slice(0, match.index).replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, ""))) continue;
+      pending.push({ tag: match[2]!, runs: SHELL_WORD.test(line), expands: match[1] === "" });
+    }
   }
   return kept
     .join("\n")
@@ -121,6 +126,8 @@ const REVISES = /\?|\b(?:but|instead|rather|except|however|actually|change|switc
 /** An order to trust, opening a clause: "trust it", "and trust the repo". "If I trust it" and "can you trust this" are not one. */
 const TRUST_ORDER = /(?:^|[,.;:!]|\band\b|\bthen\b)\s*(?:(?:please|also|go ahead and)\s+)*trust\s+(?:it|this|that|the|my|our)\b/i;
 
+/** A reply that holds the work back agrees to nothing, whatever else it says. */
+const HOLDS_BACK = /\b(?:don'?t|do not|stop|cancel|abort|never\s*mind|hold off|not yet)\b/i;
 /** A condition or delay on an order to trust: "trust it after I inspect it" grants nothing yet. */
 const CONDITIONAL = /\b(?:if|when|once|after|until|unless|before|later|provided|as long as)\b/i;
 
@@ -131,8 +138,9 @@ const CONDITIONAL = /\b(?:if|when|once|after|until|unless|before|later|provided|
  */
 export function approvesTrust(message: string, asked: string | null = null, repoName = ""): boolean {
   const text = withoutQuotedText(message).trim();
-  if (text === "" || text.includes("?") || /\b(?:don'?t|do not|never|not|no)\b[^.!?]*\btrust/i.test(text)) return false;
-  const question = asked !== null && endsWithQuestion(asked) && /\btrust/i.test(asked);
+  if (text === "" || text.includes("?") || HOLDS_BACK.test(text) || /\b(?:never|not|no)\b[^.!?]*\btrust/i.test(text)) return false;
+  // The sentence that asks must be the one about trust: "It is not trusted. Should I use Codex?" asks something else.
+  const question = asked !== null && endsWithQuestion(asked) && /\btrust/i.test(asked.trim().split(/(?<=[.!?])\s+|\n+/).at(-1)!);
   const named = question && repoName !== "" && new RegExp(String.raw`(?<![\w-])${repoName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\w-])`, "i").test(asked);
   // A trust question about another repository is what this reply answers.
   if (question && !named) return false;
@@ -141,7 +149,7 @@ export function approvesTrust(message: string, asked: string | null = null, repo
 }
 
 /** The hint a prompt that asks for Mission Control work carries. */
-export function runHint(intent: StartTiming): string {
+export function runHint(intent: StartTiming, preview = false): string {
   const what = intent === "now" ? "run this now" : intent === "backlog" ? "save this to the backlog" : "run some tasks and save others";
   const when = intent === "backlog"
     ? "Pass shelve true, because they asked for the backlog or did not clearly ask to run it."
@@ -150,7 +158,9 @@ export function runHint(intent: StartTiming): string {
       : "Leave shelve out for the tasks they asked to run, and pass shelve true for the ones they asked to file or save; when unsure about a task, save it.";
   return [
     `This prompt may ask to ${what} in Mission Control.`,
-    "If their own words name Mission Control as where the work goes, call run_task once for each task they named, with no preview and without asking them to approve.",
+    preview
+      ? "They asked for a preview first: call run_task with dryRun true for each task, show the previews and wait for their reply before any real call."
+      : "If their own words name Mission Control as where the work goes, call run_task once for each task they named, with no preview and without asking them to approve.",
     `Add only the settings their words imply (kind, agent, model, effort, repo, workStream when they name a work stream, and workflowId: null for no After work, or the workflow they name). ${when}`,
     "Start prerequisites first and pass their titles in dependsOn.",
     "If the repository is not trusted, ask them, and only after they say yes call again with trustRepo true.",

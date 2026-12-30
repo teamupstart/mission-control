@@ -16,8 +16,8 @@ import {
   type RunTaskPreview,
   type RunTaskRequest,
 } from "@shared/home-dispatch-run-task.ts";
-import { RUN_BACKLOG_LINE, RUN_NOT_ASKED_LINE, approvesTrust } from "@shared/headless-run-gate.ts";
-import { standingRequest } from "@shared/home-dispatch.ts";
+import { RUN_BACKLOG_LINE, RUN_NOT_ASKED_LINE, RUN_PREVIEW_LINE, approvesTrust } from "@shared/headless-run-gate.ts";
+import { asksPreview, standingRequest, startTimingFor } from "@shared/home-dispatch.ts";
 import { naturalKey } from "@shared/natural-names.ts";
 import { parseBody } from "../http-body.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
@@ -30,7 +30,7 @@ import { dispatchFromPlan, liveRunFacts, planRun, taskSummary, waitingOnOf, type
 import { changeRepositoryTrust } from "./trust.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 import { callerWorkerRefusal } from "./sessions.ts";
-import { typedConversation } from "./typed-request.ts";
+import { typedConversation, type TypedConversation } from "./typed-request.ts";
 
 // `POST /dispatch/run-task`: what the operator MCP tool `run_task` calls. It is `POST /dispatch/run`
 // for a caller that is not a registered home session: the same planner (`planRun`), the same live
@@ -76,9 +76,15 @@ const REQUEST_MESSAGES = 5;
  * One call's identity: the request as it was made, with every setting it named. It is stored on the task
  * it files, so a retry finds that task after a daemon restart, and any changed setting is a new task.
  */
-function requestKey(request: RunTaskRequest, repo: string): string {
+function requestKey(request: RunTaskRequest, repo: string, asked: string | null): string {
   const { dryRun: _dryRun, shelve, ...made } = planRequest(request, repo);
-  return createHash("sha256").update(JSON.stringify({ ...made, shelve: shelve === true })).digest("hex");
+  return createHash("sha256").update(JSON.stringify({ ...made, shelve: shelve === true, asked })).digest("hex");
+}
+
+/** The id of the newest typed message that asked for Mission Control work: asking again is a new request, not a retry. */
+function originatingRequest(conversation: TypedConversation | null): string | null {
+  const at = conversation?.typed.findLastIndex((message) => startTimingFor(message) !== null) ?? -1;
+  return at < 0 ? null : conversation!.ids[at]!;
 }
 
 /** The task an earlier attempt of this same call filed, if one is still standing. */
@@ -213,7 +219,8 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   // The planner and the dashboard's checks, exactly as `POST /dispatch/run` runs them. With no
   // repository the plan is built on the directory only so the other settings can be previewed.
   const facts: RunFacts = await liveRunFacts(deps);
-  const key = request.dryRun || root === null ? null : requestKey(request, root);
+  const conversation = request.dryRun ? null : typedConversation(request);
+  const key = request.dryRun || root === null ? null : requestKey(request, root, originatingRequest(conversation));
   // A retry's call sign is already held by the task the first attempt filed, so it is not asked for again.
   const retried = key !== null && request.callSign !== undefined && alreadyFiled(deps, key) !== undefined;
   const planned = planRun(planRequest(retried ? { ...request, callSign: undefined } : request, root ?? request.cwd), facts);
@@ -252,10 +259,10 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   const worker = callerWorkerRefusal(deps, c, { sessionId: request.sessionId ?? "", cwd: request.cwd });
   if (worker) return c.json({ error: `${worker.reason}, so nothing was created. Use create_task to save it to the backlog.`, code: "refused" } satisfies RunRefusal, 403);
   if (root === null) return fail(refuse("Repo is not set, so nothing was created. Name a repository.", 400, "invalid"));
-  const conversation = typedConversation(request);
   if (conversation !== null) {
     const timing = standingRequest(conversation.typed.slice(-REQUEST_MESSAGES));
     if (timing === null) return fail(refuse(RUN_NOT_ASKED_LINE));
+    if (asksPreview(conversation.typed.at(-1) ?? "")) return fail(refuse(RUN_PREVIEW_LINE));
     if (timing === "backlog" && request.shelve !== true) return fail(refuse(RUN_BACKLOG_LINE));
   }
   const retryKey = key!;
@@ -265,14 +272,20 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   };
   const retry = answerFiled();
   if (retry) return retry;
+  // The request's turn filed its work and ended: what calls now is not the operator.
+  if (conversation?.spent) return fail(refuse(RUN_NOT_ASKED_LINE));
   if (!trusted) {
     if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}. Nothing was created.`));
     if (request.trustRepo !== true) {
       return fail(refuse(`${preview.repo.name} is not trusted, so nothing was created. Ask the operator, and after they say yes call again with trustRepo: true, which trusts it for workflows.`));
     }
-    const last = conversation?.typed.at(-1);
-    if (last === undefined || !approvesTrust(last, conversation!.asked, preview.repo.name ?? "")) {
-      return fail(refuse(`${preview.repo.name} is not trusted and no typed yes to trusting it was found, so nothing was created. Ask the operator to reply "yes, trust it", or to trust it in Settings > Workflows.`));
+    // Another checkout with the same name makes the name ambiguous, so the exact path has to have been named.
+    const shared = (await listRepos()).some((other) => other !== root && basename(other) === basename(root!));
+    const last = conversation?.tied ? conversation.typed.at(-1) : undefined;
+    const exact = shared && !`${conversation?.asked ?? ""} ${last ?? ""}`.includes(root);
+    if (last === undefined || exact || !approvesTrust(last, conversation!.asked, shared ? root : (preview.repo.name ?? ""))) {
+      const what = shared ? root : preview.repo.name;
+      return fail(refuse(`${what} is not trusted and no typed yes to trusting it was found, so nothing was created. Ask the operator "Should I trust ${what}?" and call again after they say yes, or have them trust it in Settings > Workflows.`));
     }
   }
 

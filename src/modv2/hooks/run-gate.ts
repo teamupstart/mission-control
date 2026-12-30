@@ -1,10 +1,11 @@
-import { callsOff, followUpTiming, startTimingFor, type StartTiming } from "@shared/home-dispatch.ts";
+import { asksPreview, callsOff, followUpTiming, startTimingFor, type StartTiming } from "@shared/home-dispatch.ts";
 import {
   DISPATCH_BACKLOG_LINE,
   RUN_BACKLOG_LINE,
   RUN_BASH_LINE,
   RUN_NOT_ASKED_LINE,
   RUN_NOW_LINE,
+  RUN_PREVIEW_LINE,
   asksToFinish,
   namesMctlRun,
 } from "@shared/headless-run-gate.ts";
@@ -30,9 +31,13 @@ interface GateState {
   startMode: StartTiming;
   /** A task was filed or started under the open gate. */
   filed: boolean;
+  /** The operator asked to see a preview before anything starts. */
+  previewFirst: boolean;
+  /** Counts typed prompts, so a late tool result cannot mark a newer request. */
+  turn: number;
 }
 
-const INITIAL: Readonly<GateState> = { open: false, pending: false, startMode: "now", filed: false };
+const INITIAL: Readonly<GateState> = { open: false, pending: false, startMode: "now", filed: false, previewFirst: false, turn: 0 };
 
 let g: GateState = { ...INITIAL };
 
@@ -53,30 +58,38 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Start
   }
   // A prompt that calls the request off ends it, whatever else the matcher reads in it.
   if (callsOff(prompt.text, g.pending)) {
-    g = { ...INITIAL };
+    g = { ...INITIAL, turn: g.turn + 1 };
     return null;
   }
   const matched = startTimingFor(prompt.text);
   const startMode = g.pending ? followUpTiming(g.startMode, prompt.text) : (matched ?? "now");
-  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false };
+  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst: asksPreview(prompt.text), turn: g.turn + 1 };
   return matched;
 }
 
-/** A call under the open gate filed or started a task. */
-export function runGateFiled(): void {
-  if (g.open) g = { ...g, filed: true };
+/** The typed prompt a call is let through under, for `runGateFiled`. */
+export const runGateTurn = (): number => g.turn;
+
+/** Whether the standing request asked for a preview first. */
+export const runGatePreviewFirst = (): boolean => g.previewFirst;
+
+/** A call let through under `turn` filed or started a task. */
+export function runGateFiled(turn: number): void {
+  if (g.open && g.turn === turn) g = { ...g, filed: true };
 }
 
 /** A turn of the main conversation ended. A turn the operator did not open leaves a pending request as it was. */
 export function runGateTurnComplete(answer: string, agentId: string | undefined): void {
   if (agentId !== undefined || !g.open) return;
-  g = { ...g, open: false, pending: asksToFinish(answer, g.filed) };
+  g = { ...g, open: false, pending: g.previewFirst ? !g.filed : asksToFinish(answer, g.filed) };
 }
 
 /** The sentence a `run_task` call is refused with, or `null` when it may run. */
 export function runGateTaskRefusal(call: Record<string, unknown>): string | null {
   if (!g.open) return RUN_NOT_ASKED_LINE;
-  if (call.dryRun === true || g.startMode === "each") return null;
+  if (call.dryRun === true) return null;
+  if (g.previewFirst) return RUN_PREVIEW_LINE;
+  if (g.startMode === "each") return null;
   if (g.startMode === "backlog") return call.shelve === true ? null : RUN_BACKLOG_LINE;
   return call.shelve === true ? RUN_NOW_LINE : null;
 }
@@ -84,6 +97,7 @@ export function runGateTaskRefusal(call: Record<string, unknown>): string | null
 /** The sentence a `dispatch_task` call is refused with, or `null` when it may run. */
 export function runGateDispatchRefusal(): string | null {
   if (!g.open) return RUN_NOT_ASKED_LINE;
+  if (g.previewFirst) return RUN_PREVIEW_LINE;
   return g.startMode === "backlog" ? DISPATCH_BACKLOG_LINE : null;
 }
 

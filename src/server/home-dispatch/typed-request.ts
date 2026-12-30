@@ -1,7 +1,8 @@
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeProjectDir, CLAUDE_PROJECTS_DIR } from "../harness/claude/project-dir.ts";
-import { assistantTextOf, typedPromptOf } from "../harness/claude/transcript.ts";
+import { asksToFinish } from "@shared/headless-run-gate.ts";
+import { assistantTurnOf, succeededCallsOf, typedPromptOf } from "../harness/claude/transcript.ts";
 
 // What the person typed in the Claude Code session that is calling `run_task`, read from that
 // session's own transcript. A session with no mod has no other witness: the tool's arguments are
@@ -43,8 +44,11 @@ const modifiedAt = (path: string): number => {
   }
 };
 
-/** The end of the calling conversation's transcript, or null when none can be tied to the call. */
-function callingTail(call: CallingTranscript, projectsDir: string, now: number): string | null {
+/**
+ * The end of the calling conversation's transcript, or null when none can be found. `tied` says the call's
+ * own id is in it; otherwise it is only the session's recently written file, which `/clear` can leave stale.
+ */
+function callingTail(call: CallingTranscript, projectsDir: string, now: number): { text: string; tied: boolean } | null {
   const dir = claudeProjectDir(call.cwd, projectsDir);
   const own = call.sessionId && /^[\w-]+$/.test(call.sessionId) ? join(dir, `${call.sessionId}.jsonl`) : null;
   const marker = call.toolUseId ? `"${call.toolUseId}"` : null;
@@ -59,27 +63,37 @@ function callingTail(call: CallingTranscript, projectsDir: string, now: number):
     for (const path of new Set([...(own ? [own] : []), ...recent])) {
       if (modifiedAt(path) === 0) continue;
       const text = tail(path);
-      if (text.includes(marker)) return text;
+      if (text.includes(marker)) return { text, tied: true };
     }
   }
-  return own !== null && now - modifiedAt(own) < LIVE_MS ? tail(own) : null;
+  return own !== null && now - modifiedAt(own) < LIVE_MS ? { text: tail(own), tied: false } : null;
 }
 
 export interface TypedConversation {
   /** What the person typed, oldest first. */
   typed: string[];
+  /** The transcript's id for each of those messages. */
+  ids: string[];
   /** What Claude last said before the newest of those messages: the question it may answer. */
   asked: string | null;
+  /** A turn since the newest message filed work and ended with nothing left to ask. */
+  spent: boolean;
+  /** The transcript holds this very call. */
+  tied: boolean;
 }
 
 /** The calling conversation as the person typed into it, or null when its transcript cannot be identified. */
 export function typedConversation(call: CallingTranscript, projectsDir: string = CLAUDE_PROJECTS_DIR, now = Date.now()): TypedConversation | null {
-  const text = callingTail(call, projectsDir, now);
-  if (text === null) return null;
+  const found = callingTail(call, projectsDir, now);
+  if (found === null) return null;
   const typed: string[] = [];
+  const ids: string[] = [];
+  const calls = new Set<string>();
   let said: string | null = null;
   let asked: string | null = null;
-  for (const line of text.split("\n")) {
+  let filed = false;
+  let spent = false;
+  for (const line of found.text.split("\n")) {
     if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('"queued_command"')) continue;
     let record: unknown;
     try {
@@ -90,9 +104,24 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
     const prompt = typedPromptOf(record);
     if (prompt !== null) {
       typed.push(prompt);
+      ids.push(String((record as { uuid?: unknown }).uuid ?? typed.length));
       asked = said;
       said = null;
-    } else said = assistantTextOf(record) ?? said;
+      filed = false;
+      spent = false;
+      continue;
+    }
+    const turn = assistantTurnOf(record);
+    if (turn === null) {
+      if (succeededCallsOf(record).some((id) => calls.has(id))) filed = true;
+      continue;
+    }
+    for (const id of turn.calls) calls.add(id);
+    said = turn.text ?? said;
+    if (turn.ended && filed) {
+      spent ||= !asksToFinish(turn.text ?? "", true);
+      filed = false;
+    }
   }
-  return { typed, asked };
+  return { typed, ids, asked, spent, tied: found.tied };
 }

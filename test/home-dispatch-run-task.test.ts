@@ -182,13 +182,13 @@ test("an untrusted repository is said to be untrusted, the real call needs trust
 
   const unheard = await start({ cwd: repo, ...preview.confirm });
   assert.equal(unheard.status, 409, "trustRepo alone is the model's word");
-  transcript("trusting", "run this in Mission Control");
-  const unasked = await start({ cwd: repo, ...preview.confirm, sessionId: "trusting" });
+  transcript("trusting", "run this in Mission Control", toolCall("toolu_trust"));
+  const unasked = await start({ cwd: repo, ...preview.confirm, sessionId: "trusting", toolUseId: "toolu_trust" });
   assert.match(((await unasked.json()) as { error: string }).error, /no typed yes to trusting it/);
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
 
-  transcript("trusting", "run this in Mission Control", "yes, trust it");
-  const started = await start({ cwd: repo, ...preview.confirm, sessionId: "trusting" });
+  transcript("trusting", "run this in Mission Control", "yes, trust it", toolCall("toolu_trust"));
+  const started = await start({ cwd: repo, ...preview.confirm, sessionId: "trusting", toolUseId: "toolu_trust" });
   assert.equal(started.status, 200, await started.clone().text());
   const answer = runTask.RunTaskAnswerSchema.parse(await started.json());
   assert.equal(answer.trustedRepo, true);
@@ -303,8 +303,8 @@ test("a failure after the trust grant says the repository stayed trusted", async
   const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null })).text));
   const { TaskHarnessUnavailableError } = await import("../src/server/tasks.ts");
   mock.method(tasks, "create", () => { throw new TaskHarnessUnavailableError("launch refused"); });
-  transcript("trusting-then-failing", "run it in MC", "yes, trust it");
-  const failing = await start({ cwd: repo, ...preview.confirm, sessionId: "trusting-then-failing" });
+  transcript("trusting-then-failing", "run it in MC", "yes, trust it", toolCall("toolu_failing"));
+  const failing = await start({ cwd: repo, ...preview.confirm, sessionId: "trusting-then-failing", toolUseId: "toolu_failing" });
   assert.equal(failing.status, 400);
   const body = (await failing.json()) as { error: string; trustedRepo?: boolean };
   assert.match(body.error, /launch refused.*was trusted for workflows before this failed and stays trusted/);
@@ -555,12 +555,12 @@ test("a yes grants trust only when it answers the trust question for this reposi
   holdCreation();
   const call = { ...real(), trustRepo: true };
   for (const [id, question] of Object.entries({ other: "Should I use the repo checkout?", elsewhere: "frontend is not trusted. Should I trust it?" })) {
-    transcript(id, "run this in Mission Control", said(question), "yes");
-    assert.match(await refusalOf({ ...call, sessionId: id }), /no typed yes to trusting it/, id);
+    transcript(id, "run this in Mission Control", said(question), "yes", toolCall(`toolu_${id}`));
+    assert.match(await refusalOf({ ...call, sessionId: id, toolUseId: `toolu_${id}` }), /no typed yes to trusting it/, id);
     assert.deepEqual(getWorkflowPolicy().repoAllowlist, [], id);
   }
-  transcript("asked", "run this in Mission Control", said("repo is not trusted. Should I trust it?"), "yes");
-  await startedId({ ...call, sessionId: "asked" });
+  transcript("asked", "run this in Mission Control", said("repo is not trusted. Should I trust it?"), "yes", toolCall("toolu_asked"));
+  await startedId({ ...call, sessionId: "asked", toolUseId: "toolu_asked" });
   assert.ok(getWorkflowPolicy().repoAllowlist.includes(repo));
 });
 
@@ -590,4 +590,40 @@ test("a save is remembered as a save without the daemon's memory", async () => {
   const stored = openDb().prepare("SELECT origin_request_key FROM tasks WHERE id = ?").get(saved) as { origin_request_key: string | null };
   assert.ok(stored.origin_request_key, "the retry record is on the row, so a restart keeps it");
   assert.notEqual(await startedId(real()), saved);
+});
+
+const filedBy = (id: string, answer: string) => [
+  toolCall(id),
+  { type: "user", uuid: `r${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "Started." }] } },
+  { type: "assistant", uuid: `f${id}`, parentUuid: null, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: answer }] } },
+];
+
+test("a request whose turn filed its work and ended authorizes nothing more", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  transcript("spent", "run this in Mission Control", ...filedBy("toolu_first", "Started Nova. Anything else?"), toolCall("toolu_later"));
+  assert.equal(await refusalOf({ ...real(), sessionId: "spent", toolUseId: "toolu_later" }), RUN_NOT_ASKED_LINE);
+  transcript("open", "run these in Mission Control", ...filedBy("toolu_one", "Which repository should the second use?"), toolCall("toolu_two"));
+  await startedId({ ...real(), sessionId: "open", toolUseId: "toolu_two" });
+});
+
+test("asking again for the same work is a new task, and repeating the call is not", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const ask = (n: number) => ({ type: "user", uuid: `ask${n}`, origin: { kind: "human" }, message: { role: "user", content: "run it in Mission Control" } });
+  transcript("repeat", ask(1), toolCall("toolu_a"));
+  const call = { ...real(), sessionId: "repeat", toolUseId: "toolu_a" };
+  const first = await startedId(call);
+  assert.equal(await startedId(call), first);
+  transcript("repeat", ask(1), ask(2), toolCall("toolu_a"));
+  assert.notEqual(await startedId(call), first);
+});
+
+test("a preview request starts nothing, and trust needs a transcript that holds the call", async () => {
+  holdCreation();
+  transcript("previewing", "run this in Mission Control, but show me a preview first", toolCall("toolu_preview"));
+  assert.match(await refusalOf({ ...real(), sessionId: "previewing", toolUseId: "toolu_preview" }), /asked for a preview first/);
+  transcript("stale", "run this in Mission Control", "yes, trust it");
+  assert.match(await refusalOf({ ...real(), trustRepo: true, sessionId: "stale", toolUseId: "toolu_elsewhere" }), /no typed yes to trusting it/);
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
 });

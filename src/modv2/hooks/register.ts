@@ -25,7 +25,7 @@ import {
   type InboxSession,
 } from "./inbox-pane.ts";
 import { DISPATCH_TASK_TOOL, RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
-import { resetRunGate, runGateBashRefusal, runGateDispatchRefusal, runGateFiled, runGatePrompt, runGateTaskRefusal, runGateTurnComplete } from "./run-gate.ts";
+import { resetRunGate, runGateBashRefusal, runGateDispatchRefusal, runGateFiled, runGatePreviewFirst, runGatePrompt, runGateTaskRefusal, runGateTurn, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
@@ -597,7 +597,7 @@ export function register(on: On, options: PluginOptions): void {
     const intent = launcherKnownOff() ? null : runGatePrompt(e);
     // A new dispatch request moves the conversation on: a fix the operator declined must not be approved by the reply to it.
     if (intent) dropPendingWorkflowFix();
-    if (intent && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent)] });
+    if (intent && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent, runGatePreviewFirst())] });
     return next(e);
   });
 
@@ -622,8 +622,9 @@ export function register(on: On, options: PluginOptions): void {
     const call = e as unknown as Record<string, unknown>;
     const refusal = runGateTaskRefusal(call);
     if (refusal !== null) return { deny: refusal };
+    const turn = runGateTurn();
     const outcome = await next(e);
-    if (call.dryRun !== true && outcome.deny === undefined && !outcome.isError) runGateFiled();
+    if (call.dryRun !== true && outcome.deny === undefined && !outcome.isError) runGateFiled(turn);
     return outcome;
   });
 
@@ -631,8 +632,9 @@ export function register(on: On, options: PluginOptions): void {
   on("tool.call", { tool: DISPATCH_TASK_TOOL }, async ($, e, next) => {
     const refusal = launcherLive() ? runGateDispatchRefusal() : null;
     if (refusal !== null) return { deny: refusal };
+    const turn = runGateTurn();
     const outcome = await next(e);
-    if (outcome.deny === undefined && !outcome.isError) runGateFiled();
+    if (outcome.deny === undefined && !outcome.isError) runGateFiled(turn);
     return outcome;
   });
 

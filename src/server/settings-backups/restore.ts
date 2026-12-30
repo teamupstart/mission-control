@@ -384,6 +384,15 @@ export function preflightSettingsRestore(
     builtinWorkflows as SettingsBackupWorkflowDefinition[],
     (row) => `${workflowEngineOf(row)}\0${row.normalizedName}`,
   ));
+  const currentOperatorWorkflowById = new Map(operatorWorkflows.map((row) => [row.id, row]));
+  for (const row of staged.workflows) {
+    const existing = currentOperatorWorkflowById.get(row.id);
+    if (existing && workflowEngineOf(existing) !== workflowEngineOf(row)) {
+      blockers.push(
+        `workflow id ${row.id} belongs to engine ${workflowEngineOf(existing)}, not ${workflowEngineOf(row)}`,
+      );
+    }
+  }
 
   blockers.push(...keyedDuplicates(staged.workflowCommands, (row) => row.slot, "Command slot"));
   for (const slot of ["coderabbit", "inspector"] as const) {

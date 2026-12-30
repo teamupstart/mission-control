@@ -64,6 +64,26 @@ export interface WorkflowEngineRouterOptions {
    * `workflow_versions JOIN workflow_definitions`, and falls back to probing engines on bind.
    */
   resolveVersionEngine?: (versionId: string) => WorkflowEngine | null;
+  /**
+   * Optional resolver from a workflow definition id to its declared engine, used when no wired
+   * engine claims the workflow via `facts()`.
+   */
+  resolveWorkflowEngine?: (workflowId: string) => WorkflowEngine | null;
+}
+
+function defaultResolveWorkflowEngine(workflowId: string): WorkflowEngine | null {
+  if (workflowId.startsWith("builtin-workflow-v2:")) return "v2";
+  if (workflowId.startsWith("builtin-workflow:")) return "v1";
+  try {
+    const row = openDb()
+      .prepare(`SELECT engine FROM workflow_definitions WHERE id = ?`)
+      .get(workflowId) as { engine?: unknown } | undefined;
+    if (row?.engine === "v2") return "v2";
+    if (row?.engine === "v1") return "v1";
+  } catch {
+    // Database may not be initialized in pure in-memory router tests.
+  }
+  return null;
 }
 
 function defaultResolveVersionEngine(versionId: string): WorkflowEngine | null {
@@ -102,6 +122,7 @@ export class WorkflowEngineRouter {
   readonly move: WorkflowMovePort;
   readonly pullRequests: WorkflowPullRequestPort;
   private readonly resolveVersionEngine: (versionId: string) => WorkflowEngine | null;
+  private readonly resolveWorkflowEngine: (workflowId: string) => WorkflowEngine | null;
 
   constructor(
     readonly v1: WorkflowEnginePort,
@@ -110,6 +131,7 @@ export class WorkflowEngineRouter {
     options: WorkflowEngineRouterOptions = {},
   ) {
     this.resolveVersionEngine = options.resolveVersionEngine ?? defaultResolveVersionEngine;
+    this.resolveWorkflowEngine = options.resolveWorkflowEngine ?? defaultResolveWorkflowEngine;
 
     // Ensure no engine binds or reattaches a conversation that another engine already owns.
     v1.setOtherEngineOwnershipCheck?.((noteKey) => this.engineOwnsConversation(this.v2, noteKey));
@@ -255,8 +277,17 @@ export class WorkflowEngineRouter {
   }
 
   launchBlock(workflowId: string, launch?: WorkflowLaunchTarget): WorkflowLaunchBlock | null {
-    const owner = this.engineForWorkflow(workflowId) ?? this.v1;
-    return owner.launchBlock(workflowId, launch);
+    const owner = this.engineForWorkflow(workflowId);
+    if (owner) return owner.launchBlock(workflowId, launch);
+    const declaredEngine = this.resolveWorkflowEngine(workflowId);
+    if (declaredEngine) {
+      const target = this.engineFor(declaredEngine);
+      if (!target) {
+        return { message: `Workflow engine ${declaredEngine} is not available` };
+      }
+      return target.launchBlock(workflowId, launch);
+    }
+    return this.v1.launchBlock(workflowId, launch);
   }
 
   // ---- by binding ----
@@ -442,8 +473,6 @@ export class WorkflowEngineRouter {
   }
 
   ownsLastPrompt(prompt: DeliveredPromptRef): boolean {
-    const owner = this.engineForRun(prompt.runId);
-    if (owner) return owner.ownsLastPrompt(prompt);
     return this.engines().some((engine) => engine.ownsLastPrompt(prompt));
   }
 

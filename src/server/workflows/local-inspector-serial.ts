@@ -31,7 +31,7 @@ import { InspectorWaitPersisted, nextStep, recoveryLimits, subject, verifiedDecl
 import { canSplitInspectorUnit, planLocalInspector, type ReviewUnit } from "./local-inspector-plan.ts";
 import { declarationsInRange } from "./local-inspector-edits.ts";
 import { InventoryGap, type Entry } from "./local-inspector-inventory.ts";
-import { workflowLog } from "./log.ts";
+import { workflowErrorCode, workflowLog } from "./log.ts";
 import { AssignmentGap, openInspectorLedger, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 import { contentItem, inspectorPromptJson, type Assignment, type Source, type ReviewCapacity } from "./local-inspector-assignment.ts";
 import { assignedSources, inspectorQueryEvidence, MissingConsumerGap, readPriorLocations, safeText, verifyInspectorUnit } from "./local-inspector-evidence.ts";
@@ -249,12 +249,20 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
       effort: resolved.effort,
       ...(transport ? { transport } : {}),
     };
-    await review.confirmCancellations(runId, nodeId);
+    try {
+      await review.confirmCancellations(runId, nodeId);
+    } catch (error) {
+      workflowLog("warn", { event: "inspector_cancellation", run: runId, attempt: attemptId, error: workflowErrorCode(error) });
+      throw new ReviewGap("cancellation_unconfirmed");
+    }
     lease = await review.inspectorLease(submissionId, attemptId, signal, authorize);
     snapshot = lease.identity.digest;
     const resumable = runtime.automatic && !runtime.legacy;
     const inventory = await planLocalInspector({
       resumable,
+      legacyPages: runtime.legacy ? store.transact(db => db.prepare(
+        "SELECT input_digest FROM workflow_inspector_units WHERE attempt_id=? AND role='page' ORDER BY ordinal"
+      ).all(attemptId).map(row => String(row.input_digest))) : undefined,
       lease, submissionId, artifactDigest: snapshot, comparison, publicationTree, reviewedCommit: comparison.head,
       snapshotCommit: comparison.head === lease.descriptor.head ? undefined : await syntheticCommit(repoRoot, comparison.head),
       goal, open, round, signal, reviewerEvidence: input.reviewerEvidence, model: execution.model, context, serial: true, capacity: runtime.capacity,
@@ -330,6 +338,8 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     if (gap instanceof AssignmentGap && (gap.check === "missing_edit" || gap.check === "duplicate_source"))
       workflowLog("warn", { event: "inspector_unit", role: "inventory", state: "stop", error: gap.code,
         check: gap.check, expected: gap.expected, received: gap.received, reused: ledger?.reused ?? 0, retried: ledger?.retried ?? 0 });
+    else if (runtime.automatic && !ledger)
+      workflowLog("warn", { event: "inspector_unit", run: runId, role: "inventory", state: "stop", error: gap.code, reused: 0 });
     const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
     const repair = (gap.code === "authentication" || gap.code === "capability" || gap.code === "token_exhausted")
       && typeof gap.detail === "string"
@@ -366,6 +376,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   const closed = new Set<string>();
   const reopened = new Set<string>();
   let findingCount = 0, findingBytes = 0, reviewed = 0, synthesis = 0;
+  let loggedResume = false;
   class Redirect extends Error {
     constructor(readonly step: FollowUp) { super(step.code); }
   }
@@ -487,8 +498,11 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     if (saved?.call_id) {
       accept(saved.call_id, JSON.stringify(JSON.parse(saved.receipt_json).reply), saved.receipt_json, saved.origin);
     } else {
-      if (ledger.reused) workflowLog("info", { event: "inspector_unit", run: runId, role, state: "resume",
-        error: correction?.code ?? "missing", reused: ledger.reused, retried: ledger.retried });
+      if (!loggedResume && (ledger.restartReason || ledger.reused)) {
+        workflowLog("info", { event: "inspector_unit", run: runId, role, state: "resume",
+          error: ledger.restartReason ?? correction?.code ?? "missing", reused: ledger.reused, retried: ledger.retried });
+        loggedResume = true;
+      }
       // The one copied-login reread must share the original step deadline,
       // including the time it spends requeued for a model slot.
       let stepDeadline: number | undefined;

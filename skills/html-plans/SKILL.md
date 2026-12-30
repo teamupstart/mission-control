@@ -78,7 +78,7 @@ apply only to plans owned by this Mission Control workflow.
    requested scheduling. Read the exact revision's `readiness` through `read_plan`. A saved draft
    or approval alone never releases tasks. Mixed code-and-plan work keeps its normal merge edge.
 8. Before workflow handoff, register a gitignored UTF-8 evidence bundle with
-   `submit_workflow_evidence`: the current root Markdown, phase context, decisions, and exact
+   `submit_workflow_evidence`, or attach it to `submit_work`, whichever your launch text names: the current root Markdown, phase context, decisions, and exact
    revision identity. Include every Markdown filename and its exact full saved content, without
    truncation. A local preview URL alone is not evidence that a Persona can inspect. Tool-less
    Personas receive the frozen text; incomplete text refuses local workflow publication.

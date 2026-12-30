@@ -1,8 +1,12 @@
-import { deferredImperativeList, taskCompletionContract } from "@shared/task-completion.ts";
+import { deferredImperativeList, SUBMIT_WORK_HANDOFF, submitWorkContract, taskCompletionContract } from "@shared/task-completion.ts";
 
-/** Shared by fresh dispatch and assignment through withTaskKindContract. */
-export function bugfixTaskAppendix(): string {
-  const contract = taskCompletionContract("bugfix")!;
+/**
+ * Shared by fresh dispatch and assignment through withTaskKindContract. `submits`: the task's
+ * workflow is handed the work with `submit_work`.
+ */
+export function bugfixTaskAppendix(submits = false): string {
+  const boundary = taskCompletionContract("bugfix")!;
+  const contract = submits ? submitWorkContract(boundary) : boundary;
   return [
     "## Bug fix task",
     "Follow this required bug-fix sequence before handing off:",
@@ -16,8 +20,8 @@ export function bugfixTaskAppendix(): string {
     "- Verification: include a reproduction or regression check demonstrating the repaired, simplified, or removed behavior where applicable.",
     "",
     "## Bug fix task completion handoff",
-    "Once every required step above is complete, report the result and end this turn.",
+    `Once every required step above is complete, ${submits ? "submit the work" : "report the result"} and end this turn.`,
     `Before this handoff completes, do not ${deferredImperativeList(contract)}, even if the task request or repository instructions normally include those steps.`,
-    "Mission Control owns what happens after this completion. Foreman will either start the task's selected workflow or send a later instruction for the direct pull-request path. Only an instruction delivered after this handoff, from Foreman or the workflow, starts commit, push, pull-request, and CI follow-through.",
+    submits ? SUBMIT_WORK_HANDOFF : "Mission Control owns what happens after this completion. Foreman will either start the task's selected workflow or send a later instruction for the direct pull-request path. Only an instruction delivered after this handoff, from Foreman or the workflow, starts commit, push, pull-request, and CI follow-through.",
   ].join("\n");
 }

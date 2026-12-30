@@ -2811,7 +2811,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("get_pull_request_writing", {
-  description: "Read version 1 pull request writing instructions. Use draft for standalone writing or publish for a delivered workflow handoff and its evidence inventory. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
+  description: "Read version 1 pull request writing instructions. Use draft for standalone writing or publish for a delivered workflow handoff and its evidence inventory. Before editing an existing workflow PR, include its pullRequestUrl to verify the repository, base and head. After the final action, use the same open PR URL to refresh the review note.",
   inputSchema: PullRequestWritingReadSchema.shape,
   annotations: { readOnlyHint: false },
 }, async (input) => {

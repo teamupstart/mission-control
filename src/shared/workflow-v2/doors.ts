@@ -9,12 +9,11 @@ import {
 
 export const V2_DOORS = {
   publishCommand: null,
-  publishStep: "V2 workflows can't run Session Actions yet. Remove the step, or use a V1 workflow.",
-  taskLaunch: "A task can't be given a V2 workflow yet. Bind it to the running session instead, or choose a V1 workflow.",
+  publishStep: null,
+  taskLaunch: null,
   localPlan: "Local plans can't use a V2 workflow yet. Choose a V1 workflow.",
   ensemble: "Ensembles can't use a V2 workflow yet. Choose a V1 workflow.",
-  /** Read as "answer like a session without a workflow" while closed. Nothing is refused. */
-  pullRequestWriting: "V2 doesn't write pull request text yet.",
+  pullRequestWriting: null,
   move: "A session with a V2 workflow can't continue in a terminal yet. Unbind the workflow first.",
   sleep: "A session with a V2 workflow can't be put to sleep yet.",
   claudeCodeDispatch: "V2 workflows can't be used from Claude Code or mctl yet.",

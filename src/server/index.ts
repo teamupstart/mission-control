@@ -857,7 +857,8 @@ const workflowsV2 = new WorkflowsV2({
   // The same limit V1's Commands follow, so the two engines together run no more than you allow.
   scheduleCommand: checkScheduler, commands: workflowCommands,
   canBindSession: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
-  pullRequests: workflowsV1.pullRequests,
+  afterWorkSkills,
+  followCi: () => getForemanConfig().trackCiFailures,
 });
 const workflowRouter = new WorkflowEngineRouter(workflowsV1, workflowsV2, registry);
 // Every Persona and Session Action write, through any surface, refreshes workflow summaries.
@@ -871,6 +872,7 @@ connectCatalogEffects(workflows, personas, sessionActions);
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflowRouter.facts(task.workflowId)?.acceptsEvidence)
 );
+tasks.registerSubmitWorkText((task) => task.workflowId ? workflowRouter.launchInstructions(task.workflowId) : null);
 tasks.registerWorkflowNames((workflowId) => workflowRouter.facts(workflowId)?.name ?? null);
 tasks.registerWorkflowPromptOwnership((prompt) => workflowRouter.ownsLastPrompt(prompt));
 tasks.registerLocalPlanStore((target) => workflowRouter.localPlanStore(target));

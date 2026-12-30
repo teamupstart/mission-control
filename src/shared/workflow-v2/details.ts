@@ -149,6 +149,8 @@ export interface WorkflowV2RunDetails {
   summary: WorkflowRunSummary;
   state: V2RunState;
   result: V2RunResult | null;
+  /** When it finished or was stopped, or null while it is open. */
+  endedAt: number | null;
   /** One plain sentence that says what is going on. */
   sentence: string;
   waiting: { for: V2Wait; until: number | null; text: string } | null;

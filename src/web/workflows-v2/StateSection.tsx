@@ -17,13 +17,15 @@ const BUTTONS: ReadonlyArray<{ action: V2RunAction; label: string; hint: string;
 ];
 
 /** Where the run stands, in one sentence, and the buttons that do something right now. */
-export function StateSection({ details, session, busy, refused, act, onOpenSession }: V2SectionProps): React.JSX.Element {
+export function StateSection({ details, session, busy, refused, clearRefused, act, onOpenSession }: V2SectionProps): React.JSX.Element {
   const [stopping, setStopping] = useState(false);
   const [giving, setGiving] = useState(false);
   const press = (action: V2RunAction): void => {
     if (action === "stop") setStopping(true);
-    else if (action === "rounds") setGiving(true);
-    else void act(action);
+    else if (action === "rounds") {
+      clearRefused();
+      setGiving(true);
+    } else void act(action);
   };
   const { summary, waiting } = details;
   return (

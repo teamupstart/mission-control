@@ -204,6 +204,53 @@ test("the session, its Board tile, the Line and Runs show the same run, also onc
   }
 });
 
+test("a dialog says why it was refused, and never why something else was", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await allowV2(daemon);
+  const session = await bindV2(daemon, "Refused session", {
+    name: "Often refused", deliveryMode: "preview",
+    stages: [[{ name: "Never satisfied", marker: "E2E_FAIL_VERDICT" }, { name: "Easy judge", marker: "E2E_PASS_VERDICT" }]],
+  });
+  await askForWork(daemon, session);
+  await expect(page.getByRole("button", { name: "Dispatch" })).toBeVisible();
+  const run = await openRun(page, daemon, "Often refused");
+  await expect(run.getByRole("region", { name: "Message for the session" })).toContainText("E2E requested change", { timeout: 60_000 });
+  const refuse = (action: string, error: string): Promise<unknown> =>
+    page.route(`**/api/workflows-v2/runs/*/${action}`, (route) => route.fulfill({ status: 409, json: { error } }), { times: 1 });
+  const rounds = page.getByRole("dialog", { name: "Give more rounds" });
+  const guide = page.getByRole("dialog", { name: "Guide this reviewer's future rounds" });
+
+  // A button on the page is refused: the page says so, and a dialog opened next doesn't.
+  await refuse("submit", "Not submitted.");
+  await run.getByRole("button", { name: "Submit now" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Not submitted." })).toBeVisible();
+  await run.getByRole("button", { name: "Give more rounds" }).click();
+  await expect(rounds.getByRole("button", { name: "Give rounds" })).toBeEnabled();
+  await expect(rounds.getByRole("alert")).toHaveCount(0);
+
+  // A dialog's own refusal shows in it, and is gone when it is opened again.
+  await refuse("rounds", "No more rounds.");
+  await rounds.getByRole("button", { name: "Give rounds" }).click();
+  await expect(rounds.getByRole("alert")).toHaveText("No more rounds.");
+  await rounds.getByRole("button", { name: "Cancel" }).click();
+  await run.getByRole("button", { name: "Give more rounds" }).click();
+  await expect(rounds).toBeVisible();
+  await expect(rounds.getByRole("alert")).toHaveCount(0);
+  await rounds.getByRole("button", { name: "Cancel" }).click();
+
+  // One judge's refusal doesn't follow you to another judge.
+  await refuse("feedback", "Not saved.");
+  await run.getByRole("button", { name: "Critical feedback for Never satisfied" }).click();
+  await guide.getByLabel("Feedback for Never satisfied").fill("Only look at work.txt.");
+  await guide.getByRole("button", { name: "Save for future rounds" }).click();
+  await expect(guide.getByRole("alert")).toHaveText("Not saved.");
+  await page.keyboard.press("Escape");
+  await expect(guide).toBeHidden();
+  await run.getByRole("button", { name: "Critical feedback for Easy judge" }).click();
+  await expect(guide.getByLabel("Feedback for Easy judge")).toBeVisible();
+  await expect(guide.getByRole("alert")).toHaveCount(0);
+});
+
 test("what went wrong with one run never shows on another, and a slow answer doesn't pull you back", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await allowV2(daemon);

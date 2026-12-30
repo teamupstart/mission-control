@@ -177,8 +177,10 @@ export function createPosixProcessInspector(runner: CommandRunner = defaultComma
      * would silently truncate the command line. `lstart` is printed to a fixed width and
      * `command` renders control characters as escape TEXT, both of which are deterministic.
      */
-    readStartAndCommandSync(pid) {
-      const raw = runner.runSync("ps", ["-ww", "-o", "lstart=,command=", "-p", String(pid)], {
+    readStartAndCommandSync(pid, options) {
+      // Keep the variable-width command last. Priority can change and must never enter the identity.
+      const fields = options?.includePriority ? "pri=,lstart=,command=" : "lstart=,command=";
+      const raw = runner.runSync("ps", ["-ww", "-o", fields, "-p", String(pid)], {
         timeoutMs: 5_000,
         maxBuffer: 1024 * 1024,
       });
@@ -187,11 +189,13 @@ export function createPosixProcessInspector(runner: CommandRunner = defaultComma
       // nothing after them is not a row we understand, and guessing at a half-read one is
       // exactly what an identity must not do.
       const tokens = flattenProcessText(raw).split(" ");
+      const priority = options?.includePriority ? Number(tokens.shift()) : undefined;
+      if (priority !== undefined && !Number.isInteger(priority)) return null;
       if (tokens.length < 6) return null;
       const start = tokens.slice(0, 5).join(" ");
       const command = tokens.slice(5).join(" ");
       if (!start || !command) return null;
-      return { start, command };
+      return { start, command, ...(priority !== undefined && { priority }) };
     },
 
     readStartTimeSync(pid) {

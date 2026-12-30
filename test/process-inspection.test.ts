@@ -112,10 +112,16 @@ test("a utcStart listing prints the identity pass in UTC and the C locale, as th
 test("a start-and-command read splits the five lstart tokens from a flattened command", () => {
   const { runner } = recordingRunner({
     "ps -ww -o lstart=,command= -p 5": "Fri Jul  3 15:15:37 2026     node  -e\tshim\n",
+    "ps -ww -o pri=,lstart=,command= -p 5": " 20 Fri Jul  3 15:15:37 2026     node  -e\tshim\n",
+    "ps -ww -o pri=,lstart=,command= -p 6": "Fri Jul  3 15:15:37 2026     node  -e\tshim\n",
     "ps -ww -o lstart=,command= -p 6": "Fri Jul  3 15:15:37 2026\n",
   });
   const inspector = createPosixProcessInspector(runner);
   assert.deepEqual(inspector.readStartAndCommandSync(5), { start: "Fri Jul 3 15:15:37 2026", command: "node -e shim" });
+  assert.deepEqual(inspector.readStartAndCommandSync(5, { includePriority: true }), {
+    priority: 20, start: "Fri Jul 3 15:15:37 2026", command: "node -e shim",
+  });
+  assert.equal(inspector.readStartAndCommandSync(6, { includePriority: true }), null);
   assert.equal(inspector.readStartAndCommandSync(6), null, "a row with no command is not half an identity");
   assert.equal(inspector.readStartAndCommandSync(7), null, "an unreadable pid has no identity");
 });

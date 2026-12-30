@@ -228,6 +228,15 @@ test("a failed command gate is the blocker, and keeps its exit code and output",
   await expect(card.locator("pre.wf-run-check-output")).toContainText("E2E CHECK BOOM");
   await expect(card.locator("pre.wf-run-check-output")).not.toContainText("E2E EARLY MARKER");
   await expect(card).toContainText("exit 3");
+  if (process.platform === "darwin") {
+    const summary = card.locator(".wf-run-summary");
+    await expect(summary).toContainText(/macOS (utility|direct) launch, supervisor priority -?\d+, load averages \(1, 5, 15 min\) (\d+\.\d{2}, ){2}\d+\.\d{2}/);
+    await expect(card.locator("pre.wf-run-check-output")).not.toContainText("load averages");
+    if (process.env.MC_E2E_EVIDENCE) {
+      mkdirSync(EVIDENCE, { recursive: true });
+      await summary.screenshot({ path: `${EVIDENCE}check-scheduling.png` });
+    }
+  }
 
   let outputReads = 0;
   await dashboard.route("**/api/workflow-runs/*/attempts/*/command-output/*", async (route) => {

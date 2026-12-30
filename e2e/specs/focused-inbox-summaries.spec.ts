@@ -31,6 +31,7 @@ test("groups verified conversation Replies once, preserves originals and drafts 
   await enable(daemon);
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "reply-briefs", false);
   await api(daemon, "/api/voice/config", { spokenReplies: { replyFiling: "always", replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {
@@ -267,6 +268,7 @@ test("a gone session says its history is unavailable, a changed conversation ask
   await enable(daemon);
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "reply-briefs", false);
   await api(daemon, "/api/voice/config", { spokenReplies: { replyFiling: "always", replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {

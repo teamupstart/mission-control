@@ -5,26 +5,18 @@ The flag core stores one set of operator choices for this machine. The registry 
 **Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Guidance matching](task-shaping.md#guidance-matching) (`guidance-matching`),
-[Resident standing instructions](skills-and-settings.md#standing-instructions) (`resident-standing-instructions`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Independent voice surface placement](voice.md#independent-voice-surface-placement-preview) (`voice-surface-placement`, opt-in),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Workflow attention](workflows.md#workflow-attention-preview) (`workflow-inbox-cards`),
-[Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
 [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in),
 [Remote Control](sessions.md#remote-control) (`remote-control`),
-[Work streams](#work-streams) (`work-streams`),
 [Cost dashboard](sessions.md#cost-dashboard-preview) (`cost-dashboard`),
-[Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) (`worktrees-split-view`),
-[Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`),
-[Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`),
 [System alerts](attention-and-alerts.md#system-alerts-preview) (`system-notifications`),
-[Report briefs](#report-briefs) (`report-briefs`),
-[Reply briefs](#reply-briefs) (`reply-briefs`),
-[Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`),
-[Workflows V2](workflows-v2.md) (`workflows-v2`, opt-in) and
-[Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
+[Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`),
+[Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`) and
+[Workflows V2](workflows-v2.md) (`workflows-v2`, opt-in) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -41,7 +33,18 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback) (`resident-model-fallback`),
 [Resident loop settings](residents.md#resident-loop-settings) (`resident-loop-settings`),
-[Clone repositories from GitHub](configuration.md#clone-repositories-from-github) (`repository-clone`) and
+[Resident standing instructions](skills-and-settings.md#standing-instructions) (`resident-standing-instructions`),
+[Clone repositories from GitHub](configuration.md#clone-repositories-from-github) (`repository-clone`),
+[Copy button on code blocks](ui.md#copy-button-on-code-blocks) (`code-block-copy`),
+[Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings) (`worktrees-split-view`),
+[Inbox settings hub](attention-and-alerts.md#focused-inbox) (`inbox-settings-hub`),
+[Report briefs](#report-briefs) (`report-briefs`),
+[Reply briefs](#reply-briefs) (`reply-briefs`),
+[Work streams](#work-streams) (`work-streams`),
+[Task source sync review](dispatch-and-backlog.md#keeping-imported-backlog-tasks-updated) (`task-source-sync-review`),
+[GitHub task kind mapping editor](dispatch-and-backlog.md#task-kind-from-a-github-label) (`github-kind-mapping-editor`),
+[Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
+[Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp) (`workflow-mcp-authoring`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
 The voice flags [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
@@ -119,8 +122,8 @@ preserving saved independent placements in SQLite for when it is re-enabled. See
 
 ### Work streams
 
-**Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `preview` flag
-controlled only by the operator. When enabled, it activates cross-repository work streams across
+**Work streams** (`work-streams`, setting key `featureFlags.work-streams`) is a `default-on` flag
+controlled only by the operator (switch it off under **Settings > Feature flags > Advanced**). When enabled, it activates cross-repository work streams across
 the daemon API, dashboard, MCP tools, recurring missions, task sources, command palette, headless
 launcher, and CLI (see [Work streams](work-streams.md) for product behavior and [CLI](cli.md) for
 `mctl` commands). Switching the flag off keeps stored `tasks.work_stream_id`,
@@ -781,17 +784,17 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and writing selection at publication. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
 | `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |
 | `workflow-decision-recording` | default-on | Direct decision recording in the desktop run's Intent tab and its write endpoint. Off, the control is hidden and the endpoint answers 403 | [Workflow decisions](workflows.md#operator-decision-cutoff) |
-| `workflow-mcp-authoring` | preview | The `workflow_library` MCP tool's daemon route, `POST /mcp/workflow-library`: describing operations, reading workflows, published versions, Personas, Session Actions and Commands, dry-run validation of a draft, and direct writes to workflow drafts, Personas that nothing uses and custom Session Actions, each leaving a `workflow_library_write` session event. It also shows the workflow builder's non-blocking warnings in both validation rails and the read-only Repair resumption row in Workflow settings. Only the operator can change it. Off, every call from a signed session returns `flag_disabled` (403), the tool stays listed, and the builder shows neither addition | [Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp), [builder warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder) |
+| `workflow-mcp-authoring` | default-on | The `workflow_library` MCP tool's daemon route, `POST /mcp/workflow-library`: describing operations, reading workflows, published versions, Personas, Session Actions and Commands, dry-run validation of a draft, and direct writes to workflow drafts, Personas that nothing uses and custom Session Actions, each leaving a `workflow_library_write` session event. It also shows the workflow builder's non-blocking warnings in both validation rails and the read-only Repair resumption row in Workflow settings. Only the operator can change it. Off, every call from a signed session returns `flag_disabled` (403), the tool stays listed, and the builder shows neither addition | [Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp), [builder warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder) |
 | `workflow-check-controls` | preview | Operator-managed binding defaults, compact MCP status and control-granted queue actions. Only the operator can change `featureFlags.workflow-check-controls` because this affects review coverage and check priority. | [Workflow check controls](workflows.md#workflow-check-controls-preview) |
 | `workflow-inbox-stage-ledger` | preview | Stage progress, bounded failure evidence and scoped operator recovery in the workflow Inbox. Requires `workflow-inbox-cards`. The headless pane and conversation tool also require `headless-mode`. Older clients retain read-only access to the diagnosis and scoped offer. Running a scoped fix requires a client that supports its contract. Reduced-coverage disclosure remains available with the stage-ledger preview off. | [Workflow Inbox stage ledger](workflows.md#workflow-inbox-stage-ledger-preview) |
-| `task-source-sync-review` | preview | Adds the Sync review tab and bulk resolution for the selected Task source. With the flag off, individual review controls remain in the source editor and the batch route is unavailable. | [Keeping imported backlog tasks updated](dispatch-and-backlog.md#keeping-imported-backlog-tasks-updated) |
+| `task-source-sync-review` | default-on | Adds the Sync review tab and bulk resolution for the selected Task source. With the flag off, individual review controls remain in the source editor and the batch route is unavailable. | [Keeping imported backlog tasks updated](dispatch-and-backlog.md#keeping-imported-backlog-tasks-updated) |
 | `workflow-session-recovery` | default-on | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | default-on | One operator grant per exhausted GitHub pull request. Off, the grant route answers 404 | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance) |
 | `ensemble-live-review` | default-on | The **Live** delivery mode for the Workflow handoff to a confirmed ensemble winner, in Ensemble dispatch and on external bindings. Off, Live is refused and Preview with Manual remains | [The Workflow handoff](ensembles.md#the-workflow-handoff) |
 | `persona-repository-access` | default-on | The Persona editor's **Read-only repository access** control, saving and publishing a read grant, and dispatching a read-enabled reviewer against the captured checkout. Off, a read grant is refused and a read-enabled reviewer blocks before it can read the checkout; published grants and audit history stay readable | [Persona repository access](#persona-repository-access) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
-| `github-kind-mapping-editor` | preview | The **Advanced** GitHub label mapping editor in Settings > Task sources. Sources continue using their saved mappings when the editor is hidden. | [GitHub label mapping](dispatch-and-backlog.md#task-kind-from-a-github-label) |
+| `github-kind-mapping-editor` | default-on | The **Advanced** GitHub label mapping editor in Settings > Task sources. Sources continue using their saved mappings when the editor is hidden. | [GitHub label mapping](dispatch-and-backlog.md#task-kind-from-a-github-label) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. Together with `task-shaping` it also gates Setup's Sign-ins family and the sign-in lapse banner. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `guidance-matching` | preview | Setup's review of which shared guidance a repository matches: the `guidance_setup_read` and `guidance_setup_save` tools and their routes, and the evidence collector's Gather entry. Needs `task-shaping` and a selector whose manifest sets `guidanceMatching.enabled`; with either switch off the tools answer one plain sentence and nothing is read. Saved choices are not applied at launch while it is off, and `.agents/guidance-decisions.json` is kept either way | [Guidance matching](task-shaping.md#guidance-matching) |
@@ -813,13 +816,16 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `repository-clone` | default-on | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its **Clone folder** row in Setup > Repositories, and its search entry), the first-run clone card, shown in Dispatch's Repo step and in Setup > Repositories and reached from the empty fleet, the Repo field's clone row with **Clone and dispatch** and **Clone and add to backlog**, Setup's one-click **Sign in with gh** on the `gh-auth` row, and the `repo_clone_changed` event. Off (a stored choice, since it is on by default), every route answers 404, nothing is cloned and each surface draws what it drew before: the empty-index and GitHub-name notes, the flat Repo list, the guide link on the `gh-auth` row. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github) |
 | `foreman-workflow-auto-submit` | preview | The inbox **Stuck** row for a session whose bound Foreman Complete workflow has not started after finished work, with **Submit now** or **Accept intent and start workflow**, the same cause on the binding chip, one `stuck` alert per intent episode, Foreman's one continuation and automatic start after a countdown with **Hold** (under the **Auto-submit idle bound workflows** setting), and `GET /api/workflow-unstarted` and `POST /api/sessions/:id/workflow-unstarted/submit`, `/accept-and-start`, `/hold` and `/claim`. Off, no row, chip cause, continuation or automatic start happens and the routes answer 404. Not gated: the `workflow_auto_submit` column, and the `bindingPending` mark Foreman records on an artifact-only retire | [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
 | `remote-control` | preview | Remote Control for running Claude sessions: the Agent SDK session header's **Remote Control** switch, its confirmation and band, the board card's **Remote** mark, the terminal session's **Send /remote-control**, `POST /api/sessions/:id/remote-control` and `/remote-control/terminal`, and re-enabling on every relaunch. For residents it also gates the profile editor's **Remote Control on while running** checkbox and its save confirmation, the enable as a resident run starts (and the replacement run's reattach on a restart), and the read-only `residents.remoteControl.onWhileRunning` setting key. Off, no control is drawn, both routes answer 404, a stored Remote Control is inert on relaunch, the checkbox is not drawn, the setting key is not offered, and a profile stored with it on launches its runs without Remote Control. Not gated: the four `sdk_sessions.remote_control_*` columns, and the `ResidentProfileRevision.remoteControl.onWhileRunning` profile field with its save checks (Claude Code residents only; only the dashboard may turn it on) | [Remote Control](sessions.md#remote-control), [resident Remote Control](residents.md#remote-control) |
-| `code-block-copy` | preview | The Copy button in the top-right corner of every fenced code block in the conversation, plans and reports. Files preview never draws it. Off, the blocks are exactly what they were | [UI](ui.md#copy-button-on-code-blocks-preview) |
-| `worktrees-split-view` | preview | Splits **Settings > Worktrees** into Repositories, Cleanup and Settings tabs, with repository search and plain-language actions. What each action does is unchanged. Off, the page is the single scroll it was | [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings-preview) |
+| `code-block-copy` | default-on | The Copy button in the top-right corner of every fenced code block in the conversation, plans and reports. Files preview never draws it. Off, the blocks are exactly what they were | [UI](ui.md#copy-button-on-code-blocks) |
+| `worktrees-split-view` | default-on | Splits **Settings > Worktrees** into Repositories, Cleanup and Settings tabs, with repository search and plain-language actions. What each action does is unchanged. Off, the page is the single scroll it was | [Simpler Worktrees settings](worktrees-and-checks.md#simpler-worktrees-settings) |
 | `cost-dashboard` | preview | Gives **Settings > Cost** a Dashboard tab with what a merged pull request costs, insights, filters, breakdowns, reviews, pull requests and size settings, and moves the page's own settings to a second tab. Also gates **Open cost dashboard** in the Spend popover, cost per merged pull request over 7 days in place of today's figure in the Spend popover, the Ship log and the Line, the `/api/cost/` read routes, the `cost_report` MCP tool (`POST /mcp/cost/report`), and the `costDashboard.sizeBands` and `costDashboard.ignoredPaths` setting keys. Off, the page is what it was, the routes answer 404 and the tool says it is unavailable. Not gated: the cost summary tables and the refresher that fills them, so the history is there when it is switched on, and exported telemetry, which has its own consent | [Cost dashboard](sessions.md#cost-dashboard-preview) |
 | `display-settings-hub` | default-on | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
-| `inbox-settings-hub` | preview | Splits **Settings > Inbox** into an overview of cards that show current values and up to four pages. Setting keys, saved values, search and links are unchanged. Needs `focused-inbox`. Off, the page is the single scroll it was | [Focused Inbox](attention-and-alerts.md#focused-inbox) |
-| `report-briefs` | preview | The required `brief` on new sessions' `post_report`, and the Inbox cards and list rows that show it, or the text as written, in place of the extracted Caveats and References. Needs `focused-inbox`. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in replies and follow-ups | [Report briefs](#report-briefs) |
-| `reply-briefs` | preview | The optional `brief` on new sessions' `spoken_reply`, and the Inbox Reply cards, conversation cards and list rows that show it. Also stops automatic summaries. Needs `focused-inbox`, and Replies filed in the inbox. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in answers and follow-ups | [Reply briefs](#reply-briefs) |
+| `inbox-settings-hub` | default-on | Splits **Settings > Inbox** into an overview of cards that show current values and up to four pages. Setting keys, saved values, search and links are unchanged. Needs `focused-inbox`. Off, the page is the single scroll it was | [Focused Inbox](attention-and-alerts.md#focused-inbox) |
+| `report-briefs` | default-on | The required `brief` on new sessions' `post_report`, and the Inbox cards and list rows that show it, or the text as written, in place of the extracted Caveats and References. Needs `focused-inbox`. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in replies and follow-ups | [Report briefs](#report-briefs) |
+| `reply-briefs` | default-on | The optional `brief` on new sessions' `spoken_reply`, and the Inbox Reply cards, conversation cards and list rows that show it. Also stops automatic summaries. Needs `focused-inbox`, and Replies filed in the inbox. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in answers and follow-ups | [Reply briefs](#reply-briefs) |
+| `work-streams` | default-on | Cross-repository work streams across `/api/work-streams`, SSE snapshots, Fleet rail and filters, Dispatch, Backlog, Schedules, Task sources, MCP tools and CLI. Off, memberships stay in SQLite and the fleet returns to undivided | [Work streams](work-streams.md) |
+| `backlog-delete-close-source` | default-on | Optional upstream close/resolve choice when deleting a source-linked backlog task, and its close-on-delete routes. Off, backlog deletion stays local-only | [Close a source item when deleting a backlog task](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) |
+| `resident-standing-instructions` | default-on | The **Every Resident** standing instructions editor in Settings > Standing instructions, its routes, and delivery to new resident launches. Off, the editor is hidden and resident launches skip it | [Standing instructions](skills-and-settings.md#standing-instructions) |
 | `workflows-v2` | preview, opt-in | Creating workflows that run on the V2 engine, binding them to sessions, and the `submit_work` tool on new sessions. Off, both are refused, and runs that are already open go on to their end. V1 workflows are the same either way | [Workflows V2](workflows-v2.md) |
 
 Before making the stage ledger default-on, compare the same command timeout and judge provider
@@ -1021,34 +1027,34 @@ sessions.
 
 ## Report briefs
 
-[Report briefs](attention-and-alerts.md#focused-inbox) (`report-briefs`) is a preview, off until
-you switch it on under **Settings > Feature flags**. It needs **Focused Inbox**. Only the operator
+[Report briefs](attention-and-alerts.md#focused-inbox) (`report-briefs`) is on by default. Switch
+it off under **Settings > Feature flags > Advanced**. It needs **Focused Inbox**. Only the operator
 can toggle it, because it changes what new sessions must send with a report.
 
 The dashboard follows the switch at once, in both directions. The `post_report` tool does not: a
 session reads whether to ask for a brief as it starts, so running sessions keep the tool they have.
 Until they are replaced, their reports arrive without a brief and are shown as written. Turning the
-preview off deletes nothing, and a brief that was posted is drawn again if you turn it back on.
+flag off deletes nothing, and a brief that was posted is drawn again if you turn it back on.
 
 `e2e/specs/report-briefs.spec.ts` covers the cards, the list rows, the settings text and turning
-the preview off live; `test/report-briefs.test.ts` covers the limits, storage and the tool.
+the flag off live; `test/report-briefs.test.ts` covers the limits, storage and the tool.
 
 ## Reply briefs
 
-[Reply briefs](attention-and-alerts.md#focused-inbox) (`reply-briefs`) is a preview, off until you
-switch it on under **Settings > Feature flags**. It needs **Focused Inbox**. Only the operator can
-toggle it, because it changes what new sessions are asked to send with a reply. It does not depend
-on **Report briefs**, and either can be on alone.
+[Reply briefs](attention-and-alerts.md#focused-inbox) (`reply-briefs`) is on by default. Switch it
+off under **Settings > Feature flags > Advanced**. It needs **Focused Inbox**. Only the operator
+can toggle it, because it changes what new sessions are asked to send with a reply. It does not
+depend on **Report briefs**, and either can be on alone.
 
 The dashboard follows the switch at once, in both directions. The `spoken_reply` tool does not: a
 session reads whether to ask for a brief as it starts, so running sessions keep the tool they have
-and their Replies show as written. Turning the preview off deletes nothing, and a stored brief is
+and their Replies show as written. Turning the flag off deletes nothing, and a stored brief is
 drawn again if you turn it back on before the Reply expires.
 
 Automatic summaries stop while it is on, and finished ones are cleared. Your **Automatic Inbox
-summaries** choice is kept. Turning the preview off starts a fresh activation epoch, so Replies
+summaries** choice is kept. Turning the flag off starts a fresh activation epoch, so Replies
 filed while it was on are never sent to be summarized.
 
 `e2e/specs/reply-briefs.spec.ts` covers the cards, the list rows, the settings text and turning the
-preview off live; `test/reply-briefs.test.ts` covers the limits, storage, the tool and what each
+flag off live; `test/reply-briefs.test.ts` covers the limits, storage, the tool and what each
 card leaves out.

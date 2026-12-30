@@ -1188,11 +1188,11 @@ function libraryCaller(c: Context, registry: Registry): { caller: string; respon
 
 const WRITE_OPERATIONS: ReadonlySet<string> = new Set(Object.keys(WORKFLOW_LIBRARY_ACTIONS));
 
-/** 403 `flag_disabled` while the preview is off, read when called. */
+/** 403 `flag_disabled` while the flag is off, read when called. */
 function authoringOff(c: Context): Response | null {
   if (featureEnabled(WORKFLOW_MCP_AUTHORING_FLAG_ID)) return null;
   return c.json(workflowLibraryFailure("flag_disabled", "Workflow authoring through MCP is off.", {
-    hint: "Only the operator can turn on the Workflow authoring through MCP preview, in Settings > Feature flags.",
+    hint: "Only the operator can turn on Workflow authoring through MCP, in Settings > Feature flags > Advanced.",
   }), 403);
 }
 

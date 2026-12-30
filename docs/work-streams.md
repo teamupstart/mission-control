@@ -2,7 +2,7 @@
 
 Work streams let you group related tasks and sessions across repositories into named, colour-coded streams without changing your Fleet layout or hiding fleet-wide attention.
 
-Work streams is a preview feature behind the **Work streams** (`work-streams`) flag under **Settings -> Feature flags**. Turning the flag off hides all Work streams UI surfaces while keeping stored `tasks.work_stream_id` assignments intact in SQLite.
+Work streams is on by default behind the **Work streams** (`work-streams`) flag under **Settings -> Feature flags -> Advanced**. Turning the flag off hides all Work streams UI surfaces while keeping stored `tasks.work_stream_id` assignments intact in SQLite.
 
 ## Fleet switcher and filtering
 

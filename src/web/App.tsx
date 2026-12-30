@@ -104,7 +104,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
@@ -220,6 +220,7 @@ import { useAwayMode } from "./lib/awayMode.ts";
 import { workflowNeedYou } from "@shared/inbox/figures.ts";
 import { workflowInboxRows } from "@shared/inbox/fold.ts";
 import { workflowRunParkedOnSession } from "@shared/workflow.ts";
+import { workflowActivityTotals } from "@shared/workflow-activity.ts";
 import { useStalls } from "./lib/stalls.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
@@ -4673,6 +4674,12 @@ export function App(): React.JSX.Element {
     [inboxRules, sessions, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents,
       blockedPlacement, awaitingIds, stalledById, workflowInboxLinks],
   );
+  // What the engines say is at work, over every run the stream holds.
+  const topBarWorkflows = resolveFeatureFlag(TOP_BAR_WORKFLOWS_FLAG_ID, featureFlags);
+  const workflowsAtWork = useMemo(
+    () => (topBarWorkflows ? workflowActivityTotals(workflowRuns.values()) : null),
+    [topBarWorkflows, workflowRuns],
+  );
   // The `need you` tooltip: what it counts, and why a Needs you session adds no ask, from the
   // fold's own inputs. While the inbox is held the hold is the one cause it names.
   const needYou = workflowInbox
@@ -6882,6 +6889,12 @@ export function App(): React.JSX.Element {
           sessions={sessions.length}
           attention={needYou}
           working={titleBarCounts ? titleBarCounts.working : counts.working}
+          {...(workflowsAtWork
+            ? {
+                workflows: workflowsAtWork,
+                onOpenWorkflows: () => navigate({ page: "runs", filters: { status: "running" } }),
+              }
+            : {})}
           {...(needYouTip !== undefined ? { needYouTip } : {})}
           {...(titleBarFigures
             ? {

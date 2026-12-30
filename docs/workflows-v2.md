@@ -123,6 +123,11 @@ hours on the clock, so a computer that sleeps doesn't use them up. When Claude i
 instead. When the work is too long for a judge's model, it gets a shortened version, and is skipped if
 that is still too long. The run's notes say so each time.
 
+**What is running now** is in the top bar's
+[in workflows figure](workflows.md#how-much-is-running). A member counts from the moment it has its
+slot and its call or process begins. Its row says `running` earlier, from the moment it is due, so the
+engine keeps in memory which members have begun.
+
 **A message** the session doesn't take is tried again after 10 seconds, then after longer and longer
 up to an hour. If Mission Control can't tell whether a message arrived, it looks for a sign that the
 session went on. Without one it sends the message again, marked as a possible repeat. The run page

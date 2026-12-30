@@ -15,6 +15,11 @@ export interface RoundContext {
   task: Task | null;
   /** Write a member's outcome. Ignored once the member's row is closed or its run is over. */
   settle(row: ResultRow, outcome: MemberOutcome): void;
+  /**
+   * Say when the member's own work begins and ends. Its row is `running` from the moment it is due,
+   * so this is what tells a member at work from one that still waits for a slot.
+   */
+  atWork(row: ResultRow, on: boolean): void;
 }
 
 export type MemberOutcome =

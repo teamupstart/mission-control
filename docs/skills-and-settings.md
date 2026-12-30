@@ -806,7 +806,8 @@ Display's last panel is **Top bar**, which chooses what the bar across the top o
 draws. A live preview of the real bar sits above its two lists and redraws as you change them.
 
 - **Show or hide** covers the bar's optional readouts and tools: the **Session count**,
-  **Need you** and **Working** counts in the fleet pulse, **Search** (the fleet filter),
+  **Need you** and **Working** counts in the fleet pulse, **In workflows** beside them while
+  [its preview](workflows.md#how-much-is-running) is on, **Search** (the fleet filter),
   **Cost estimate**, **Report product feedback**, **Alerts and away mode** and **Pause all**. Hiding Search
   also clears any filter term, so the fleet is never filtered by a box you cannot see. The
   feedback form stays in the palette (<kbd>⌘</kbd><kbd>K</kbd>), cost settings stay in

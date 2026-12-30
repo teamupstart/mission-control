@@ -41,7 +41,7 @@ const {
   nextCompactTopbarItems,
   nextHiddenTopbarItems,
 } = await import("../src/web/lib/topbar-items.ts");
-const { PREVIEW_FOREMAN, PREVIEW_TOPBAR_FLEET, previewFleetCost } = await import(
+const { PREVIEW_FOREMAN, PREVIEW_TOPBAR_FLEET, PREVIEW_TOPBAR_WORKFLOWS, previewFleetCost } = await import(
   "../src/web/lib/topbar-preview.ts"
 );
 const { Topbar } = await import("../src/web/components/Topbar.tsx");
@@ -70,6 +70,8 @@ function barProps(layout: Layout, scheduleAttentionCount = 0): BarProps {
       connected: true,
       keepAwake: null,
       ...PREVIEW_TOPBAR_FLEET,
+      // Present while the `top-bar-workflows` preview is on.
+      workflows: PREVIEW_TOPBAR_WORKFLOWS,
       onOpenInbox: noop,
       fleetCost: previewFleetCost(Date.now()),
       costView: "usd",
@@ -99,6 +101,7 @@ const OPTIONAL_MARKERS: Record<string, RegExp> = {
   sessions: /<span class="pulse-n">4<\/span><span class="tb-label">sessions<\/span>/,
   needYou: /<span class="tb-label">need you<\/span>/,
   working: /<span class="tb-label">working<\/span>/,
+  workflows: /<span class="pulse-n">2<\/span><span class="tb-label">in workflows<\/span>/,
   search: /class="filter-box"/,
   cost: /class="spend-chip"/,
   feedback: /aria-label="Report product feedback"/,
@@ -123,7 +126,7 @@ const COMPACT_MARKERS: Record<string, RegExp> = {
 test("the registry is the two lists the request names, and nothing else", () => {
   assert.deepEqual(
     TOPBAR_ITEMS.filter((item) => item.kind === "optional").map((item) => item.id),
-    ["sessions", "needYou", "working", "search", "cost", "feedback", "achievements", "alerts", "pauseAll"],
+    ["sessions", "needYou", "working", "workflows", "search", "cost", "feedback", "achievements", "alerts", "pauseAll"],
   );
   assert.deepEqual(
     TOPBAR_ITEMS.filter((item) => item.kind === "compactable").map((item) => item.id),
@@ -212,7 +215,7 @@ test("the panel offers a checkbox per optional item and a size choice per contro
   assert.deepEqual(uiConfig().hiddenTopbarItems, ["cost"]);
   const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
   // Achievements are on by default; switched off here, so the glyph's row is the one exception below.
-  const flagsOff = { enableAll: false, overrides: { achievements: false } };
+  const flagsOff = { enableAll: false, overrides: { achievements: false, "top-bar-workflows": true } };
   const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flagsOff }, createElement(TopbarPanel)));
   assert.match(html, /data-anchor="display\/topbar"/);
   for (const item of TOPBAR_ITEMS) {
@@ -244,6 +247,23 @@ test("the panel offers a checkbox per optional item and a size choice per contro
   assert.match(html, />Reset all</);
   await updateUiConfig({ hiddenTopbarItems: [], compactTopbarItems: [] });
   assert.doesNotMatch(renderToStaticMarkup(createElement(TopbarPanel)), />Reset all</);
+});
+
+test("the workflow figure stands apart from working, and is gone at zero and without its preview", async () => {
+  const workflows = (runs: number, waiting = 0) => ({ runs, reviewers: runs, commands: 0, preparing: 0, waiting });
+  const draw = (over: Partial<BarProps>): string =>
+    renderToStaticMarkup(createElement(Topbar, { ...barProps(DEFAULT_TOPBAR_LAYOUT), ...over }));
+  const figure = (html: string): string | undefined => html.match(/pulse-workflows[^>]*>.*?<span class="pulse-n">(\d+)<\/span>/)?.[1];
+  // One session at work under its own running workflow: one in each figure, in that order.
+  const both = draw({ working: 1, workflows: workflows(1) });
+  assert.equal(figure(both), "1");
+  assert.match(both, /<span class="pulse-n">1<\/span><span class="tb-label">working<\/span>.*<span class="pulse-n">1<\/span><span class="tb-label">in workflows<\/span>/);
+  assert.equal(figure(draw({ working: 0, workflows: workflows(3) })), "3");
+  assert.equal(figure(draw({ workflows: workflows(0) })), undefined);
+  assert.equal(figure(draw({ workflows: workflows(0, 5) })), undefined, "what only waits draws nothing");
+  assert.equal(figure(draw({ workflows: undefined })), undefined);
+  const panel = renderToStaticMarkup(createElement(TopbarPanel));
+  assert.doesNotMatch(panel, /aria-label="In workflows"|in workflows</, "the preview is off by default");
 });
 
 test("minimizing Foreman hides its mode chip but never its issue count", () => {

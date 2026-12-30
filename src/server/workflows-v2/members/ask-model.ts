@@ -103,6 +103,8 @@ export async function askModel<T>(deps: AskDeps, ask: Ask<T>): Promise<Asked<T>>
   let halved = 0;
   const notes: string[] = [];
   for (;;) {
+    // Another try asks for a slot again, so until it has one this waits.
+    round.atWork(row, false);
     const provider = execution.runner.id;
     const runner = (deps.runner ?? llmRunner)(provider);
     store.results.update(row.id, { state: "running", nextAt: null, runner: provider, model: execution.model.id, updatedAt: now() });
@@ -111,7 +113,7 @@ export async function askModel<T>(deps: AskDeps, ask: Ask<T>): Promise<Asked<T>>
     const startedAt = now();
     const { model, effort } = execution;
     let callId = "";
-    const result = await deps.schedule(() => runStructured(
+    const call = () => runStructured(
       (request) => {
         callId = randomUUID();
         return runner.run(request, {
@@ -126,7 +128,11 @@ export async function askModel<T>(deps: AskDeps, ask: Ask<T>): Promise<Asked<T>>
         });
       },
       prompt, ask.read, name, undefined, { deferOnDrain: true },
-    ), undefined, { signal });
+    );
+    const result = await deps.schedule(() => {
+      round.atWork(row, true);
+      return call();
+    }, undefined, { signal });
 
     if (result.kind === "ok") {
       providerAnswered(store, round.run.id, provider);

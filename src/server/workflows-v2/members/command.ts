@@ -63,7 +63,12 @@ export function createCommand(deps: CommandDeps): StageMember & { settled(): Pro
       })
       .then((outcome) => {
         calls.delete(row.id);
-        if (outcome && !stop.signal.aborted) round.settle(row, outcome);
+        try {
+          if (outcome && !stop.signal.aborted) round.settle(row, outcome);
+        } finally {
+          // After its outcome, so a member that has just finished is never told as one that waits.
+          round.atWork(row, false);
+        }
       });
     calls.set(row.id, { stop, done });
   };
@@ -140,6 +145,8 @@ function createExitCode(deps: CommandDeps): RunSlot {
   async function runIn(checkout: CommandCheckout, call: CommandCall, grant: ReturnType<typeof allowance>, where: string): Promise<Ran | null> {
     const { row, slot, view, signal } = call;
     const { copy, cwd, repoRoot } = checkout;
+    // Every repository asks for a slot of its own, so between two of them the Command waits.
+    call.round.atWork(row, false);
     let output = "";
     let ran = false;
     let ms: number | null = null;
@@ -148,6 +155,7 @@ function createExitCode(deps: CommandDeps): RunSlot {
 
     // V1 takes a checkout from its pool here. V2 runs in the session's own, which has everything installed.
     const execute: CheckExecutor = (request) => deps.schedule(async () => {
+      call.round.atWork(row, true);
       line = request.command;
       for (let again = false; ; again = true) {
         const tail = new TailRing(OUTPUT_BYTES);

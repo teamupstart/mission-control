@@ -22,6 +22,9 @@ export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
 export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
 
+/** Preview for the top bar's figure of workflow runs with something running. */
+export const TOP_BAR_WORKFLOWS_FLAG_ID = "top-bar-workflows" as const;
+
 /** Default-on flag for the fenced code block Copy button. */
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 
@@ -979,6 +982,14 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Operator only: it changes who reviews a session's work.",
     keywords: ["workflow", "workflows", "v2", "engine", "judges", "review", "submit work", "preview"],
+  },
+  {
+    id: TOP_BAR_WORKFLOWS_FLAG_ID,
+    label: "Workflows in the top bar",
+    description: "Show how many workflow runs have a reviewer or a Command running, beside the working count.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["top bar", "topbar", "title bar", "workflow", "workflows", "count", "running", "reviewers", "commands", "inspector"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

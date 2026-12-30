@@ -3,12 +3,13 @@ import { V2_CARD_TITLES } from "@shared/workflow-v2/cards.ts";
 import type {
   V2EvidenceView, V2FindingView, V2MemberView, V2ResultView, V2RoundView, V2RunAction, WorkflowV2RunDetails,
 } from "@shared/workflow-v2/details.ts";
+import { activityField } from "@shared/workflow-activity.ts";
 import { V2_RESULT_LABELS, v2RunLabel } from "@shared/workflow-v2/label.ts";
 import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import { V2_SUMMARY_STATUS } from "@shared/workflow-v2/summary.ts";
 import { workflowStages } from "@shared/workflow-v2/walk.ts";
 import type { WorkflowBinding, WorkflowBindingSummary, WorkflowRunSummary, WorkflowVersion } from "@shared/workflow.ts";
-import { partsOf } from "./command-rows.ts";
+import { partsOf, slotOfNode } from "./command-rows.ts";
 import type { V2Evidence } from "./evidence.ts";
 import { outageOf } from "./outage.ts";
 import type { BindingRow, EvidenceRow, ResultRow, RunRow, V2Store } from "./store.ts";
@@ -22,7 +23,22 @@ export interface Named { version: WorkflowVersion | null; name: string }
 const failedNow = (run: RunRow, rows: readonly ResultRow[]): number =>
   rows.filter((row) => row.round === run.round && row.outcome === "failed").length;
 
-export function runSummary(run: RunRow, binding: BindingRow, named: Named, rows: readonly ResultRow[], askedAt: number): WorkflowRunSummary {
+/** What only the engine's memory knows: the copy under way, and the rows whose member is at work. */
+export interface AtWork { copying: boolean; rows: ReadonlySet<string> }
+
+/** What the run has at work. A step is the session's own turn, so it is never in it. */
+function activityOf(run: RunRow, named: Named, rows: readonly ResultRow[], { copying, rows: working }: AtWork): Pick<WorkflowRunSummary, "activity"> {
+  if (!v2RunIsOpen(run.state)) return {};
+  const due = rows.filter((row) => row.round === run.round && row.kind !== "step" && (row.state === "running" || row.state === "retry"));
+  const running = due.filter((row) => row.state === "running" && working.has(row.id));
+  const commands = running.filter((row) =>
+    row.kind === "command" && !(named.version && slotOfNode(named.version.graph, row.nodeId) === "inspector")).length;
+  return activityField({ reviewers: running.length - commands, commands, waiting: due.length - running.length, preparing: copying });
+}
+
+export function runSummary(
+  run: RunRow, binding: BindingRow, named: Named, rows: readonly ResultRow[], askedAt: number, atWork: AtWork,
+): WorkflowRunSummary {
   const active = rows.filter((row) => row.round === run.round && row.kind === "judge" && row.state !== "done")
     .map((row) => run.members[row.nodeId]?.name ?? "A judge");
   const pr = run.prs[0];
@@ -47,6 +63,7 @@ export function runSummary(run: RunRow, binding: BindingRow, named: Named, rows:
     round: run.round,
     deliveryMode: binding.deliveryMode,
     maxRepairRounds: binding.maxRepairRounds + run.extraRounds,
+    ...activityOf(run, named, rows, atWork),
     activePersonaNames: active,
     failedPersonaCount: failedNow(run, rows),
     bypassedPersonaReview: run.result === "accepted" || run.result === "not_reviewed",
@@ -114,6 +131,7 @@ export interface DetailsInput {
   session: Session | null;
   /** What the run waits for while the work is with the session, or null. */
   inHand: Waiting | null;
+  atWork: AtWork;
 }
 
 export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
@@ -141,7 +159,7 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
   const rounds = store.roundsOf(run.id);
   const waiting = waitingOf(input, now);
   return {
-    summary: runSummary(run, binding, named, rows, store.askedAt(run)),
+    summary: runSummary(run, binding, named, rows, store.askedAt(run), input.atWork),
     state: run.state,
     result: run.result,
     sentence: sentenceOf(run, now, waiting?.text ?? null, nameOf),

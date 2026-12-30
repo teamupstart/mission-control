@@ -1480,6 +1480,8 @@ export interface SessionAction {
    * may change the instruction, not where it may run.
    */
   workflowStage?: false;
+  /** The one engine whose workflows may run this action. Absent when every engine's may. */
+  workflowEngine?: WorkflowEngine;
   /** An editable built-in whose instruction is the operator's rather than the shipped text. */
   customized?: boolean;
 }
@@ -1528,16 +1530,22 @@ export function sessionActionsForDisplay<
  * honest "nothing is addable yet" rather than a silent fallback to everything.
  */
 export function addableSessionActions<
-  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName" | "workflowStage">,
->(actions: readonly T[], available: ReadonlySet<SessionActionCompletionKind>): T[] {
+  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName" | "workflowEngine" | "workflowStage">,
+>(actions: readonly T[], available: ReadonlySet<SessionActionCompletionKind>, engine: WorkflowEngine = "v1"): T[] {
   return sessionActionsForDisplay(actions)
     .filter((action) =>
-      action.archivedAt === null && available.has(action.completion.kind) && sessionActionIsStage(action));
+      action.archivedAt === null && available.has(action.completion.kind)
+        && sessionActionIsStage(action) && sessionActionFitsEngine(action, engine));
 }
 
 /** Whether a Workflow stage may run this action. See `SessionAction.workflowStage`. */
 export function sessionActionIsStage(action: Pick<SessionAction, "workflowStage">): boolean {
   return action.workflowStage !== false;
+}
+
+/** Whether a workflow of `engine` may run this action. See `SessionAction.workflowEngine`. */
+export function sessionActionFitsEngine(action: Pick<SessionAction, "workflowEngine">, engine: WorkflowEngine): boolean {
+  return action.workflowEngine === undefined || action.workflowEngine === engine;
 }
 
 /**

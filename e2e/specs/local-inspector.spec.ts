@@ -635,6 +635,34 @@ test.describe("Claude Code login recovery", () => {
   });
 });
 
+test("automatic Local Inspector restarts once then holds the same unit for Resubmit", async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  await recoveryFlag(daemon, true);
+  const run = await start(dashboard, daemon, { marker: "E2E_LOCAL_INSPECTOR_RESTART", maxRuns: 2 });
+  const started = join(daemon.home, "repository-provider-started");
+  await expect.poll(() => existsSync(started), { timeout: 30_000 }).toBe(true);
+  const original = readFileSync(started, "utf8");
+  await daemon.crash();
+  await daemon.restart();
+  await expect.poll(() => readFileSync(started, "utf8"), { timeout: 30_000 }).not.toBe(original);
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+  const progress = dashboard.getByRole("region", { name: "Local Inspector progress" });
+  await expect(progress).toContainText("2 calls · 1 retry");
+  await run.assertUnpublished();
+  await daemon.crash();
+  await daemon.restart();
+  await dashboard.reload();
+  await expect(progress).toContainText("already retried this interrupted unit once on this snapshot", { timeout: 30_000 });
+  await expect(progress).toContainText("Merge remains on hold");
+  await expect(progress).toContainText("Use Resubmit to continue");
+  await screenshot(progress, "restart-limit");
+  const detail = await run.detail();
+  expect(detail.run.currentPhase).toBe("command_action_required");
+  expect(detail.attempts.filter(a => a.nodeId === "inspect")).toHaveLength(1);
+  expect(detail.llmCalls.filter(c => c.purpose === "inspector_review")).toHaveLength(2);
+  await run.assertUnpublished();
+});
+
 test("automatic recovery shows the persisted next attempt in Runs until the same attempt resumes", async ({ dashboard, daemon }) => {
   test.setTimeout(90_000);
   await recoveryFlag(daemon, true);

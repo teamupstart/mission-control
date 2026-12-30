@@ -3,6 +3,7 @@ import { FindingsSection } from "./FindingsSection.tsx";
 import { HappenedSection } from "./HappenedSection.tsx";
 import { MessagesSection } from "./MessagesSection.tsx";
 import { NotesSection } from "./NotesSection.tsx";
+import { PullRequestsSection } from "./PullRequestsSection.tsx";
 import type { V2SectionProps } from "./section.ts";
 import { StagesSection } from "./StagesSection.tsx";
 import { StateSection } from "./StateSection.tsx";
@@ -14,6 +15,7 @@ export const V2_RUN_SECTIONS: ReadonlyArray<{
 }> = [
   { id: "state", Section: StateSection },
   { id: "messages", Section: MessagesSection },
+  { id: "pull-requests", Section: PullRequestsSection },
   { id: "findings", Section: FindingsSection },
   { id: "stages", Section: StagesSection },
   { id: "commands", Section: CommandsSection },

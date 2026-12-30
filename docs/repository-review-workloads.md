@@ -1058,6 +1058,13 @@ checks the ordered receipts, workload and spend records, audits and active autho
 Only a published aggregate pass qualifies for a Shipping match on the same tree
 and base. An incomplete result never qualifies.
 
+When reopening a version 1 reviewer on its original attempt, prefer the
+current inventory. If the sealed page hashes differ after a redaction
+upgrade, the planner can reproduce the earlier labels for unchanged context
+on verified edits. It keeps the current redaction checks on edits and prompts.
+It cannot restore a withheld body. The original manifest root, operation
+identity and receipt inputs must still match exactly.
+
 Version 2 automatic operations use a stable manifest and unit key. The prompt
 labels the submission round as current. Text artifacts and image captions
 keep their original capture round, so inheriting them on Resubmit leaves
@@ -1096,7 +1103,10 @@ For N admitted units, allow one binary subdivision each. Budget N refused
 parents, up to 2N leaves and 2N - 1 reductions. For each of those 5N - 1 scopes,
 budget an initial review, one clarification, two focused checks and two repeat
 syntheses, plus one correction and two replacement calls shared between
-transport retries and restarts after interruption. Add one copied-login
+transport retries and restarts after interruption. At most one of the two
+can replace an interrupted call for a given unit on the same snapshot.
+An unchanged Resubmit carries that restart count with the verified prefix.
+Add one copied-login
 reread for the operation. The hard launch limit is `9 × (5N - 1) + 1`. The
 absolute deadline is the earlier of seven days and that limit times the Command
 timeout from admission. Discovery and extra synthesis calls draw from this same

@@ -15,6 +15,19 @@ export interface Checkout {
   root: string;
 }
 
+const slotOf = (ref: TaskRepoRef): string => `repo-${String(ref.position + 1).padStart(2, "0")}`;
+
+/** The repository a slot stands for, or null when the task has none there. */
+export function repoRootOfSlot(task: Task | null, slot: string): string | null {
+  return (task ? taskRepoRefs(task) : []).find((ref) => slotOf(ref) === slot)?.repoRoot ?? null;
+}
+
+/** The slot of one of the task's repositories, or null when it isn't one of them. */
+export function slotOfRepoRoot(task: Task | null, repoRoot: string): string | null {
+  const ref = (task ? taskRepoRefs(task) : []).find((item) => item.repoRoot === repoRoot);
+  return ref ? slotOf(ref) : null;
+}
+
 /**
  * Every checkout a round copies. The session's own folder comes first. It is asked for again each
  * round, because a session can move, and a repository can be attached later.
@@ -30,7 +43,6 @@ export async function checkoutsOf(cwd: string, task: Task | null): Promise<Check
 }
 
 const attached = (task: Task | null): TaskRepoRef[] => (task ? taskRepoRefs(task) : []).filter((ref) => ref.role !== "primary");
-const slotOf = (ref: TaskRepoRef): string => `repo-${String(ref.position + 1).padStart(2, "0")}`;
 
 /** Where a Command runs, and the repository your trust and your Commands are set for. */
 export interface CommandCheckout {

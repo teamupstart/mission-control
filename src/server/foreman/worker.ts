@@ -2711,6 +2711,9 @@ export async function completedWorkflowPrFor(
   if (typeof client.workflowRuns !== "function") return false;
   const runs = await client.workflowRuns(noteKeyOf(session)).catch(() => null);
   if (!runs || activeWorkflowOwnsSession(runs)) return false;
+  // A V2 run covers every repository of its task, and one that has finished leaves later work alone.
+  // The pull requests above are the ones it asked for.
+  if (runs.some((run) => run.engine === "v2" && run.status === "completed" && run.bindingState !== "archived")) return true;
   const completed = runs.filter((run) => run.status === "completed" && run.bindingState === "active" && Boolean(run.publishedPrKey));
   if (completed.length === 0) return false;
   const matchesPr = (run: (typeof completed)[number], prUrl: string | null | undefined): boolean => {

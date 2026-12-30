@@ -279,6 +279,8 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
         const repair = result.reason === "authorization" ? "Restore both previews, Inspector, Local review and Commands permission, then retry."
           : result.reason === "token_exhausted" ? (result.repair ?? "Check provider quota and submit again.")
           : result.reason === "authentication" ? (providerAuthRepair ?? "Refresh the configured provider login and submit again.")
+          : result.reason === "restart_limit" || result.reason === "replacement_limit"
+            ? "Use Resubmit to continue. Inspector will recheck eligible receipts."
           : "Check the missing evidence and submit a fresh snapshot.";
         const reason = result.reason === "evidence_exhausted" ? "Two follow-up checks could not verify the disputed evidence"
           : result.reason === "unclarified" ? "Local Inspector could not identify a verifiable check for the missing evidence"
@@ -287,7 +289,9 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
           : result.reason === "unsplittable" ? "The smallest review input still exceeds the provider limit"
           : result.reason === "quota" ? "The submission exceeded Local Inspector's internal planning or storage quota"
           : result.reason === "query_budget" ? "The review unit exceeded its repository query budget"
-          : result.reason === "unreconciled" ? "The previous call or its evidence could not be reconciled"
+          : result.reason === "restart_limit" ? "Local Inspector already retried this interrupted unit once on this snapshot"
+          : result.reason === "replacement_limit" ? "Local Inspector used both replacement calls for this unit"
+          : result.reason === "receipt" ? "Local Inspector could not verify the sealed review receipts"
           : result.reason === "deadline" ? "The review deadline elapsed"
           : "Local Inspector could not verify the review (" + result.reason.replaceAll("_", " ") + ")";
         return block(`${reason}. Merge remains on hold. ${repair} ${gapTag}`,

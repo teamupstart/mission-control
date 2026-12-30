@@ -5,6 +5,7 @@ import type { PlanDecision, PlanDecisionAnswer, ReviewItem, Task } from "@shared
 import { decisionLead, formatResponse, STANDING_APPROVAL_NOTE } from "@shared/review-item.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import type { WorkflowBinding, WorkflowSubmission, WorkflowVersion } from "@shared/workflow.ts";
+import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { openDb, loadHumanResolvedReviews } from "../db.ts";
 import { isApprovingActor } from "@shared/review-item.ts";
 import type { Registry } from "../registry.ts";
@@ -12,6 +13,7 @@ import type { TaskManager } from "../tasks.ts";
 import {
   localPlanStoreForConversation,
   localPlanStoreForWorkflow,
+  workflowEngineOfId,
   type LocalPlanStoreTarget,
   type LocalPlanValidationStore,
   type WorkflowEngineRouter,
@@ -175,6 +177,8 @@ export function localWorkflowProblem(
 ): string | null {
   if (!workflowId) return null;
   const resolvedStore = store === undefined ? localPlanStoreForWorkflow(workflowId) : store;
+  const closed = resolvedStore === null && workflowEngineOfId(workflowId) === "v2" ? v2DoorClosed("localPlan") : null;
+  if (closed) return closed;
   const workflow = resolvedStore?.getWorkflow(workflowId) ?? null;
   const version = workflow?.currentVersionId ? resolvedStore?.getWorkflowVersionById(workflow.currentVersionId) ?? null : null;
   return !version ? "The selected local plan workflow is unavailable. Select Local Plan Validation, a review-only workflow, or None."

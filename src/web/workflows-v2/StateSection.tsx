@@ -9,6 +9,7 @@ import { waitingSentence } from "./waiting.ts";
 
 const BUTTONS: ReadonlyArray<{ action: V2RunAction; label: string; hint: string; className: string }> = [
   { action: "submit", label: "Submit now", hint: "Have the judges review the work as it is now, without waiting for the session", className: "btn" },
+  { action: "skip-step", label: "Skip this step", hint: "Go on without this step, and note that it was skipped", className: "btn" },
   { action: "review-again", label: "Review again", hint: "Start a new review of the work as it is now", className: "btn" },
   { action: "stop", label: "Stop", hint: "End this run. The work and the results are kept", className: "btn btn-danger" },
 ];

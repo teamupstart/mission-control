@@ -10,6 +10,7 @@ import {
   CODE_REDACTION_POLICY,
   containsCredential,
   createStreamingRedactor,
+  hadLegacyContextRedaction,
   REDACTED,
   scrubCodeSecrets,
   scrubSecrets,
@@ -51,6 +52,17 @@ const PEM_BLOCK = [
   "AoGBAJ7yqK2Q4Z1mVQXn3xY8sT0uW9vP1kL2mN3oP4qR5sT6uV7wX8yZ9aB0cD1e",
   "-----END RSA PRIVATE KEY-----",
 ].join("\n");
+
+test("legacy inventory labels distinguish earlier redactions from newly protected context", () => {
+  assert.equal(hadLegacyContextRedaction("aws_secret_access_key = [redacted]"), false);
+  for (const text of [GITHUB_PAT, AWS_AKIA, AWS_SECRET_LINE, PEM_BLOCK, 'password="abcdefgh"', "https://user:pass@example.invalid"]) {
+    assert.equal(hadLegacyContextRedaction(text), true);
+  }
+  for (const text of ["password=example", AWS_AROA, "ya29." + "a".repeat(16), STRIPE_LIVE]) {
+    assert.equal(hadLegacyContextRedaction(text), false);
+    assert.notEqual(scrubCodeSecrets(text), text);
+  }
+});
 
 test("secretlint engine loads recommended provider rules, supports part scanning, and blocks filter-comments bypass", () => {
   assert.ok(SECRETLINT_RULE_IDS.length >= 25, `expected >=25 active secretlint rules, got ${SECRETLINT_RULE_IDS.length}`);

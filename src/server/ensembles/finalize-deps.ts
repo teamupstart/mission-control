@@ -1,4 +1,5 @@
 import type { AgentType } from "@shared/types.ts";
+import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { questionsAwaitingOperator } from "@shared/async-input.ts";
 import { paneToken } from "@shared/pane.ts";
 import type { Registry } from "../registry.ts";
@@ -278,16 +279,28 @@ function readRef(locator: EnsembleJson): string | null {
   return null;
 }
 
+/** A V2 workflow can't take an ensemble's winner yet, and says so instead of looking unknown. */
+function closedToEnsembles(
+  workflows: Pick<WorkflowEngineRouter, "facts">, workflowId: string, version: number,
+): ResolvedWorkflowVersion | null {
+  const facts = workflows.facts(workflowId);
+  const unsupportedReason = facts?.engine === "v2" ? v2DoorClosed("ensemble") : null;
+  return facts?.versionId && unsupportedReason ? {
+    workflowId, workflowVersionId: facts.versionId, workflowVersion: version, workflowName: facts.name, triggerMode: "foreman_complete",
+    deliveryMode: facts.needsLiveDelivery ? "live" : "preview", maxRepairRounds: 0, completionPolicy: "none", supported: false, unsupportedReason,
+  } : null;
+}
+
 /** Resolve the immutable pin and check each possible winner before dispatch. */
 export function resolveEnsembleWorkflowVersion(
-  workflows: Pick<WorkflowEngineRouter, "externalHandoff">,
+  workflows: Pick<WorkflowEngineRouter, "externalHandoff" | "facts">,
   workflowId: string,
   version: number,
   repoRoot: string,
   agents: AgentType[],
 ): ResolvedWorkflowVersion | null {
   const handoff = workflows.externalHandoff(workflowId);
-  if (!handoff) return null;
+  if (!handoff) return closedToEnsembles(workflows, workflowId, version);
   const v = handoff.version(workflowId, version);
   if (!v) return null;
   const { triggerMode, deliveryMode, maxRepairRounds } = v.bindingDefaults;

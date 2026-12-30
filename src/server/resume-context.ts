@@ -3,11 +3,12 @@ import { terminalLaunchEnvironment } from "./agent-environment.ts";
 import { withGuidanceSetupTools } from "./shaping/guidance/launch-tools.ts";
 import { kindMissionMcpRequirement, submitWorkTools, withSystemResidentTools, type MissionMcpTool } from "./mission-mcp.ts";
 import { isSystemResidentTask } from "./residents/store.ts";
-import { EDITABLE_INTENT_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import type { ResumeContext, ResumeSource } from "./harness/resume.ts";
 import { resolveDispatchAdvisor, resolveDispatchModel } from "./harnesses.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
+import { sessionSubmitsWork } from "./workflow-engines/submits-work.ts";
 
 /** Why a system resident's conversation never reopens in a terminal (`ResumeContext.terminalRefusal`). */
 export const SYSTEM_RESIDENT_TERMINAL_REFUSAL =
@@ -38,7 +39,7 @@ export function resumeContext(
   const resident = task?.kind === "resident";
   // As `withOperatorInputTools` gives it to a launch.
   if (managed && !systemResident) {
-    for (const tool of submitWorkTools(session.agent, featureEnabled(WORKFLOWS_V2_FLAG_ID))) tools.add(tool);
+    for (const tool of submitWorkTools(session.agent, sessionSubmitsWork(task?.workflowId))) tools.add(tool);
   }
   return { managed, resolveNamedEnvironment: managed ? (launchHome) => terminalLaunchEnvironment(launchHome, resident) : undefined,
     // `launchAgentEnvironment` forwards nothing for a resident, so neither does this.

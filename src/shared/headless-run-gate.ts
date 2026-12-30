@@ -25,6 +25,9 @@ export const RUN_GUARD_MARKER = "has not asked for a Mission Control task";
 export const RUN_BACKLOG_LINE = "The operator asked for the backlog, or did not clearly ask to run it, so nothing was created: call run_task with shelve true.";
 export const RUN_NOW_LINE = "The operator asked to run it, so nothing was created: call run_task without shelve.";
 export const DISPATCH_BACKLOG_LINE = "The operator asked for the backlog, or did not clearly ask to run it, so nothing was started.";
+export const RUN_UNPREVIEWED_LINE =
+  "Nothing was created: that is not a task the operator approved in a preview. Call run_task with the values you previewed, or preview it again with dryRun true and wait for their go-ahead.";
+
 export const RUN_PREVIEW_LINE = "The operator asked for a preview first, so nothing was created: call run_task with dryRun true, show it, and wait for their reply.";
 /** What Claude's shell call to the `run` subcommand of `mctl` is answered with, dry run or not. */
 export const RUN_BASH_LINE = "Start Mission Control tasks with the run_task tool.";

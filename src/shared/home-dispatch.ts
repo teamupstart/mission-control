@@ -319,14 +319,17 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
     if (!addressed(sentence, start, end) || APP_PART.test(after) || /^['\u2019]s\s+(?!backlog)/i.test(after)) continue;
     const clause = clauseOf(sentence, start, end);
     if (INSTRUCTION_QUESTION.test(clause)) continue;
-    // "but don't start it" sits in its own clause, so the whole sentence is read for it.
-    if (asksBacklog(clause) || NOT_STARTED.test(sentence)) {
+    // A colon after the name opens the task's brief: "don't run it against production" there is for the worker.
+    const brief = after.search(/:(?=\s|$)/);
+    const instruction = brief < 0 ? sentence : sentence.slice(0, end + brief);
+    // "but don't start it" sits in its own clause, so the whole instruction is read for it.
+    if (asksBacklog(clause) || NOT_STARTED.test(instruction)) {
       found.add("backlog");
       read = end;
       continue;
     }
     // "after CI passes" puts the start off, so the task is saved.
-    const deferred = DEFERRED_AFTER_NAME.test(after) || DEFERRED_OPENING.test(sentence) || DEFERRED_ORDER.test(clause);
+    const deferred = DEFERRED_AFTER_NAME.test(after) || DEFERRED_OPENING.test(instruction) || DEFERRED_ORDER.test(clause);
     const asks = WORK_VERB.test(clause) || FILES_THAT.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
     read = end;

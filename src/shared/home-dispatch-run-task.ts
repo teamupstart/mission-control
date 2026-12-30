@@ -60,6 +60,27 @@ export const RunTaskConfirmSchema = z.strictObject({
 });
 export type RunTaskConfirm = z.infer<typeof RunTaskConfirmSchema>;
 
+/**
+ * A task as a preview showed it. After the operator's go-ahead a real call has to be one of these, so
+ * nothing they never saw can start. The daemon keys it on the resolved values, the mod on the arguments.
+ */
+export interface PreviewedTask {
+  key: string;
+  dependsOn: readonly string[];
+}
+
+/** A real call may wait on more than its preview did: in a batch a preview cannot name a task not yet filed. */
+export const matchesPreview = (previews: readonly PreviewedTask[], task: PreviewedTask): boolean =>
+  previews.some((shown) => shown.key === task.key && shown.dependsOn.every((dep) => task.dependsOn.includes(dep)));
+
+/** A `run_task` call's arguments as a previewed task. When it starts and the trust grant have their own rules. */
+export function previewedArguments(call: Record<string, unknown>): PreviewedTask {
+  const named = ["prompt", "repo", "kind", "agent", "model", "effort", "workflowId", "priority", "labels", "attach", "personaId", "callSign", "workStream"];
+  // An absent model or effort is the same request as a null one; a null After work is not.
+  const values = named.map((name) => ((name === "model" || name === "effort") && call[name] == null ? undefined : call[name]));
+  return { key: JSON.stringify(values), dependsOn: Array.isArray(call.dependsOn) ? call.dependsOn.map(String) : [] };
+}
+
 const NearbyRepo = z.object({ name: z.string().min(1), path: z.string().min(1), trusted: z.boolean() });
 
 export const RunTaskPreviewSchema = z.object({

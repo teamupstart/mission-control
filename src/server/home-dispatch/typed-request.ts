@@ -84,6 +84,8 @@ export interface TypedConversation {
   retired: number;
   /** The standing request asked for a preview, and none of its own has been shown and answered since. */
   previewOwed: boolean;
+  /** The calls whose previews the operator's go-ahead covers, or `null` when this request has had none. */
+  approved: string[] | null;
   /** The transcript holds this very call. */
   tied: boolean;
 }
@@ -101,7 +103,8 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
   let spent = false;
   let retired = 0;
   let previewOwed = false;
-  let previewShown = false;
+  let shown: string[] = [];
+  let approved: string[] | null = null;
   // Which request is standing, and which request each dry run was made for.
   let standing = false;
   let request = 0;
@@ -119,23 +122,37 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
       if (spent) {
         retired = typed.length;
         standing = false;
+        shown = [];
+        approved = null;
       }
-      if (previewShown && releasesStart(prompt)) previewOwed = previewShown = false;
-      else if (previewShown && revisesPlan(prompt)) previewShown = false;
+      if ((previewOwed || approved) && shown.length > 0 && releasesStart(prompt)) {
+        approved = [...(approved ?? []), ...shown];
+        shown = [];
+        previewOwed = false;
+      } else if (revisesPlan(prompt)) {
+        // A change to what was approved owes a preview again.
+        if (approved) previewOwed = true;
+        approved = null;
+        shown = [];
+      }
       // A reply to a question continues the request; naming Mission Control otherwise starts another.
       const named = startTimingFor(prompt) !== null;
       const replying = standing && said !== null && endsWithQuestion(said);
       if (callsOff(prompt, standing)) {
-        standing = previewOwed = previewShown = false;
+        standing = previewOwed = false;
+        shown = [];
+        approved = null;
         request += 1;
       } else if (named && !replying) {
         standing = true;
         previewOwed = asksPreview(prompt);
-        previewShown = false;
+        shown = [];
+        approved = null;
         request += 1;
       } else if (standing && asksPreview(prompt)) {
         previewOwed = true;
-        previewShown = false;
+        shown = [];
+        approved = null;
       }
       typed.push(prompt);
       ids.push(String((record as { uuid?: unknown }).uuid ?? typed.length));
@@ -148,7 +165,9 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
     const turn = assistantTurnOf(record);
     if (turn === null) {
       for (const { id, text: answer } of succeededCallsOf(record)) {
-        if (dryRuns.has(id)) previewShown ||= dryRuns.get(id) === request && isReadyPreview(answer);
+        if (dryRuns.has(id)) {
+          if (dryRuns.get(id) === request && isReadyPreview(answer)) shown.push(id);
+        }
         else if (calls.has(id)) filed = true;
       }
       continue;
@@ -161,5 +180,5 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
       filed = false;
     }
   }
-  return { typed, ids, asked, spent, retired, previewOwed, tied: found.tied };
+  return { typed, ids, asked, spent, retired, previewOwed, approved, tied: found.tied };
 }

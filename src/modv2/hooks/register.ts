@@ -627,7 +627,7 @@ export function register(on: On, options: PluginOptions): void {
     const outcome = await next(e);
     if (outcome.deny === undefined && !outcome.isError) {
       if (call.dryRun !== true) runGateFiled(turn);
-      else if (isReadyPreview(outcome.text ?? "")) runGatePreviewShown(turn);
+      else if (isReadyPreview(outcome.text ?? "")) runGatePreviewShown(turn, call);
     }
     return outcome;
   });

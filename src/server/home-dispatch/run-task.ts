@@ -12,11 +12,13 @@ import {
   RUN_TASK_ADDED_AT_LAUNCH,
   RunTaskConfirmSchema,
   RunTaskRequestSchema,
+  matchesPreview,
+  type PreviewedTask,
   type RunTaskAnswer,
   type RunTaskPreview,
   type RunTaskRequest,
 } from "@shared/home-dispatch-run-task.ts";
-import { RUN_BACKLOG_LINE, RUN_NOT_ASKED_LINE, RUN_PREVIEW_LINE, approvesTrust } from "@shared/headless-run-gate.ts";
+import { RUN_BACKLOG_LINE, RUN_NOT_ASKED_LINE, RUN_PREVIEW_LINE, RUN_UNPREVIEWED_LINE, approvesTrust } from "@shared/headless-run-gate.ts";
 import { standingRequest, startTimingFor } from "@shared/home-dispatch.ts";
 import { naturalKey } from "@shared/natural-names.ts";
 import { parseBody } from "../http-body.ts";
@@ -79,6 +81,24 @@ const REQUEST_MESSAGES = 5;
 function requestKey(request: RunTaskRequest, repo: string, asked: string | null): string {
   const { dryRun: _dryRun, shelve, ...made } = planRequest(request, repo);
   return createHash("sha256").update(JSON.stringify({ ...made, shelve: shelve === true, asked })).digest("hex");
+}
+
+/** The values a call resolves to, apart from when it starts: what a preview showed, and what a real call would do. */
+function previewedTask(planned: PlannedRun, prompt: string): PreviewedTask {
+  const { kind, repo, provider, model, effort, afterWork, priority, labels, callSign, attached, persona, workStream, dependsOn } = planned.plan;
+  const values = [prompt, repo.path, kind.value, provider.value, model.value, effort.value, afterWork.value, priority?.value, labels, callSign, attached?.map((other) => other.path), persona?.id, workStream?.value];
+  return { key: JSON.stringify(values), dependsOn: dependsOn?.map((task) => task.id) ?? [] };
+}
+
+/**
+ * The ready previews by the id of the call that asked for each, which the transcript names once the
+ * operator has answered. A restart forgets them, and the task is then previewed again.
+ */
+const previews = new Map<string, PreviewedTask>();
+const PREVIEWS_KEPT = 500;
+function rememberPreview(call: string, task: PreviewedTask): void {
+  previews.set(call, task);
+  if (previews.size > PREVIEWS_KEPT) previews.delete(previews.keys().next().value!);
 }
 
 /** The id of the newest typed message that asked for Mission Control work: asking again is a new request, not a retry. */
@@ -251,6 +271,7 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
         return fail(refuse(error, checked.status === 400 ? 400 : 409, checked.status === 400 ? "invalid" : "refused"));
       }
     }
+    if (preview.ready && request.toolUseId) rememberPreview(request.toolUseId, previewedTask(planned, request.prompt));
     return c.json(preview);
   }
 
@@ -274,6 +295,10 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   if (retry) return retry;
   // The request's turn filed its work and ended: what calls now is not the operator.
   if (conversation?.spent) return fail(refuse(RUN_NOT_ASKED_LINE));
+  if (conversation?.approved) {
+    const covered = conversation.approved.flatMap((call) => previews.get(call) ?? []);
+    if (!matchesPreview(covered, previewedTask(planned, request.prompt))) return fail(refuse(RUN_UNPREVIEWED_LINE));
+  }
   if (!trusted) {
     if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}. Nothing was created.`));
     if (request.trustRepo !== true) {

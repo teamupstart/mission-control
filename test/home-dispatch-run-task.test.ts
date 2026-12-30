@@ -647,6 +647,7 @@ test("a preview requirement outlasts a clarifying reply until a preview was show
   assert.match(await refusalOf({ ...real(), sessionId: "unshown", toolUseId: "toolu_u" }), /asked for a preview first/);
   const preview = { type: "assistant", uuid: "p", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_dry", name: "mcp__mission-control__run_task", input: { dryRun: true } }] } };
   const shown = { type: "user", uuid: "pr", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_dry", content: READY_PREVIEW }] } };
+  await previewed("toolu_dry");
   transcript("shown", first, preview, shown, said("Start it?"), "yes", toolCall("toolu_s"));
   await startedId({ ...real(), sessionId: "shown", toolUseId: "toolu_s" });
 });
@@ -656,6 +657,11 @@ const dryRun = (id: string, tool = "mcp__mission-control__run_task") => [
   { type: "user", uuid: `dr${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: READY_PREVIEW }] } },
 ];
 const previewFirst = "run this in Mission Control, but show me a preview first";
+/** The dry run a transcript records, as the daemon saw it: only a preview it made can be approved. */
+const previewed = async (toolUseId: string) => {
+  const { res, text } = await previewOf({ ...real(), dryRun: true, toolUseId });
+  assert.equal(res.status, 200, text);
+};
 
 test("a preview requirement belongs to its own request", async () => {
   holdCreation();
@@ -687,6 +693,7 @@ test("a reply that defers after a preview keeps the hold", async () => {
   holdCreation();
   patchWorkflowPolicy({ repoAllowlist: [repo] });
   const shown = [previewFirst, ...dryRun("toolu_p"), said("Start it?")];
+  await previewed("toolu_p");
   transcript("deferred", ...shown, "Yes, after CI passes", toolCall("toolu_d"));
   assert.match(await refusalOf({ ...real(), sessionId: "deferred", toolUseId: "toolu_d" }), /asked for a preview first/);
   transcript("released", ...shown, "Yes, after CI passes", said("I will wait."), "it passed, go ahead", toolCall("toolu_g"));
@@ -719,6 +726,26 @@ test("a change asked for after a preview keeps the hold until the revised previe
   const revised = [previewFirst, ...dryRun("toolu_r1"), said("Start it?"), "Yes, but use Opus", said("Noted."), "go ahead"];
   transcript("revised", ...revised, toolCall("toolu_r"));
   assert.match(await refusalOf({ ...real(), sessionId: "revised", toolUseId: "toolu_r" }), /asked for a preview first/);
+  await previewed("toolu_r2");
   transcript("reshown", ...revised, ...dryRun("toolu_r2"), said("Start it?"), "go ahead", toolCall("toolu_s2"));
   await startedId({ ...real(), sessionId: "reshown", toolUseId: "toolu_s2" });
+});
+
+test("after a typed go-ahead, a real call must match a task that was previewed", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const id = "bound";
+  const shown = { ...real(), prompt: `${brief()} ${id}` };
+  const ready = "Mission Control task preview (nothing has been created)\n\nRepo: r";
+  const dryRun = { type: "assistant", uuid: "a", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_shown", name: "mcp__mission-control__run_task", input: { dryRun: true } }] } };
+  const result = { type: "user", uuid: "r", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_shown", content: ready }] } };
+  transcript(id, "run this in Mission Control, but show me a preview first", dryRun);
+  const answered = await previewOf({ ...shown, sessionId: id, toolUseId: "toolu_shown" });
+  assert.equal(answered.res.status, 200, answered.text);
+  transcript(id, "run this in Mission Control, but show me a preview first", dryRun, result, said("Start it?"), "go ahead", toolCall("toolu_real"));
+  const call = { sessionId: id, toolUseId: "toolu_real" };
+  for (const other of [{ prompt: `${brief()} something else` }, { kind: "ship" }, { agent: "codex" }]) {
+    assert.match(await refusalOf({ ...shown, ...other, ...call }), /approved in a preview/, JSON.stringify(other));
+  }
+  await startedId({ ...shown, ...call });
 });

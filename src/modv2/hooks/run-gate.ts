@@ -6,9 +6,11 @@ import {
   RUN_NOT_ASKED_LINE,
   RUN_NOW_LINE,
   RUN_PREVIEW_LINE,
+  RUN_UNPREVIEWED_LINE,
   asksToFinish,
   namesMctlRun,
 } from "@shared/headless-run-gate.ts";
+import { matchesPreview, previewedArguments, type PreviewedTask } from "@shared/home-dispatch-run-task.ts";
 import { isPersonReply, type SubmittedPrompt } from "./launcher-tool.ts";
 
 /**
@@ -33,13 +35,15 @@ interface GateState {
   filed: boolean;
   /** The operator asked to see a preview before anything starts. */
   previewFirst: boolean;
-  /** A preview was shown under the open gate. */
-  previewShown: boolean;
+  /** The tasks previewed that the operator has not yet answered. */
+  shown: PreviewedTask[];
+  /** The previewed tasks their go-ahead covers, or `null` when this request has had none. */
+  approved: PreviewedTask[] | null;
   /** Counts typed prompts, so a late tool result cannot mark a newer request. */
   turn: number;
 }
 
-const INITIAL: Readonly<GateState> = { open: false, pending: false, startMode: "now", filed: false, previewFirst: false, previewShown: false, turn: 0 };
+const INITIAL: Readonly<GateState> = { open: false, pending: false, startMode: "now", filed: false, previewFirst: false, shown: [], approved: null, turn: 0 };
 
 let g: GateState = { ...INITIAL };
 
@@ -66,10 +70,16 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Start
   const matched = startTimingFor(prompt.text);
   const startMode = g.pending ? followUpTiming(g.startMode, prompt.text) : (matched ?? "now");
   // Asked for, a preview is still owed through any clarification until one has been shown and answered,
-  // and only a clear go-ahead releases it: a deferral or a status question keeps it.
+  // and only a clear go-ahead releases it: a deferral or a status question keeps it. A later change to
+  // what was approved owes a preview again.
   const asked = asksPreview(prompt.text);
-  const held = g.pending && g.previewFirst && (!g.previewShown || !releasesStart(prompt.text));
-  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst: asked || held, previewShown: !asked && held && g.previewShown && !revisesPlan(prompt.text), turn: g.turn + 1 };
+  const released = g.pending && (g.previewFirst || g.approved !== null) && g.shown.length > 0 && releasesStart(prompt.text);
+  const revised = g.pending && revisesPlan(prompt.text);
+  const fresh = !g.pending || asked;
+  const approved = fresh ? null : released ? [...(g.approved ?? []), ...g.shown] : revised ? null : g.approved;
+  const previewFirst = asked || (g.pending && !released && (g.previewFirst || (revised && g.approved !== null)));
+  const shown = fresh || released || revised ? [] : g.shown;
+  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst, shown, approved, turn: g.turn + 1 };
   // The hint says what the gate will allow, which a clarification can leave different from the reply's own words.
   return matched === null ? null : startMode;
 }
@@ -81,8 +91,8 @@ export const runGateTurn = (): number => g.turn;
 export const runGatePreviewFirst = (): boolean => g.previewFirst;
 
 /** A dry run let through under `turn` showed its preview. */
-export function runGatePreviewShown(turn: number): void {
-  if (g.open && g.turn === turn) g = { ...g, previewShown: true };
+export function runGatePreviewShown(turn: number, call: Record<string, unknown>): void {
+  if (g.open && g.turn === turn) g = { ...g, shown: [...g.shown, previewedArguments(call)] };
 }
 
 /** A call let through under `turn` filed or started a task. */
@@ -93,7 +103,7 @@ export function runGateFiled(turn: number): void {
 /** A turn of the main conversation ended. A turn the operator did not open leaves a pending request as it was. */
 export function runGateTurnComplete(answer: string, agentId: string | undefined): void {
   if (agentId !== undefined || !g.open) return;
-  g = { ...g, open: false, pending: g.previewFirst ? !g.filed : asksToFinish(answer, g.filed) };
+  g = { ...g, open: false, pending: g.previewFirst ? !g.filed : (g.approved !== null && g.shown.length > 0) || asksToFinish(answer, g.filed) };
 }
 
 /** The sentence a `run_task` call is refused with, or `null` when it may run. */
@@ -101,6 +111,7 @@ export function runGateTaskRefusal(call: Record<string, unknown>): string | null
   if (!g.open) return RUN_NOT_ASKED_LINE;
   if (call.dryRun === true) return null;
   if (g.previewFirst) return RUN_PREVIEW_LINE;
+  if (g.approved && !matchesPreview(g.approved, previewedArguments(call))) return RUN_UNPREVIEWED_LINE;
   if (g.startMode === "each") return null;
   if (g.startMode === "backlog") return call.shelve === true ? null : RUN_BACKLOG_LINE;
   return call.shelve === true ? RUN_NOW_LINE : null;

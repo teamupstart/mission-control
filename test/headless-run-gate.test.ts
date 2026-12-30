@@ -563,7 +563,7 @@ test("a preview request holds every real call until the operator replies", () =>
   assert.equal(runGateTaskRefusal({ ...START, dryRun: true }), null);
   assert.match(runGateDispatchRefusal()!, /preview first/);
   assert.match(runHint("now", true), /dryRun true/);
-  runGatePreviewShown(runGateTurn());
+  runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
   runGateTurnComplete("Here is the preview.", undefined);
   runGatePrompt(typed("go ahead"));
   assert.equal(runGateTaskRefusal(START), null);
@@ -610,7 +610,7 @@ test("a preview requirement outlasts a clarification, and heredoc text in a comm
   runGateTurnComplete("Which repository?", undefined);
   runGatePrompt(typed("backend"));
   assert.match(runGateTaskRefusal(START)!, /dryRun true/);
-  runGatePreviewShown(runGateTurn());
+  runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
   assert.match(runGateTaskRefusal(START)!, /dryRun true/, "still the same turn");
   runGateTurnComplete("Start it?", undefined);
   runGatePrompt(typed("yes"));
@@ -633,7 +633,7 @@ test("trust names one repository: a choice is not a yes, and an order covers onl
 test("a deferral after a preview keeps the hold until the operator releases it", () => {
   for (const later of ["Yes, after CI passes", "not yet", "wait until the freeze lifts", "yes, tomorrow"]) {
     say("Run this in Mission Control, but show me a preview first");
-    runGatePreviewShown(runGateTurn());
+    runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
     runGateTurnComplete("Start it?", undefined);
     runGatePrompt(typed(later));
     assert.notEqual(runGateTaskRefusal(START), null, later);
@@ -691,7 +691,7 @@ test("only a ready preview counts as shown", () => {
 
 test("after a preview only a clear go-ahead releases the hold", () => {
   say("Run this in Mission Control, but show me a preview first");
-  runGatePreviewShown(runGateTurn());
+  runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
   runGateTurnComplete("Start it?", undefined);
   for (const reply of ["Yes, after CI passes", "How is CI looking?", "what does the second one do"]) {
     runGatePrompt(typed(reply));
@@ -722,14 +722,14 @@ test("a start the first request puts off is saved, and a brief's timing words ar
 
 test("asking for a change after a preview needs a fresh preview before any go-ahead counts", () => {
   say("Run this in Mission Control, but show me a preview first");
-  runGatePreviewShown(runGateTurn());
+  runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
   runGateTurnComplete("Start it?", undefined);
   runGatePrompt(typed("Yes, but use Opus and show me the updated plan"));
   assert.notEqual(runGateTaskRefusal(START), null);
   runGateTurnComplete("Noted.", undefined);
   runGatePrompt(typed("go ahead"));
   assert.notEqual(runGateTaskRefusal(START), null, "the revised plan was never shown");
-  runGatePreviewShown(runGateTurn());
+  runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
   runGateTurnComplete("Start it?", undefined);
   runGatePrompt(typed("go ahead"));
   assert.equal(runGateTaskRefusal(START), null);
@@ -760,4 +760,29 @@ test("a follow-up order that waits for something saves instead of starting", () 
   }
   assert.equal(followUpTiming("now", "When the client reconnects it shows the error"), "now");
   assert.equal(followUpTiming("backlog", "Run it now"), "now");
+});
+
+test("after a preview, only what was previewed may start, and a change is previewed again", () => {
+  const shown = { prompt: "Fix the flaky retro test.", repo: "backend", model: null };
+  say("Run this in Mission Control, but show me a preview first");
+  runGatePreviewShown(runGateTurn(), { ...shown, dryRun: true });
+  runGateTurnComplete("Start it?", undefined);
+  runGatePrompt(typed("go ahead"));
+  for (const other of [{ prompt: "Delete the retro tests." }, { repo: "frontend" }, { model: "opus" }, { dependsOn: [] as string[], prompt: "Another" }]) {
+    assert.match(runGateTaskRefusal({ ...shown, ...other })!, /approved in a preview/, JSON.stringify(other));
+  }
+  assert.equal(runGateTaskRefusal({ ...shown, shelve: false, trustRepo: true, dependsOn: ["Migrate"] }), null, "start, trust and added dependencies");
+  assert.equal(runGateTaskRefusal({ prompt: shown.prompt, repo: shown.repo }), null, "an absent model is the null one");
+  runGateTurnComplete("Which after work?", undefined);
+  runGatePrompt(typed("use the other one instead"));
+  assert.match(runGateTaskRefusal(shown)!, /preview first/, "a change withdraws the approval");
+});
+
+test("a restriction in the brief does not put the start off", () => {
+  for (const words of [
+    "Run this in Mission Control: investigate the migration, but don't run it against production",
+    "Run this in Mission Control: when the tests fail, do not start it again",
+  ]) assert.equal(startTimingFor(words), "now", words);
+  assert.equal(startTimingFor("Run this in Mission Control, but don't start it"), "backlog");
+  assert.equal(startTimingFor("Don't start it, just add it to Mission Control: the flaky test"), "backlog");
 });

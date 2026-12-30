@@ -1094,9 +1094,9 @@ export class VoiceRouter {
     if (isUnaddressedInboxCommand(text, { ...state, prefixRecovery: true })) return this.openInboxBySpeech(utterance, field, captureKey, mode);
     const focus = this.wakelessFocus(text, roster);
     if (focus) {
-      const held = field ? this.heldFromField(focus, field, captureKey ?? id, text) : undefined;
-      if (!held && captureKey) this.retractPreviews(captureKey);
-      return this.routeFocus(utterance, focus, time, { mode, owner: field?.windowId, dictation: held });
+      // Without the word a field types nothing, so unlike `accept` this offers no words to type back if the focus fails.
+      if (captureKey) this.retractPreviews(captureKey);
+      return this.routeFocus(utterance, focus, time, { mode, owner: field?.windowId });
     }
     this.rememberUtterance(id);
     const entry: HeardEntry = { id, time: capturedAt, text, outcome: "ignored", rule: "", matchedName: null, pauseMs: null, detail: "" };

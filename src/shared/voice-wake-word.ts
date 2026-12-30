@@ -40,7 +40,7 @@ function wakeWordShapeProblem(word: string): string | null {
   const format = separatorWordProblem(word);
   if (format) return format;
   const trimmed = word.trim();
-  if (POSSESSIVE.test(trimmed)) return "Choose a word that does not end in an apostrophe and s.";
+  if (POSSESSIVE.test(trimmed.toLowerCase())) return "Choose a word that does not end in an apostrophe and s.";
   if (isPrefixFillerOrOpener(heardForm(trimmed))) {
     return `“${trimmed}” is a word people say before anything else. Choose another word.`;
   }

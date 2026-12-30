@@ -191,8 +191,11 @@ export class VoiceFormOwner {
     const chooser = id === s.opening ? null : s.formId === "inbox" && !s.draft
       ? /^choose form (.+)$/i.exec(text) : lookup?.choose.exec(text);
     const local = id !== s.opening && voiceForms.command(s.formId, text, s.draft?.actions ?? []);
-    const external = !this.claimed(id) && (!text || (!local && !chooser &&
-      (couldStillWake(frame) || this.ports.protected(text, undefined, frame.wake))));
+    // A later decode can find the wake word in a phrase already taken as form text. The message then leaves the form.
+    const woken = id !== s.opening && frame.wake === "heard" && !!text && !local && !chooser &&
+      this.ports.protected(text, undefined, frame.wake);
+    const external = woken || (!this.claimed(id) && (!text || (!local && !chooser &&
+      (couldStillWake(frame) || this.ports.protected(text, undefined, frame.wake)))));
     if (!previous && s.captures.size >= 64) {
       this.finish(s, "manual");
       return !external;
@@ -205,7 +208,15 @@ export class VoiceFormOwner {
     // Keep the cancel context even if a correction or refused write clears the attempt before the final.
     if (s.attempt && s.attempt.phase !== "committing") capture.pendingSubmission = true;
     s.captures.set(id, capture);
+    const settling = s.attempt?.phase === "committing" ||
+      (!!s.pending && (s.pending.closeAfterRewind || ["restore", "manual", "close"].includes(s.pending.instruction.kind)));
     if (external) {
+      this.claims.delete(id);
+      if (capture.text && !settling) {
+        retractSegments(s.speech, capture.segments);
+        capture.text = "";
+        this.revised(s, id, capture, true);
+      }
       if (capture.invalidated && this.blocksAttempt(s, id)) this.disarm(s, "unavailable");
       else if (capture.ended) this.advance(s);
       return false;
@@ -213,8 +224,7 @@ export class VoiceFormOwner {
     // A terminal request can outlive a new preview. Keep its final out of
     // ordinary routing even after the dashboard takes the terminal request.
     this.reserve(id);
-    if (s.attempt?.phase === "committing") return true;
-    if (s.pending && (s.pending.closeAfterRewind || ["restore", "manual", "close"].includes(s.pending.instruction.kind))) return true;
+    if (settling) return true;
     if (phase === "invalidated" || (id === s.opening && match?.target.id !== s.formId)) {
       this.finish(s, "restore", previous?.index);
       return true;
@@ -283,6 +293,13 @@ export class VoiceFormOwner {
       this.finish(s, "manual");
       return true;
     }
+    this.revised(s, id, capture, corrected);
+    if (command && capture.ended) this.command(s, id, frame, command);
+    return true;
+  }
+
+  /** The words of capture `id` changed: extended, or `corrected`, which undoes what they filled. */
+  private revised(s: Session, id: string, capture: Capture, corrected: boolean) {
     s.dirty = s.speech.some(entry => entry.text && entry.text !== s.accepted[entry.sequence]);
     s.revision++;
     const attempt = s.attempt;
@@ -294,8 +311,6 @@ export class VoiceFormOwner {
     // snapshot for the next turn, even if the keyword is all that remains.
     if (s.draft && corrected) this.send(s, { kind: "rewind", capture: capture.index });
     else if (s.draft && s.pending?.instruction.kind !== "rewind") this.send(s, { kind: "read" });
-    if (command && capture.ended) this.command(s, id, frame, command);
-    return true;
   }
 
   private async activate(s: Session) {

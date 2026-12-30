@@ -11,11 +11,14 @@ import { _electron, type ElectronApplication } from "playwright";
 function closeFromEventLoop(app: ElectronApplication) {
   const { close } = app;
   app.close = async () => {
-    // The app may exit before it can answer. Playwright's close still detaches the inspector,
-    // which Electron waits for, and then waits for the process to end.
+    // The app may exit before it can answer, which Playwright reports as a closed target or a destroyed
+    // context. Its close still detaches the inspector, which Electron waits for, and then waits for the
+    // process to end, so it also runs after any other error.
     await app.evaluate(({ app }) => new Promise<void>(resolve => {
       setImmediate(() => { app.quit(); resolve(); });
-    })).catch(() => {});
+    })).catch((error: unknown) => {
+      if (!/has been closed|Execution context was destroyed/.test(String(error))) console.error("Electron fixture did not quit from its event loop:", error);
+    });
     await close.call(app);
   };
   return app;

@@ -497,6 +497,9 @@ for (const [where, field] of everywhere) {
     await speak("Um, focus Steve");
     assert.deepEqual(seen.events.flatMap(event => event.type === "voice_focus_session" ? [event.sessionId] : []), ["sdk:Steve"]);
     assert.deepEqual(messages(), []);
+    // No window claims these requests. A newer one settles the older, and neither types its phrase.
+    await speak("focus Will");
+    assert.ok(seen.events.every(event => event.type !== "voice_focus_session" || !event.dictation));
     assert.deepEqual(seen.typed().filter(Boolean), []);
     // Words before the verb make it talk about focusing, and a shared name has no one agent to open.
     const count = seen.events.length;
@@ -546,7 +549,13 @@ test("with a voice form open, the wake word still sends a message, and other wor
   assert.equal(live("message", "Will, run the tests", "heard"), false);
   assert.equal(live("words", "Steve, check", "none"), false);
   assert.equal(live("words", "Steve, check the build", "none"), true);
-  await speak("Houston, Will, run the tests");
+  // A later decode can still find the word in a phrase the form already took.
+  assert.equal(live("corrected", "Hous Will run the", "none"), true);
+  assert.equal(live("corrected", "Will, run the tests", "heard"), false);
+  assert.equal(owner.claimed("corrected"), false);
+  assert.equal(live("answer", "Hous make it blue", "none"), true);
+  assert.equal(live("answer", "make it blue", "heard"), true, "no agent is named, so it stays form text");
+  await speak("Houston, Will, run the tests", { live: "Hous Will run the tests now" });
   assert.deepEqual(pendingParts(), [["pending", "Will", "run the tests"]]);
   owner.dispose();
 });

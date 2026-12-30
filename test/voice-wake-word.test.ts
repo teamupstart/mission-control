@@ -91,7 +91,7 @@ test("a word that already means something, or sounds like it, is refused", () =>
   for (const word of ["Houston", "Computer", "Jarvis", "Mission", "Café"]) assert.equal(refused(word), false, word);
   for (const word of ["", "two words", "Houston!", "x".repeat(33)]) assert.equal(refused(word), true, word);
   for (const word of ["cancel", "Stop", "reply", "submit", "send", "forward", "focus", "switch", "swap", "Inbox", "dispatch", "settings",
-    "talk", "okay", "um", "hey", "Fox", "Ripley", "Sandy", "Houston's"]) {
+    "talk", "okay", "um", "hey", "Fox", "Ripley", "Sandy", "Houston's", "HOUSTON'S", "Houston’S"]) {
     assert.equal(refused(word), true, word);
     assert.equal(WakeWordSchema.safeParse(word).success, false, `${word} cannot be stored`);
   }

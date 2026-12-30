@@ -17,10 +17,13 @@ const REFRESH_MS = 2_000;
  * Headless mode's shortcuts in Claude Code, apart from the dashboard's own: a separate key space,
  * stored in Claude Code's `keybindings.json` and read back from it. While recording, the listener
  * runs in the capture phase, as `useChordCapture` does, so no other key handler acts on the press.
+ * The panel holds `recording`, so this group and the dashboard's never listen at once.
  */
-export function HeadlessShortcutsGroup(): React.JSX.Element {
+export function HeadlessShortcutsGroup({ recording, onRecordingChange }: {
+  recording: HeadlessRowId | null;
+  onRecordingChange: (row: HeadlessRowId | null) => void;
+}): React.JSX.Element {
   const [view, setView] = useState<HeadlessKeybindingsView | null>(null);
-  const [recording, setRecording] = useState<HeadlessRowId | null>(null);
   const [asking, setAsking] = useState<{ row: HeadlessRowId; chord: string; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,15 +66,15 @@ export function HeadlessShortcutsGroup(): React.JSX.Element {
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
-      if (event.key === "Escape") return setRecording(null);
+      if (event.key === "Escape") return onRecordingChange(null);
       const chord = terminalChordFromEvent(event);
       if (!chord || !recording) return;
-      setRecording(null);
+      onRecordingChange(null);
       choose(recording, chord);
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [recording, choose]);
+  }, [recording, choose, onRecordingChange]);
 
   return (
     <HeadlessShortcutsView
@@ -82,7 +85,7 @@ export function HeadlessShortcutsGroup(): React.JSX.Element {
       onRecord={(row) => {
         setError(null);
         setAsking(null);
-        setRecording((current) => (current === row ? null : row));
+        onRecordingChange(recording === row ? null : row);
       }}
       onReset={(row) => choose(row.id, row.defaultChord)}
       onConfirm={(row, chord) => void save(row, chord, true)}

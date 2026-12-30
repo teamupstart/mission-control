@@ -3,6 +3,7 @@ import { useContext, useId, useState } from "react";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { HeadlessShortcutsGroup } from "./HeadlessShortcutsGroup.tsx";
+import type { HeadlessRowId } from "@shared/headless-shortcut-settings.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import {
   ACTIONS,
@@ -39,6 +40,9 @@ function labelOf(id: ActionId): string {
  * Escape. That is what lets `SettingsPage` keep a plain bubble-phase Escape listener
  * (Escape returns to the fleet) without having to know whether a shortcut is mid-capture -
  * the same contract `Overlay.tsx` relies on.
+ *
+ * One recorder is armed at a time, across these shortcuts and the Headless mode group's: each
+ * listens on `window`, so two armed at once would both take the same press.
  */
 export function KeyboardPanel(): React.JSX.Element {
   const { bindings, isCustom, hasCustom, previewReset } = useKeybindings();
@@ -46,11 +50,12 @@ export function KeyboardPanel(): React.JSX.Element {
   const featureFlags = useContext(FeatureFlagsContext);
   const [hints, setHints] = useKeybindingHints();
   const hintsDescId = useId();
-  const [recording, setRecording] = useState<ActionId | null>(null);
+  const [armed, setArmed] = useState<{ group: "dashboard"; id: ActionId } | { group: "headless"; id: HeadlessRowId } | null>(null);
+  const recording = armed?.group === "dashboard" ? armed.id : null;
   const [error, setError] = useState<string | null>(null);
   const conflicts = findConflicts(bindings);
 
-  useChordCapture(recording !== null, () => setRecording(null), chord => {
+  useChordCapture(recording !== null, () => setArmed(null), chord => {
     if (!recording) return;
     const validationError = bindingValidationError(bindings, recording, chord);
     if (validationError) {
@@ -58,13 +63,13 @@ export function KeyboardPanel(): React.JSX.Element {
       return;
     }
     setBinding(recording, chord);
-    setRecording(null);
+    setArmed(null);
     setError(null);
   });
 
   function startRecording(id: ActionId): void {
     setError(null);
-    setRecording((cur) => (cur === id ? null : id));
+    setArmed(recording === id ? null : { group: "dashboard", id });
   }
 
   return (
@@ -190,7 +195,12 @@ export function KeyboardPanel(): React.JSX.Element {
         rail row's position rather than an action, and are switched on and off under Display.
       </p>
 
-      {resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, featureFlags) && <HeadlessShortcutsGroup />}
+      {resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, featureFlags) && (
+        <HeadlessShortcutsGroup
+          recording={armed?.group === "headless" ? armed.id : null}
+          onRecordingChange={(row) => setArmed(row && { group: "headless", id: row })}
+        />
+      )}
     </section>
   );
 }

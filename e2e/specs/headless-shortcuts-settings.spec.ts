@@ -48,6 +48,22 @@ test("headless shortcuts: the group edits Claude Code's keybindings file, warns,
   await expect(row("Sessions")).toContainText(`Replaces Claude Code's "stash prompt"`);
   await expect(capture("Retro")).toHaveAccessibleName("Change headless shortcut for Retro (currently Not bound)");
 
+  // One recorder at a time: moving on to a dashboard shortcut disarms this group's, so the key
+  // meant for the dashboard never reaches the file.
+  const before = readFileSync(file, "utf8");
+  await capture("Sessions").click();
+  await page.getByRole("button", { name: /^Change shortcut for Dispatch an agent / }).click();
+  await expect(capture("Sessions")).toHaveAccessibleName("Change headless shortcut for Sessions (currently ctrl+s)");
+  await page.keyboard.press("Control+y");
+  await expect(page.getByRole("button", { name: /^Change shortcut for Dispatch an agent / })).toBeVisible();
+  await expect(row("Sessions").getByRole("alertdialog")).toHaveCount(0);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  // And the other way round: arming this group disarms the dashboard's.
+  await page.getByRole("button", { name: /^Change shortcut for Dispatch an agent / }).click();
+  await capture("Sessions").click();
+  await expect(page.getByRole("button", { name: "Recording new shortcut for Dispatch an agent" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
   // Refused: not saved, and it says why.
   await press("Sessions", "Control+c");
   await expect(group.getByRole("alert")).toContainText("Claude Code keeps ctrl+c for interrupting");

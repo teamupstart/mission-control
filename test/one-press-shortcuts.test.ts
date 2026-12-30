@@ -100,11 +100,11 @@ test("removal takes the combinations too", () => {
 });
 
 /** A daemon that answers the flag read with `answer`; null is one that is not running. */
-function rig(answer: boolean | null) {
+function rig(answer: boolean | null, headless = true) {
   const home = tempDir("mission-one-press-");
   const fetch: SetupDeps["fetch"] = async () => {
     if (answer === null) throw new Error("connection refused");
-    return { ok: true, status: 200, json: async () => ({ config: { overrides: { [ONE_PRESS_SHORTCUTS_FLAG_ID]: answer } } }) };
+    return { ok: true, status: 200, json: async () => ({ config: { overrides: { [HEADLESS_MODE_FLAG_ID]: headless, [ONE_PRESS_SHORTCUTS_FLAG_ID]: answer } } }) };
   };
   const deps = resolveDeps({ env: { HOME: home }, home, stateDir: join(home, "state"), modSource: join(home, "mod"), fetch });
   const path = join(home, ".claude", "keybindings.json");
@@ -179,6 +179,14 @@ test("doctor asks the daemon once, so a daemon that goes away mid-check hides no
   const check = await checkKeys({ ...off.deps, fetch: once });
   assert.match(check.message, /still bound/);
   assert.equal(asked, 1);
+});
+
+test("with Headless mode off the keys step binds the chords, whatever the preview says", async () => {
+  const off = rig(true, false);
+  off.write({ bindings: [] });
+  await off.run();
+  assert.equal(chat(off.read())["ctrl+s"], undefined);
+  assert.equal(chat(off.read())["ctrl+x i"], "command:mission-key-inbox");
 });
 
 test("doctor warns when the preview is off and the combinations are still bound", async () => {

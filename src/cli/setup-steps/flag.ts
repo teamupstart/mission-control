@@ -1,5 +1,5 @@
 import { daemonCall } from "../daemon-call.ts";
-import { ONE_PRESS_SHORTCUTS_FLAG_ID } from "../../shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID, ONE_PRESS_SHORTCUTS_FLAG_ID } from "../../shared/feature-flag-registry.ts";
 import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagsConfig } from "../../shared/feature-flags.ts";
 import { checkDaemon, checkFlag, fetchHealth } from "./checks.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
@@ -39,13 +39,16 @@ const call = (deps: SetupDeps, method: "GET" | "PUT", body?: unknown) =>
   daemonCall({ env: { ...deps.env, MISSION_HOME: deps.stateDir }, fetch: deps.fetch, path: "/api/feature-flags", method, body, timeoutMs: 5000 });
 
 /**
- * Whether the `one-press-shortcuts` preview is on, or null when the daemon did not say. Setup never
- * turns it on: it is the operator's choice, which the `keys` step and doctor follow.
+ * Whether one-press shortcuts are in effect, or null when the daemon did not say: the preview and
+ * Headless mode both on, as the daemon answers the mod. Setup never turns the preview on: it is the
+ * operator's choice, which the `keys` step and doctor follow.
  */
 export async function readOnePress(deps: SetupDeps): Promise<boolean | null> {
   try {
     const response = await call(deps, "GET");
-    return response.ok ? resolveFeatureFlag(ONE_PRESS_SHORTCUTS_FLAG_ID, parseConfig(await response.json())) : null;
+    if (!response.ok) return null;
+    const config = parseConfig(await response.json());
+    return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, config) && resolveFeatureFlag(ONE_PRESS_SHORTCUTS_FLAG_ID, config);
   } catch {
     return null;
   }

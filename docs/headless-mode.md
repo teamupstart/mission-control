@@ -437,7 +437,7 @@ The daemon answers `keyboardShortcuts` with the flag's state at registration and
 
 ## One-press shortcuts (preview)
 
-**One-press shortcuts** (`one-press-shortcuts`, Settings > Feature flags) gives each screen of the v2 mod one combination, and renames the right pane to **Sessions**. It does nothing without Headless mode. Run `mctl setup` after turning it on or off: a mod cannot ship keybindings, so setup writes them.
+**One-press shortcuts** (`one-press-shortcuts`, Settings > Feature flags) gives each screen of the v2 mod one combination, and renames the right pane to **Sessions**. It does nothing without Headless mode, so setup binds the combinations only while both are on. Run `mctl setup` after turning it on or off: a mod cannot ship keybindings, so setup writes them.
 
 | Key | Screen | What Claude Code stops doing with that key |
 | --- | --- | --- |

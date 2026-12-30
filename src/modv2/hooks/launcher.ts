@@ -524,13 +524,21 @@ export async function toggleLauncher($: EngineInterface, options: { requireLaunc
   return summonLauncher($, {}, options);
 }
 
-/** Whether the launcher is on screen as a screen of its own: the menu or a task's steps. */
+/** Whether a task being filed is waiting on the person's answer about Live delivery. */
+const asksAboutLive = (): boolean => state.phase === "running" && state.liveAsk !== undefined;
+
+/** Whether the launcher is on screen as a screen of its own: the menu, a task's steps or the Live delivery question. */
 export function launcherUp(): boolean {
-  return state.phase === "menu" || state.phase === "steps";
+  return state.phase === "menu" || state.phase === "steps" || asksAboutLive();
 }
 
-/** Closes the menu or the steps, as another screen's combination does. A task already being filed is left to finish. */
+/**
+ * Closes the menu or the steps, as another screen's combination does. A pending Live delivery question
+ * is answered no first, which turns nothing on and puts the words back in the box. A task already
+ * being filed is left to finish.
+ */
 export async function closeLauncher($: EngineInterface): Promise<void> {
+  if (asksAboutLive()) await launcherEvent($, { type: "liveAnswer", yes: false });
   if (launcherUp()) await launcherEvent($, { type: "ended" });
 }
 

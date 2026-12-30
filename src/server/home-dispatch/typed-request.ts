@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 
 import { join } from "node:path";
 import { claudeProjectDir, CLAUDE_PROJECTS_DIR } from "../harness/claude/project-dir.ts";
 import { asksToFinish, endsWithQuestion } from "@shared/headless-run-gate.ts";
+import { isReadyPreview } from "@shared/home-dispatch-run-task.ts";
 import { asksPreview, callsOff, defersStart, startTimingFor } from "@shared/home-dispatch.ts";
 import { assistantTurnOf, succeededCallsOf, typedPromptOf } from "../harness/claude/transcript.ts";
 
@@ -145,8 +146,8 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
     }
     const turn = assistantTurnOf(record);
     if (turn === null) {
-      for (const id of succeededCallsOf(record)) {
-        if (dryRuns.has(id)) previewShown ||= dryRuns.get(id) === request;
+      for (const { id, text: answer } of succeededCallsOf(record)) {
+        if (dryRuns.has(id)) previewShown ||= dryRuns.get(id) === request && isReadyPreview(answer);
         else if (calls.has(id)) filed = true;
       }
       continue;

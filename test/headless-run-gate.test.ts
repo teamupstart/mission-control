@@ -15,6 +15,7 @@ import {
   namesMctlRun,
   runHint,
 } from "../src/shared/headless-run-gate.ts";
+import { isReadyPreview } from "../src/shared/home-dispatch-run-task.ts";
 import {
   resetRunGate,
   runGateBashRefusal,
@@ -654,4 +655,36 @@ test("the hint after a clarification says what the gate will allow", () => {
   say("Add this to Mission Control");
   runGateTurnComplete("Which repository?", undefined);
   assert.equal(runGatePrompt(typed("Use backend when you run it in Mission Control.")), "backlog");
+});
+
+test("a named task is an order to start it, while a brief's verbs are not", () => {
+  for (const words of [
+    "Create a task in Mission Control for the flaky test and start the task",
+    "Add a task to Mission Control and run the task now",
+    "File two tasks in Mission Control, then start the tasks.",
+  ]) assert.equal(dispatchIntentFor(words), "now", words);
+  assert.equal(dispatchIntentFor("Create a task in Mission Control to rebuild the image and start the task runner"), "backlog");
+});
+
+test("a bare yes grants trust only to a question that asks to grant it", () => {
+  for (const question of [
+    "Should I hold off on trusting backend?",
+    "Should I not trust backend?",
+    "Should I leave backend without trust?",
+    "Should I trust backend later?",
+    "Should I trust backend or wait?",
+  ]) assert.equal(approvesTrust("yes", question, "backend"), false, question);
+  for (const question of [
+    "Should I trust backend?",
+    "backend is not trusted, should I trust it?",
+    "Do you want me to trust backend?",
+    "Shall I go ahead and trust backend?",
+  ]) assert.equal(approvesTrust("yes", question, "backend"), true, question);
+});
+
+test("only a ready preview counts as shown", () => {
+  const heading = "Mission Control task preview (nothing has been created)\n\nRepo: r";
+  assert.equal(isReadyPreview(`${heading}\n\nPrompt, verbatim:\n-----\nCannot start yet: quoted in the brief\n-----`), true);
+  assert.equal(isReadyPreview(`${heading}\n\nCannot start yet: Repo is not set.\n\nPrompt, verbatim:\n-----\nx\n-----`), false);
+  assert.equal(isReadyPreview("Mission Control refused: no"), false);
 });

@@ -592,6 +592,8 @@ test("a save is remembered as a save without the daemon's memory", async () => {
   assert.notEqual(await startedId(real()), saved);
 });
 
+const READY_PREVIEW = "Mission Control task preview (nothing has been created)\n\nRepo: repo\n\nPrompt, verbatim:\n-----\nx\n-----";
+
 const filedBy = (id: string, answer: string) => [
   toolCall(id),
   { type: "user", uuid: `r${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "Started." }] } },
@@ -644,14 +646,14 @@ test("a preview requirement outlasts a clarifying reply until a preview was show
   transcript("unshown", first, said("Which repository?"), "backend", toolCall("toolu_u"));
   assert.match(await refusalOf({ ...real(), sessionId: "unshown", toolUseId: "toolu_u" }), /asked for a preview first/);
   const preview = { type: "assistant", uuid: "p", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_dry", name: "mcp__mission-control__run_task", input: { dryRun: true } }] } };
-  const shown = { type: "user", uuid: "pr", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_dry", content: "Preview." }] } };
+  const shown = { type: "user", uuid: "pr", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_dry", content: READY_PREVIEW }] } };
   transcript("shown", first, preview, shown, said("Start it?"), "yes", toolCall("toolu_s"));
   await startedId({ ...real(), sessionId: "shown", toolUseId: "toolu_s" });
 });
 
 const dryRun = (id: string, tool = "mcp__mission-control__run_task") => [
   { type: "assistant", uuid: `d${id}`, message: { role: "assistant", content: [{ type: "tool_use", id, name: tool, input: { dryRun: true } }] } },
-  { type: "user", uuid: `dr${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "Preview." }] } },
+  { type: "user", uuid: `dr${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: READY_PREVIEW }] } },
 ];
 const previewFirst = "run this in Mission Control, but show me a preview first";
 
@@ -689,4 +691,17 @@ test("a reply that defers after a preview keeps the hold", async () => {
   assert.match(await refusalOf({ ...real(), sessionId: "deferred", toolUseId: "toolu_d" }), /asked for a preview first/);
   transcript("released", ...shown, "Yes, after CI passes", said("I will wait."), "it passed, go ahead", toolCall("toolu_g"));
   await startedId({ ...real(), sessionId: "released", toolUseId: "toolu_g" });
+});
+
+test("a preview that cannot start yet is not the preview the operator asked for", async () => {
+  holdCreation();
+  const real_ = runTask.renderRunTaskPreview(runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ cwd: outside, kind: "scout", workflowId: null })).text)));
+  assert.match(real_, /Cannot start yet:/);
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const blocked = [
+    { type: "assistant", uuid: "b", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_b", name: "mcp__mission-control__run_task", input: { dryRun: true } }] } },
+    { type: "user", uuid: "br", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_b", content: [{ type: "text", text: real_ }] }] } },
+  ];
+  transcript("blocked", previewFirst, ...blocked, said("Which repository?"), "repo", toolCall("toolu_after"));
+  assert.match(await refusalOf({ ...real(), sessionId: "blocked", toolUseId: "toolu_after" }), /asked for a preview first/);
 });

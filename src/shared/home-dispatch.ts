@@ -166,7 +166,9 @@ const FILES_THAT = /\b(?:create|add|file|log|raise|put)\s+(?:this|that|these|tho
 const ORDER_AT = String.raw`(?:^\W*|[.!?;:,\n\u2013\u2014]\s*|\s-\s+|\b(?:and|then|but|so|also|please|just|actually|now|go ahead and|(?:can|could|will|would) you|i (?:want|need|would like) (?:you )?to)\s+)(?:(?:and|then|also|please|just|actually|now|immediately|go ahead and)\s+)*`;
 const RUN_VERBS = String.raw`(?:run|start|launch|kick\s+off|fire\s+off|dispatch|spin\s+up)`;
 /** An order to run the work already named, not only to file it: "and start it", "run these". With a start-now order, it outranks a filing verb. */
-const RUNS_THAT = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:it|this|that|these|those|them)\b`, "i");
+// "start the task" names what to run; "start the task runner" names something in the brief.
+const NAMED_TASK = String.raw`(?:the|these|those|both)\s+(?:new\s+)?(?:tasks?|tickets?)(?=\s*(?:$|[.!?,;:]|now\b|immediately\b|too\b|as well\b|please\b))`;
+const RUNS_THAT = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:(?:it|this|that|these|those|them)\b|${NAMED_TASK})`, "i");
 /** An order to run something: "Run the docs task in Mission Control". */
 /** An order to start at once: "start the fix now". */
 const ORDERS_NOW = new RegExp(String.raw`${ORDER_AT}(?:run|start|launch)\b[^.!?]*\b(?:now|immediately)\b`, "i");

@@ -217,3 +217,14 @@ test("a notification delivered into the operator's turn closes it", async ($, on
   expect(answered(await task($))).toMatch(NOT_ASKED);
   expect(seen.taskCalls).toEqual([]);
 });
+
+test("only a ready preview lets a preview request go ahead", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("run this in mission control, but show me a preview first"));
+  await task($, { ...CALL, dryRun: true });
+  await turnEnds($, clock, "Which repository?");
+  await $.prompt.submit(typed("backend"));
+  expect(answered(await task($))).toContain("asked for a preview first");
+  expect(seen.taskCalls.length).toBe(1);
+});

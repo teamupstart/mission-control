@@ -132,6 +132,17 @@ const HOLDS_BACK = /\b(?:don'?t|do not|stop|cancel|abort|never\s*mind|hold off|n
 /** A condition or delay on an order to trust: "trust it after I inspect it" grants nothing yet. */
 const CONDITIONAL = /\b(?:if|when|once|after|until|unless|before|later|provided|as long as)\b/i;
 
+/** A question that offers to grant trust: "Should I trust backend?". */
+const OFFERS_TRUST = /(?:^|[,;:]\s*)(?:(?:should|shall|can|may) (?:i|we)|(?:do you )?want me to|would you like me to|is it (?:ok|okay) (?:to|if i)|(?:ok|okay) to|do you)\s+(?:(?:go ahead and|also|now)\s+)?trust\b/i;
+
+/** Whether a sentence asks to grant trust now. One that offers to wait, refuse or choose is answered by no bare yes. */
+function asksToGrantTrust(sentence: string): boolean {
+  const offer = OFFERS_TRUST.exec(sentence);
+  if (offer === null) return false;
+  const rest = sentence.slice(offer.index + offer[0].length);
+  return !/\b(?:or|not|never|without)\b/i.test(rest) && !CONDITIONAL.test(rest);
+}
+
 /**
  * Whether a typed message is an explicit yes to trusting `repoName`: an order to trust with no condition
  * on it, or an agreement that answers `asked`, the question Claude put just before it, when that question
@@ -143,7 +154,7 @@ export function approvesTrust(message: string, asked: string | null = null, repo
   if (text === "" || text.includes("?") || HOLDS_BACK.test(text) || /\b(?:never|not|no)\b[^.!?]*\btrust/i.test(text)) return false;
   // The sentence that asks must be the one about trust: "It is not trusted. Should I use Codex?" asks something else.
   const asking = asked?.trim().split(/(?<=[.!?])\s+|\n+/).at(-1) ?? "";
-  const question = asked !== null && endsWithQuestion(asked) && /\btrust/i.test(asking);
+  const question = asked !== null && endsWithQuestion(asked) && asksToGrantTrust(asking);
   const names = (text: string, name: string) =>
     name !== "" && new RegExp(String.raw`(?<![\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\w-])`, "i").test(text);
   // Another repository mentioned in the text, not counting a name that is only part of this one's path.

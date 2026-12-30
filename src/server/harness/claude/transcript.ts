@@ -281,12 +281,18 @@ function dryRunsOf(o: unknown): string[] {
 
 const TASK_FILING_TOOL = /^mcp__mission-control__(?:run_task|dispatch_task)$/;
 
-/** The ids of the tool calls a record answers without an error. */
-export function succeededCallsOf(o: unknown): string[] {
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part: { type?: unknown; text?: unknown } | null) => (part?.type === "text" ? String(part.text ?? "") : "")).join("");
+}
+
+/** The tool calls a record answers without an error, each with the text it answered. */
+export function succeededCallsOf(o: unknown): Array<{ id: string; text: string }> {
   const content = (o as { type?: unknown; message?: { content?: unknown } } | null)?.message?.content;
   if (!Array.isArray(content)) return [];
-  return content.flatMap((block: { type?: unknown; tool_use_id?: unknown; is_error?: unknown } | null) =>
-    block?.type === "tool_result" && block.is_error !== true && typeof block.tool_use_id === "string" ? [block.tool_use_id] : []);
+  return content.flatMap((block: { type?: unknown; tool_use_id?: unknown; is_error?: unknown; content?: unknown } | null) =>
+    block?.type === "tool_result" && block.is_error !== true && typeof block.tool_use_id === "string" ? [{ id: block.tool_use_id, text: resultText(block.content) }] : []);
 }
 
 export function typedPromptOf(o: unknown): string | null {

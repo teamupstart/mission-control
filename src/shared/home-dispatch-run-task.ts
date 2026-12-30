@@ -102,10 +102,17 @@ const mark = (isDefault: boolean) => (isDefault ? "default" : "set by you");
  * The preview as the operator reads it when Claude shows it. The prompt is last and verbatim, so
  * nothing the worker will read is summarized. No ids appear: names only.
  */
+const PREVIEW_HEADING = "Mission Control task preview (nothing has been created)";
+
+/** Whether a tool result is a rendered preview of a launch that could start: one with blockers shows no launch yet. */
+export function isReadyPreview(result: string): boolean {
+  return result.startsWith(PREVIEW_HEADING) && !result.split("\nPrompt, verbatim:")[0]!.includes("\nCannot start yet: ");
+}
+
 export function renderRunTaskPreview(preview: RunTaskPreview): string {
   const { plan } = preview;
   const lines = [
-    "Mission Control task preview (nothing has been created)",
+    PREVIEW_HEADING,
     "",
     `Repo: ${preview.repo.label}`,
     ...(plan.workStream

@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
+import { createTestWorkflowRouter } from "./helpers/workflow-engine-router.ts";
 import type { SessionGoal } from "../src/shared/types.ts";
 import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { Registry } from "../src/server/registry.ts";
@@ -57,7 +58,7 @@ function fixture() {
   const app = buildApp({
     registry, reviews: {} as RouteDeps["reviews"], tasks: {} as RouteDeps["tasks"],
     queues: { get: () => ({ items: queued ? [{ state: "pending" }] : [] }) } as unknown as RouteDeps["queues"],
-    workflows: { runs: () => runs, localPlanPublication: () => undefined } as unknown as RouteDeps["workflows"],
+    workflowRouter: createTestWorkflowRouter({ runs: () => runs }),
     sdkSessions: { send: async (_id: string, input: { text: string }, guard: () => string | null) => {
       atLock();
       const blocked = guard(); if (blocked) throw new Error(blocked);
@@ -71,7 +72,7 @@ function fixture() {
   });
   return { key, session, registry, request, owner, messages, post,
     setLock: (f: () => void) => { atLock = f; },
-    setRuns: (r: WorkflowRunSummary[]) => { runs = r; registry.initializeWorkflowRuns(r); },
+    setRuns: (r: WorkflowRunSummary[]) => { runs = r; registry.initializeWorkflowRuns("v1", r); },
     setQueued: () => { queued = true; },
     setGoal: () => { goal = { ...goal, promptRevision: 2, resolvedPromptRevision: 2 }; },
     setSessions: (s: typeof sessions) => { sessions = s; },

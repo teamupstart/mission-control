@@ -1116,6 +1116,7 @@ test("a manual evidence preflight child cannot move the first Live review off th
 
 test("Live handoff rechecks trust on claim and restarted capture, then replays one clean receipt", async () => {
   const { resolveEnsembleWorkflowVersion } = await import("../src/server/ensembles/finalize-deps.ts");
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
   seedVersion("live", "foreman_complete");
   const registry = new Registry();
   registry.applyDiscovery([discovered("live-session")]);
@@ -1132,7 +1133,7 @@ test("Live handoff rechecks trust on claim and restarted capture, then replays o
   let workflows = manager();
   const source = { kind: "ensemble" as const, sourceId: "ens-live", resultId: "member-1" };
   const request = { source, workflowVersionId: "v-live", sessionId: "live-session" };
-  const preview = () => resolveEnsembleWorkflowVersion(workflows, "w-live", 1, "/repo", ["claude"])!;
+  const preview = () => resolveEnsembleWorkflowVersion(testRouterForManager(workflows, registry), "w-live", 1, "/repo", ["claude"])!;
   const refused = (pattern: RegExp) => {
     assert.match(preview().unsupportedReason ?? "", pattern);
     const result = workflows.ensureExternalBinding(request);
@@ -1153,7 +1154,7 @@ test("Live handoff rechecks trust on claim and restarted capture, then replays o
     refused(/Enable Foreman/);
     setForemanConfig({ enabled: true });
     assert.equal(preview().supported, true);
-    const withGemini = resolveEnsembleWorkflowVersion(workflows, "w-live", 1, "/repo", ["claude", "gemini"]);
+    const withGemini = resolveEnsembleWorkflowVersion(testRouterForManager(workflows, registry), "w-live", 1, "/repo", ["claude", "gemini"]);
     assert.equal(withGemini?.supported, true);
     assert.equal(withGemini?.unsupportedReason, null);
     registry.applyDiscovery([discovered("live-session"), { ...discovered("live-gemini-terminal"), agent: "gemini" }]);
@@ -1267,7 +1268,8 @@ test("a bound Live winner rechecks the conversation, checkout and grant before r
     },
     compactContext: async raw => fallbackWorkflowContext(raw, null),
   });
-  const deps = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows });
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+  const deps = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows: testRouterForManager(workflows, registry) });
   const source = { sourceId: "ens-restore", resultId: "selected" };
   try {
     setForemanConfig({ enabled: true });

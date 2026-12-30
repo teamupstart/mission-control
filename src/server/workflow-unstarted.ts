@@ -13,7 +13,12 @@ import type { ForemanConfig, PromptedRecoveryClaim, PromptedRecoveryDelivery } f
 import { settledIdle } from "@shared/session.ts";
 import type { WorkflowUnstartedFacts } from "@shared/stall.ts";
 import type { PromptedCompletionOutcome, Session } from "@shared/types.ts";
-import { workflowRunIsOpen } from "@shared/workflow.ts";
+import {
+  workflowRunIsOpen,
+  type WorkflowBinding,
+  type WorkflowBindingSummary,
+  type WorkflowRun,
+} from "@shared/workflow.ts";
 import {
   armedRecordFor,
   matchesUnstartedExpected,
@@ -42,7 +47,23 @@ import { followupPrs } from "./foreman/review-followup.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
 import { explicitHandoffRestriction } from "./goal/handoff-restrictions.ts";
 import { noteKeyFor, type Registry } from "./registry.ts";
-import type { WorkflowManager } from "./workflows/manager.ts";
+import type {
+  WorkflowEngineRouter,
+  WorkflowRuntimeMutation,
+} from "./workflow-engines/index.ts";
+
+export interface UnstartedV1Workflows {
+  store: {
+    activeBindingForNote(noteKey: string): WorkflowBinding | null;
+    bindingSummary(bindingId: string): WorkflowBindingSummary | null;
+    latestRunForBinding(bindingId: string): Pick<WorkflowRun, "status" | "startedAt"> | null;
+  };
+  enqueueSubmit(
+    bindingId: string,
+    input: { requestId: string },
+    now?: number,
+  ): WorkflowRuntimeMutation<{ run: Pick<WorkflowRun, "id"> }>;
+}
 
 /** The longest objective quoted on the row, which is a confirm line rather than the full record. */
 const OBJECTIVE_QUOTE_MAX = 600;
@@ -54,7 +75,9 @@ export type UnstartedRegistry = Pick<
 
 export interface UnstartedDeps {
   registry: UnstartedRegistry;
-  workflows: Pick<WorkflowManager, "store" | "enqueueSubmit">;
+  workflows: UnstartedV1Workflows;
+  /** Optional router: when present, skips sessions owned by any engine other than V1. */
+  workflowRouter?: Pick<WorkflowEngineRouter, "ownership">;
   /**
    * Told after any write that moves a session's auto-submit record: arm, delivery settle, Hold
    * and every submit outcome. The record lives outside the registry, so its writes emit no
@@ -99,6 +122,8 @@ function readUnstarted(
 ): UnstartedReading | null {
   if (session.state !== "idle") return null;
   const noteKey = noteKeyFor(session);
+  const owner = deps.workflowRouter?.ownership(noteKey) ?? null;
+  if (owner && owner.engine !== "v1") return null;
   const store = deps.workflows.store;
   const binding = store.activeBindingForNote(noteKey);
   if (!binding || binding.triggerMode !== "foreman_complete") return null;
@@ -430,7 +455,10 @@ export function unstartedView(
   now = Date.now(),
 ): WorkflowUnstartedView | null {
   if (session.state === "exited") return null;
-  const binding = deps.workflows.store.activeBindingForNote(noteKeyFor(session));
+  const noteKey = noteKeyFor(session);
+  const owner = deps.workflowRouter?.ownership(noteKey) ?? null;
+  if (owner && owner.engine !== "v1") return null;
+  const binding = deps.workflows.store.activeBindingForNote(noteKey);
   if (!binding || binding.triggerMode !== "foreman_complete") return null;
   const cfg = getForemanConfig();
   const reading = readUnstarted(deps, session, now);

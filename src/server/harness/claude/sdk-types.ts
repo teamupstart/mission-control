@@ -303,6 +303,8 @@ export interface ClaudeSdkOneShotQueryOptions {
   extraArgs?: Record<string, string | null>;
   resume?: string;
   cwd: string;
+  /** Further directories a granted read may reach. */
+  additionalDirectories?: string[];
   pathToClaudeCodeExecutable: string;
   env: Record<string, string | undefined>;
   abortController: AbortController;

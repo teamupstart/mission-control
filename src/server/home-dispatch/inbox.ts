@@ -183,9 +183,9 @@ function runPriority(run: WorkflowRunSummary): number {
 }
 
 /** Every workflow run of each session, for a task to pick its own from. */
-export function runsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, WorkflowRunSummary[]> {
+export function runsBySession(deps: Pick<HomeDispatchDeps, "workflowRouter">): Map<string, WorkflowRunSummary[]> {
   const out = new Map<string, WorkflowRunSummary[]>();
-  for (const summary of deps.workflows?.runs() ?? []) {
+  for (const summary of deps.workflowRouter?.runs() ?? []) {
     if (!summary.sessionId) continue;
     out.set(summary.sessionId, [...(out.get(summary.sessionId) ?? []), summary]);
   }
@@ -235,10 +235,10 @@ type BoundWorkflow = Pick<WorkflowBindingSummary, "id" | "workflowId" | "workflo
  * The workflows bound to each session now (active bindings only), read once per inbox build. Empty
  * with `headless-mode` off, so the card is then drawn from every run as it always was.
  */
-function boundWorkflowsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, BoundWorkflow[]> {
+function boundWorkflowsBySession(deps: Pick<HomeDispatchDeps, "workflowRouter">): Map<string, BoundWorkflow[]> {
   const out = new Map<string, BoundWorkflow[]>();
   if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) return out;
-  for (const binding of deps.workflows?.bindingSummaries() ?? []) {
+  for (const binding of deps.workflowRouter?.bindingSummaries() ?? []) {
     if (binding.state !== "active" || !binding.sessionId) continue;
     out.set(binding.sessionId, [...(out.get(binding.sessionId) ?? []), binding]);
   }
@@ -643,7 +643,7 @@ function taskFacts(
  * routes use it so the wider access of a home session reaches exactly the tasks the pane can show,
  * never one it hides. A resident's task counts: the Residents tab lists it.
  */
-export function taskListedInPane(deps: Pick<HomeDispatchDeps, "registry" | "workflows">, task: Task, now: number = Date.now()): boolean {
+export function taskListedInPane(deps: Pick<HomeDispatchDeps, "registry" | "workflowRouter" | "workflows">, task: Task, now: number = Date.now()): boolean {
   return taskFacts(deps, task, runsBySession(deps), boundWorkflowsBySession(deps), now).state !== null;
 }
 
@@ -654,7 +654,7 @@ export function taskListedInPane(deps: Pick<HomeDispatchDeps, "registry" | "work
  * has a request. The counts, `needsYou` and the `global` block are all read from this one list.
  */
 export function buildInbox(
-  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  deps: Pick<HomeDispatchDeps, "registry" | "workflowRouter" | "workflows">,
   resolved: ResolvedCaller,
   now: number = Date.now(),
   /** Where an item's `shaping` comes from; the stub until task-shaping Phase 2 lands. Tests inject their own. */
@@ -796,7 +796,7 @@ export function globalOf(inbox: Pick<HomeDispatchInbox, "counts" | "slots">): Ho
  * by `inThisRepo`. A dashboard task is not counted, as before.
  */
 export function registrationCounts(
-  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  deps: Pick<HomeDispatchDeps, "registry" | "workflowRouter" | "workflows">,
   repoRoot: string | null,
   sessionId: string,
 ): { running: number; waiting: number } {
@@ -814,7 +814,7 @@ export function registrationCounts(
  * inbox answers with, read from the same list, so the banner and the band never disagree.
  */
 export function registrationGlobal(
-  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  deps: Pick<HomeDispatchDeps, "registry" | "workflowRouter" | "workflows">,
   repoRoot: string | null,
   sessionId: string,
 ): HomeDispatchGlobal {

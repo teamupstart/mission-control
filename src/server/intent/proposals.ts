@@ -28,6 +28,7 @@ import { INTENT_MAX, type ResolveReview } from "@shared/protocol.ts";
 import type { ReviewActor, ReviewItem, Session, SessionGoal } from "@shared/types.ts";
 import type { WorkflowSteeringNote } from "@shared/workflow.ts";
 import {
+  hasActiveWorkflowOwner,
   inSessionGoalTransaction,
   insertIntentProposal,
   insertIntentStopAsking,
@@ -46,7 +47,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { noteKeyFor, type PreparedIntentChange, type Registry } from "../registry.ts";
 import type { RemoteAnswer, ReviewManager } from "../reviews.ts";
 import { clampPrompt, clampPromptWithin } from "../util/prompt-text.ts";
-import { WorkflowStore } from "../workflows/store.ts";
+import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { sendIntentNotice } from "./notice.ts";
 
 /**
@@ -73,9 +74,13 @@ import { sendIntentNotice } from "./notice.ts";
  * it through `refinerIntentHooks`, bound once at daemon start.
  */
 
+export type JudgedWorkflowReader = Pick<WorkflowEngineRouter, "ownership">;
+
 /** Whether something judges this session: Foreman is invited, or a workflow is bound (plan D19). */
-export function isJudgedSession(session: Session, workflows: Pick<WorkflowStore, "activeBindingsForNote"> = new WorkflowStore()): boolean {
-  return session.foremanInvite !== null || workflows.activeBindingsForNote(noteKeyFor(session)).length > 0;
+export function isJudgedSession(session: Session, workflows?: JudgedWorkflowReader): boolean {
+  if (session.foremanInvite !== null) return true;
+  const noteKey = noteKeyFor(session);
+  return workflows ? workflows.ownership(noteKey)?.state === "active" : hasActiveWorkflowOwner(noteKey);
 }
 
 /**

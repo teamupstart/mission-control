@@ -20,6 +20,7 @@ export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 
 /** Preview for the Scouts reader's prompt divider and full reader view. */
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
+export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
 
 /** Preview for the fenced code block Copy button. */
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
@@ -643,7 +644,7 @@ export const FEATURE_FLAGS = [
   {
     id: ONE_PRESS_SHORTCUTS_FLAG_ID,
     label: "One-press shortcuts",
-    description: "One key per Claude Code screen; the right pane is Sessions. Needs Headless mode. Then run mctl setup.",
+    description: "One key per screen; needs Headless, mctl setup.",
     stage: "preview",
     sessionSetting: "Changes which keys Claude Code gives Mission Control, once mctl setup runs.",
     keywords: ["shortcut", "keybinding", "ctrl+s", "ctrl+q", "headless", "claude code", "sessions", "inbox", "mctl setup"],
@@ -968,6 +969,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["scouts", "scout", "report", "reader", "prompt", "divider", "resize", "collapse", "full screen"],
+  },
+  {
+    id: WORKFLOWS_V2_FLAG_ID,
+    label: "Workflows V2",
+    description: "Create and bind workflows that run on the new, simpler engine.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Operator only: it changes who reviews a session's work.",
+    keywords: ["workflow", "workflows", "v2", "engine", "judges", "review", "submit work", "preview"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

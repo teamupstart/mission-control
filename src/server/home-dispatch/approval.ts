@@ -1,7 +1,7 @@
 import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isGoalAmendmentReview } from "@shared/goal.ts";
-import { isWorkflowAuthoringCard } from "@shared/workflow-authoring-cards.ts";
+import { isDaemonWorkflowCard } from "@shared/workflow-v2/cards.ts";
 import { createHash } from "node:crypto";
 import { managedPlanPreview, PLAN_APPROVAL_DECISION, PLAN_APPROVAL_OPTION } from "@shared/managed-plans.ts";
 import type { HomeDispatchDecisionForm, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
@@ -77,13 +77,13 @@ export function reviewShapeOf(review: ReviewItem): ReviewShape {
   }
   // An `input` review: a free-text question, or one with a single set of discrete options.
   // An intent card is answered with text in a box: the dashboard's, or `mctl`'s own path in `answers.ts`.
-  // A workflow authoring card applies its proposal only through the review resolver's hook, which
+  // A V2 run's card and a workflow authoring card apply their answer only through the review resolver's hook, which
   // a home answer (`answers.ts`) does not run: the operator settles it in the dashboard.
   if (
     isGoalAmendmentReview(review) ||
     isInstructionProposal(review.id) ||
     isStoredIntentCard(review) ||
-    isWorkflowAuthoringCard(review)
+    isDaemonWorkflowCard(review)
   ) {
     return { type: "dashboard-only", decisions: Math.max(decisions.length, 1) };
   }

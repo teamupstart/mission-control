@@ -43,6 +43,10 @@ test("Oxlint rejects seeded repository policy violations and accepts the owned p
   write("src/server/typed-independent-map.ts", "export function prune({ sessions }: Cache, id) { sessions.delete(id); }");
   write("src/server/picked-independent-map.ts", 'export function prune({ sessions }: Pick<Cache, "sessions">, id) { sessions.delete(id); }');
 
+  write("src/server/workflows-v2/library.ts", 'export { getWorkflowPolicy } from "../workflows/config.ts";');
+  write("src/server/workflows-v2/uses-library.ts", 'import { getWorkflowPolicy } from "./library.ts"; import { run } from "@shared/workflow-v2/lists.ts"; export const policy = [getWorkflowPolicy, run];');
+  write("src/server/workflow-engines/both.ts", 'export * from "../workflows/manager.ts"; export * from "../workflows-v2/port.ts";');
+
   const testIdAttributes = "data-" + "testid";
   const testIdSeeds = {
     "e2e/direct-locator.ts": 'export const locate = (getByTestId) => getByTestId("view");',
@@ -92,6 +96,8 @@ test("Oxlint rejects seeded repository policy violations and accepts the owned p
     "e2e/locator.ts": 'export const locate = (page) => page["getByTestId"]("view");',
     "src/server/worktrees/raw-delete.ts": 'import { rm } from "node:fs/promises"; export const drop = (path) => rm(path, { recursive: true, maxRetries: 2 });',
     "src/server/archives/nested/sync-delete.ts": 'import fs from "node:fs"; export const drop = (path, deep) => fs.rmSync(path, { recursive: deep });',
+    "src/server/workflows-v2/reaches-v1.ts": 'import type { Store } from "../workflows/store.ts"; export { policy } from "../workflows/config.ts"; export const late = (): Promise<Store> => import("../workflows/manager.ts");',
+    "src/server/workflows/reaches-v2.ts": 'export * from "../workflows-v2/port.ts"; export type Run = import("../workflows-v2/store.ts").RunRow;',
     "test/bare-temp.ts": 'import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path"; export const dir = mkdtempSync(join(tmpdir(), "leak-"));',
     "e2e/namespace-temp.ts": 'import os from "node:os"; export const dir = os.tmpdir();',
     "test/bare-literal-temp.ts": 'import { mkdtempSync } from "node:fs"; import { join } from "node:path"; export const a = mkdtempSync(join("/private/tmp", "x-")); export const b = mkdtempSync("/tmp/y-");',
@@ -115,6 +121,7 @@ test("Oxlint rejects seeded repository policy violations and accepts the owned p
     "agent-comparison": 8,
     "registry-eviction": 20,
     "tree-removal": 2,
+    "workflow-engine-boundary": 5,
     "test-temp-dirs": 5,
   })) {
     assert.equal(output.split(`(${rule})`).length - 1, count, output);

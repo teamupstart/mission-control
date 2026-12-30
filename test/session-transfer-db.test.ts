@@ -5,7 +5,7 @@ import { reserveSessionTransfer, updateSessionTransfer, transferForTask, transfe
 import { getSdkSession, getSdkSessionProcess, recordSdkSessionProcess, upsertSdkSession } from "../src/server/sdk/store.ts";
 
 const facts: TransferFacts = { agent: "claude", nativeId: "conversation", sourceName: "Continue work", sourceRuntime: "sdk",
-  sourceEpisodeId: null, cwd: "/checkout", repoRoot: "/repo", taskIdentity: null, taskEpisodeId: null, bindings: [],
+  sourceEpisodeId: null, cwd: "/checkout", repoRoot: "/repo", taskIdentity: null, taskEpisodeId: null, pinnedBindings: [],
   leaseRoot: "/private/managed-resumes", leaseId: "lease", backend: null, home: null,
   sourceStopped: false, stopStarted: false, sourceProcess: null, launchAt: null, launchOutcome: "not_started", canEnd: false };
 const reserve = (sourceSessionId = "source", noteKey = "note", taskId: string | null = "task") =>

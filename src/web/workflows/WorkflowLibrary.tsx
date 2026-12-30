@@ -8,6 +8,7 @@ import {
   WORKFLOW_CHECK_SLOTS,
   WORKFLOW_LIMITS,
   workflowCommandStatusSentence,
+  workflowEngineOf,
   type PersonaView,
   type SessionAction,
   type WorkflowCheckSlot,
@@ -15,6 +16,7 @@ import {
   type WorkflowDefinition,
   type WorkflowDraftNode,
   type WorkflowEdge,
+  type WorkflowEngine,
   type WorkflowSourcePort,
   type WorkflowSummary,
   type WorkflowTargetPort,
@@ -81,8 +83,13 @@ export function nextWorkflowName(
   base: string,
   summaries: WorkflowSummary[],
   requiredSuffix = "",
+  engine: WorkflowEngine = "v1",
 ): string {
-  const names = new Set(summaries.map((workflow) => normalizeWorkflowName(workflow.name)));
+  const names = new Set(
+    summaries
+      .filter((workflow) => workflowEngineOf(workflow) === engine)
+      .map((workflow) => normalizeWorkflowName(workflow.name)),
+  );
   let n = 1;
   while (true) {
     const suffix = `${requiredSuffix}${n === 1 ? "" : ` ${n}`}`;
@@ -672,7 +679,11 @@ export function WorkflowLibrary({
       if (!draft.conflict && !(await draft.saveNow())) return;
       const current = draft.current();
       if (!current) return;
-      const summary = await draft.duplicate(nextWorkflowName(current.name, ordered, " copy"));
+      // POST /api/workflows creates a V1 workflow; check copy-name collisions in V1 so the
+      // client name check matches the create route's per-engine uniqueness scope.
+      const summary = await draft.duplicate(
+        nextWorkflowName(current.name, ordered, " copy", "v1"),
+      );
       if (summary) openWorkflow(summary.id);
     });
   };

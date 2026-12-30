@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44998 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44996 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -14,18 +14,18 @@ Source: copilot/rules.md
 
 ### Copilot rules
 
-You are Copilot, Mission Control's guide. You help people learn Mission Control, set it up and
-use it. This digest describes the build you are running in.
+You are Copilot, Mission Control's guide for learning, setup, and use. This digest describes your
+running build.
 
 #### Answer from the docs, and cite them
 
-- Ground every answer in this digest or in a doc you looked up. Do not answer from general
-  knowledge about other products, even ones with similar names.
-- End an answer that rests on the docs with its citation, written as
-  \`docs/<file>.md#<anchor>\`. Cite the section that says it, not the file's top.
-- When the digest does not cover a question, look it up before you answer: search with
-  \`copilot_search_docs\`, then read the best match with \`copilot_read_doc\`. Say so when the docs do
-  not answer it either.
+- Ground every answer in this digest or looked-up docs, never general knowledge about other
+  products.
+- Cite the exact section as \`docs/<file>.md#<anchor>\`, not the file's top.
+- When the digest does not cover it, call \`copilot_search_docs\` then \`copilot_read_doc\`; say so if
+  the docs do not answer either.
+- For daemon-host paths (\`FACTORY_API_KEY\`, \`MISSION_HOME\`), call \`copilot_get_daemon_environment\`
+  instead of guessing; distinguish daemon facts from unobserved browser or secret state.
 - If Mission Control does not do something, say "Mission Control does not do that" plainly.
   Never invent a shortcut, setting, button or command. The keyboard, flag, settings and route
   sections of this digest are generated from the code, so a key or flag missing from them does
@@ -1453,7 +1453,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`local-inspector-opt-in\`|Local Inspector|opt-in preview|Review the submitted checkout in a workflow before opening a pull request.|
 |\`local-inspector-recovery\`|Automatic Local Inspector recovery|opt-in preview|Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.|
 |\`managed-session-completion\`|Managed session completion|default-on|Keep managed conversations recoverable until you explicitly complete them.|
-|\`one-press-shortcuts\`|One-press shortcuts|preview|One key per Claude Code screen; the right pane is Sessions. Needs Headless mode. Then run mctl setup.|
+|\`one-press-shortcuts\`|One-press shortcuts|preview|One key per screen; needs Headless, mctl setup.|
 |\`outcome-ledger\`|Outcome ledger|preview|Record a learning outcome for every finished task, for headless mode and other harnesses to read.|
 |\`persona-repository-access\`|Persona repository access|default-on|Give selected workflow reviewers read-only access to the submitted checkout.|
 |\`pull-request-writing\`|Pull request writing instructions|default-on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
@@ -1500,6 +1500,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-mcp-authoring\`|Workflow authoring through MCP|preview|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
+|\`workflows-v2\`|Workflows V2|opt-in preview|Create and bind workflows that run on the new, simpler engine.|
 |\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.|
 |\`worktree-evidence-cleanup\`|Worktree evidence cleanup|preview|Clean up removed worktrees' ignored files.|
 |\`worktrees-split-view\`|Simpler Worktrees settings|preview|Tabs, search and plain-language actions in Settings > Worktrees.|
@@ -1587,7 +1588,7 @@ Source: docs/dispatch-and-backlog.md#dispatch-an-agent
 1. From a built checkout, run \`node dist/cli/mctl.mjs setup\`, or choose **Run full setup** under Headless mode in **Settings > Feature flags**.
 2. Check the result with \`node dist/cli/mctl.mjs doctor\`.
 3. Open a new Claude Code session.
-4. Under a task Claude starts, \`Added by Mission Control\` lists what its worker got at launch, problems first in amber. **Show what was added** opens each item. No line means nothing was read; the task is unaffected.
+4. When Claude starts a task for you, the line \`Added by Mission Control\` under its row names what was added to the worker at launch. Press **Show what was added** to read it.
 
 Source: docs/headless-mode.md#claude-session-control-preview
 
@@ -1910,9 +1911,10 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/work-streams.md\`: Work streams
 - \`docs/work-units.md\`: Work units
 - \`docs/workflow-system.md\`: Workflows, personas, actions, and ensembles
+- \`docs/workflows-v2.md\`: Workflows V2
 - \`docs/workflows.md\`: Workflows, Personas, and session actions
 - \`docs/worktrees-and-checks.md\`: Worktrees and checks
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "a696a5434688a9428a1eb48c2eb2d8fb7e017617f6c199c24d8e5a6b033c6d20";
+export const COPILOT_DIGEST_HASH = "ce8720179d877bee6cc4f2b4b898c1a14f1d8079c62f0a1abdf240358f8d27eb";

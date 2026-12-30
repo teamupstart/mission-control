@@ -1,4 +1,3 @@
-import { projectInboxStageLedger, workflowStageLedgerEnabled } from "./workflows/stage-ledger.ts";
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import {
@@ -31,7 +30,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -52,7 +51,7 @@ import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { grantCloneTrust, registerTrustedFolderRoutes, type TrustedFolderRouteDeps } from "./trust/folder-routes.ts";
 import { registerRepoCloneRoutes } from "./repo-clone/routes.ts";
 import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
-import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotEnvironmentRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
 import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
 import { MISSION_MCP_TOOL_HEADER } from "@shared/mission-mcp-calls.ts";
@@ -120,7 +119,6 @@ import { RemoteInbox } from "./remote-inbox.ts";
 import { registerRemoteInboxRoutes } from "./remote-inbox-routes.ts";
 import { remoteControlOn } from "@shared/remote-control.ts";
 import { REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
 import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
@@ -130,21 +128,29 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
-import { isRecoveryRequestOfRun, resubmitMoveName } from "@shared/workflow-recovery-moves.ts";
-import { BriefedSpokenReplyInputSchema, SkipWorkflowStageSchema } from "@shared/protocol.ts";
-import { postRecovery, reattachmentOrigin, workflowAuthorization } from "./workflows/recovery-move.ts";
+import { BriefedSpokenReplyInputSchema } from "@shared/protocol.ts";
+import { postRecovery } from "./workflows/recovery-move.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
-import { PullRequestPublicationError } from "./workflows/pull-request-writing.ts";
+import {
+  registerV1WorkflowRoutes,
+  workflowImageFailure,
+  workflowRuntimeFailure,
+} from "./workflows/routes.ts";
+import {
+  WorkflowEngineRouter,
+  wrapWorkflowManager,
+} from "./workflow-engines/index.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
-import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE, WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
+import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
 import { openAckPostHandler } from "./home-dispatch/open-acks.ts";
 import { changeRepositoryTrust, WorkflowTrustChangeSchema } from "./home-dispatch/trust.ts";
 import {
   localPlanAuthorityContext,
+  type LocalPlanPublication,
   validatePlanReview,
   bindPlanReview,
   finalBundleDecision,
@@ -174,7 +180,6 @@ import {
   taskHasRepository,
   taskAllowsBacklog,
   taskKindCreator,
-  type HarnessLaunchedTaskKind,
 } from "@shared/task.ts";
 import { launchFailureGroupKey, launchFailureOutcome, launchWorkKey } from "@shared/launch-failure.ts";
 import { heldGapRecoveryApplies, planStartsWorkflowOnCompletion } from "@shared/plan-publication.ts";
@@ -332,7 +337,6 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
-  IntentAdoptSchema,
   IntentEditSchema,
   IntentStopAskingSchema,
   FileIntentMismatchSchema,
@@ -426,46 +430,17 @@ import {
   UpdatePersonaSchema,
   UpdatePersonaRepositoryAccessSchema,
   ArchivePersonaSchema,
-  CreateWorkflowSchema,
-  UpdateWorkflowSchema,
-  UpdateBuiltinWorkflowRoundLimitSchema,
-  ValidateWorkflowSchema,
-  PublishWorkflowSchema,
-  ArchiveWorkflowSchema,
-  UnarchiveWorkflowSchema,
-  DeleteWorkflowSchema,
   ArchiveWorkflowBindingSchema,
-  CancelAndPublishSchema,
-  CancelWorkflowRunSchema,
-  GrantWorkflowRepairRoundsSchema,
-  RecheckWorkflowInspectorSchema,
   CreateWorkflowBindingSchema,
-  ReattachWorkflowBindingSchema,
-  RestartFullWorkflowSchema,
-  ResubmitWorkflowSchema,
-  RetryWorkflowRunSchema,
-  RetryWorkflowEvidenceReadinessSchema,
-  OverrideWorkflowEvidenceReadinessSchema,
-  RetryWorkflowDeliverySchema,
-  ResolveWorkflowDeliverySchema,
-  RemoveWorkflowPersonaDirectiveSchema,
-  RecordWorkflowDecisionSchema,
-  SetWorkflowNodesDisabledSchema,
-  SetWorkflowPersonaDirectiveSchema,
   WorkflowCompletionClaimSchema,
   UpdateWorkflowCommandSchema,
-  ReadWorkflowCommandOutputSchema,
   WorkflowConfigWriteSchema,
   WorkflowSettingsPatchSchema,
   type WorkflowSettingsPatch,
-  WorkflowRunActionSchema,
   WorktreeActionExecuteSchema,
   WorktreeActionRequestSchema,
   WorktreesConfigPatchSchema,
-  SubmitWorkflowSchema,
   SubmitWorkflowEvidenceSchema,
-  WorkflowEvidenceCoverageClaimSchema,
-  WorkflowRetainedEvidenceLocatorSchema,
   UpdateWorkflowBindingSchema,
   WrapupSchema,
 } from "@shared/protocol.ts";
@@ -905,10 +880,6 @@ import {
 import { prepareTaskRepositories, resolveTaskRepositorySelector } from "./task-repository-preparation.ts";
 import { MAX_UPLOAD_BYTES, saveImageUpload } from "./uploads.ts";
 import {
-  readSubmissionImageBody,
-  WorkflowImageEvidenceError,
-} from "./workflows/images.ts";
-import {
   listGitTreeFiles,
   listSessionFiles,
   MAX_SESSION_EDITOR_BYTES,
@@ -932,37 +903,27 @@ import type { PersonaManager, PersonaMutation } from "./workflows/personas.ts";
 import { PersonaImportError } from "./workflows/persona-import.ts";
 import type { SessionActionManager, SessionActionMutation } from "./workflows/session-actions.ts";
 import { sessionActionCapabilities } from "./workflows/session-action-adapters.ts";
-import type {
-  WorkflowManager,
-  WorkflowDeleteMutation,
-  WorkflowMutation,
-  WorkflowPublishMutation,
-  WorkflowRuntimeMutation,
-  WorkflowValidationMutation,
-} from "./workflows/manager.ts";
-import { IntentProposalOpenError } from "./workflows/manager.ts";
+import type { WorkflowManager } from "./workflows/manager.ts";
+import type { WorkflowsV2 } from "./workflows-v2/port.ts";
+import { registerWorkflowV2Routes } from "./workflows-v2/routes.ts";
+import { IntentProposalOpenError } from "./workflow-engines/index.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
-  WORKFLOW_BODY_MAX_BYTES,
   WORKFLOW_EVIDENCE_COVERAGE_LIMITS,
   WORKFLOW_IMAGE_LIMITS,
   WORKFLOW_LIMITS,
-  WORKFLOW_RUN_STATUSES,
   WORKFLOW_TEXT_EVIDENCE_LIMITS,
   legacyCheckCommands,
   retentionShortens,
 } from "@shared/workflow.ts";
 import type {
   Persona,
-  TestEvidenceAuditAggregate,
   WorkflowConfig,
   WorkflowLaunchBlock,
   WorkflowLaunchFix,
 } from "@shared/workflow.ts";
-import { TEST_EVIDENCE_AUDIT_SCAN_LIMIT } from "./workflows/test-evidence-audit.ts";
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import type { WorkflowCommandMutation } from "./workflows/commands.ts";
-import { CommandArtifactReadError } from "./workflows/command-artifacts.ts";
 import {
   getWorkflowPolicy,
   getWorkflowRetentionForSweep,
@@ -971,7 +932,6 @@ import {
   patchWorkflowPolicy,
   setWorkflowPolicy,
 } from "./workflows/config.ts";
-import { decodeWorkflowRunCursor } from "./workflows/store.ts";
 import type { ScheduleService } from "./schedules/manager.ts";
 import type { ResidentManager } from "./residents/manager.ts";
 import { SCHEDULE_HISTORY_DEFAULT_LIMIT } from "@shared/schedules.ts";
@@ -1109,10 +1069,6 @@ const REVISION_ONLY_BODY_MAX_BYTES = 1024;
  */
 const TASK_SOURCE_DELETE_CLOSE_BODY_MAX_BYTES =
   (128 + 2000 + 120 + 120 + 256) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
-
-const WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES = 200 * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
-const WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES =
-  (200 + WORKFLOW_LIMITS.readinessOverrideReason) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
 /**
  * An import body is one absolute path, so it is bounded from the PATH ceiling.
  *
@@ -1578,7 +1534,11 @@ export interface RouteDeps {
   /** Optional so tests can build an app without the away poller running. */
   away?: AwayWatcher;
   personas?: PersonaManager;
+  workflowRouter?: WorkflowEngineRouter;
+  /** V2's own surface: its run pages, `submit_work` and its cards. */
+  workflowsV2?: WorkflowsV2;
   workflows?: WorkflowManager;
+  localPlanPublication?: LocalPlanPublication;
   sessionTransfers?: SessionTransferCoordinator;
   /**
    * The Recurring Missions service. The schedule routes answer 503 when it is absent rather
@@ -1750,7 +1710,10 @@ export const ROUTE_DEP_NAMES = [
   "queues",
   "away",
   "personas",
+  "workflowRouter",
+  "workflowsV2",
   "workflows",
+  "localPlanPublication",
   "sessionTransfers",
   "schedules",
   "residents",
@@ -2102,6 +2065,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         `dropped most of what it was given.`,
     );
   }
+  const resolvedDeps = resolveRouteDeps(deps);
   const {
     registry,
     reviews,
@@ -2111,7 +2075,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     managedReturns,
     away,
     personas,
-    workflows,
+    workflowRouter: suppliedWorkflowRouter,
+    workflowsV2,
+    workflows: suppliedWorkflows,
+    localPlanPublication,
     schedules,
     residents,
     residentLoop,
@@ -2152,7 +2119,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     voiceDecider,
     workStreams,
     systemNotifications,
-  } = resolveRouteDeps(deps);
+  } = resolvedDeps;
+  const resolvedWorkflowRouter =
+    suppliedWorkflowRouter ?? (suppliedWorkflows ? wrapWorkflowManager(suppliedWorkflows, registry) : null);
+  const workflows = suppliedWorkflows;
+  const effectiveDeps: RouteDeps = {
+    ...resolvedDeps,
+    ...(resolvedWorkflowRouter ? { workflowRouter: resolvedWorkflowRouter } : {}),
+    ...(workflows ? { workflows } : {}),
+  };
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
   const setupSnapshots = createSetupSnapshotTracker(randomUUID);
@@ -2245,7 +2220,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("*", copilotToolGate(registry));
 
   // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
-  registerHomeDispatchRoutes(app, deps, requireLoopback, {
+  registerHomeDispatchRoutes(app, effectiveDeps, requireLoopback, {
     check: (data) => checkDispatch(data),
     create: (data) => createTaskFromDispatch(data, undefined, undefined, true),
   });
@@ -2940,7 +2915,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // --- Hibernating a task's Agent SDK session, and resuming its conversation ---
   const hibernation = new HibernationManager(registry, sdkSessions ?? null, {
-    workflows,
+    workflows: resolvedWorkflowRouter ?? undefined,
     pause: pauses,
     ensembleMember: (taskId) => Boolean(ensembles?.store.memberForTask(taskId)),
   });
@@ -3004,19 +2979,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // --- Workflow Personas: exact Markdown plus revision/CAS writes ---
   const personaManager = (): PersonaManager | null => personas ?? null;
+  const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
-  registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews);
+  registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
+    (runId) => workflowsV2?.readForSession(runId) ?? null);
+  registerWorkflowV2Routes(app, {
+    registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
+    authed: (c) => checkToken(c.req.header("x-harness-token")),
+  });
   registerWorkflowLibraryMcpRoute(app, {
     registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
     proposals: () => authoringProposals,
   });
-  const localPlans = workflows ? workflows.localPlanPublication(tasks) : null;
+  const localPlans = localPlanPublication
+    ?? suppliedWorkflows?.localPlanPublication?.(tasks)
+    ?? null;
   app.use("/api/*", workflowActionTelemetry(() => workflowManager()?.store ?? null));
   const ensembleManager = (): EnsembleManager | null => ensembles ?? null;
   const prepareResume = (session: Session) => {
     const task = registry.listTasks().find((candidate) => candidate.sessionId === session.id) ?? null;
     return prepareTerminalResume(session, resumeContext(session, task,
-      workflows?.resumeNeedsEvidence(session) ?? false,
+      resolvedWorkflowRouter?.resumeNeedsEvidence(session) ?? false,
       task ? Boolean(ensembles?.store.memberForTask(task.id)) : false));
   };
   let transfers = deps.sessionTransfers ?? handoffDeps?.transfers;
@@ -3026,7 +3009,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // owner when they use a transfer; constructing unrelated routes must not recover
       // durable work or subscribe to services those routes do not consume.
       transfers = new SessionTransferCoordinator(registry, {
-        workflows, reviews, settleTask: handoffDeps?.settleTask ?? ((id) => tasks.settleAfterFailedHandoff(id)),
+        workflows: resolvedWorkflowRouter ?? undefined, reviews, settleTask: handoffDeps?.settleTask ?? ((id) => tasks.settleAfterFailedHandoff(id)),
         taskBlocked: (id) => tasks.taskCleanupIsReserved?.(id) ?? false,
       });
       transfers.start();
@@ -3389,66 +3372,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok ? c.json(result.action) : sessionActionFailure(c, result);
   });
 
-  // --- Workflow definitions: CAS drafts and immutable published versions ---
-  const workflowFailure = (
-    c: Context,
-    result: Exclude<
-      WorkflowMutation | WorkflowDeleteMutation | WorkflowPublishMutation | WorkflowValidationMutation,
-      { ok: true }
-    >,
-    expectedRevision?: number,
-  ) => {
-    if (result.reason === "not_found") {
-      return c.json({ error: "no such workflow", code: "workflow_not_found" }, 404);
-    }
-    const current = result.current;
-    const currentSummary = current && workflows ? workflows.store.summary(current) : null;
-    const body = {
-      error: result.reason.replaceAll("_", " "),
-      code: `workflow_${result.reason}`,
-      expectedRevision: expectedRevision ?? null,
-      currentRevision: current?.draftRevision ?? null,
-      current: currentSummary,
-    };
-    // A built-in refusal is not a conflict a retry can clear, so it names the way forward
-    // rather than the state: the operator wants a copy they own, and Duplicate makes one.
-    if (result.reason === "builtin") {
-      return c.json({
-        ...body,
-        error: "this workflow ships with Mission Control: only its maximum repair rounds can be "
-          + "changed, and it cannot be edited, published, archived, restored, or deleted. "
-          + "Duplicate it to make a copy you own.",
-      }, 409);
-    }
-    if (result.reason === "not_builtin") {
-      return c.json({
-        ...body,
-        error: "only a built-in workflow takes a round limit in place: edit this workflow's draft "
-          + "and publish it instead.",
-      }, 409);
-    }
-    return c.json(body, 409);
-  };
-
-  app.get("/api/workflows", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const raw = c.req.query("includeArchived");
-    if (raw !== undefined && raw !== "true" && raw !== "false") {
-      return c.json({ error: "includeArchived must be true or false" }, 400);
-    }
-    return c.json(manager.list(raw === "true"));
-  });
+  // --- Workflow config, global Command catalog, engine-routed bindings, and V1-only routes ---
   const workflowCommandManager = (): WorkflowCommandManager | null => workflowCommands ?? null;
-  /**
-   * `kindDefaultRule`'s refusal (`authoring-rules.ts`), as the 409 and sentence these routes
-   * returned before the rule moved into the manager.
-   */
-  const kindDefaultFailure = (c: Context, kinds: readonly HarnessLaunchedTaskKind[], verb: "archiving" | "deleting") =>
-    c.json({
-      error: `Used as the dispatch default for ${kinds.map((kind) => TASK_KIND_INFO[kind].label).join(", ")}. `
-        + `Choose another dispatch default before ${verb} this workflow`,
-    }, 409);
   /**
    * The legacy config shape, COMPOSED rather than stored.
    *
@@ -3467,8 +3392,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     for (const kind of HARNESS_LAUNCHED_TASK_KINDS) {
       const workflowId = defaults[kind];
       if (!workflowId) continue;
-      const detail = workflowManager()?.get(workflowId) ?? null;
-      if (!detail || detail.workflow.archivedAt !== null || detail.workflow.currentVersionId === null) {
+      const facts = workflowRouter()?.facts(workflowId) ?? null;
+      if (!facts || facts.archived || facts.versionId === null) {
         return `The ${TASK_KIND_INFO[kind].label} dispatch default must be an active published workflow`;
       }
     }
@@ -3531,26 +3456,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
-  });
-  app.get("/api/workflows/status", (c) => {
-    const manager = workflowManager();
-    return manager
-      ? c.json(manager.status())
-      : c.json({ error: "Workflow manager unavailable" }, 503);
-  });
-  // Read-only advisory telemetry over events the engine already appended, on a literal
-  // path registered before `/api/workflows/:id` so the id route cannot swallow it.
-  app.get("/api/workflows/test-evidence-audit", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const raw = c.req.query("limit");
-    const limit = raw === undefined ? TEST_EVIDENCE_AUDIT_SCAN_LIMIT : Number(raw);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > TEST_EVIDENCE_AUDIT_SCAN_LIMIT) {
-      return c.json({
-        error: `limit must be an integer from 1 through ${TEST_EVIDENCE_AUDIT_SCAN_LIMIT}`,
-      }, 400);
-    }
-    return c.json(await manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
   });
   app.put("/api/workflows/config", async (c) => {
     const parsed = await parseBody(c, WorkflowConfigWriteSchema);
@@ -3634,739 +3539,62 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.replace(c.req.param("slot"), parsed.data);
     return result.ok ? c.json(result.view) : workflowCommandFailure(c, result);
   });
-  app.post("/api/workflows", bodyLimit({
-    maxSize: WORKFLOW_BODY_MAX_BYTES,
-    onError: (c) => c.json({ error: "Workflow request is too large" }, 413),
-  }), async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, CreateWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.create(parsed.data);
-    return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }, 201) : workflowFailure(c, result);
-  });
-  app.get("/api/workflows/:id/versions", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const versions = manager.versions(c.req.param("id"));
-    return versions ? c.json(versions) : c.json({ error: "no such workflow" }, 404);
-  });
-  app.get("/api/workflows/:id/versions/:version", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const versionNumber = Number(c.req.param("version"));
-    if (!Number.isSafeInteger(versionNumber) || versionNumber < 1) {
-      return c.json({ error: "version must be a positive integer" }, 400);
-    }
-    const version = manager.version(c.req.param("id"), versionNumber);
-    return version ? c.json(version) : c.json({ error: "no such workflow version" }, 404);
-  });
-  app.get("/api/workflows/:id/versions/:version/export", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const versionNumber = Number(c.req.param("version"));
-    if (!Number.isSafeInteger(versionNumber) || versionNumber < 1) {
-      return c.json({ error: "version must be a positive integer" }, 400);
-    }
-    const exported = manager.exportVersion(c.req.param("id"), versionNumber);
-    if (!exported) return c.json({ error: "no such workflow version" }, 404);
-    c.header("Content-Disposition", `attachment; filename="workflow-version-${versionNumber}.json"`);
-    return c.json(exported);
-  });
-  app.get("/api/workflows/:id", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const detail = manager.get(c.req.param("id"));
-    return detail ? c.json(detail) : c.json({ error: "no such workflow" }, 404);
-  });
-  app.patch("/api/workflows/:id", bodyLimit({
-    maxSize: WORKFLOW_BODY_MAX_BYTES,
-    onError: (c) => c.json({ error: "Workflow request is too large" }, 413),
-  }), async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, UpdateWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.update(c.req.param("id"), parsed.data);
-    return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }) : workflowFailure(c, result, parsed.data.expectedDraftRevision);
-  });
-  // A built-in's round budget, the one setting it lets an operator change without Duplicate.
-  // Its own route rather than a PATCH exception, so the schema itself is the proof that
-  // nothing else about a built-in can be written.
-  app.put("/api/workflows/:id/round-limit", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, UpdateBuiltinWorkflowRoundLimitSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.setBuiltinRoundLimit(c.req.param("id"), parsed.data.maxRepairRounds,
-      undefined, parsed.data.judgeRepairPolicy);
-    return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }) : workflowFailure(c, result);
-  });
-  app.delete("/api/workflows/:id", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, ArchiveWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.archive(c.req.param("id"), parsed.data.expectedDraftRevision);
-    if (!result.ok && result.reason === "kind_default") return kindDefaultFailure(c, result.kinds, "archiving");
-    return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }) : workflowFailure(c, result, parsed.data.expectedDraftRevision);
-  });
-  app.post("/api/workflows/:id/unarchive", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, UnarchiveWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.unarchive(c.req.param("id"), parsed.data.expectedDraftRevision);
-    return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }) : workflowFailure(c, result, parsed.data.expectedDraftRevision);
-  });
-  // Deliberately NOT `DELETE /api/workflows/:id`: that verb is spoken for by the soft archive
-  // above and has been since Phase 2, so reusing it would make the destructive path reachable
-  // by any older client that still means "archive" when it sends it. The two take the same
-  // body, which is exactly why they must not share a route.
-  app.post("/api/workflows/:id/delete", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, DeleteWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.remove(c.req.param("id"), parsed.data.expectedDraftRevision);
-    if (!result.ok && result.reason === "kind_default") return kindDefaultFailure(c, result.kinds, "deleting");
-    return result.ok ? c.json({ ok: true, id: result.id }) : workflowFailure(c, result, parsed.data.expectedDraftRevision);
-  });
-  app.post("/api/workflows/:id/validate", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, ValidateWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.validate(c.req.param("id"), parsed.data.expectedDraftRevision);
-    if (!result.ok) return workflowFailure(c, result, parsed.data.expectedDraftRevision);
-    return result.valid
-      ? c.json({ valid: true, diagnostics: result.diagnostics })
-      : c.json({ valid: false, diagnostics: result.diagnostics }, 422);
-  });
-  app.post("/api/workflows/:id/publish", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, PublishWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.publish(c.req.param("id"), parsed.data.expectedDraftRevision, undefined, parsed.data.requestId,
-      { source: "library" });
-    if (!result.ok && result.reason === "validation") {
-      return c.json({ error: "workflow validation failed", code: "workflow_validation", diagnostics: result.diagnostics ?? [] }, 422);
-    }
-    return result.ok
-      ? c.json({ workflow: result.workflow, summary: result.summary, version: result.version, idempotent: result.idempotent })
-      : workflowFailure(c, result, parsed.data.expectedDraftRevision);
-  });
 
-  // --- Published-version bindings and durable manual Preview runs ---
-  const workflowRuntimeFailure = (
-    c: Context,
-    result: Exclude<WorkflowRuntimeMutation<unknown>, { ok: true }>,
-  ) => {
-    const status =
-      result.reason === "not_found" ? 404
-      : result.reason === "session_unavailable" ? 404
-      : result.reason === "unsupported_mode" ? 422
-      : result.reason === "stale_capture" ? 409
-      : 409;
-    return c.json({
-      error: result.message,
-      code: `workflow_${result.reason}`,
-      current: result.current ?? null,
-    }, status);
-  };
-  const workflowImageFailure = (
-    c: Context,
-    error: unknown,
-    fallback: string,
-  ) => {
-    const known = error instanceof WorkflowImageEvidenceError ? error : null;
-    return c.json({
-      error: known?.message ?? fallback,
-      code: known?.code ?? "workflow_evidence_failed",
-    }, (known?.status ?? 409) as 400 | 403 | 404 | 409 | 410);
-  };
-
+  // --- Shared workflow bindings, plan publication, evidence, and completion claims ---
   app.get("/api/workflow-bindings", (c) => {
-    const manager = workflowManager();
-    return manager
-      ? c.json(manager.bindings())
+    const router = workflowRouter();
+    return router
+      ? c.json(router.bindings())
       : c.json({ error: "Workflow manager unavailable" }, 503);
   });
   app.get("/api/sessions/:id/plan-publication", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    return c.json(manager.planPublicationContext(c.req.param("id")));
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
+    return c.json(router.planOwner({ sessionId: c.req.param("id") }));
   });
   app.post("/api/workflow-bindings", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, CreateWorkflowBindingSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.createBinding(parsed.data);
+    const result = router.bind(parsed.data);
     return result.ok ? c.json(result.value, 201) : workflowRuntimeFailure(c, result);
   });
   app.patch("/api/workflow-bindings/:id", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdateWorkflowBindingSchema);
     if (!parsed.ok) return parsed.res;
     if (parsed.data.checkDefault && !isIntentOperator(c)) return c.json({ error: "Only the operator can change check defaults." }, 403);
-    const result = manager.updateBinding(c.req.param("id"), parsed.data);
+    const result = router.updateBinding(c.req.param("id"), parsed.data);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
   app.delete("/api/workflow-bindings/:id", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, ArchiveWorkflowBindingSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.archiveBinding(c.req.param("id"));
-    return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
-  });
-  app.get("/api/workflow-bindings/:id/evidence", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const staged = manager.stagedEvidence(c.req.param("id"));
-    return staged ? c.json(staged) : c.json({ error: "no such workflow binding" }, 404);
-  });
-  app.post(
-    "/api/workflow-bindings/:id/evidence/coverage",
-    bodyLimit({
-      maxSize: WORKFLOW_EVIDENCE_COVERAGE_BODY_MAX_BYTES,
-      onError: (c) => c.json({ error: "Workflow coverage request is too large" }, 413),
-    }),
-    async (c) => {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const parsed = await parseBody(c, WorkflowEvidenceCoverageClaimSchema);
-      if (!parsed.ok) return parsed.res;
-      try {
-        const staged = await manager.stageCoverage(c.req.param("id"), [parsed.data]);
-        return staged ? c.json(staged) : c.json({ error: "no such workflow binding" }, 404);
-      } catch (error) {
-        return workflowImageFailure(c, error, "Workflow coverage could not be staged");
-      }
-    },
-  );
-  app.delete("/api/workflow-bindings/:id/evidence/coverage/:clientCriterionId", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const staged = manager.removeStagedCoverage(
-      c.req.param("id"),
-      c.req.param("clientCriterionId"),
-    );
-    return staged ? c.json(staged) : c.json({ error: "no such workflow binding" }, 404);
-  });
-  app.delete("/api/workflow-bindings/:id/evidence/:clientItemId", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    try {
-      const staged = manager.removeStagedEvidence(
-        c.req.param("id"),
-        c.req.param("clientItemId"),
-      );
-      return staged ? c.json(staged) : c.json({ error: "no such workflow binding" }, 404);
-    } catch (error) {
-      return workflowImageFailure(c, error, "Remove criterion links before removing evidence");
-    }
-  });
-  app.get("/api/sessions/:id/workflow-input-decisions", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const result = manager.completionOperatorAnswers(c.req.param("id"));
+    const result = router.unbind(c.req.param("id"));
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
   app.get("/api/sessions/:id/workflow-evidence", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const view = c.req.query("view") === "registered" ? "registered" : "staged";
     const id = c.req.param("id");
-    const staged = view === "registered" && c.req.query("continuation") === "check"
-      ? await manager.completionEvidence(id)
-      : manager.stagedEvidenceForSession(id, view);
-    return staged ? c.json(staged) : c.json({ error: "no such live workflow session" }, 404);
-  });
-  app.post(
-    "/api/sessions/:id/workflow-evidence/coverage",
-    bodyLimit({
-      maxSize: WORKFLOW_EVIDENCE_COVERAGE_BODY_MAX_BYTES,
-      onError: (c) => c.json({ error: "Workflow coverage request is too large" }, 413),
-    }),
-    async (c) => {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const parsed = await parseBody(c, WorkflowEvidenceCoverageClaimSchema);
-      if (!parsed.ok) return parsed.res;
-      try {
-        const staged = await manager.stageCoverageForSession(c.req.param("id"), [parsed.data]);
-        return staged ? c.json(staged) : c.json({ error: "no such live workflow session" }, 404);
-      } catch (error) {
-        return workflowImageFailure(c, error, "Workflow coverage could not be staged");
-      }
-    },
-  );
-  app.delete("/api/sessions/:id/workflow-evidence/coverage/:clientCriterionId", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const staged = manager.removeStagedCoverageForSession(
-      c.req.param("id"),
-      c.req.param("clientCriterionId"),
-    );
-    return staged ? c.json(staged) : c.json({ error: "no such live workflow session" }, 404);
-  });
-  app.delete("/api/sessions/:id/workflow-evidence/:clientItemId", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    try {
-      const staged = manager.removeStagedEvidenceForSession(
-        c.req.param("id"),
-        c.req.param("clientItemId"),
-      );
-      return staged ? c.json(staged) : c.json({ error: "no such live workflow session" }, 404);
-    } catch (error) {
-      return workflowImageFailure(c, error, "Remove criterion links before removing evidence");
-    }
-  });
-  app.post("/api/workflow-bindings/:id/evidence/reattach", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, WorkflowRetainedEvidenceLocatorSchema);
-    if (!parsed.ok) return parsed.res;
-    try {
-      return c.json(manager.reattachRetainedEvidence(c.req.param("id"), parsed.data));
-    } catch (error) {
-      const known = error instanceof WorkflowImageEvidenceError ? error : null;
-      return c.json({
-        error: known?.message ?? "Historical workflow evidence could not be staged",
-        code: known?.code ?? "workflow_evidence_failed",
-      }, (known?.status ?? 409) as 400 | 403 | 404 | 409 | 410);
-    }
-  });
-  postRecovery(app, "submit", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, SubmitWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    try {
-      const prior = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? manager.store.latestRunForBinding(c.req.param("id")!) : null;
-      // Once enqueueSubmit creates a successor the old run can no longer offer Run again.
-      const runAgain = prior?.status === "failed" && manager.store.runSummary(prior.id)?.recovery?.primary === "run-again";
-      const result = manager.enqueueSubmit(c.req.param("id")!, parsed.data);
-      if (!result.ok) return workflowRuntimeFailure(c, result);
-      const response = c.json(
-        { ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false },
-        result.idempotent ? 200 : 202,
-      );
-      return runAgain && prior.id !== result.value.run.id
-        ? { store: manager.store, result, response, runId: prior.id, move: "run-again" }
-        : response;
-    } catch (error) {
-      return workflowImageFailure(c, error, "Workflow evidence could not be staged");
-    }
-  });
-  app.post("/api/sessions/:id/workflow-review", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, SubmitWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    const sessionId = c.req.param("id");
-    const result = await manager.startBuiltinReview(sessionId, parsed.data);
-    if (!result.ok) return workflowRuntimeFailure(c, result);
-    const queue = queues.get(sessionId);
-    if (queue) queues.setWrapupAnswer(queue.noteKey, "workflow:no-mistakes-review");
-    return c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false });
-  });
-  app.post("/api/workflow-bindings/:id/reattach", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, ReattachWorkflowBindingSchema);
-    if (!parsed.ok) return parsed.res;
-    if (workflowAuthorization(c)?.() === false) return c.json({ error: "Workflow authority changed" }, 403);
-    const origin = reattachmentOrigin(c, isOperatorDashboardRequest(c));
-    const result = manager.reattach(c.req.param("id"), parsed.data.sessionId, Date.now(), origin);
-    return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
-  });
-  // Findings CodeRabbit could not verify are the operator's alone. Only a request that is demonstrably the
-  // dashboard (same-origin, no machine token or agent credential) sees the whole record of a run; anything
-  // else - an agent with its token, or a bare local client that sends neither - gets the session's view
-  // of every run route. The MCP workflow routes apply the same redaction to what they proxy.
-  const agentRunView: MiddlewareHandler = async (c, next) => {
-    await next();
-    if (!isOperatorDashboardRequest(c)) c.res = await redactUnverifiedResponse(c.res);
-  };
-  app.use("/api/workflow-runs", agentRunView);
-  app.use("/api/workflow-runs/*", agentRunView);
-  app.get("/api/workflow-runs", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const rawLimit = c.req.query("limit");
-    const limit = rawLimit === undefined ? 50 : Number(rawLimit);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
-      return c.json({ error: "limit must be an integer from 1 through 200" }, 400);
-    }
-    const rawCursor = c.req.query("cursor");
-    if (rawCursor && rawCursor.length > 512) {
-      return c.json({ error: "cursor is invalid" }, 400);
-    }
-    const cursor = rawCursor ? decodeWorkflowRunCursor(rawCursor) : null;
-    if (rawCursor && !cursor) return c.json({ error: "cursor is invalid" }, 400);
-    const rawStatus = c.req.query("status");
-    if (rawStatus && !(WORKFLOW_RUN_STATUSES as readonly string[]).includes(rawStatus)) {
-      return c.json({ error: "status is invalid" }, 400);
-    }
-    const workflowId = c.req.query("workflowId") || undefined;
-    const session = c.req.query("session") || undefined;
-    if ((workflowId?.length ?? 0) > 200 || (session?.length ?? 0) > 200) {
-      return c.json({ error: "filter is too long" }, 400);
-    }
-    return c.json(await manager.runPage({
-      limit,
-      cursor,
-      status: rawStatus as (typeof WORKFLOW_RUN_STATUSES)[number] | undefined,
-      workflowId,
-      session,
-    }));
-  });
-  app.get("/api/workflow-runs/:id/repository-queries", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const rawAfter = c.req.query("after");
-    const after = rawAfter === undefined ? 0 : Number(rawAfter);
-    const rawLimit = c.req.query("limit");
-    const limit = rawLimit === undefined ? 20 : Number(rawLimit);
-    if (!Number.isSafeInteger(after) || after < 0) {
-      return c.json({ error: "after must be a non-negative event id" }, 400);
-    }
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
-      return c.json({ error: "limit must be an integer from 1 through 20" }, 400);
-    }
-    const page = manager.store.repositoryQueries(c.req.param("id"), after, limit);
-    return page ? c.json(page) : c.json({ error: "no such workflow run" }, 404);
-  });
-  app.get("/api/workflow-runs/:id/events", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const rawAfter = c.req.query("after");
-    const after = rawAfter === undefined ? 0 : Number(rawAfter);
-    const rawLimit = c.req.query("limit");
-    const limit = rawLimit === undefined ? 200 : Number(rawLimit);
-    if (!Number.isSafeInteger(after) || after < 0) {
-      return c.json({ error: "after must be a non-negative event id" }, 400);
-    }
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
-      return c.json({ error: "limit must be an integer from 1 through 200" }, 400);
-    }
-    const page = manager.events(c.req.param("id"), after, limit);
-    return page ? c.json(page) : c.json({ error: "no such workflow run" }, 404);
-  });
-  app.get("/api/workflow-runs/:id/calls", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const rawLimit = c.req.query("limit");
-    const limit = rawLimit === undefined ? 200 : Number(rawLimit);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
-      return c.json({ error: "limit must be an integer from 1 through 200" }, 400);
-    }
-    const after = c.req.query("after") || null;
-    if ((after?.length ?? 0) > 200) {
-      return c.json({ error: "after is invalid" }, 400);
-    }
-    const page = manager.llmCalls(c.req.param("id"), after, limit);
-    return page ? c.json(page) : c.json({ error: "no such workflow run" }, 404);
-  });
-  app.get("/api/workflow-runs/:id/export", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const exported = manager.exportRun(c.req.param("id"));
-    if (!exported) return c.json({ error: "no such workflow run" }, 404);
-    c.header("Content-Disposition", `attachment; filename="workflow-run-${c.req.param("id")}.json"`);
-    return c.json(exported);
-  });
-  app.get("/api/workflow-runs/:id", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const result = manager.run(c.req.param("id"));
-    if (result.kind === "found") {
-      const detail = result.detail;
-      const stageLedger = c.req.query("inbox") === "stage-ledger" && workflowStageLedgerEnabled()
-        && isOperatorDashboardRequest(c) ? projectInboxStageLedger(manager, detail, "operator") : null;
-      return c.json(stageLedger ? { ...detail, stageLedger } : detail);
-    }
-    return result.kind === "corrupt"
-      ? c.json({
-          error: "workflow run data is malformed",
-          code: "workflow_run_corrupt",
-        }, 500)
-      : c.json({
-          error: "no such workflow run",
-          code: "workflow_run_not_found",
-        }, 404);
-  });
-  app.get(
-    "/api/workflow-runs/:id/attempts/:attemptId/command-output/:artifactId",
-    (c) => {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const rawLimit = c.req.query("limit");
-      const parsed = ReadWorkflowCommandOutputSchema.safeParse({
-        runId: c.req.param("id"),
-        attemptId: c.req.param("attemptId"),
-        artifactId: c.req.param("artifactId"),
-        cursor: c.req.query("cursor") ?? null,
-        ...(rawLimit === undefined ? {} : { limit: Number(rawLimit) }),
-      });
-      if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
-      try {
-        // The MCP tool reads through this route on a session's behalf and marks it; the dashboard does not.
-        const page = manager.readCommandOutput(parsed.data, c.req.query("audience") === "session" || !isOperatorDashboardRequest(c) ? "session" : "operator");
-        return page ? c.json(page) : c.json({ error: "Command output service unavailable" }, 503);
-      } catch (error) {
-        const known = error instanceof CommandArtifactReadError ? error : null;
-        return c.json({
-          error: known?.message ?? "Retained Command output could not be read",
-          code: known?.code ?? "command_output_failed",
-        }, (known?.status ?? 409) as 400 | 404 | 409 | 410);
-      }
-    },
-  );
-  app.get("/api/workflow-runs/:id/images/:imageId", (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    try {
-      const body = readSubmissionImageBody(
-        manager.store,
-        c.req.param("id"),
-        c.req.param("imageId"),
-      );
-      c.header("Content-Type", body.image.mimeType);
-      c.header("Content-Length", String(body.image.bytes));
-      c.header("X-Content-Type-Options", "nosniff");
-      c.header("Content-Security-Policy", "default-src 'none'; sandbox");
-      c.header("Cache-Control", "private, no-store");
-      return c.body(Uint8Array.from(body.data).buffer);
-    } catch (error) {
-      const known = error instanceof WorkflowImageEvidenceError ? error : null;
-      return c.json({
-        error: known?.message ?? "Workflow evidence image could not be read",
-        code: known?.code ?? "workflow_evidence_failed",
-      }, (known?.status ?? 409) as 400 | 403 | 404 | 409 | 410);
-    }
-  });
-  app.post("/api/workflow-runs/:id/record-decision", bodyLimit({
-    maxSize: WORKFLOW_LIMITS.eventPayloadBytes * 6 + 1024,
-  }), async (c) => {
-    if (!trustedLoopbackJsonRequest(c) || sessionControlActor(c.req.raw) || sessionControlCallerRefusal(c)
-        || c.req.header("x-mission-operation-actor") === "foreman") {
-      return c.json({ error: "Only the operator can record a workflow decision" }, 403);
-    }
-    if (!featureEnabled(WORKFLOW_DECISION_RECORDING_FLAG)) {
-      return c.json({ error: "Workflow decision recording is turned off in Settings > Feature flags" }, 403);
-    }
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, RecordWorkflowDecisionSchema);
-    if (!parsed.ok) return parsed.res;
-    const runId = c.req.param("id");
-    if (!await authorizeWorkflowDecision({ runId, ...parsed.data })) {
-      return c.json({ error: WORKFLOW_DECISION_DESKTOP_REQUIRED }, 403);
-    }
-    const result = manager.recordOperatorDecision(runId, parsed.data);
-    return result.ok ? c.json(result.value, result.idempotent ? 200 : 201) : workflowRuntimeFailure(c, result);
-  });
-  // **Apply to this run** (docs/plans/editable-intent, plan section 6): adopt the conversation's
-  // current intent into a run in progress that is behind. The operator's alone (contract C9); `mctl`
-  // has its own door under `/dispatch`. A desktop click armed for the run's session labels the
-  // adoption `desktop`; without one it is recorded as `browser` (contract C7).
-  app.post("/api/workflow-runs/:id/adopt-intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
-    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can apply an intent to a workflow run." }, 403);
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, IntentAdoptSchema);
-    if (!parsed.ok) return parsed.res;
-    const runId = c.req.param("id");
-    const run = manager.store.getRun(runId);
-    const sessionId = run ? manager.store.getBinding(run.bindingId)?.sessionId ?? null : null;
-    const click = parsed.data.intentClick;
-    const desktop = !!click && !!sessionId && await (authorizeSessionControl ?? sessionControlAuthorization())({
-      requestId: click, enabled: true, sessionId, intentClick: true,
+    const staged = await router.registeredEvidence(id, {
+      view,
+      continuationCheck: view === "registered" && c.req.query("continuation") === "check",
     });
-    const result = manager.adoptIntent(runId, parsed.data.expectedObjectiveVersion,
-      { actor: "human", surface: desktop ? "desktop" : "browser" });
-    return result.ok
-      ? c.json({ adoption: result.adoption, run: result.run })
-      : c.json({ error: result.error }, result.status);
-  });
-  // The common run actions differ only in their schema, manager call and public success payload.
-  function runRecovery<S extends ZodTypeAny, T>(
-    schema: S,
-    execute: (manager: WorkflowManager, id: string, data: TypeOf<S>, c: Context) =>
-      WorkflowRuntimeMutation<T> | Promise<WorkflowRuntimeMutation<T>>,
-    present: (manager: WorkflowManager, value: T) => object,
-  ) {
-    return async (c: Context) => {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const parsed = await parseBody(c, schema);
-      if (!parsed.ok) return parsed.res;
-      if (workflowAuthorization(c)?.() === false) return c.json({ error: "Workflow authority changed" }, 403);
-      const result = await execute(manager, c.req.param("id")!, parsed.data, c);
-      if (!result.ok) return workflowRuntimeFailure(c, result);
-      const response = c.json({ ...present(manager, result.value), idempotent: result.idempotent ?? false });
-      return { store: manager.store, result, response };
-    };
-  }
-
-  postRecovery(app, "resubmit", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, ResubmitWorkflowSchema);
-    if (!parsed.ok) return parsed.res;
-    try {
-      const result = await manager.resubmit(c.req.param("id")!, parsed.data);
-      if (!result.ok) return workflowRuntimeFailure(c, result);
-      const response = c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false });
-      return { store: manager.store, result, response, move: resubmitMoveName(parsed.data) };
-    } catch (error) {
-      return workflowImageFailure(c, error, "Workflow evidence could not be staged");
-    }
-  });
-
-  function evidenceLimit(message: string, maxSize = WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES) {
-    return bodyLimit({ maxSize, onError: (c) => c.json({ error: message }, 413) });
-  }
-  postRecovery(app, "recover-evidence", runRecovery(RetryWorkflowEvidenceReadinessSchema,
-    (manager, id, data, c) => manager.recoverEvidence(id, c.req.param("submissionId")!, data.requestId),
-    (manager, value) => manager.presentRunResult(value)),
-    evidenceLimit("Workflow evidence recovery request is too large"));
-  postRecovery(app, "retry-evidence-readiness", runRecovery(RetryWorkflowEvidenceReadinessSchema,
-    (manager, id, data, c) => manager.retryEvidenceReadiness(id, c.req.param("submissionId")!, data.requestId),
-    (manager, value) => manager.presentRunResult(value)),
-    evidenceLimit("Workflow evidence readiness retry is too large"));
-  postRecovery(app, "override-evidence-readiness", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, OverrideWorkflowEvidenceReadinessSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.overrideEvidenceReadiness(
-      c.req.param("id")!,
-      c.req.param("submissionId")!,
-      parsed.data.requestId,
-      parsed.data.reason,
-      parsed.data.acknowledgedRisk,
-    );
-    if (result.ok) {
-      const response = c.json({ override: result.override, idempotent: result.idempotent });
-      return { store: manager.store, result, response };
-    }
-    switch (result.reason) {
-      case "not_found":
-        return c.json({
-          error: "The workflow run or submission was not found.",
-          code: "workflow_evidence_readiness_override_not_found",
-        }, 404);
-      case "policy_off":
-        return c.json({
-          error: "This workflow version does not enforce evidence readiness.",
-          code: "workflow_evidence_readiness_override_policy_off",
-        }, 409);
-      case "request_conflict":
-        return c.json({
-          error: "That request id already names a different evidence readiness override.",
-          code: "workflow_evidence_readiness_override_request_conflict",
-        }, 409);
-      case "conflict":
-        return c.json({
-          error: "This submission is no longer waiting for an evidence readiness override.",
-          code: "workflow_evidence_readiness_override_conflict",
-        }, 409);
-    }
-  }, evidenceLimit("Workflow evidence readiness override is too large", WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES));
-
-  postRecovery(app, "retry", runRecovery(RetryWorkflowRunSchema,
-    (manager, id, data) => manager.retry(id, data),
-    (manager, value) => manager.presentRunResult(value)));
-  postRecovery(app, "cancel-and-publish", runRecovery(CancelAndPublishSchema,
-    (manager, id, data, c) => manager.cancelAndPublish(id, data, workflowAuthorization(c)),
-    (_manager, value) => value));
-  postRecovery(app, "cancel", runRecovery(CancelWorkflowRunSchema,
-    (manager, id, data) => manager.cancel(id, data.requestId),
-    (manager, run) => ({ run: manager.presentRun(run) })));
-  postRecovery(app, "grant-rounds", runRecovery(GrantWorkflowRepairRoundsSchema,
-    (manager, id, data) => manager.grantRepairRounds(id, data),
-    (manager, run) => ({ run: manager.presentRun(run) })));
-  postRecovery(app, "prepare-pr", runRecovery(WorkflowRunActionSchema,
-    (manager, id, data) => manager.preparePr(id, data.requestId),
-    (_manager, delivery) => ({ delivery })));
-  postRecovery(app, "recheck-inspector", runRecovery(RecheckWorkflowInspectorSchema,
-    (manager, id, data) => data.recoverStaleGrant
-      ? manager.recoverStaleInspectorGrant(id, data.requestId, data.recoverStaleGrant)
-      : manager.recheckInspector(id, data.requestId, Date.now(), data.retryHead && data.retryAt
-        ? { retryHead: data.retryHead, retryAt: data.retryAt } : undefined),
-    (manager, run) => ({ run: manager.presentRun(run) })));
-  postRecovery(app, "skip-stage", runRecovery(SkipWorkflowStageSchema,
-    (manager, id, data, c) => {
-      const fromHeadless = c.env?.workflowOrigin?.surface === "headless";
-      return manager.skipStage(id, data, fromHeadless ? "headless" : "inbox",
-        () => fromHeadless ? workflowAuthorization(c)?.() === true : !c.env?.workflowOrigin && isIntentOperator(c));
-    },
-    (_manager, value) => value));
-  postRecovery(app, "set-nodes-disabled", runRecovery(SetWorkflowNodesDisabledSchema,
-    (manager, id, data) => data.disabled && workflowStageLedgerEnabled() && isRecoveryRequestOfRun(data.requestId, id)
-      ? { ok: false, reason: "conflict", message: "Stage skips are unavailable in workflow Inbox recovery." }
-      : manager.setNodesDisabled(id, data),
-    (manager, run) => ({ run: manager.presentRun(run) })));
-  app.post("/api/workflow-runs/:id/set-persona-directive", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, SetWorkflowPersonaDirectiveSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.setPersonaDirective(c.req.param("id"), parsed.data);
-    return result.ok
-      ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  app.post("/api/workflow-runs/:id/remove-persona-directive", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, RemoveWorkflowPersonaDirectiveSchema);
-    if (!parsed.ok) return parsed.res;
-    const result = manager.removePersonaDirective(c.req.param("id"), parsed.data);
-    return result.ok
-      ? c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false })
-      : workflowRuntimeFailure(c, result);
-  });
-  postRecovery(app, "restart-full", runRecovery(RestartFullWorkflowSchema,
-    (manager, id, data) => manager.restartFull(id, data),
-    (manager, value) => manager.presentRunResult(value)));
-  postRecovery(app, "retry-delivery", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, RetryWorkflowDeliverySchema);
-    if (!parsed.ok) return parsed.res;
-    const result = await manager.retryDelivery(c.req.param("id")!, parsed.data);
-    if (!result.ok) return workflowRuntimeFailure(c, result);
-    const response = c.json({ delivery: result.value, idempotent: result.idempotent ?? false });
-    return { store: manager.store, result, response, runId: result.value.runId };
-  });
-  postRecovery(app, "resolve-delivery", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, ResolveWorkflowDeliverySchema);
-    if (!parsed.ok) return parsed.res;
-    const result = await manager.resolveDelivery(c.req.param("id")!, parsed.data);
-    if (!result.ok) return workflowRuntimeFailure(c, result);
-    const runId = "run" in result.value ? result.value.run.id : result.value.runId;
-    const value = "run" in result.value ? manager.presentRunResult(result.value) : result.value;
-    const response = c.json({ value, idempotent: result.idempotent ?? false });
-    return { store: manager.store, result, response, runId, move: parsed.data.resolution };
+    return staged ? c.json(staged) : c.json({ error: "no such live workflow session" }, 404);
   });
   app.post("/api/sessions/:id/workflow-completion", async (c) => {
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, WorkflowCompletionClaimSchema);
     if (!parsed.ok) return parsed.res;
     try {
-      return c.json(await manager.claimCompletion(c.req.param("id"), parsed.data));
+      return c.json(await router.claimCompletion(c.req.param("id"), parsed.data));
     } catch (error) {
       return c.json({
         error: error instanceof Error ? error.message : String(error),
@@ -4374,6 +3602,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ...(error instanceof IntentProposalOpenError ? { reviewId: error.reviewId } : {}),
       }, 409);
     }
+  });
+
+  // V1-only workflow definition, evidence, submit, reattach, and run routes.
+  registerV1WorkflowRoutes(app, {
+    workflowManager,
+    queues,
+    authorizeSessionControl,
+    authorizeWorkflowDecision,
+    isOperatorDashboardRequest,
+    isIntentOperator,
+    trustedLoopbackJsonRequest,
+    requireFeature,
   });
   const pipelineWorkspaceUnavailable = (
     view: Awaited<ReturnType<typeof registry.resolveSessionWorkspace>>["view"],
@@ -5116,7 +4356,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         );
       }
       const continuity = registry.listTasks().some((task) => task.sessionId === session.id && isActiveTask(task.status))
-        || Boolean(workflows?.store.activeBindingsForNote(noteKeyFor(session)).length);
+        || workflowRouter()?.ownership(noteKeyFor(session))?.state === "active";
       if (continuity) {
         const result = await handoffSession({ ...session, cwd: workspaceRoot }, backend);
         return c.json(result, result.ok ? 200 : 409);
@@ -5317,7 +4557,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // Agent setup for a repository (`docs/repo-setup.md`), behind the `repo-setup` preview.
-  registerRepoSetupRoutes(app, registry, repoSetupFilerDeps(deps));
+  registerRepoSetupRoutes(app, registry, repoSetupFilerDeps(effectiveDeps));
   // Resolve a typed path to its canonical git repo root, so the Foreman allowlist
   // picker stores what the server actually gates on (a realpath'd top-level) and
   // rejects a non-repo path instead of letting a typo sit inertly on the list.
@@ -5928,19 +5168,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const { env, sessionId, agent, cwd } = parsed.data;
       const session = registry.findSessionByEnv(env, sessionId);
       if (session?.agent === agent && registry.sessionControlIdentity(session.id)) {
-        const writing = workflowManager()?.pullRequestWriting;
+        const router = workflowRouter();
         const checkout = edit.checkout === undefined ? cwd : edit.checkout;
-        let handoff;
-        try {
-          handoff = checkout && edit.targetPullRequest
-            ? await writing?.currentEditPublicationHandoff(session, checkout, edit.targetPullRequest) : null;
-        } catch (error) {
-          if (!(error instanceof PullRequestPublicationError)) throw error;
-          return c.json({ decision: "block", reason: error.message });
-        }
-        const problem = pullRequestRefreshProblem(session, handoff ?? null, {
-          kind: "edit", digest: edit.writingDigest, checkoutKnown: !!checkout,
-        });
+        const problem = router
+          ? await router.pullRequests.editProblem(session, { ...edit, checkout })
+          : pullRequestRefreshProblem(session, null, {
+            kind: "edit", digest: edit.writingDigest, checkoutKnown: !!checkout,
+          });
         if (problem) return c.json({ decision: "block", reason: problem });
       }
       if (edit.checkOnly) return c.body(null, 204);
@@ -6137,13 +5371,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const target = parsed.data.managedPlan;
       if (target) {
         if (!managedPlans || kind !== "plan-decisions") return c.json({ error: "Managed final approval requires the versioned plan-decisions route" }, 400);
-        const manager = workflowManager();
-        if (!manager) return c.json({ error: "Workflow authority unavailable" }, 503);
+        const router = workflowRouter();
+        if (!router) return c.json({ error: "Workflow authority unavailable" }, 503);
         const authority = planAuthority(registry, session, target.repoSlot);
         await authorizePlan(authority, target.planId);
         const saved = readPlanRevision(target.planId, target.revision);
         const input = { planId: target.planId, revision: target.revision, repoKey: saved.manifest.repoKey };
-        validatePlanReview(authority, input, manager);
+        validatePlanReview(authority, input, router);
         const fullBody = `${body}\n\nFinal bundle: [${saved.manifest.slug}, revision ${target.revision}](${saved.preview}). Files: ${saved.manifest.files.map((f) => f.name).join(", ")}. Approval applies only to this complete immutable revision.`;
         const allDecisions = [...(decisions ?? []).filter((d) => d.id !== PLAN_APPROVAL_DECISION), finalBundleDecision];
         // The operator ticked "approve all future bundles for this task" on an earlier one, so
@@ -6151,7 +5385,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         // Any other open choice still needs a person, so only those are asked, as their own review.
         if (hasStandingBundleApproval(authority.taskId)) {
           // A retried identical ask reuses its approval rather than logging a second one.
-          let approvedId = reusableStandingApproval(authority, input, manager);
+          let approvedId = reusableStandingApproval(authority, input, router);
           const remaining = allDecisions.filter((d) => d.id !== PLAN_APPROVAL_DECISION);
           // With nothing else to ask, the recorded approval is the revision. A reused approval
           // answers a revision request only when it is that same revision (a retry); any other is
@@ -6163,7 +5397,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
             // nothing else to ask, the recorded approval is the revision and carries the link.
             if (revises !== undefined) reviews.assertRevisable(session.id, kind, revises);
             approvedId = randomUUID();
-            bindPlanReview(authority, input, approvedId, manager);
+            bindPlanReview(authority, input, approvedId, router);
             // The binding and the record cannot share a transaction, so a failed record takes its
             // binding back rather than leaving one that names no review.
             try {
@@ -6187,7 +5421,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           return created(followUp);
         }
         const review = reviews.create(session.id, kind, title, fullBody, allDecisions, waitOptions);
-        bindPlanReview(authority, input, review.id, manager);
+        bindPlanReview(authority, input, review.id, router);
         // Offer "approve all future bundles" only where the resolve route can keep it.
         if (authority.taskId && !review.standingApprovalEligible) registry.upsertReview({ ...review, standingApprovalEligible: true });
         return created(review);
@@ -6281,9 +5515,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     const { workflowId } = creationPolicy;
     if (validateWorkflow && workflowId) {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const blocked = manager.workflowSelectionBlock(workflowId);
+      const router = workflowRouter();
+      if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
+      const blocked = router.launchBlock(workflowId);
       if (blocked) return c.json(workflowLaunchRefusal(blocked), 409);
     }
     // Resolved on every call, not only for plan inputs: a plan task's session shares its work
@@ -6919,13 +6153,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.post("/mcp/plan-publication", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, McpPlanPublicationSchema);
     if (!parsed.ok) return parsed.res;
     const session = registry.findSessionByEnv(parsed.data.env, parsed.data.sessionId, parsed.data.cwd);
     if (!session || session.state === "exited") return c.json({ error: "no matching active session" }, 404);
-    return c.json(manager.planPublicationContext(session.id));
+    return c.json(router.planOwner({ sessionId: session.id }));
   });
 
   const planFailureResult = (error: unknown) => ({
@@ -6957,9 +6191,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const context = await planContext(authority);
       const task = registry.taskForSession(session.id, session.cwd);
       if (context.policy.storage === "local" && task?.kind === "plan") {
-        const manager = workflowManager();
-        if (!manager) throw new PlanStoreError("Workflow authority unavailable");
-        localPlanAuthorityContext(manager, session.id);
+        const router = workflowRouter();
+        if (!router) throw new PlanStoreError("Workflow authority unavailable");
+        localPlanAuthorityContext(router, session.id);
       }
       return c.json(await savePlan(authority, input));
     }
@@ -7027,8 +6261,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     onError: (c) => c.json({ error: "Workflow evidence request is too large" }, 413),
   }), async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const router = workflowRouter();
+    if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, SubmitWorkflowEvidenceSchema);
     if (!parsed.ok) return parsed.res;
     if (parsed.data.sessionId && (transferForNote(parsed.data.sessionId) || transferForSource(parsed.data.sessionId))) {
@@ -7043,7 +6277,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "no matching active session" }, 404);
     }
     try {
-      return c.json(await manager.stageAgentEvidence(session.id, {
+      return c.json(await router.stageEvidence(session.id, {
         images: parsed.data.images,
         artifacts: parsed.data.artifacts,
         commandOutputs: parsed.data.commandOutputs,
@@ -7052,11 +6286,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         withdrawClientItemIds: parsed.data.withdrawClientItemIds,
       }));
     } catch (error) {
-      const known = error instanceof WorkflowImageEvidenceError ? error : null;
-      return c.json({
-        error: known?.message ?? "Workflow evidence staging failed",
-        code: known?.code ?? "workflow_evidence_failed",
-      }, (known?.status ?? 409) as 400 | 403 | 404 | 409 | 410);
+      return workflowImageFailure(c, error, "Workflow evidence staging failed");
     }
   });
 
@@ -7304,7 +6534,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   const resolveReview = createReviewResolver(registry, reviews, residentInstructions,
-    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals);
+    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals,
+    (...answer) => workflowsV2?.run.resolveCard(...answer) ?? null);
   app.post("/api/reviews/:id/resolve", async (c) => {
     const parsed = await parseBody(c, ResolveReviewSchema);
     if (!parsed.ok) return parsed.res;
@@ -7593,15 +6824,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ ok: false, error: "no such session" }, 404);
     if (!parsed.ok) return parsed.res;
     if (!pendingTurns) return c.json({ ok: false, error: "pending turns are unavailable" }, 503);
-    const manager = parsed.data.runId && featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? workflowManager() : null;
-    const run = manager && parsed.data.runId && manager.store.runSummary(parsed.data.runId);
-    if (manager && (!run || run.sessionId !== session.id || run.bindingState !== "active" || run.noteKey !== noteKeyFor(session))) {
+    const router = parsed.data.runId && featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID) ? workflowRouter() : null;
+    const run = router && parsed.data.runId
+      ? router.runs({ sessionId: session.id }).find((candidate) => candidate.id === parsed.data.runId) ?? null
+      : null;
+    if (router && (!run || run.sessionId !== session.id || run.bindingState !== "active" || run.noteKey !== noteKeyFor(session))) {
       return c.json({ error: "This run no longer belongs to this session." }, 409);
     }
     const result = pendingTurns.submitInboxMessage(session.id, parsed.data.kind);
     if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor("human", c.req.raw.headers));
     const response = c.json(result, result.ok ? 200 : 409);
-    return run && manager ? { store: manager.store, result, response, runId: run.id, move: parsed.data.kind } : response;
+    return run && router ? { store: router, result, response, runId: run.id, move: parsed.data.kind } : response;
   });
 
   // Answer the option menu a session is showing by selecting a row.
@@ -7861,10 +7094,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const postPrHoldGuard = (): string | null => {
       if (!postPrMarker) return null;
       const live = registry.getSession(session.id);
-      const manager = workflowManager();
+      const router = workflowRouter();
       const queue = queues.get(session.id);
       const recovery = queue?.promptedRecovery;
-      if (origin !== "foreman" || !live || !manager || !queue || !recovery?.postPr
+      if (origin !== "foreman" || !live || !router || !queue || !recovery?.postPr
         || recovery.marker !== postPrMarker || recovery.lastDelivery !== "unknown"
         || live.task?.id !== recovery.taskId || !isActiveTask(live.task.status)
         || live.runtime !== session.runtime || paneToken(live) !== paneToken(session)) {
@@ -7878,7 +7111,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         || queue.items.length || isAwaiting(live) || shipRecoveryHumanOwnsSession(live, registry.sessionList())) {
         return "Session is no longer idle or available";
       }
-      const runs = manager.runs().filter(run => run.noteKey === recovery.logicalKey || run.sessionId === live.id);
+      const runs = router.runs({ noteKey: recovery.logicalKey, sessionId: live.id });
       if (activeWorkflowOwnsSession(runs)) return "An active workflow owns this session";
       const cfg = getForemanConfig();
       if (!cfg.enabled || !cfg.keepShipTasksMoving || !foremanMayActLive(cfg, live.cwd, live.repoRoot)) {
@@ -7892,7 +7125,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const codeRabbitGuard = (): string | null => {
       if (!request) return null;
       try {
-        if (origin !== "foreman" || !workflowManager()) return "CodeRabbit delivery requires Foreman and workflow ownership";
+        const router = workflowRouter();
+        if (origin !== "foreman" || !router) return "CodeRabbit delivery requires Foreman and workflow ownership";
         const candidate = codeRabbitCandidate(registry, session.id, request, claim !== null);
         if (candidate.error !== undefined) return candidate.error;
         if (candidate.session.runtime !== session.runtime || paneToken(candidate.session) !== paneToken(session)) return "CodeRabbit delivery channel changed";
@@ -7901,7 +7135,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         if (refusal) return refusal.error;
         const queue = queues.get(session.id);
         if (queue?.items.some((item) => !codeRabbitTerminalItem(item.state))) return "Queued work owns this session";
-        const runs = workflowManager()!.runs().filter((run) => run.noteKey === candidate.owner.noteKey || run.sessionId === session.id);
+        const runs = router.runs({ noteKey: candidate.owner.noteKey, sessionId: session.id });
         if (activeWorkflowOwnsSession(runs)) return "An active workflow owns this session";
         return null;
       } catch { return "CodeRabbit delivery prerequisites are unavailable"; }
@@ -7934,7 +7168,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         if (refusal) return refusal.error;
         const queue = queues.get(session.id);
         if (queue?.items.some((item) => !codeRabbitTerminalItem(item.state))) return "Queued work owns this session";
-        const runs = (workflowManager()?.runs() ?? []).filter((run) => run.noteKey === noteKeyFor(session) || run.sessionId === session.id);
+        const runs = workflowRouter()?.runs({ noteKey: noteKeyFor(session), sessionId: session.id }) ?? [];
         if (activeWorkflowOwnsSession(runs)) return "An active workflow owns this session";
         return null;
       } catch { return "Stack prompt delivery prerequisites are unavailable"; }
@@ -8327,7 +7561,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, EndManagedEpisodeSchema);
     if (!parsed.ok) return parsed.res;
     try {
-      const result = await tasks.completeManagedEpisode(c.req.param("id"), parsed.data, workflows?.cancel.bind(workflows));
+      const router = workflowRouter();
+      const result = await tasks.completeManagedEpisode(c.req.param("id"), parsed.data, router?.cancel.bind(router));
       if (!result.ok) return c.json({ok: false, error: result.error}, result.reason === "missing" ? 404 : 409);
       return c.json(result);
     } catch (err) { return c.json({ok:false,error:String(err)},409); }
@@ -8336,7 +7571,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, LaunchSessionTerminalSchema);
     if (!parsed.ok) return parsed.res;
     const result = await resumeManagedEpisode(c.req.param("id"), parsed.data,
-      {registry, tasks, terminalLauncher, workflows, ensembles, sdkSessions});
+      {registry, tasks, terminalLauncher, workflowRouter: resolvedWorkflowRouter ?? undefined, ensembles, sdkSessions});
     return c.json(result, result.ok ? 200 : "missing" in result ? 404 : 409);
   });
 
@@ -9009,6 +8244,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const unstartedDepsFor = (workflows: NonNullable<ReturnType<typeof workflowManager>>): UnstartedDeps => ({
     registry,
     workflows,
+    workflowRouter: resolvedWorkflowRouter ?? undefined,
     ...unstartedRecordChanged,
   });
 
@@ -9017,14 +8253,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ error: "no such session" }, 404);
     const parsed = await parseBody(c, PromptedRecoveryClaimSchema);
     if (!parsed.ok) return parsed.res;
+    const router = workflowRouter();
     const manager = workflowManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    if (!router || !manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const queue = queues.get(session.id);
     const task = registry.getTask(parsed.data.taskId);
     // The same live publication read the worker made: a plan is claimable only while its
     // `foreman_complete` workflow still waits on Foreman's completion claim.
     const planStartsWorkflow = task?.kind === "plan"
-      && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
+      && planStartsWorkflowOnCompletion(task, router.planOwner({ sessionId: session.id }));
     // The unstarted-workflow net's own read (`foreman-workflow-auto-submit`): it admits a bound chat
     // session for its continuation and held-gap relay, and names the cause the shepherd sends for.
     const unstartedDeps = unstartedDepsFor(manager);
@@ -9049,15 +8286,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // A binding can be replaced or switched to Manual while the diff runs too. Re-read plan
     // ownership so a stale foreman_complete answer cannot authorize this attempt.
     const livePlanStartsWorkflow = task.kind === "plan"
-      && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
+      && planStartsWorkflowOnCompletion(task, router.planOwner({ sessionId: session.id }));
     const liveUnstarted = unstartedView(unstartedDeps, live);
     if (!(heldGapRecoveryApplies(task.kind, livePlanStartsWorkflow) || unstartedAdmitsChat(task.kind, liveUnstarted?.autoBound ?? false))) {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     const cfg = getForemanConfig();
-    const runs = manager.runs().filter(
-      (run) => run.noteKey === parsed.data.logicalKey || run.sessionId === session.id,
-    );
+    const runs = router.runs({ noteKey: parsed.data.logicalKey, sessionId: session.id });
+    const owner = router.ownership(noteKeyFor(live));
     const recoveryInput = {
       session: live,
       queue: queues.get(live.id) ?? null,
@@ -9065,7 +8301,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // The live session, read after the diff: a plan the operator snoozed while it ran holds this.
       humanOwnsSession: shipRecoveryHumanOwnsSession(live, registry.sessionList()),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
-      workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
+      workflowEvidenceEligible: Boolean(owner?.state === "active" && owner.acceptsEvidence),
       planStartsWorkflowOnCompletion: livePlanStartsWorkflow,
       diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
       featureEnabled: cfg.keepShipTasksMoving,
@@ -9249,7 +8485,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.get("/api/sessions/:id/intent", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
     const id = c.req.param("id");
     if (!registry.getSession(id)) return c.json({ error: "no such session" }, 404);
-    const read = readSessionIntent(registry, id);
+    const read = readSessionIntent(registry, id, workflowRouter());
     return read ? c.json(read) : c.json({ error: "no goal for this session" }, 404);
   });
 
@@ -9686,10 +8922,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         throw error;
       }
     }
-    const writing = session ? workflowManager()?.pullRequestWriting : null;
-    const handoff = session && writing ? writing.currentPublicationHandoff(session, slot.data) : null;
-    const problem = (handoff && writing?.publicationBaseProblem(handoff))
-      ?? pullRequestRefreshProblem(session ?? null, handoff ?? null, { kind: "create", version: c.req.query("writingVersion") });
+    const router = session ? workflowRouter() : null;
+    const problem = session && router
+      ? router.pullRequests.createProblem(session, slot.data, c.req.query("writingVersion"))
+      : pullRequestRefreshProblem(session ?? null, null, { kind: "create", version: c.req.query("writingVersion") });
     if (problem) return c.json({ error: problem }, 409);
     const policy = readLivePullRequestPolicy();
     if ("error" in policy) return c.json(policy, 409);
@@ -9741,8 +8977,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "An existing pull request can only be verified during publication." }, 400);
     }
     try {
-      const manager = workflowManager();
-      if (manager) return c.json(await manager.pullRequestWriting.read(session, parsed.data));
+      const router = workflowRouter();
+      if (router) return c.json(await router.pullRequests.read(session, parsed.data));
       planAuthority(registry, session, parsed.data.repoSlot);
       if (parsed.data.operation === "publish") {
         return c.json({ error: "No current reviewed pull request handoff was delivered for this repository." }, 409);
@@ -11416,7 +10652,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
     },
   }, settingsChanged);
-  const workflowDefaults = workflowDefaultSettings(workflowManager, applyWorkflowPreferences, settingsChanged);
+  const workflowDefaults = workflowDefaultSettings(
+    () => {
+      const manager = workflowManager();
+      const router = workflowRouter();
+      return manager
+        ? { list: () => manager.list(), facts: router ? (id) => router.facts(id) : undefined }
+        : null;
+    },
+    applyWorkflowPreferences,
+    settingsChanged,
+  );
   const pipelineRuntime = pipelineRuntimeSetting(applyPipelineLaunchRuntime);
   registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, caller => [
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
@@ -11684,11 +10930,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // explicitly, so the route and the task agree by construction rather than by both
     // running the same resolution and hoping the config did not move between them.
     if (workflowId) {
-      const manager = workflowManager();
-      if (!manager) return { ok: false, status: 503, body: { error: "Workflow manager unavailable" } };
+      const router = workflowRouter();
+      if (!router) return { ok: false, status: 503, body: { error: "Workflow manager unavailable" } };
       const blocked = data.backlog
-        ? manager.workflowSelectionBlock(workflowId)
-        : manager.dispatchWorkflowBlock(workflowId, agent, repoRoot);
+        ? router.launchBlock(workflowId)
+        : router.launchBlock(workflowId, { agent, repoRoot });
       if (blocked) return { ok: false, status: 409, body: workflowLaunchRefusal(blocked) };
     }
     // A plan task's intent invokes the planning skills instead of restating them, so a
@@ -11823,9 +11069,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     task: Task | undefined,
   ): { status: 409 | 503; body: Record<string, unknown> } | null {
     if (!task?.workflowId) return null;
-    const manager = workflowManager();
-    if (!manager) return { status: 503, body: { error: "Workflow manager unavailable" } };
-    const blocked = manager.dispatchWorkflowBlock(task.workflowId, task.agent, task.repoRoot);
+    const router = workflowRouter();
+    if (!router) return { status: 503, body: { error: "Workflow manager unavailable" } };
+    const blocked = router.launchBlock(task.workflowId, { agent: task.agent, repoRoot: task.repoRoot });
     return blocked ? { status: 409, body: workflowLaunchRefusal(blocked) } : null;
   }
 
@@ -11904,6 +11150,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // What Copilot remembers about the person, its tips and the one read of their progress.
   // See `docs/copilot.md#memory`.
   registerCopilotMemoryRoutes(app, registry, deps.copilotMemory);
+  // Read-only daemon state directory and narrow host context for Copilot setup help.
+  // See `docs/copilot.md#reading-the-daemon-environment`.
+  registerCopilotEnvironmentRoutes(app, registry);
 
   // ---- achievements ----
 
@@ -12875,9 +12124,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     const workflowId = parsed.data.set.workflowId;
     if (workflowId) {
-      const manager = workflowManager();
-      if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-      const blocked = manager.workflowSelectionBlock(workflowId);
+      const router = workflowRouter();
+      if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
+      const blocked = router.launchBlock(workflowId);
       if (blocked) return c.json(workflowLaunchRefusal(blocked), 409);
     }
     const r = await tasks.bulkUpdate(parsed.data);
@@ -12940,9 +12189,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const workflowId =
         patch.workflowId === undefined ? existing.workflowId : patch.workflowId;
       if (workflowId) {
-        const manager = workflowManager();
-        if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-        const blocked = manager.workflowSelectionBlock(workflowId);
+        const router = workflowRouter();
+        if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
+        const blocked = router.launchBlock(workflowId);
         if (blocked) return c.json(workflowLaunchRefusal(blocked), 409);
       }
     }
@@ -13157,19 +12406,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const task = tasks.get(id);
     const session = registry.getSession(parsed.data.sessionId);
     if (task && session) {
-      const manager = workflowManager();
+      const router = workflowRouter();
       if (task.workflowId) {
-        if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-        const blocked = manager.dispatchWorkflowBlock(
-          task.workflowId,
-          session.agent,
-          task.repoRoot,
-        );
+        if (!router) return c.json({ error: "Workflow manager unavailable" }, 503);
+        const blocked = router.launchBlock(task.workflowId, {
+          agent: session.agent,
+          repoRoot: task.repoRoot,
+        });
         if (blocked) return c.json(workflowLaunchRefusal(blocked), 409);
       }
       // Explicit None is intent too: it must not be assigned onto a conversation whose
       // existing binding would still run a Workflow after this task completes.
-      const conflict = manager?.assignmentWorkflowBlock(task.workflowId, session) ?? null;
+      const conflict = router?.assignmentBlock(task.workflowId, session) ?? null;
       if (conflict) return c.json({ error: conflict }, 409);
     }
     const r = await tasks.assign(id, parsed.data.sessionId, {

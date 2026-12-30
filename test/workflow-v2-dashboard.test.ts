@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { existsSync, rmSync, utimesSync } from "node:fs";
+import { after, test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { WorkflowV2RunDetails } from "../src/shared/workflow-v2/details.ts";
+import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
+import { tempDir } from "./temp-root.mjs";
+import { createV2Fixture, type V2Fixture } from "./helpers/workflow-v2.ts";
+
+const home = tempDir("mission-workflow-v2-dashboard-");
+process.env.MISSION_HOME = home;
+
+const { closeDb } = await import("../src/server/db.ts");
+const { cleanUp } = await import("../src/server/workflows-v2/cleanup.ts");
+const { workflowAttentionStops } = await import("../src/shared/alerts.ts");
+const { workflowInboxRows } = await import("../src/shared/inbox/fold.ts");
+const { snoozableAsk, snoozeMeanwhileSince } = await import("../src/shared/review-snooze.ts");
+const { V2_RUN_SECTIONS } = await import("../src/web/workflows-v2/sections.ts");
+const { memberStatus } = await import("../src/web/workflows-v2/StagesSection.tsx");
+
+const fixture = createV2Fixture;
+after(async () => {
+  await (await fixture()).stop();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+
+const details = (f: V2Fixture): WorkflowV2RunDetails => f.v2.run.details(f.run().id)!;
+
+/** The run page as text: every section, in order, without its tags. */
+function page(f: V2Fixture): string {
+  const props = { details: details(f), session: f.session(), busy: null, act: () => {}, onOpenSession: () => {} };
+  return V2_RUN_SECTIONS.map(({ Section }) => renderToStaticMarkup(createElement(Section, props))).join("\n")
+    .replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+}
+
+test("the run page says where the run stands, with the buttons that work now", async () => {
+  const f = await fixture({ stages: [["Ann", "Bob"], ["Cy"]], repairRounds: 1 });
+  f.bind();
+  await f.submit("First.");
+  let text = page(f);
+  assert.match(text, /Round 1 is being reviewed by Ann and Bob\./);
+  assert.match(text, /Ann .*Reviewing/);
+  assert.match(text, /Cy .*Not yet/);
+  assert.match(text, /Stop/);
+  assert.doesNotMatch(text, /Submit now|Review again|Open findings|Message for the session/);
+
+  f.judges.fail("Ann");
+  f.judges.pass("Bob");
+  await f.pass();
+  text = page(f);
+  assert.match(text, /The session is making the changes from round 1\./);
+  assert.match(text, /Open findings Fix Ann Ann, round 1 app\.txt:1 Ann says why\./);
+  assert.match(text, /Changes asked/);
+  assert.match(text, /Submit now/);
+
+  await f.submit("Second.");
+  assert.equal(memberStatus(details(f).stages[0]![1]!, true).label, "Passed in round 1");
+  f.judges.fail("Ann");
+  assert.match(page(f), /Repair rounds used up\. Answer the card in the inbox\./);
+  await f.choose("accept");
+  text = page(f);
+  assert.match(text, /Accepted by you after round 2\./);
+  assert.match(text, /Notes/);
+  assert.match(text, /Review again/);
+  assert.doesNotMatch(text, /Submit now/);
+});
+
+test("a run that asks is in the inbox once, as its card", async () => {
+  const f = await fixture({ stages: [["Ann"]], repairRounds: 0 });
+  f.bind();
+  await f.submit();
+  f.judges.fail("Ann");
+  const [summary] = f.v2.runs();
+  assert.equal(summary!.attention?.need, "hard");
+  const asOnV1: WorkflowRunSummary = { ...summary!, engine: undefined };
+  const sessions = [f.session()];
+  const rows = (run: WorkflowRunSummary) =>
+    workflowInboxRows({ workflowRuns: [run] }, new Map(sessions.map((session) => [session.id, session]))).workflowRows.length;
+  assert.deepEqual([rows(summary!), rows(asOnV1)], [0, 1]);
+  const alerts = (run: WorkflowRunSummary) => workflowAttentionStops({ sessions, workflowRuns: [run] } as Parameters<typeof workflowAttentionStops>[0]).size;
+  assert.deepEqual([alerts(summary!), alerts(asOnV1)], [0, 1]);
+
+  const card = f.card()!;
+  assert.equal(snoozableAsk(card), true);
+  assert.equal(snoozeMeanwhileSince(card, { mode: "hold", optionId: null }), "The run has waited for your answer.");
+});
+
+test("cleanup follows the workflow retention limits, and leaves open runs and the newest run alone", async () => {
+  const f = await fixture({ stages: [["Ann"]] });
+  f.bind();
+  const limits = { rawEvidenceDays: 2, completedRunDays: 5, maxCompletedRuns: 0 };
+  const clean = () => cleanUp(f.v2.run, f.v2.files, { mode: "smart", limits } as unknown as Parameters<typeof cleanUp>[2]);
+  await f.submit("First.", [{ command: "npm test", exitCode: 0, output: "all good" }]);
+  const first = f.run();
+  const kept = f.store.evidence.all("1")[0]!.sha256!;
+  const old = () => utimesSync(f.v2.files.path(kept), new Date(0), new Date(0));
+  old();
+  await f.pass(3 * 86_400_000);
+  await clean();
+  assert.ok(existsSync(f.v2.files.path(kept)), "an open run keeps everything, however old");
+
+  f.judges.pass("Ann");
+  await f.pass(3 * 86_400_000);
+  old();
+  await clean();
+  assert.equal(existsSync(f.v2.files.path(kept)), false, "its raw evidence went");
+  assert.equal(f.store.roundOf(first.id, 1)!.copies.every((copy) => copy.removed), true);
+  await f.pass(3 * 86_400_000);
+  await clean();
+  assert.ok(f.store.runs.get(first.id), "the newest run says who owns the session, so it stays");
+
+  f.v2.unbind(f.v2.bindings()[0]!.id);
+  await clean();
+  assert.equal(f.store.runs.get(first.id), null);
+});
+
+test("the dashboard drops a workflow it listed once that workflow is V2", async () => {
+  const f = await fixture();
+  const summary = { id: "same", name: "Ship" } as Parameters<typeof f.registry.upsertWorkflow>[0];
+  const removed: string[] = [];
+  const stop = f.registry.subscribe((event) => { if (event.type === "workflow_remove") removed.push(event.id); });
+  f.registry.upsertWorkflow({ ...summary, engine: "v1" });
+  assert.ok(f.registry.snapshot().workflowSummaries.some((workflow) => workflow.id === "same"));
+  f.registry.upsertWorkflow({ ...summary, engine: "v2" });
+  assert.ok(!f.registry.snapshot().workflowSummaries.some((workflow) => workflow.id === "same"));
+  assert.deepEqual(removed, ["same"]);
+  stop();
+});

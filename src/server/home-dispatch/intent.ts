@@ -37,7 +37,7 @@ async function intentGate(deps: HomeDispatchDeps, c: Context): Promise<Gate> {
 export const intentReadHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
   const gate = await intentGate(deps, c);
   if (!gate.ok) return gate.res;
-  const read = readSessionIntent(deps.registry, gate.sessionId);
+  const read = readSessionIntent(deps.registry, gate.sessionId, deps.workflowRouter);
   return read ? c.json(read) : c.json({ error: "no goal for this session" }, 404);
 };
 

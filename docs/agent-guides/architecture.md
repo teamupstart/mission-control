@@ -13,6 +13,7 @@ This guide expands the architecture rules referenced by the root `AGENTS.md`. Re
 | MCP server | `src/mcp/server.ts` | Stdio child that reaches the daemon over HTTP |
 | Foreman | `src/server/foreman/worker.ts` | Separate auto-responder process, HTTP only, never SQLite |
 | Session intent | `src/server/goal/` | Daemon-owned objective and focus reconciliation; only the daemon persists it |
+| Workflow engine router | `src/server/workflow-engines/` | Single workflow query and lifecycle router (`WorkflowEngineRouter`) over `WorkflowEnginePort` implementations (`V1WorkflowEngineAdapter` and V2's `WorkflowsV2`) |
 | GitHub Inspector | `src/server/inspector/worker.ts` | Daemon-owned PR review state |
 | Resident loop | `src/server/residents/loop.ts` | Sole coordinator of resident loop turns, timers and driver calls |
 | Resident loop store | `src/server/residents/loop-store.ts` | Durable loop transitions, wake claims and pacing transactions |
@@ -724,6 +725,36 @@ attached-PR observations through Registry/SSE; it is not an Inspector finding or
 Foreman's existing PR pass requests a bound CodeRabbit injection. The existing `/inject` route
 rebuilds ownership and consent, assembles the text, claims current root generations atomically,
 and rechecks under the existing terminal/SDK write lock. No other process writes SQLite.
+
+## Workflow engine routing
+
+Every subsystem outside `src/server/workflows/` that asks about a workflow definition, binding,
+conversation ownership, completion claim, evidence, reset, conversation move, pull request policy,
+or merge gate goes through `WorkflowEngineRouter` (`src/server/workflow-engines/router.ts`).
+Each workflow engine implements `WorkflowEnginePort` (`src/server/workflow-engines/port.ts`);
+V1 is wired through `V1WorkflowEngineAdapter` (`src/server/workflow-engines/v1-adapter.ts`), and V2 is `WorkflowsV2`
+(`src/server/workflows-v2/port.ts`, see [Workflows V2](../workflows-v2.md#for-developers)). Neither
+engine imports the other. V2 reads shared workflow code through `src/server/workflows-v2/library.ts`
+alone, which Oxlint enforces (`repository/workflow-engine-boundary`).
+
+Routing follows one rule: a workflow id goes to the engine that owns that workflow; a binding or
+run id goes to the engine that owns it; a conversation question goes to the engine that owns the
+conversation, else to the engine of the workflow its task names, else to V1; lists join across
+engines; and `mergeGate` holds a merge if any engine answers `"pending"` or `"spent"` (with
+`"pending"` taking precedence).
+
+One conversation may have at most one active workflow owner across all engines. V1's binding
+creation, task dispatch arming, external handoff, and reattachment all check for another engine's
+owner and refuse non-`v1` workflows.
+
+The Registry stores workflow runs, workflow bindings, and workflow reset hooks per engine
+(`initializeWorkflowRuns(engine, runs)`, `initializeWorkflowBindings(engine, bindings)`, and
+`registerWorkflowReset(engine, cleanup, check)`), so initializing one engine never erases another
+engine's rows while readers still observe one joined list and the first reset blocker wins.
+
+Shared SQL readers outside `src/server/workflows/` (checkout cleanup holds, the direct shipping
+guard, and workflow archive checks) query the shared views `workflow_owners` and
+`workflow_open_runs` instead of V1's runtime tables.
 
 ## Workflow repository reviews
 

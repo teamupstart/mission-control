@@ -32,6 +32,7 @@ const { freezeLocalPlanSubmission, verifyLocalPlanEvidence, localWorkflowProblem
 const { publicationReceipt, taskPlanInputProblem, taskPlanDiscovery, taskPlanDependencyRequirements } = await import("../src/server/plans/inputs.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
 const managers: InstanceType<typeof WorkflowManager>[] = [];
 afterEach(async () => { for (const m of managers.splice(0)) await m.stop(); });
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -83,7 +84,7 @@ async function restart(f: Awaited<ReturnType<typeof fixture>>) {
 function frozenValidation(f: Awaited<ReturnType<typeof fixture>>) {
   const runId = randomUUID(), subId = randomUUID();
   const { submission } = f.workflows.store.createInitialSubmission({ id: runId, binding: f.binding!, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: Date.now() }, { id: subId, triggerSource: "manual", triggerKey: subId, context: {}, evidence: {}, now: Date.now() });
-  freezeLocalPlanSubmission(f.registry, f.workflows, f.binding!, submission);
+  freezeLocalPlanSubmission(f.registry, testRouterForManager(f.workflows, f.registry), f.binding!, submission);
   const content = f.files.filter((file) => file.name.endsWith(".md")).map((file) => `${file.name}\n${file.content}`).join("\n\n");
   f.workflows.store.finalizeSubmissionTextArtifacts(subId, [{ stagingId: randomUUID(), ordinal: 0, displayName: "Final bundle", caption: "Exact Markdown for validation", repositoryScope: "repo-01", mimeType: "text/plain", bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex"), content, createdAt: Date.now() }]);
   f.workflows.store.updateSubmissionCapture(subId, { context: {}, evidence: {}, fingerprint: "a".repeat(64), status: "running" });
@@ -249,7 +250,7 @@ test("the inbox attaches a real run to a task only when it started after the tas
   const runStart = f.workflows.store.getRun(runId)!.startedAt;
   openDb().prepare(`UPDATE tasks SET origin_surface = 'mctl', origin_repo = ? WHERE id = ?`).run(f.repo, f.task.id);
   const cli = { caller: { surface: "cli" as const, repoRoot: null }, sessionId: null, allRepos: true };
-  const runOf = () => buildInbox({ registry: f.registry, workflows: f.workflows }, cli).items.find((i) => i.taskId === f.task.id)?.run;
+  const runOf = () => buildInbox({ registry: f.registry, workflows: f.workflows, workflowRouter: testRouterForManager(f.workflows, f.registry) }, cli).items.find((i) => i.taskId === f.task.id)?.run;
 
   // The task was dispatched before the run began: the run is its own, read from the real store.
   f.registry.upsertTask({ ...f.task, dispatchedAt: runStart - 1_000 });
@@ -312,7 +313,7 @@ for (const workflow of [false, true]) for (const action of ["revise", "dismiss"]
       await assert.rejects(f.service.publish(f.authority, f.input), /successful validation/);
       const id = randomUUID();
       const { submission } = f.workflows.store.createInitialSubmission({ id, binding: f.binding!, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: id, now: Date.now() }, { id: randomUUID(), triggerSource: "manual", triggerKey: id, context: {}, evidence: {}, now: Date.now() });
-      freezeLocalPlanSubmission(f.registry, f.workflows, f.binding!, submission);
+      freezeLocalPlanSubmission(f.registry, testRouterForManager(f.workflows, f.registry), f.binding!, submission);
       const validation = openDb().prepare("SELECT review_id FROM managed_plan_validations WHERE submission_id = ?").get(submission.id) as { review_id: string };
       assert.equal(validation.review_id, newApproval);
       assert.equal(publicationReceipt(f.input), null, "renewed approval still needs workflow validation");
@@ -381,7 +382,7 @@ test("a filed final bundle the operator snoozed approves nothing: publication re
     const form = f.reviews.create(f.id, "plan-decisions", "Approve bundle", "Inspect complete Markdown and HTML", [
       { id: "approve-final-bundle", question: "Approve this final bundle?", options: [{ id: "approve", label: "Approve" }, { id: "revise", label: "Revise" }] },
     ], { waitMode: "message" });
-    bindPlanReview(f.authority, f.input, form.id, f.workflows);
+    bindPlanReview(f.authority, f.input, form.id, testRouterForManager(f.workflows, f.registry));
     const phase = f.tasks.create({ kind: "ship", repoRoot: f.repo, title: "Implementation phase", intent: "Implement only the phase", backlog: true, workflowId: null,
       planInputs: [{ ...f.input, files: ["plan.md", "phase-1.md"] }], dependencies: [{ type: "plan", ...f.input }, { type: "task", taskId: f.task.id }] });
 
@@ -440,7 +441,7 @@ test("workflow publication requires the approved revision, active exact binding,
   await assert.rejects(f.service.publish(f.authority, f.input), /successful validation/);
   const binding = f.binding!, runId = randomUUID(), subId = randomUUID();
   const { submission } = f.workflows.store.createInitialSubmission({ id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: Date.now() }, { id: subId, triggerSource: "manual", triggerKey: subId, context: {}, evidence: {}, now: Date.now() });
-  freezeLocalPlanSubmission(f.registry, f.workflows, binding, submission);
+  freezeLocalPlanSubmission(f.registry, testRouterForManager(f.workflows, f.registry), binding, submission);
   assert.throws(() => verifyLocalPlanEvidence(f.workflows.store, subId), /missing the exact complete Markdown/);
   const content = f.files.filter((file) => file.name.endsWith(".md")).map((file) => `${file.name}\n${file.content}`).join("\n\n");
   f.workflows.store.finalizeSubmissionTextArtifacts(subId, [{ stagingId: randomUUID(), ordinal: 0, displayName: "Final bundle", caption: "Exact Markdown for validation", repositoryScope: "repo-01", mimeType: "text/plain", bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex"), content, createdAt: Date.now() }]);
@@ -609,17 +610,17 @@ for (const incompatible of ["session action", "Inspector gate"] as const) test(`
   store.updateBinding(f.binding!.id, { state: "archived" });
   const pinned = bind(firstId);
   assert.equal(localWorkflowProblem(workflowId, store), null);
-  assert.equal(localPlanAuthorityContext(f.workflows, f.id).owner, "workflow");
+  assert.equal(localPlanAuthorityContext(testRouterForManager(f.workflows, f.registry), f.id).owner, "workflow");
   seedVersion(id, 2, JSON.stringify(graph), JSON.stringify(completionPolicy));
   selectVersion(id);
   assert.match(localWorkflowProblem(workflowId, store)!, /review-only workflow/);
-  assert.equal(localPlanAuthorityContext(f.workflows, f.id).owner, "workflow", "a new current version cannot alter an existing compatible binding");
+  assert.equal(localPlanAuthorityContext(testRouterForManager(f.workflows, f.registry), f.id).owner, "workflow", "a new current version cannot alter an existing compatible binding");
   store.updateBinding(pinned.id, { state: "archived" });
   bind(id);
-  assert.throws(() => localPlanAuthorityContext(f.workflows, f.id), /publication actions incompatible/);
+  assert.throws(() => localPlanAuthorityContext(testRouterForManager(f.workflows, f.registry), f.id), /publication actions incompatible/);
   selectVersion(firstId);
   assert.equal(localWorkflowProblem(workflowId, store), null);
-  assert.throws(() => localPlanAuthorityContext(f.workflows, f.id), /publication actions incompatible/, "a compatible current version cannot launder an incompatible pinned binding");
+  assert.throws(() => localPlanAuthorityContext(testRouterForManager(f.workflows, f.registry), f.id), /publication actions incompatible/, "a compatible current version cannot launder an incompatible pinned binding");
 });
 
 test("valid plan input replacements clear stored corruption while unrelated and invalid updates retain it", async () => {
@@ -727,14 +728,14 @@ test("local defaults are pinned before dispatch; incompatible explicit workflows
   const binding = f.binding!;
   const runId = randomUUID(), subId = randomUUID();
   const { submission } = f.workflows.store.createInitialSubmission({ id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: Date.now() }, { id: subId, triggerSource: "manual", triggerKey: subId, context: {}, evidence: {}, now: Date.now() });
-  freezeLocalPlanSubmission(f.registry, f.workflows, binding, submission);
+  freezeLocalPlanSubmission(f.registry, testRouterForManager(f.workflows, f.registry), binding, submission);
   f.workflows.store.setSubmissionState(subId, "failed");
   f.workflows.store.setRunState(runId, "failed", "failed_outcome", null);
   await assert.rejects(f.service.publish(f.authority, f.input), /successful validation/);
   f.workflows.store.updateBinding(binding.id, { state: "archived" });
   await assert.rejects(f.service.publish(f.authority, f.input), /explicit human approval/, "archival cannot downgrade a bound approval into an unbound grant");
   const newBinding = f.workflows.store.insertBinding({ id: randomUUID(), workflowVersionId: binding.workflowVersionId, noteKey: binding.noteKey, sessionId: f.id, sessionAgent: "claude", sessionName: f.id, sessionCwd: f.repo, sessionRepoRoot: f.repo, triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 1, now: Date.now() });
-  assert.throws(() => freezeLocalPlanSubmission(f.registry, f.workflows, newBinding, submission), /explicit human approval/);
+  assert.throws(() => freezeLocalPlanSubmission(f.registry, testRouterForManager(f.workflows, f.registry), newBinding, submission), /explicit human approval/);
   assert.equal(publicationReceipt(f.input), null);
 });
 

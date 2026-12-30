@@ -25,10 +25,11 @@ const { runCli } = await import("../src/cli/index.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 const registry = new Registry();
 const app = buildApp({
   registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
+  workflowRouter: createTestWorkflowRouter(),
 });
 const token = ensureToken();
 const headers = { host: "127.0.0.1:7317", "x-harness-token": token, "content-type": "application/json" };

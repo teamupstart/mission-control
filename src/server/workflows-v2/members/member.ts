@@ -1,0 +1,36 @@
+import type { Session, Task } from "@shared/types.ts";
+import type { Finding } from "@shared/workflow-v2/details.ts";
+import type { V2MemberKind } from "@shared/workflow-v2/lists.ts";
+import type { WorkflowVersion } from "@shared/workflow.ts";
+import type { BindingRow, ResultRow, RoundRow, RunRow } from "../store.ts";
+
+/** What a member may read about its round. The engine reads it fresh for every call. */
+export interface RoundContext {
+  binding: BindingRow;
+  run: RunRow;
+  round: RoundRow;
+  version: WorkflowVersion;
+  workflowName: string;
+  session: Session | null;
+  task: Task | null;
+  /** Write a member's outcome. Ignored once the member's row is closed or its run is over. */
+  settle(row: ResultRow, outcome: MemberOutcome): void;
+}
+
+export type MemberOutcome =
+  | { is: "passed"; note?: string; summary?: string }
+  | { is: "failed"; summary: string; findings: Finding[] }
+  /** `tell` also files that card. The run doesn't wait for its answer. */
+  | { is: "skipped"; note: string; tell?: "no_pull_request" }
+  | { is: "retry"; at: number; error: string }
+  | { is: "ask"; card: "command_cant_run"; reason: string };
+
+/** A judge, a Command or a step. `decide` starts whatever is due and reads what comes back. */
+export interface StageMember {
+  readonly kind: V2MemberKind;
+  /** Returns at once. The outcome is written to the member's row in `workflow2_results`. */
+  start(row: ResultRow, round: RoundContext): void;
+  /** Runs on every sweep while the row is open, and once after a restart. */
+  check(row: ResultRow, round: RoundContext): void;
+  cancel(row: ResultRow): Promise<void>;
+}

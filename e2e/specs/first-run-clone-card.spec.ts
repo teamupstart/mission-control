@@ -14,6 +14,7 @@ import { writeGhCloneScript, type FakeGhCloneScript } from "../fixtures/fake-age
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { recordsIn } from "../fixtures/records.ts";
 import { expectRowStatus, openSetupFamily, openRepositorySetup, setupRow } from "../fixtures/setup-panel.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -141,6 +142,7 @@ async function changeFolder(scope: Locator, path: string): Promise<void> {
 }
 
 async function openDispatch(page: Page): Promise<Locator> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

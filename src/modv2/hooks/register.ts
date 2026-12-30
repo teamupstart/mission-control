@@ -434,7 +434,10 @@ function pressScreen($: EngineInterface, screen: Screen): Promise<Record<string,
 async function pressScreenNow($: EngineInterface, screen: Screen): Promise<Record<string, never>> {
   const register = registerNow;
   if (!register || !inboxAvailable()) return toastRefusal($, SHORTCUTS_UNAVAILABLE);
+  const pressedIn = wiring;
   const answer = await register();
+  // A `/clear` or resume while the daemon answered: the press belonged to the conversation that is gone.
+  if (pressedIn !== wiring) return {};
   if (answer.kind !== "ok") return toastRefusal($, registrationFailedLine(answer));
   if (answer.value.onePressShortcuts !== true) return toastRefusal($, ONE_PRESS_OFF);
   const move = screenMove(await openScreens($), screen);

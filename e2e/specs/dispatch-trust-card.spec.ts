@@ -8,7 +8,7 @@ import { tempDir } from "../../test/temp-root.mjs";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { seedRepo, type DaemonHandle } from "../fixtures/daemon.ts";
-import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { expectDashboardReady, waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 
 const EVIDENCE = artifactsDir("dispatch-trust-card");
@@ -80,6 +80,7 @@ async function shoot(page: Page, card: Locator, name: string): Promise<void> {
 
 /** Open Dispatch and fill the repository and the task, leaving After work at its default. */
 async function fillDispatch(page: Page, repo: string, intent: string): Promise<Locator> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

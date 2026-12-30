@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
@@ -37,6 +38,7 @@ test("the repo dropdown names checkouts by folder, and still writes the full pat
   daemon,
 }) => {
   await page.goto(daemon.baseURL);
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
@@ -85,6 +87,7 @@ test("two checkouts sharing a name each say which one they are", async ({ page, 
   expect(alpha && beta, "the twin checkouts should have been seeded for this file").toBeTruthy();
 
   await page.goto(daemon.baseURL);
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   const field = dialog.getByPlaceholder("search repos or type a path…");

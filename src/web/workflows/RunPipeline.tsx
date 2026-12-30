@@ -65,15 +65,19 @@ function PipelineActionsMenu({
   onFeedback = null,
   feedbackActive = false,
   onToggleDisabled = null,
+  onToggleDefault,
+  defaultDisabled,
   disabled = false,
 }: {
   label: string;
   onFeedback?: (() => void) | null;
   feedbackActive?: boolean;
   onToggleDisabled?: (() => void) | null;
+  onToggleDefault?: () => void;
+  defaultDisabled?: boolean;
   disabled?: boolean;
 }): React.JSX.Element | null {
-  if (!onFeedback && !onToggleDisabled) return null;
+  if (!onFeedback && !onToggleDisabled && !onToggleDefault) return null;
   const close = (target: HTMLElement): void => {
     target.closest("details")?.removeAttribute("open");
   };
@@ -100,6 +104,13 @@ function PipelineActionsMenu({
           <Tooltip label={`${disabled ? "Enable" : "Disable"} ${label} for this workflow run`}>
             <button type="button" role="menuitem" onClick={(event) => { close(event.currentTarget); onToggleDisabled(); }}>
               {disabled ? "Enable for this run" : "Disable for this run"}
+            </button>
+          </Tooltip>
+        )}
+        {onToggleDefault && (
+          <Tooltip label={`Change the default for ${label}. This run keeps its current setting.`}>
+            <button type="button" role="menuitem" onClick={(event) => { close(event.currentTarget); onToggleDefault(); }}>
+              {defaultDisabled ? "Enable" : "Disable"} for new runs on this binding
             </button>
           </Tooltip>
         )}
@@ -140,6 +151,8 @@ export function RunPipeline({
   queuedFate = "waiting",
   disabledChipFor,
   onToggleNodes,
+  defaultDisabledNodeIds = [],
+  onToggleCheckDefault,
   directiveFor,
   onOpenPersonaDirective,
   onOpenNode,
@@ -208,6 +221,8 @@ export function RunPipeline({
    */
   disabledChipFor?: (nodeId: string) => PipelineStatus | null;
   /** Toggle the per-run auto-pass from a member or stage actions menu. */
+  defaultDisabledNodeIds?: readonly string[];
+  onToggleCheckDefault?: (nodeId: string, disabled: boolean) => void;
   onToggleNodes?: (nodeIds: string[], disabled: boolean) => void;
   /** Active persistent feedback for one Persona node of this run. */
   directiveFor?: (nodeId: string) => boolean;
@@ -533,6 +548,10 @@ export function RunPipeline({
                         : null}
                       feedbackActive={member.directiveActive}
                       disabled={member.disabled}
+                      defaultDisabled={defaultDisabledNodeIds.includes(member.nodeId ?? "")}
+                      onToggleDefault={onToggleCheckDefault && member.kind === "check" && member.nodeId
+                        ? () => onToggleCheckDefault(member.nodeId!, !defaultDisabledNodeIds.includes(member.nodeId!))
+                        : undefined}
                       onToggleDisabled={onToggleNodes && member.togglable && member.nodeId
                         ? () => onToggleNodes([member.nodeId!], !member.disabled)
                         : null}

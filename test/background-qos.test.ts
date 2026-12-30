@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { ChildProcess, spawnSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -349,7 +350,7 @@ test("spawnSdkChild preserves fd 3 handshake, exact PID recording, exit code, an
   );
 });
 
-test("spawnCheckProcess executes, propagates exit codes, and cleans up its process group under background QoS", async (t) => {
+test("spawnCheckProcess executes, propagates exit codes, and cleans up its process group", async (t) => {
   const dir = tempDir("mission-qos-check-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -419,10 +420,22 @@ test(
 );
 
 test(
-  "on macOS workflow checks still propagate PRIO_DARWIN_BG to the supervised command",
+  "on macOS workflow checks launch the supervisor at utility priority without backgrounding the command",
   { skip: process.platform !== "darwin" || !existsSync("/usr/bin/python3") },
   async (t) => {
-    if (!isBackgroundQosAvailable()) return t.skip("taskpolicy -b is unavailable or disabled");
+    if (!isBackgroundQosAvailable({ tier: "utility" })) return t.skip("utility is unavailable or disabled");
+    const direct = spawnSync("/usr/bin/python3", ["-c", PYTHON_DARWIN_BG_SCRIPT, "0"], { encoding: "utf8" });
+    assert.equal(direct.status, 0, direct.stderr);
+    const inherited = direct.stdout.trim().split(":")[1];
+    // Observe the actual launch before taskpolicy replaces itself with the shim.
+    const launches: ChildProcess[] = [];
+    const children = channel("child_process");
+    const observe = (message: unknown) => {
+      const { process: child } = message as { process: ChildProcess };
+      launches.push(child);
+    };
+    children.subscribe(observe);
+    t.after(() => { children.unsubscribe(observe); });
     const dir = tempDir("mission-qos-check-darwin-");
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const check = await spawnCheckProcess({
@@ -434,9 +447,11 @@ test(
     });
     assert.equal(check.emptiness, "empty");
     assert.equal(check.result.kind, "exited");
-    if (check.result.kind === "exited") {
-      assert.equal(check.result.exitCode, 0);
-      assert.match(check.result.output.trim(), /^\d+:1$/);
-    }
+    assert.ok(check.supervisor);
+    const supervisor = launches.find(child => child.pid === check.supervisor?.pid);
+    assert.deepEqual(supervisor?.spawnargs.slice(0, 6),
+      [MACOS_TASKPOLICY_PATH, "-c", "utility", "--", process.execPath, "-e"]);
+    assert.equal(check.result.exitCode, 0);
+    assert.equal(check.result.output.trim().split(":")[1], inherited);
   },
 );

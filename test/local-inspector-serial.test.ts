@@ -953,6 +953,66 @@ test("reviewer sends a material evidence gap back through the fail edge", async 
   assert.match(JSON.stringify(attempt.verdict), /Provide the evidence Local Inspector needs/);
 });
 
+test("disabling Local Inspector skips only the check without an interrupted reservation", async t => {
+  const { createCheckScheduler } = await import("../src/server/workflows/checks.ts");
+  const source = repository();
+  const id = "auto-disabled-reserved", runId = "run-" + id, submissionId = "submission-" + id;
+  const store = seed(id, source.repo, singleInspectorGraph());
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
+  await capture(store, submissionId, source, true, "automatic-v1");
+  store.setRunState(runId, "running", "persona_review", null);
+  const reserved = store.insertAttempt({ id: id + "-attempt", submissionId, nodeId: "inspect",
+    attempt: 1, state: "running", persona: null, inputFingerprint: source.head, now: Date.now() });
+  assert.ok(store.reserveCheckRun(runId, reserved.id, "inspector", 1, null).granted);
+  assert.equal(store.waitForInspector(reserved.id, Date.now(), "interruption"), "waiting");
+
+  const fresh = "auto-disabled-fresh";
+  seed(fresh, source.repo, singleInspectorGraph());
+  await capture(store, "submission-" + fresh, source, true, "automatic-v1");
+  store.setRunState("run-" + fresh, "running", "persona_review", null);
+  const queued = store.insertAttempt({ id: fresh + "-attempt", submissionId: "submission-" + fresh,
+    nodeId: "inspect", attempt: 1, state: "queued", persona: null, inputFingerprint: source.head, now: Date.now() });
+
+  const scheduler = createCheckScheduler(1);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const occupant = scheduler(() => held);
+  const launches: string[] = [];
+  const engine = new WorkflowEngine(store, undefined, {
+    checkSchedule: scheduler,
+    workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
+    workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1 }),
+    repositoryExecutor: localExecutor(store, async launch => {
+      launches.push(launch.request.attemptId);
+      return respond(launch, id);
+    }),
+  });
+  t.after(async () => { release(); await occupant; await engine.stop(); });
+  engine.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scheduler.snapshot().depth, 2);
+  store.setRunDisabledNodes(runId, ["inspect"]);
+  store.setRunDisabledNodes("run-" + fresh, ["inspect"]);
+  engine.wake();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.deepEqual(store.getAttempt(queued.id)?.output, { outcome: "pass", disabled: true });
+  assert.equal(store.listEvents("run-" + fresh).filter(e => e.kind === "disabled_node_auto_passed").length, 1);
+  assert.equal(store.getAttempt(reserved.id)?.state, "retry_wait");
+  assert.ok(store.hasInspectorReservation(reserved.id));
+  assert.equal(scheduler.snapshot().positions.get(reserved.id), 1);
+  assert.deepEqual(launches, []);
+  release();
+  const until = Date.now() + 15_000;
+  while (store.getRun(runId)?.status === "running" && Date.now() < until)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(launches, [reserved.id]);
+  assert.equal(store.listEvents(runId).some(e => e.kind === "disabled_node_auto_passed"), false);
+  const outcome = WorkflowCheckOutcomeSchema.parse(store.getAttempt(reserved.id)?.output);
+  assert.equal(outcome.localInspector?.status, "passed");
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+});
+
 test("automatic recovery restarts the same attempt after daemon death during planning before ledger creation", { timeout: 60_000 }, async t => {
   const id = "auto-planning-restart", runId = "run-" + id, submissionId = "submission-" + id;
   const source = repository();

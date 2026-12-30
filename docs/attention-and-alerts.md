@@ -759,8 +759,12 @@ dismissing the stop or snoozing it also hides that link. The same stop stays out
 and Idle's **Stalled** section so it cannot ask twice. You can still open the run in **Runs**.
 Other idle work keeps its own rules.
 
-In **Settings > Inbox**, the workflow stall threshold defaults to 15 minutes. Choose a whole
-number from 5 to 240. Time the session spends working does not count toward a stall. Neither
+In **Settings > Inbox**, the workflow stall threshold defaults to 30 minutes (upgrading a saved
+15-minute prior default to 30 once while keeping any other chosen value). Choose a whole
+number from 5 to 240. Time the session spends working does not count toward a stall. An active
+declared wait (`report_awaiting` before its `expectedBy` deadline) suppresses stall attention
+without pausing or resetting the stall clock; once `expectedBy` passes, the wait stops holding
+the run and the stall clock applies. Neither
 does time a review step spends running or queued, so a long test command raises no card. A
 hung step is ended by its own time limit. You get a card if the step outlives that limit by the
 stall threshold, or if a run is under review with no step behind it.

@@ -244,6 +244,28 @@ for(const [name,change,remedy] of [
  const r=await runCheck(i,d);assert.equal(r.kind,"action_required");
  if(r.kind==="action_required"){assert.equal(r.setup,undefined);assert.doesNotMatch(r.reason,/Settings > Setup/);assert.match(r.reason,remedy);}
 });
+test("CodeRabbit supervisor startup deadlines return the allowance and offer retry without Setup", async (t) => {
+ const { spawnCheckProcess } = await import("../src/server/workflows/check-spawn.ts");
+ for (const limits of [{ readyMs: 1, timeoutMs: 60_000 }, { timeoutMs: 1 }]) {
+  const release = t.mock.fn();
+  const result = await runCheck({ ...input(), reserveRun: () => ({ granted: true, spent: 0, release }) }, {
+   ...deps(),
+   execute: async ({ command }) => {
+    const outcome = await spawnCheckProcess({
+     attemptId: "coderabbit-startup", cwd: home, env: {}, command, ...limits,
+    });
+    assert.equal(outcome.supervisor, null);
+    assert.equal(outcome.emptiness, "empty");
+    return outcome.result;
+   },
+  });
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(result.kind, "action_required");
+  assert.equal(result.setup, undefined);
+  assert.match(result.reason, /supervisor did not start within .*Retry when the machine is less busy/);
+  assert.doesNotMatch(result.reason, /Settings|retained CodeRabbit output/);
+ }
+});
 test("a review that ran but returned an unusable result points at its output, not Setup",async()=>{
  for(const review of [{...summary,status:"incomplete" as const,diagnostic:"Invalid CodeRabbit completion/gate"},{...summary,status:"incomplete" as const,diagnostic:"CodeRabbit review coverage disagrees with the pinned comparison"}]){
   const d=deps();d.execute=async()=>({kind:"exited",exitCode:0,output:"",truncatedBytes:0,review});

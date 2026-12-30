@@ -72,6 +72,8 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     afterWork: [{ value: "wf-bug", label: "Bug Fix Review", default: true, needsLive: false }],
     agents: [{ value: "claude", label: "Claude Code", defaultModel: "opus-5-5", defaultEfforts: [], defaultEffort: null, models: [model] }],
   };
+  // Set to hold the next registration until the test lets it go.
+  let held: Promise<void> | null = null;
   const answers: Record<string, (argument: unknown, options?: unknown) => unknown> = {
     "session.id": () => "s1",
     "session.turns": () => 1,
@@ -92,7 +94,11 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
           : path.includes("/dispatch/residents") ? { residents: [] }
             : path.includes("/dispatch/workflow-runs") ? { runs: [] }
               : null;
-      return { status: body ? 200 : 404, ok: body !== null, headers: {}, text: JSON.stringify(body ?? { error: "no route" }) };
+      const response = { status: body ? 200 : 404, ok: body !== null, headers: {}, text: JSON.stringify(body ?? { error: "no route" }) };
+      if (!held || !path.endsWith("/dispatch/sessions")) return response;
+      const gate = held;
+      held = null;
+      return gate.then(() => response);
     },
     "ui.log": (line: unknown) => void logs.push(String(line)),
     "ui.open": (pane) => (shown.add((pane as { id: string }).id), { isPlaced: true }),
@@ -141,6 +147,13 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
   await raise("session.start", { cwd: "/repo", surface: "terminal", isInteractive: true }, { cwd: "/repo" });
   return {
     hidden: async (command: string) => ((await raise("command.describe", { command, isHidden: false })).handed as { isHidden: boolean }).isHidden,
+    holdRegistration: () => {
+      let release = () => {};
+      held = new Promise<void>((done) => (release = done));
+      return release;
+    },
+    /** What `/clear` and a resume raise: a new wiring for the conversation that loaded. */
+    swapConversation: () => raise("session.load", {}, { id: "s2" }),
     filed,
     bindings,
     focused,
@@ -174,6 +187,18 @@ test("the docked pane passes on every key that is not a screen's combination in 
   assert.equal((await mod.paneKey("l", { ctrl: false })).reachedEngine, true, "a letter being typed");
   assert.equal((await mod.paneKey("l", { requestId: "another-pane" })).reachedEngine, true, "a pane that is not one of these");
   assert.equal(mod.shown.has(PANE), true);
+});
+
+test("a press still waiting on the daemon when the conversation is swapped opens nothing in the new one", async () => {
+  const mod = await start();
+  const release = mod.holdRegistration();
+  const pressed = mod.command("mission-key-sessions");
+  await new Promise((done) => setImmediate(done));
+  await mod.swapConversation();
+  release();
+  await pressed;
+
+  assert.equal(mod.shown.size, 0);
 });
 
 test("with the preview off the pane passes a bound combination on", async () => {

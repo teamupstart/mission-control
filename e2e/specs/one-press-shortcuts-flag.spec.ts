@@ -10,9 +10,7 @@ test("one-press shortcuts: its Settings row reaches the mod's inbox answer only 
   // The command-line surface may name a repository; a mod caller would need a registered session.
   const inbox = async () => {
     const answer = await fetch(`${daemon.baseURL}/dispatch/inbox?repo=${encodeURIComponent(daemon.repo)}`, { headers: { "x-harness-token": token, "x-harness-surface": "cli" } });
-    // 404 is the Headless mode gate. Any other refusal carries no flag and must not read as "off".
-    expect([200, 404]).toContain(answer.status);
-    return (await answer.json()) as { onePressShortcuts?: boolean };
+    return { status: answer.status, onePress: ((await answer.json()) as { onePressShortcuts?: boolean }).onePressShortcuts };
   };
 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
@@ -24,9 +22,9 @@ test("one-press shortcuts: its Settings row reaches the mod's inbox answer only 
   await expect(row).toHaveAttribute("aria-pressed", "true");
   await headless.click();
   await expect(headless).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(async () => (await inbox()).onePressShortcuts).toBe(true);
+  await expect.poll(inbox).toEqual({ status: 200, onePress: true });
 
   await row.click();
   await expect(row).toHaveAttribute("aria-pressed", "false");
-  await expect.poll(async () => (await inbox()).onePressShortcuts).not.toBe(true);
+  await expect.poll(inbox).toEqual({ status: 200, onePress: false });
 });

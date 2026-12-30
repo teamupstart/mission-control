@@ -3811,6 +3811,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdateWorkflowBindingSchema);
     if (!parsed.ok) return parsed.res;
+    if (parsed.data.checkDefault && !isIntentOperator(c)) return c.json({ error: "Only the operator can change check defaults." }, 403);
     const result = manager.updateBinding(c.req.param("id"), parsed.data);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
@@ -4207,6 +4208,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
       const parsed = await parseBody(c, schema);
       if (!parsed.ok) return parsed.res;
+      if (workflowAuthorization(c)?.() === false) return c.json({ error: "Workflow authority changed" }, 403);
       const result = await execute(manager, c.req.param("id")!, parsed.data, c);
       if (!result.ok) return workflowRuntimeFailure(c, result);
       const response = c.json({ ...present(manager, result.value), idempotent: result.idempotent ?? false });

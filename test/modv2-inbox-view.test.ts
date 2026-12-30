@@ -728,6 +728,11 @@ test("Everything the question dialog answered is answered in the Inbox: ten opti
   assert.ok(pressKeyed(nodes, "answer-send:many"));
   assert.deepEqual(answers.splice(0), [{ taskId: "many", reviewId: "rm", options: ["Option 1", "Option 3"] }]);
 
+  const toggled: string[][] = [];
+  const recording = inboxNodes(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", sections: several(true) }), 60, { ...actions, togglePick: (reviewId, option) => void toggled.push([reviewId, option]) });
+  assert.ok(pressKeyed(recording, "pick:many:4"));
+  assert.deepEqual(toggled, [["rm", "Option 4"]]);
+
   const off = read(inboxNodes(snapshot({ tab: "needs-you", sections: several(true) }), 60, actions));
   assert.ok(!off.some((line) => line.includes("Option 1")), "off, a several-pick question stays with the dashboard");
 });
@@ -737,6 +742,16 @@ test("A recommended option too long for the dock keeps its marker", () => {
   const sections = groupInbox(inbox([item({ taskId: "long", title: "long", state: "waiting", pending: { reviewId: "rl", kind: "question", question: "Which?", options: [long], recommended: long, allowsText: false, dashboardOnly: false } })], ["long"]), []);
   const label = read(inboxNodes(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", sections }), 48, actions)).map((line) => line.trim()).find((line) => line.startsWith("[Rewrite"));
   assert.ok(label?.endsWith("(Recommended)]") && label.includes("…"), label);
+});
+
+test("A conversation opened from the Inbox lights Sessions, the screen its key closes", () => {
+  const lit = (from: ReturnType<typeof snapshot>) => {
+    const head = inboxNodes(from, 80, actions)[0];
+    assert.ok(head?.kind === "text");
+    return head.line.spans.filter((part) => part.role === "strong").map((part) => part.text);
+  };
+  assert.deepEqual(lit(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you" })), ["Inbox"]);
+  assert.deepEqual(lit(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", chat: chat({ taskId: "fix", title: "fix-auth-bug" }) })), ["Sessions"]);
 });
 
 test("A full-width conversation says to press Esc before a combination", () => {

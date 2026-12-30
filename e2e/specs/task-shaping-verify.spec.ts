@@ -7,6 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { openShaperDetails } from "../fixtures/shaping-details.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { startFakeOAuthServer, type FakeOAuthServer } from "../../test/fixtures/fake-oauth-server.mjs";
 
@@ -464,6 +465,7 @@ test("after a shaped dispatch, the last shaped launch names what it received and
   await registerShaper(daemon, "acme-guidance", "Acme guidance", "ok");
   await api(daemon, "/api/ui/config", { layout: "console" }, "PUT");
   await page.reload();
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

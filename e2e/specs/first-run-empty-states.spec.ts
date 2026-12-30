@@ -6,6 +6,7 @@ import { tempDir } from "../../test/temp-root.mjs";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { seedRepo, type DaemonHandle } from "../fixtures/daemon.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { setupRow } from "../fixtures/setup-panel.ts";
 
@@ -82,6 +83,7 @@ async function startEmpty(page: Page, daemon: DaemonHandle): Promise<void> {
 
 async function openDispatch(page: Page): Promise<Locator> {
   // Exact: the empty fleet's own "Dispatch your first agent" is a second button on this page.
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

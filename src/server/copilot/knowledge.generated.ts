@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44984 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44998 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1453,7 +1453,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`local-inspector-opt-in\`|Local Inspector|opt-in preview|Review the submitted checkout in a workflow before opening a pull request.|
 |\`local-inspector-recovery\`|Automatic Local Inspector recovery|opt-in preview|Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.|
 |\`managed-session-completion\`|Managed session completion|default-on|Keep managed conversations recoverable until you explicitly complete them.|
-|\`one-press-shortcuts\`|One-press shortcuts|preview|One key opens each screen in Claude Code, and the right pane is Sessions. Needs Headless mode. Then run mctl setup.|
+|\`one-press-shortcuts\`|One-press shortcuts|preview|One key per Claude Code screen; the right pane is Sessions. Needs Headless mode. Then run mctl setup.|
 |\`outcome-ledger\`|Outcome ledger|preview|Record a learning outcome for every finished task, for headless mode and other harnesses to read.|
 |\`persona-repository-access\`|Persona repository access|default-on|Give selected workflow reviewers read-only access to the submitted checkout.|
 |\`pull-request-writing\`|Pull request writing instructions|default-on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
@@ -1491,6 +1491,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
 |\`work-streams\`|Work streams|preview|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
+|\`workflow-check-controls\`|Workflow check controls|preview|Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.|
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
 |\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
@@ -1586,7 +1587,7 @@ Source: docs/dispatch-and-backlog.md#dispatch-an-agent
 1. From a built checkout, run \`node dist/cli/mctl.mjs setup\`, or choose **Run full setup** under Headless mode in **Settings > Feature flags**.
 2. Check the result with \`node dist/cli/mctl.mjs doctor\`.
 3. Open a new Claude Code session.
-4. When Claude starts a task for you, a line under its row, \`Added by Mission Control\`, names what Mission Control added to the worker at launch, a skipped or partial item first in amber. Press **Show what was added** to read each item's text. If the row shows no such line, nothing was read for it and the task is unaffected.
+4. Under a task Claude starts, \`Added by Mission Control\` lists what its worker got at launch, problems first in amber. **Show what was added** opens each item. No line means nothing was read; the task is unaffected.
 
 Source: docs/headless-mode.md#claude-session-control-preview
 
@@ -1914,4 +1915,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "c3d9ed48cc783af959af18949522ccd66209270d2767cfdc6dc23ff34aabcaf1";
+export const COPILOT_DIGEST_HASH = "a696a5434688a9428a1eb48c2eb2d8fb7e017617f6c199c24d8e5a6b033c6d20";

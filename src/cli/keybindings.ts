@@ -177,12 +177,12 @@ function prefixBinding(blocks: readonly KeybindingBlock[], chord: string): strin
  * The first binding that starts with the single key `chord` (`ctrl+s x`): binding the key alone would
  * take the person's longer chord away. Undefined for a chord of two strokes or more, or when none does.
  */
-function chordUnder(blocks: readonly KeybindingBlock[], chord: string): { chord: string; action: string } | undefined {
+function chordUnder(blocks: readonly KeybindingBlock[], chord: string): SkippedChord | undefined {
   const wanted = normalizeChord(chord);
   if (wanted.includes(" ")) return undefined;
   for (const block of blocks) {
     for (const [bound, action] of Object.entries(block.bindings)) {
-      if (typeof action === "string" && normalizeChord(bound).startsWith(`${wanted} `)) return { chord: bound, action };
+      if (typeof action === "string" && normalizeChord(bound).startsWith(`${wanted} `)) return { context: block.context, chord: bound, action };
     }
   }
   return undefined;
@@ -236,8 +236,7 @@ export function mergeShortcuts(file: unknown, onePress: boolean | null = false):
     if (inChat !== undefined) skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord, action: inChat });
     else if (inGlobal !== undefined) skipped.push({ context: "Global", chord: shortcut.chord, action: inGlobal });
     else if (chordUnder(applicable, shortcut.chord) !== undefined) {
-      const under = chordUnder(applicable, shortcut.chord)!;
-      skipped.push({ context: SHORTCUT_CONTEXT, chord: under.chord, action: under.action });
+      skipped.push(chordUnder(applicable, shortcut.chord)!);
     } else if (prefixBinding(applicable, shortcut.chord) !== undefined) {
       skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord.split(/\s+/)[0]!, action: prefixBinding(applicable, shortcut.chord)! });
     } else {

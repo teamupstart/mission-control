@@ -265,6 +265,21 @@ test("a ten-row picker keeps the change request inside a mixed stage with a seco
   assert.match(words(body), /Esc close/);
 });
 
+test("the shortcut's title line comes out of the picker's row budget", () => {
+  const view = { ...VIEW, stages: [{
+    ...VIEW.stages![0]!, name: "Command · CodeRabbit", statusLabel: "Changes requested",
+    rows: [{ key: "cr", tone: "failed" as const, title: "CodeRabbit", meta: "Exit 0", note: "1 finding", tail: [] }],
+  }] };
+  const tree = drawWorkflowBand(UI, { columns: 32, maxRows: 10, isFocused: true, chord: "⌃f" }, {
+    band: buildBand(RUNS, view, open()), tabs: RUNS, problem: null, loaded: true,
+  }, () => undefined);
+  const body = walk(tree).find(({ props }) => props.key === "workflow-band:body")!;
+  assert.match(words(tree), /Workflows ⌃f/);
+  // The rule, the title and the body.
+  assert.ok(2 + (body.props.children as unknown[]).length <= 10);
+  assert.match(words(body), /Esc close/);
+});
+
 test("an earlier round says which round the run is on now", () => {
   const earlier = { ...VIEW, round: { number: 1, inspectorOnly: false } };
   const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, earlier, open({ round: 1 })), tabs: RUNS, problem: null, loaded: true }, () => undefined);

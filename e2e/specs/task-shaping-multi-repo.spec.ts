@@ -9,6 +9,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { openShaperDetails } from "../fixtures/shaping-details.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -84,6 +85,7 @@ async function registerShapers(daemon: DaemonHandle, log: string): Promise<void>
 
 /** Dispatch one task over both fixture repositories from the modal, as an operator does. */
 async function dispatchBoth(page: Page, daemon: DaemonHandle, intent: string, title: string): Promise<{ id: string }> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

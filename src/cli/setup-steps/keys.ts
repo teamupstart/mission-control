@@ -1,5 +1,5 @@
 import { REPLACED_SHORTCUTS, SCREEN_SHORTCUTS, SHORTCUT_CONTEXT, commandAction, keybindingBlocks, shortcutsFor } from "../../shared/headless-shortcuts.ts";
-import { keybindingsPath, mergeShortcuts, readKeybindings, removeShortcuts, writeKeybindings, type SkippedChord } from "../keybindings.ts";
+import { normalizeChord, keybindingsPath, mergeShortcuts, readKeybindings, removeShortcuts, writeKeybindings, type SkippedChord } from "../keybindings.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
 import { readOnePress } from "./flag.ts";
 import type { DoctorCheck, SetupStepOptions, SetupStepResult } from "./types.ts";
@@ -30,7 +30,7 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
       await writeKeybindings(path, next);
       return { id, status: "ok", message: `removed ${removed} Mission Control keyboard shortcut${removed === 1 ? "" : "s"} from ${path}` };
     }
-    const onePress = await onePressFor(deps, file);
+    const onePress = await onePressFor(deps, file, await readOnePress(deps));
     const { next, added, moved, removed, skipped } = mergeShortcuts(file, onePress);
     if (next) await writeKeybindings(path, next);
     const parts: string[] = [];
@@ -52,8 +52,7 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
  * of both modes bound (a combination the person moved outlives the preview) it cannot tell, and `null`
  * leaves both as they are.
  */
-async function onePressFor(deps: SetupDeps, file: unknown): Promise<boolean | null> {
-  const answered = await readOnePress(deps);
+async function onePressFor(deps: SetupDeps, file: unknown, answered: boolean | null): Promise<boolean | null> {
   if (answered !== null) return answered;
   const bound = new Set(keybindingBlocks(file).flatMap((block) => Object.values(block.bindings)));
   const has = (shortcuts: typeof SCREEN_SHORTCUTS) => shortcuts.some((shortcut) => bound.has(commandAction(shortcut.command)));
@@ -93,10 +92,13 @@ export async function checkKeys(deps: SetupDeps): Promise<DoctorCheck> {
     new Map(keybindingBlocks(file).filter((block) => inContext(block.context)).flatMap((block) => Object.entries(block.bindings).map(([chord, action]) => [action, chord] as const)));
   const chat = actionsIn((context) => context === SHORTCUT_CONTEXT);
   const elsewhere = actionsIn((context) => context !== SHORTCUT_CONTEXT);
-  const onePress = await onePressFor(deps, file);
+  const answered = await readOnePress(deps);
+  const onePress = await onePressFor(deps, file, answered);
   const wanted = shortcutsFor(onePress);
   // Off again and setup not yet run since: those keys do nothing but say so. A daemon's "off" is what counts here.
-  const stale = onePress !== false || (await readOnePress(deps)) !== false ? [] : SCREEN_SHORTCUTS.filter((shortcut) => chat.get(commandAction(shortcut.command)) === shortcut.chord);
+  const inChat = keybindingBlocks(file).filter((block) => block.context === SHORTCUT_CONTEXT).flatMap((block) => Object.entries(block.bindings));
+  const stillBound = (chord: string, command: string) => inChat.some(([bound, action]) => normalizeChord(bound) === normalizeChord(chord) && action === commandAction(command));
+  const stale = answered !== false ? [] : SCREEN_SHORTCUTS.filter((shortcut) => stillBound(shortcut.chord, shortcut.command));
   if (stale.length > 0) {
     return { name: "keys", status: "warn", message: `one-press shortcuts are off, but ${stale.map((shortcut) => shortcut.chord).join(", ")} are still bound`, fix: "Run `mctl setup`, which gives those keys back to Claude Code." };
   }

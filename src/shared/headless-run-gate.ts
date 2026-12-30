@@ -40,16 +40,16 @@ const SHELL_WORD = /(?:^|[;&|(]|\b(?:then|do|else)\b)\s*(?:\S*\/)?(?:ba|z|da|k)?
  */
 function executableText(command: string): string {
   const kept: string[] = [];
-  const pending: Array<{ tag: string; shell: boolean }> = [];
+  const pending: Array<{ tag: string; runs: boolean }> = [];
   for (const line of command.split("\n")) {
     const open = pending[0];
     if (open) {
       if (line.trim() === open.tag) pending.shift();
-      else if (open.shell) kept.push(line);
+      else if (open.runs) kept.push(line);
       continue;
     }
     kept.push(line);
-    for (const match of line.matchAll(HEREDOC)) pending.push({ tag: match[2]!, shell: SHELL_WORD.test(line) });
+    for (const match of line.matchAll(HEREDOC)) pending.push({ tag: match[2]!, runs: SHELL_WORD.test(line) });
   }
   return kept
     .join("\n")

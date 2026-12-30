@@ -9,9 +9,27 @@ import { openDb, loadHumanResolvedReviews } from "../db.ts";
 import { isApprovingActor } from "@shared/review-item.ts";
 import type { Registry } from "../registry.ts";
 import type { TaskManager } from "../tasks.ts";
-import type { WorkflowManager } from "../workflows/manager.ts";
-import { WorkflowStore } from "../workflows/store.ts";
+import {
+  localPlanStoreForConversation,
+  localPlanStoreForWorkflow,
+  type LocalPlanStoreTarget,
+  type LocalPlanValidationStore,
+  type WorkflowEngineRouter,
+} from "../workflow-engines/index.ts";
 import { run } from "../util/exec.ts";
+
+export type PlanPublicationWorkflows =
+  | Pick<WorkflowEngineRouter, "planOwner" | "localPlanStore">
+  | null
+  | undefined;
+
+function planOwnerOf(workflows: PlanPublicationWorkflows, target: { sessionId: string } | { taskId: string }): PlanPublicationContext {
+  return workflows ? workflows.planOwner(target) : { owner: "skill" };
+}
+
+function planStoreOf(workflows: PlanPublicationWorkflows, target: LocalPlanStoreTarget): LocalPlanValidationStore | null {
+  return workflows ? workflows.localPlanStore(target) : null;
+}
 import { planRecord, planRevisionRecord, readPlanRevision, readPlanFile, PlanStoreError, type PlanAuthority } from "./store.ts";
 import { publicationReceipt } from "./inputs.ts";
 import { planAuthority, taskPlanAuthority } from "./authority.ts";
@@ -57,8 +75,8 @@ export function hasStandingBundleApproval(taskId: string | null): boolean {
  * form is nobody's decision and is skipped: a revision that withdraws an earlier bound form in the
  * same step as its approval is recorded must still find that approval on a retry.
  */
-export function reusableStandingApproval(authority: PlanAuthority, input: PlanIdentity, workflows: WorkflowManager): string | null {
-  const context = workflows.planPublicationContext(authority.sessionId);
+export function reusableStandingApproval(authority: PlanAuthority, input: PlanIdentity, workflows: PlanPublicationWorkflows): string | null {
+  const context = planOwnerOf(workflows, { sessionId: authority.sessionId });
   if (context.owner === "unavailable") return null;
   const latest = openDb().prepare(`SELECT r.id, r.resolved_by FROM managed_plan_reviews m JOIN reviews r ON r.id = m.review_id
     WHERE m.plan_id = ? AND m.revision = ? AND m.session_id = ? AND m.task_id IS ? AND m.episode_id IS ?
@@ -151,24 +169,28 @@ function localWorkflowCompatible(version: WorkflowVersion): boolean {
 }
 
 /** Selection stays explicit. A PR action or Inspector gate cannot be skipped in local mode. */
-export function localWorkflowProblem(workflowId: string | null, store = new WorkflowStore()): string | null {
+export function localWorkflowProblem(
+  workflowId: string | null,
+  store?: Pick<LocalPlanValidationStore, "getWorkflow" | "getWorkflowVersionById"> | null,
+): string | null {
   if (!workflowId) return null;
-  const workflow = store.getWorkflow(workflowId);
-  const version = workflow?.currentVersionId ? store.getWorkflowVersionById(workflow.currentVersionId) : null;
+  const resolvedStore = store === undefined ? localPlanStoreForWorkflow(workflowId) : store;
+  const workflow = resolvedStore?.getWorkflow(workflowId) ?? null;
+  const version = workflow?.currentVersionId ? resolvedStore?.getWorkflowVersionById(workflow.currentVersionId) ?? null : null;
   return !version ? "The selected local plan workflow is unavailable. Select Local Plan Validation, a review-only workflow, or None."
     : !localWorkflowCompatible(version)
       ? "Local plan-only publication requires a review-only workflow without session actions or a PR/Inspector gate. Select Local Plan Validation or use a ship task for code and plans."
       : null;
 }
 
-export function localPlanAuthorityContext(workflows: WorkflowManager, sessionId: string) {
-  return compatibleContext(workflows.store, workflows.planPublicationContext(sessionId));
+export function localPlanAuthorityContext(workflows: PlanPublicationWorkflows, sessionId: string) {
+  return compatibleContext(planStoreOf(workflows, { sessionId }), planOwnerOf(workflows, { sessionId }));
 }
 
-function compatibleContext(store: WorkflowStore, context: PlanPublicationContext) {
+function compatibleContext(store: Pick<LocalPlanValidationStore, "getWorkflowVersionById"> | null, context: PlanPublicationContext) {
   if (context.owner === "unavailable") throw new PlanStoreError(context.reason);
   if (context.owner === "workflow") {
-    const version = store.getWorkflowVersionById(context.workflowVersionId);
+    const version = store?.getWorkflowVersionById(context.workflowVersionId) ?? null;
     if (!version || !localWorkflowCompatible(version)) throw new PlanStoreError("The bound workflow requires publication actions incompatible with a local-only plan. Bind Local Plan Validation or another review-only workflow explicitly.");
   }
   return context;
@@ -185,14 +207,14 @@ function exactWriter(authority: PlanAuthority, input: PlanIdentity): void {
   if (plan.repo_root !== authority.repoRoot || saved.repo_slot !== authority.repoSlot || saved.checkout_root !== authority.checkout) throw new PlanStoreError("Plan revision belongs to a different repository scope");
 }
 
-export function validatePlanReview(authority: PlanAuthority, input: PlanIdentity, workflows: WorkflowManager): void {
+export function validatePlanReview(authority: PlanAuthority, input: PlanIdentity, workflows: PlanPublicationWorkflows): void {
   exactWriter(authority, input);
   if (readPlanRevision(input.planId, input.revision).manifest.policy.storage === "local") localPlanAuthorityContext(workflows, authority.sessionId);
 }
 
-export function bindPlanReview(authority: PlanAuthority, input: PlanIdentity, reviewId: string, workflows: WorkflowManager): void {
+export function bindPlanReview(authority: PlanAuthority, input: PlanIdentity, reviewId: string, workflows: PlanPublicationWorkflows): void {
   validatePlanReview(authority, input, workflows);
-  const context = workflows.planPublicationContext(authority.sessionId);
+  const context = planOwnerOf(workflows, { sessionId: authority.sessionId });
   if (context.owner === "unavailable") throw new PlanStoreError(context.reason);
   const saved = planRevisionRecord(input.planId, input.revision);
   openDb().prepare("INSERT OR IGNORE INTO managed_plan_reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -252,7 +274,7 @@ function authoredPlans(authority: Pick<PlanAuthority, "sessionId" | "taskId" | "
 }
 
 /** Freezes plan/approval identity before capture. A repair gets a new submission, never a new meaning for an old one. */
-export function freezeLocalPlanSubmission(registry: Registry, workflows: WorkflowManager, binding: WorkflowBinding, submission: WorkflowSubmission): void {
+export function freezeLocalPlanSubmission(registry: Registry, workflows: PlanPublicationWorkflows, binding: WorkflowBinding, submission: WorkflowSubmission): void {
   if (!binding.sessionId) return;
   const session = registry.getSession(binding.sessionId);
   const task = registry.taskForSession(binding.sessionId, session?.cwd ?? null);
@@ -271,7 +293,7 @@ export function freezeLocalPlanSubmission(registry: Registry, workflows: Workflo
 }
 
 /** Tool-less reviewers must receive the exact Markdown they are validating, not just paths. */
-export function verifyLocalPlanEvidence(store: WorkflowStore, submissionId: string): void {
+export function verifyLocalPlanEvidence(store: Pick<LocalPlanValidationStore, "listSubmissionTextArtifacts">, submissionId: string): void {
   const plans = openDb().prepare("SELECT plan_id, revision FROM managed_plan_validations WHERE submission_id = ?").all(submissionId) as unknown as { plan_id: string; revision: number }[];
   if (!plans.length) return;
   const artifacts = store.listSubmissionTextArtifacts(submissionId).filter((item) => item.availability === "retained");
@@ -295,22 +317,29 @@ async function assertPlanOnly(task: Task): Promise<void> {
 }
 
 /** A recorded outcome or frozen review, not session liveness, owns this task's remaining work. */
-export function localPlanRecoveryPending(registry: Registry, task: Task, store = new WorkflowStore(), bindingId?: string): boolean {
+export function localPlanRecoveryPending(
+  registry: Registry,
+  task: Task,
+  store?: LocalPlanValidationStore | null,
+  bindingId?: string,
+): boolean {
   if (task.kind !== "plan" || task.planPolicy?.storage !== "local" || task.status !== "running") return false;
   try {
     const authority = taskPlanAuthority(registry, task.id, "repo-01");
     const episode = registry.workEpisodeForTask(task.id)!;
-    const binding = store.activeBindingForNote(episode.agentSessionId || episode.sessionId);
+    const noteKey = episode.agentSessionId || episode.sessionId;
+    const resolvedStore = store === undefined ? localPlanStoreForConversation(noteKey) : store;
+    const binding = resolvedStore ? resolvedStore.activeBindingForNote(noteKey) : null;
     if (bindingId && binding?.id !== bindingId) return false;
     return authoredPlans(authority).some(({ repoSlot, ...input }) => {
       const scoped = taskPlanAuthority(registry, task.id, repoSlot);
       exactWriter(scoped, input);
       if (episodeReceipt(scoped, input)) return true;
-      if (!binding) return false;
-      const context = compatibleContext(store, { owner: "workflow", bindingId: binding.id, workflowVersionId: binding.workflowVersionId, triggerMode: binding.triggerMode });
+      if (!binding || !resolvedStore) return false;
+      const context = compatibleContext(resolvedStore, { owner: "workflow", bindingId: binding.id, workflowVersionId: binding.workflowVersionId, triggerMode: binding.triggerMode });
       const approved = approval(scoped, input, context);
-      const run = store.latestRunForBinding(binding.id);
-      const submission = run ? store.latestSubmission(run.id) : null;
+      const run = resolvedStore.latestRunForBinding(binding.id);
+      const submission = run ? resolvedStore.latestSubmission(run.id) : null;
       if (!run || !["running", "completed"].includes(run.status) || !submission
         || !["running", "completed"].includes(submission.status) || !submission.evidenceFingerprint) return false;
       return matchingValidation(input, approved, submission.id);
@@ -320,11 +349,13 @@ export function localPlanRecoveryPending(registry: Registry, task: Task, store =
 
 /** Existing Workflow notifications and startup observation drive recovery. No polling owner. */
 export class LocalPlanPublication {
+  private readonly router: PlanPublicationWorkflows;
   private inFlight = new Map<string, Promise<void>>();
   private unsubscribe: () => void;
   private unobserve: () => void;
   private stopped = false;
-  constructor(private registry: Registry, private workflows: WorkflowManager, private tasks: TaskManager) {
+  constructor(private registry: Registry, workflows: PlanPublicationWorkflows, private tasks: TaskManager) {
+    this.router = workflows;
     this.unsubscribe = registry.subscribe((event) => {
       if (event.type === "workflow_run_upsert" || event.type === "workflow_binding_upsert") this.reconcile();
     });
@@ -346,8 +377,9 @@ export class LocalPlanPublication {
       const saved = planRevisionRecord(input.planId, input.revision);
       const session = this.registry.getSession(saved.session_id);
       if (!session) return { version: 2, state: "saved", reason: "Saved locally. Publication needs the originating work episode, final approval and applicable validation.", receipt: null };
-      const approved = approval(planAuthority(this.registry, session, saved.repo_slot), input, localPlanAuthorityContext(this.workflows, session.id));
-      const run = approved.binding_id ? this.workflows.store.latestRunForBinding(approved.binding_id) : null;
+      const approved = approval(planAuthority(this.registry, session, saved.repo_slot), input, localPlanAuthorityContext(this.router, session.id));
+      const store = this.router?.localPlanStore({ sessionId: session.id }) ?? null;
+      const run = approved.binding_id && store ? store.latestRunForBinding(approved.binding_id) : null;
       return { version: 2, state: approved.binding_id ? "waiting-workflow" : "approved", reason: approved.binding_id
         ? `Final bundle approved; waiting for the exact workflow submission to pass${run ? ` (current run: ${run.status})` : ""}.`
         : "Final bundle approved; ready for publish_plan.", receipt: null };
@@ -355,10 +387,15 @@ export class LocalPlanPublication {
   }
 
   async publish(authority: PlanAuthority, input: PlanIdentity): Promise<PlanPublicationReceipt> {
-    return this.publishRevision(authority, input, () => localPlanAuthorityContext(this.workflows, authority.sessionId));
+    return this.publishRevision(authority, input, () => localPlanAuthorityContext(this.router, authority.sessionId), { sessionId: authority.sessionId });
   }
 
-  private async publishRevision(authority: PlanAuthority, input: PlanIdentity, resolveContext: () => ReturnType<typeof compatibleContext>): Promise<PlanPublicationReceipt> {
+  private async publishRevision(
+    authority: PlanAuthority,
+    input: PlanIdentity,
+    resolveContext: () => ReturnType<typeof compatibleContext>,
+    storeTarget: LocalPlanStoreTarget,
+  ): Promise<PlanPublicationReceipt> {
     const task = authority.taskId ? this.registry.getTask(authority.taskId) : null;
     if (!task) throw new PlanStoreError("Local-only publication requires a managed plan task; mixed or taskless work keeps its merge publication boundary");
     await assertPlanOnly(task);
@@ -367,10 +404,11 @@ export class LocalPlanPublication {
     if (readPlanRevision(input.planId, input.revision).manifest.policy.storage !== "local") throw new PlanStoreError("Repository plans publish through their normal merge boundary");
     let submissionId: string | null = null;
     if (context.owner === "workflow") {
-      const run = this.workflows.store.latestRunForBinding(context.bindingId);
-      const submission = run ? this.workflows.store.latestSubmission(run.id) : null;
-      if (!run || run.status !== "completed" || !submission || submission.status !== "completed" || !submission.evidenceFingerprint || !matchingValidation(input, approved, submission.id)) throw new PlanStoreError("Waiting for successful validation of this exact approved revision, binding and submission");
-      verifyLocalPlanEvidence(this.workflows.store, submission.id);
+      const store = this.router?.localPlanStore(storeTarget) ?? null;
+      const run = store ? store.latestRunForBinding(context.bindingId) : null;
+      const submission = run && store ? store.latestSubmission(run.id) : null;
+      if (!store || !run || run.status !== "completed" || !submission || submission.status !== "completed" || !submission.evidenceFingerprint || !matchingValidation(input, approved, submission.id)) throw new PlanStoreError("Waiting for successful validation of this exact approved revision, binding and submission");
+      verifyLocalPlanEvidence(store, submission.id);
       submissionId = submission.id;
     }
     authority.assertCurrent?.();
@@ -421,7 +459,10 @@ export class LocalPlanPublication {
         const authority = taskPlanAuthority(this.registry, task.id, "repo-01");
         const plans = authoredPlans(authority);
         if (!plans.length) return;
-        const resolveContext = () => compatibleContext(this.workflows.store, this.workflows.taskPlanPublicationContext(task.id));
+        const resolveContext = () => compatibleContext(
+          this.router?.localPlanStore({ taskId: task.id }) ?? null,
+          this.router ? this.router.planOwner({ taskId: task.id }) : { owner: "skill" },
+        );
         // Decide before any I/O: an unbound draft has no automatic publication obligation.
         if (plans.some((input) => !publicationReceipt(input)) && resolveContext().owner !== "workflow") return;
         await assertPlanOnly(task);
@@ -435,7 +476,7 @@ export class LocalPlanPublication {
           }
           // Unbound plans still require explicit publication; approval alone never completes one.
           if (resolveContext().owner !== "workflow") return;
-          await this.publishRevision(scoped, input, resolveContext);
+          await this.publishRevision(scoped, input, resolveContext, { taskId: task.id });
         }
         authority.assertCurrent?.();
         await this.tasks.complete(task.id, "Published approved local plan bundle", undefined, false);

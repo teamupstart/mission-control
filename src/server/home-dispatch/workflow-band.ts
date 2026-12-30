@@ -279,10 +279,11 @@ export const workflowBandRunsHandler: HomeDispatchHandler = (deps): Handler => a
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
   const repoRoot = outcome.resolved.caller.repoRoot;
+  const workflowRouter = deps.workflowRouter;
   return c.json(workflowBandList(
-    deps.workflows?.runs() ?? [],
+    workflowRouter?.runs() ?? [],
     deps.registry.sessionList(),
-    deps.workflows?.bindingSummaries() ?? [],
+    workflowRouter?.bindingSummaries() ?? [],
     query.data.history ?? WORKFLOW_BAND_HISTORY_DEFAULT,
     (root) => sameRepo(root, repoRoot),
   ));

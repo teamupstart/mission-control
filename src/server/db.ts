@@ -37,7 +37,7 @@ import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_RUN_TERMINAL_STATUSES, WORKFLOW_STEERING_LIMITS, type WorkflowEngine, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
@@ -617,6 +617,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 193: generic Mission Control system alerts (`system_notifications` table + status index).
 // 194: bounded Foreman hold claims per task-owned pull request.
 // 195: optional per-binding Command defaults for new workflow runs.
+// 196: workflow engine marker (`workflow_definitions.engine`, `copied_from`), per-engine unique
+//      workflow names (`idx_workflow_definitions_engine_normalized_name`), and shared
+//      `workflow_owners` / `workflow_open_runs` views.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -896,6 +899,11 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
     // with the current definition below, preserving existing claims and submissions.
     if (databaseSchemaVersion(d) < 54) d.exec("DROP TRIGGER IF EXISTS repository_activation_required");
     if (databaseSchemaVersion(d) < 62) d.exec("DROP TRIGGER IF EXISTS repository_capture_failed");
+    // Drop shared workflow views before base schema creation and migrations when upgrading so no
+    // table rebuild meets a view referencing it. `migrate()` recreates both as its last step.
+    if (databaseSchemaVersion(d) < CURRENT_DATABASE_SCHEMA_VERSION) {
+      d.exec("DROP VIEW IF EXISTS workflow_owners; DROP VIEW IF EXISTS workflow_open_runs;");
+    }
     createSchemaObjects(d);
     d.exec("COMMIT;");
   } catch (error) {
@@ -1939,6 +1947,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       name                   TEXT NOT NULL,
       normalized_name        TEXT NOT NULL,
       description            TEXT NOT NULL DEFAULT '',
+      engine                 TEXT NOT NULL DEFAULT 'v1',
+      copied_from            TEXT,
       draft_graph_json       TEXT NOT NULL,
       completion_policy_json TEXT NOT NULL,
       resumption_policy      TEXT,
@@ -1950,8 +1960,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_definitions_normalized_name
-      ON workflow_definitions(normalized_name);
+    -- idx_workflow_definitions_engine_normalized_name is created by migrate(), NOT here, because
+    -- CREATE TABLE IF NOT EXISTS is a no-op on an existing database that does not have engine yet.
 
     CREATE TABLE IF NOT EXISTS workflow_versions (
       id                     TEXT PRIMARY KEY,
@@ -7117,6 +7127,13 @@ function migrate(d: DatabaseSync): void {
   // the resumption observer sweeps the handful of non-terminal runs it already holds and
   // never selects on this column.
   addColumn(d, "workflow_definitions", "resumption_policy", "TEXT");
+  addColumn(d, "workflow_definitions", "engine", "TEXT NOT NULL DEFAULT 'v1'");
+  addColumn(d, "workflow_definitions", "copied_from", "TEXT");
+  d.exec(`DROP INDEX IF EXISTS idx_workflow_definitions_normalized_name;`);
+  d.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_definitions_engine_normalized_name
+      ON workflow_definitions(engine, normalized_name);
+  `);
   addColumn(d, "workflow_versions", "resumption_policy", "TEXT");
   // Criterion readiness remains disabled for every historical draft and version. The enum is
   // frozen now so the enforcement phase can consume it without rewriting old rows.
@@ -7781,6 +7798,55 @@ function migrate(d: DatabaseSync): void {
 
   rebuildInFlightIndexIfStale(d);
   rebuildOutstandingFileCommentIndexIfStale(d);
+  installWorkflowEngineViews(d);
+}
+
+/**
+ * Shared read views over all workflow engines' owners and open runs. Dropped before base schema
+ * creation and recreated as the last step of `migrate()` so no table rebuild meets a view over it.
+ */
+function installWorkflowEngineViews(d: DatabaseSync): void {
+  const ownersSql = `CREATE VIEW workflow_owners AS
+      SELECT
+        'v1' AS engine,
+        id AS binding_id,
+        workflow_version_id,
+        note_key,
+        session_id,
+        session_cwd,
+        repo_root,
+        trigger_mode,
+        state
+      FROM workflow_bindings
+      WHERE state <> 'archived'`;
+  const openRunsSql = `CREATE VIEW workflow_open_runs AS
+      SELECT
+        'v1' AS engine,
+        r.id AS run_id,
+        r.binding_id AS binding_id,
+        b.note_key AS note_key,
+        b.session_id AS session_id,
+        b.session_cwd AS session_cwd,
+        b.repo_root AS repo_root
+      FROM workflow_runs r
+      JOIN workflow_bindings b ON b.id = r.binding_id
+      WHERE r.status NOT IN (${sqlLiterals(WORKFLOW_RUN_TERMINAL_STATUSES)})`;
+  const existing = new Map(
+    (
+      d
+        .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'view' AND name IN ('workflow_owners', 'workflow_open_runs')")
+        .all() as Array<{ name: string; sql: string }>
+    ).map((row) => [row.name, row.sql]),
+  );
+  if (existing.get("workflow_owners") === ownersSql && existing.get("workflow_open_runs") === openRunsSql) {
+    return;
+  }
+  d.exec(`
+    DROP VIEW IF EXISTS workflow_owners;
+    DROP VIEW IF EXISTS workflow_open_runs;
+    ${ownersSql};
+    ${openRunsSql};
+  `);
 }
 
 /** Preserve the capture ledger and its indexes while allowing genuinely taskless owners. */
@@ -21897,13 +21963,13 @@ export function consumePromptedGeneration(
         AND (
           ? IS NULL
           OR (? = 'skill' AND NOT EXISTS (
-            SELECT 1 FROM workflow_bindings
+            SELECT 1 FROM workflow_owners
              WHERE note_key = ? AND repo_root = '' AND state <> 'archived'
           ))
           OR (? = 'workflow' AND ? IS NULL AND EXISTS (
-            SELECT 1 FROM workflow_bindings
+            SELECT 1 FROM workflow_owners
              WHERE note_key = ? AND repo_root = '' AND state = 'active'
-               AND id = ? AND workflow_version_id = ? AND trigger_mode = ?
+               AND binding_id = ? AND workflow_version_id = ? AND trigger_mode = ?
           ))
         )
      ON CONFLICT(note_key) DO UPDATE SET
@@ -25537,4 +25603,26 @@ export function rekeyGeminiRecoveryEvidence(fromKey: string, toKey: string): voi
   openDb()
     .prepare("UPDATE gemini_recovery_note_evidence SET note_key = ? WHERE note_key = ?")
     .run(toKey, fromKey);
+}
+
+/** Whether any workflow engine currently holds an active owner row for `noteKey`. */
+export function hasActiveWorkflowOwner(noteKey: string): boolean {
+  return Boolean(
+    openDb()
+      .prepare("SELECT 1 FROM workflow_owners WHERE note_key = ? AND state = 'active' LIMIT 1")
+      .get(noteKey),
+  );
+}
+
+/** Which workflow engine currently owns `noteKey` (preferring an active owner), or null. */
+export function workflowOwnerEngine(noteKey: string): WorkflowEngine | null {
+  const row = openDb()
+    .prepare(
+      `SELECT engine FROM workflow_owners
+        WHERE note_key = ?
+        ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END
+        LIMIT 1`,
+    )
+    .get(noteKey) as { engine?: unknown } | undefined;
+  return row?.engine === "v2" ? "v2" : row?.engine === "v1" ? "v1" : null;
 }

@@ -25,7 +25,7 @@ import type { SdkSupervisor } from "../sdk/supervisor.ts";
 import { homeRecord, killHome, type SpawnedHome } from "../terminal/home.ts";
 import { belongsToLaunch } from "../terminal/launch-process.ts";
 import { readResumeLease, resumeLeaseStatus } from "../terminal/resume-lease.ts";
-import type { WorkflowManager } from "../workflows/manager.ts";
+import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { checkoutIdentity, checkoutMismatch } from "./checkout.ts";
 
 export type HibernationResult =
@@ -116,12 +116,13 @@ export class HibernationManager {
   /** Task ids with a hibernate or resume in flight: one at a time per task. */
   private readonly busy = new Set<string>();
   private readonly terminal: TerminalHibernationDeps;
+  private readonly workflowRouter: Pick<WorkflowEngineRouter, "resumeNeedsEvidence" | "move" | "runs"> | null;
 
   constructor(
     private readonly registry: Registry,
     private readonly supervisor: SdkSupervisor | null,
     private readonly options: {
-      workflows?: WorkflowManager;
+      workflows?: Pick<WorkflowEngineRouter, "resumeNeedsEvidence" | "move" | "runs">;
       /** Thaws an agent before it is stopped, and names the priority session, never hibernated. */
       pause?: PauseRelease & { state(): Pick<PauseState, "priority"> };
       /** Whether a task is an ensemble member, for the tools its resumed terminal agent needs. */
@@ -132,11 +133,12 @@ export class HibernationManager {
       now?: () => number;
     } = {},
   ) {
+    this.workflowRouter = options.workflows ?? null;
     this.terminal = {
       stop: (session) => requestSessionStop(session, undefined, kill, options.pause),
       prepare: (source, task) =>
         prepareTerminalResume(source, resumeContext(source, task,
-          options.workflows?.resumeNeedsEvidence(source) ?? false,
+          this.workflowRouter?.resumeNeedsEvidence(source) ?? false,
           options.ensembleMember?.(task.id) ?? false)),
       spawn: (input) => spawnManagedResume(input),
       provesLaunch: async (session, home, prepared) => {
@@ -785,18 +787,17 @@ export class HibernationManager {
   ): HibernationResult {
     const at = this.now();
     const running: Task = { ...current, ...home, status: "running", sessionId: session.id, hibernation: null, updatedAt: at };
-    const workflows = this.options.workflows;
-    let moved: string[] = [];
+    let publishMoved: (() => void) | null = null;
     let displaced: string[] = [];
     inTransaction(() => {
-      moved = session.id !== record.sessionId && workflows
-        ? workflows.followResumedConversation(record.sessionId, record.noteKey, session, at)
-        : [];
+      if (session.id !== record.sessionId && this.workflowRouter) {
+        publishMoved = this.workflowRouter.move.move({ sessionId: record.sessionId, noteKey: record.noteKey }, session);
+      }
       displaced = this.registry.persistResumedTask(running, session.id, at);
     });
     // Committed. Each step below is separate, so one failing never skips the next.
     this.afterCommit(current.id, "publish it", () => this.registry.publishPersistedTask(running, displaced));
-    this.afterCommit(current.id, "announce its moved workflow bindings", () => workflows?.announceBindings(moved));
+    this.afterCommit(current.id, "announce its moved workflow bindings", () => publishMoved?.());
     this.afterCommit(current.id, "settle its work episode", () => this.registry.bindTaskToWorkEpisode(current.id, session.id));
     return { ok: true, task: this.registry.getTask(current.id) ?? running };
   }
@@ -935,7 +936,7 @@ export class HibernationManager {
 
   /** A workflow run still in progress owns this session's next turn; hibernating would strand it. */
   private openWorkflowRun(session: Session): boolean {
-    const runs = this.options.workflows?.runs() ?? [];
-    return runs.some((run) => run.sessionId === session.id && workflowRunIsOpen(run.status));
+    return (this.workflowRouter?.runs({ sessionId: session.id }) ?? [])
+      .some((run) => run.sessionId === session.id && workflowRunIsOpen(run.status));
   }
 }

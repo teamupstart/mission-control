@@ -120,6 +120,18 @@ written later, once, by the first round that compacts it. Rows go with their run
 archives the binding. Existing databases start with an empty table. The request ID identifies
 retries, and the session ID and conversation key keep a pending packet with its original owner.
 
+`workflow_definitions.engine`, `workflow_definitions.copied_from`, and the shared views
+`workflow_owners` and `workflow_open_runs` (schema 196) prepare the database for multiple workflow
+engines. Existing definitions are marked `engine = 'v1'` and `copied_from = NULL`, and the unique
+name index moves from `(normalized_name)` to `(engine, normalized_name)`
+(`idx_workflow_definitions_engine_normalized_name`) so separate engines may hold same-named
+workflows without colliding. `workflow_owners` exposes every non-archived binding
+(`engine, binding_id, workflow_version_id, note_key, session_id, session_cwd, repo_root, trigger_mode, state`),
+and `workflow_open_runs` exposes every unfinished run
+(`engine, run_id, binding_id, note_key, session_id, session_cwd, repo_root`). Both views are dropped
+before base schema DDL runs and recreated as the final step of `migrate()`, so future table rebuilds
+never collide with views defined over them.
+
 `sdk_sessions.remote_control_wanted`, `remote_control_bridge_id`, `remote_control_url` and
 `remote_control_changed_at` (schema 172) record [Remote Control](sessions.md#remote-control) on an
 Agent SDK session: whether the operator turned it on (`0` by default), the remote session a

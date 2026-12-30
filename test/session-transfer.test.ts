@@ -251,7 +251,7 @@ for (const newerEpisode of [false, true]) test(`restart settles taskless reviews
   // directly, including the guard against a newer episode acquiring the same source ID.
   const transfer = reserveSessionTransfer({ sourceSessionId: sourceId, noteKey: sourceId, taskId: null,
     facts: { agent: "claude", nativeId: sourceId, sourceName: "Taskless", sourceRuntime: "sdk", sourceEpisodeId: null,
-      cwd: "/fixture/taskless", repoRoot: null, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: "/unused",
+      cwd: "/fixture/taskless", repoRoot: null, taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: "/unused",
       leaseId: "unused", backend: null, home: null, sourceStopped: true, stopStarted: true, sourceProcess: null,
       launchAt: null, launchOutcome: "refused", canEnd: false } });
   updateSessionTransfer(transfer, { state: "failed" });
@@ -307,7 +307,8 @@ for (const observation of ["live", "unavailable", "unreadable", "throws", "gone"
     assert.deepEqual(f.bindings.map((id) => f.store.getBinding(id)), pins);
     if (observation === "gone") return;
     await f.transfers.stop();
-    const restarted = new SessionTransferCoordinator(f.registry, { workflows: f.workflows, reviews: f.reviews,
+    const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+    const restarted = new SessionTransferCoordinator(f.registry, { workflows: testRouterForManager(f.workflows, f.registry), reviews: f.reviews,
       settleTask: (id) => f.tasks.settleAfterFailedHandoff(id), processSnapshot: async () => listProcessesSnapshot() });
     t.after(() => restarted.stop());
     restarted.start();
@@ -839,7 +840,8 @@ for (const point of ["prepared-persisted", "stopping-persisted", "sdk-detached",
     const workflows = new WorkflowManager(registry, store);
     const { listProcessesSnapshot } = await import("../src/server/discovery/processes.ts");
     let inventoryMode: "normal" | "unknown" | "unreadable" | "recycled" = "normal";
-    const transfers = new SessionTransferCoordinator(registry, { workflows, settleTask: (id) => tasks.settleAfterFailedHandoff(id),
+    const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+    const transfers = new SessionTransferCoordinator(registry, { workflows: testRouterForManager(workflows, registry), settleTask: (id) => tasks.settleAfterFailedHandoff(id),
       processSnapshot: async () => {
         const snapshot = await listProcessesSnapshot();
         if (inventoryMode === "unknown") return { ...snapshot, unknownReason: "injected inventory failure" };

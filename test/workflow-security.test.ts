@@ -51,7 +51,10 @@ test("the message field is the one free-text log value: quoted, one line, bounde
 });
 
 test("workflow routes keep all mutations schema-parsed and exports explicitly read-only", () => {
-  const routes = readFileSync(new URL("../src/server/routes.ts", import.meta.url), "utf8");
+  const routes = [
+    readFileSync(new URL("../src/server/routes.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/server/workflows/routes.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const mutationBlocks = [...routes.matchAll(
     /app\.(?:post|put|patch|delete)\("\/api\/(?:workflows|workflow-runs|workflow-deliveries)[\s\S]*?\n  \}\);/g,
   )].map((match) => match[0]);

@@ -4144,12 +4144,24 @@ test("bound winner restore waits for an SDK send and keeps later turns out of th
     }
     return "started";
   };
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
   const deps = createFinalizeDeps({
     registry, sdk, pendingTurns, tasks: new TaskManager(registry, undefined, sdk),
-    workflows: { externalRestoreIssue: () => {
-      nextTurn = sdk.send(id, { text: "next" });
-      return null;
-    } } as never,
+    workflows: createTestWorkflowRouter({
+      externalHandoff: {
+        acceptedExternalReceipt: () => null,
+        skipExternalHandoff: () => ({ ok: true, value: null }),
+        ensureExternalBinding: () => ({ ok: false, reason: "not_found", message: "unused" }),
+        submitExternal: async () => ({ ok: false, reason: "not_found", message: "unused" }),
+        externalRestoreIssue: () => {
+          nextTurn = sdk.send(id, { text: "next" });
+          return null;
+        },
+        version: () => null,
+        externalBindingIssue: () => null,
+        workflowName: () => null,
+      },
+    }),
   });
   const restore = () => deps.restoreWinner({ sessionId: id, retryBindingId: "winner", snapshotSha, ref: "HEAD" });
   const first = sdk.send(id, { text: "first" });

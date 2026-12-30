@@ -19,6 +19,7 @@ const { TaskManagerGateway } = await import("../src/server/ensembles/member-laun
 const { createFinalizeDeps } = await import("../src/server/ensembles/finalize-deps.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 const { isWorkUnitId } = await import("../src/shared/work-unit.ts");
 const { FakeGateway, FakeFinalize, stubAdapters, singleWavePlan, decidePlan, runInsert } = await import("./ensemble-fixture.ts");
 
@@ -43,7 +44,7 @@ function harness(finalizeSafeIdle = true) {
       super.create(request);
     }
   }
-  const productionFinalize = createFinalizeDeps({ registry, tasks, workflows: {} as never });
+  const productionFinalize = createFinalizeDeps({ registry, tasks, workflows: createTestWorkflowRouter() });
   class StoringFinalize extends FakeFinalize {
     override async materializeReplacement(request: ReplacementTaskRequest) {
       const stored = await productionFinalize.materializeReplacement(request);

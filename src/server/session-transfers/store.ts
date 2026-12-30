@@ -8,16 +8,15 @@ import { SESSION_TRANSFER_STATES, SESSION_TRANSFER_SNAPSHOT_LIMIT, sessionTransf
 import { openDb } from "../db.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { SpawnedHome } from "../terminal/home.ts";
+import type { PinnedBinding } from "../workflow-engines/port.ts";
+import {
+  encodeV1PinnedBinding,
+  v1TransferBinding,
+  type V1TransferBinding,
+} from "../workflow-engines/v1-pinned-binding.ts";
 
-export type TransferBinding = Pick<WorkflowBinding, "id" | "workflowVersionId" | "sessionId" | "noteKey" |
-  "sessionCwd" | "sessionRepoRoot" | "repoRoot" | "triggerMode" | "deliveryMode" | "maxRepairRounds">;
-
-export function transferBinding(binding: WorkflowBinding): TransferBinding {
-  const { id, workflowVersionId, sessionId, noteKey, sessionCwd, sessionRepoRoot, repoRoot,
-    triggerMode, deliveryMode, maxRepairRounds } = binding;
-  return { id, workflowVersionId, sessionId, noteKey, sessionCwd, sessionRepoRoot, repoRoot,
-    triggerMode, deliveryMode, maxRepairRounds };
-}
+export type TransferBinding = V1TransferBinding;
+export const transferBinding = v1TransferBinding;
 
 /** Changes to the task attempt or any checkout invalidate adoption, even if cwd is reused. */
 export function transferTaskIdentity(task: Task): string {
@@ -40,7 +39,8 @@ export interface TransferFacts {
   repoRoot: string | null;
   taskIdentity: string | null;
   taskEpisodeId: string | null;
-  bindings: TransferBinding[];
+  /** Single persisted representation of pinned workflow bindings across engines. */
+  pinnedBindings: PinnedBinding[];
   leaseRoot: string;
   leaseId: string;
   backend: SpawnedHome["homeBackend"] | null;
@@ -74,10 +74,18 @@ export const TRANSFER_HOLD_REASON = "Continue in terminal is awaiting verified o
 
 function read(row: Record<string, unknown> | undefined): SessionTransfer | null {
   if (!row) return null;
+  const raw = JSON.parse(String(row.facts_json)) as Omit<TransferFacts, "pinnedBindings"> & {
+    pinnedBindings?: PinnedBinding[];
+    bindings?: TransferBinding[];
+  };
+  const pinnedBindings: PinnedBinding[] = raw.pinnedBindings
+    ?? (raw.bindings ?? []).map(encodeV1PinnedBinding);
+  const { bindings: _legacyBindings, ...rest } = raw;
+  const facts: TransferFacts = { ...rest, pinnedBindings };
   return { id: String(row.id), revision: Number(row.revision), sourceSessionId: String(row.source_session_id),
     noteKey: String(row.note_key), taskId: row.task_id as string | null, state: String(row.state),
     reason: String(row.reason), successorSessionId: row.successor_session_id as string | null,
-    createdAt: Number(row.created_at), updatedAt: Number(row.updated_at), facts: JSON.parse(String(row.facts_json)) as TransferFacts };
+    createdAt: Number(row.created_at), updatedAt: Number(row.updated_at), facts };
 }
 
 export function getSessionTransfer(id: string): SessionTransfer | null {
@@ -134,13 +142,23 @@ export function transferHold(session: Pick<Session, "id" | "agentSessionId"> & P
   }
   return null;
 }
+export function transferPinnedBindings(facts: TransferFacts): PinnedBinding[] {
+  return facts.pinnedBindings;
+}
+
 export function transferProtectsBinding(binding: Pick<WorkflowBinding, "id" | "sessionId" | "noteKey">): boolean {
   const transfer = transferForNote(binding.noteKey);
-  return Boolean(transfer && transfer.sourceSessionId === binding.sessionId && transfer.facts.bindings.some((b) => b.id === binding.id));
+  return Boolean(
+    transfer
+    && transfer.sourceSessionId === binding.sessionId
+    && transferPinnedBindings(transfer.facts).some((b) => b.bindingId === binding.id),
+  );
 }
 
 /** Caller validates ownership in the same transaction; indexes arbitrate concurrent claims. */
-export function reserveSessionTransfer(input: Pick<SessionTransfer, "sourceSessionId" | "noteKey" | "taskId" | "facts">): SessionTransfer {
+export function reserveSessionTransfer(
+  input: Pick<SessionTransfer, "sourceSessionId" | "noteKey" | "taskId"> & { facts: TransferFacts },
+): SessionTransfer {
   const id = randomUUID();
   const now = Date.now();
   openDb().prepare(`INSERT INTO session_runtime_transfers

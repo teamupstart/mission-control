@@ -55,11 +55,23 @@ test("the workflow manager delivers a setup task's Pull Request action, and the 
   const h = await harness("repo-setup-flow-pr-action", { pullRequest: true, checkout: repo });
   try {
     // 1. The real filer files the setup task for this repository.
+    const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
     const result = await fileRepoSetupTask(
       { repo: await resolveRepoSetupRepoAsync(repo), origin: { surface: "dashboard" }, start: false },
       {
         tasks: new TaskManager(h.registry),
-        workflows: { currentVersionHasPullRequestAction: () => true, dispatchWorkflowBlock: () => null, workflowSelectionBlock: () => null } as never,
+        workflows: createTestWorkflowRouter({
+          facts: (id) => ({
+            engine: "v1",
+            name: id,
+            versionId: `${id}:v1`,
+            archived: false,
+            acceptsEvidence: false,
+            opensPullRequest: true,
+            needsLiveDelivery: false,
+          }),
+          launchBlock: () => null,
+        }),
         lookup: { run: run as never },
         resolveSkill: (() => ({ ok: true, command: "/setup" })) as never,
         announce: () => {},

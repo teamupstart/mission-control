@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MoreHorizontal, X } from "lucide-react";
 import type { ArchiveIndexStatus, ArchiveSummary } from "@shared/archives.ts";
 import { ARCHIVE_INDEX_STATUSES } from "@shared/archives.ts";
+import { SCOUT_READER_LAYOUT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { MissionRoute, ScoutFilters } from "../../workflows/useWorkflowRoute.ts";
 import { formatBytes } from "../../lib/format.ts";
 import { useScoutsCatalog } from "./useScoutsCatalog.ts";
@@ -12,6 +13,8 @@ import { Tooltip } from "../Tooltip.tsx";
 import { DeleteButton } from "../DeleteButton.tsx";
 import { SCOUT_STATUS_WORD, scoutLabel } from "./scout-labels.ts";
 import { chordFromEvent, formatChord, useKeybindings } from "../../lib/keybindings.ts";
+import { toggleScoutHeader } from "../../lib/scout-reader.ts";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
 
 /**
  * The Scouts page: search rail, report reader, evidence spine.
@@ -74,6 +77,7 @@ export function ScoutsPage({
   const catalog = useScoutsCatalog({ filters, archiveKey: selectedKey, revision });
   const { bindings } = useKeybindings();
   const deleteShortcutLabel = formatChord(bindings.delete);
+  const readerLayoutOn = useFeatureFlag(SCOUT_READER_LAYOUT_FLAG_ID);
   const [deleting, setDeleting] = useState<ScoutDeleteTarget | null>(null);
   /** Which selected archive has replaced its reader heading with the shared rename editor. */
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
@@ -102,15 +106,30 @@ export function ScoutsPage({
       if (event.defaultPrevented || overlayOpen || renamingKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      if (chordFromEvent(event) !== bindings.rename) return;
+      const chord = chordFromEvent(event);
       const detail = catalog.detail;
       if (!detail || catalog.detailState !== "ready") return;
+      // Only over a report: with nothing to read the reader keeps its header and draws no toggle.
+      if (readerLayoutOn && chord === bindings.scoutReaderView && detail.artifacts.length > 0) {
+        event.preventDefault();
+        toggleScoutHeader();
+        return;
+      }
+      if (chord !== bindings.rename) return;
       event.preventDefault();
       setRenamingKey(detail.key);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bindings.rename, catalog.detail, catalog.detailState, overlayOpen, renamingKey]);
+  }, [
+    bindings.rename,
+    bindings.scoutReaderView,
+    catalog.detail,
+    catalog.detailState,
+    overlayOpen,
+    readerLayoutOn,
+    renamingKey,
+  ]);
 
   // A deep-link change swaps the reader. Its old editor must not reopen on the new archive.
   useEffect(() => {
@@ -225,6 +244,9 @@ export function ScoutsPage({
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      // The focused prompt trail scrolls with the arrows; walking the archive here would take
+      // the request away from somebody reading it by keyboard.
+      if (target?.closest(".scouts-prompt-scroll")) return;
 
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
       const current = catalog.archives.findIndex((archive) => archive.key === selectedKey);

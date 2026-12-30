@@ -77,6 +77,24 @@ test("a later walk replaces the displayed total after clock rollback and rejects
   assert.equal(mergeStorageHealth(finished, starting).usage, finished.usage);
 });
 
+test("an answer taken before the held copies were read cannot blank a reading already shown", () => {
+  const removedWorktrees = {automaticCleanupMode: "on" as const, holdDays: 3, heldCount: 1,
+    evidenceCount: 1, dueCount: 0, awaitingApprovalCount: 0, nextPurgeAt: 100};
+  const unread = walk(10, false, 20);
+  unread.usage.categories = [{id: "removed-worktrees", bytes: 1}];
+  const read = {...unread, removedWorktrees};
+  assert.equal(mergeStorageHealth(read, unread).removedWorktrees, removedWorktrees);
+  assert.equal(mergeStorageHealth(unread, read).removedWorktrees, removedWorktrees);
+  // Also when the answer's measurement is the older one.
+  const older = walk(5, false, 10);
+  older.usage.categories = unread.usage.categories;
+  assert.equal(mergeStorageHealth(read, older).removedWorktrees, removedWorktrees);
+  // The row goes with the preview, and its reading goes with it.
+  const off = walk(10, false, 20);
+  off.usage.categories = [];
+  assert.equal(mergeStorageHealth(read, off).removedWorktrees, undefined);
+});
+
 test("two updates from the same walk use ledger update time", () => {
   const older = walk(10, false, 20);
   const newer = { ...older, usage: { ...older.usage, updatedAt: 30 } };

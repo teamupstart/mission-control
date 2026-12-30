@@ -92,6 +92,9 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // The rail every earlier build drew: open, at the layout's default width.
   assert.equal(config.sessionRailFolded, false);
   assert.equal(config.sessionRailWidth, null);
+  // The Scouts reader every earlier build drew: header shown, prompt at its own cap.
+  assert.equal(config.scoutHeaderCollapsed, false);
+  assert.equal(config.scoutPromptHeight, null);
   assert.equal(config.blockedPlacement, "needs-you");
   assert.equal(config.blockedFrameCollapsed, false);
   // NOT empty. `worktree` is a card item no card drew before; `workflowDetails` and
@@ -197,6 +200,9 @@ test("a written cache round-trips", () => {
     sessionRailFolded: true,
     // Custom dragged width, off its null default.
     sessionRailWidth: 420,
+    // Both off their defaults, so only copied fields round-trip them.
+    scoutHeaderCollapsed: true,
+    scoutPromptHeight: 320,
     // Non-empty, both: the shipped bar hides and minimizes nothing.
     hiddenTopbarItems: ["cost", "feedback"],
     compactTopbarItems: ["fleet", "foreman"],
@@ -260,6 +266,8 @@ test("a written cache round-trips", () => {
   assert.deepEqual(config.collapsedBoardColumns, ["backlog", "attention"]);
   assert.equal(config.sessionRailFolded, true);
   assert.equal(config.sessionRailWidth, 420);
+  assert.equal(config.scoutHeaderCollapsed, true);
+  assert.equal(config.scoutPromptHeight, 320);
   assert.deepEqual(config.voice, { confirmation: "toast", indicators: ["topbar", "edge"] });
   assert.deepEqual(config.hiddenTopbarItems, ["cost", "feedback"]);
   assert.deepEqual(config.compactTopbarItems, ["fleet", "foreman"]);

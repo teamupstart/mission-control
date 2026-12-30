@@ -90,6 +90,11 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
           // After its outcome, so a member that has just finished is never told as one that waits.
           round.atWork(row, false);
         }
+      }, (error: unknown) => {
+        // Not even its next try could be written down. It is asked again as after a restart.
+        calls.delete(row.id);
+        round.atWork(row, false);
+        throw error;
       });
     calls.set(row.id, { stop, done });
   };

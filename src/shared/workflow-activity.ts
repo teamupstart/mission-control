@@ -14,6 +14,8 @@ export function activityField(over: Partial<WorkflowRunActivity>): Pick<Workflow
 export interface WorkflowActivityTotals {
   /** Runs with something running. This is the figure in the top bar. */
   runs: number;
+  /** Those of them with a reviewer or a Command running, so not the ones that only prepare. */
+  withMembers: number;
   reviewers: number;
   commands: number;
   /** Runs whose work is being copied or captured for review. */
@@ -23,14 +25,16 @@ export interface WorkflowActivityTotals {
 
 /** Add up every run. One that only waits is not running, so it adds to `waiting` alone. */
 export function workflowActivityTotals(runs: Iterable<Pick<WorkflowRunSummary, "activity">>): WorkflowActivityTotals {
-  const totals: WorkflowActivityTotals = { runs: 0, reviewers: 0, commands: 0, preparing: 0, waiting: 0 };
+  const totals: WorkflowActivityTotals = { runs: 0, withMembers: 0, reviewers: 0, commands: 0, preparing: 0, waiting: 0 };
   for (const { activity } of runs) {
     if (!activity) continue;
     totals.reviewers += activity.reviewers;
     totals.commands += activity.commands;
     totals.waiting += activity.waiting;
     if (activity.preparing) totals.preparing += 1;
-    if (activity.preparing || activity.reviewers + activity.commands > 0) totals.runs += 1;
+    const members = activity.reviewers + activity.commands > 0;
+    if (members) totals.withMembers += 1;
+    if (activity.preparing || members) totals.runs += 1;
   }
   return totals;
 }
@@ -38,15 +42,14 @@ export function workflowActivityTotals(runs: Iterable<Pick<WorkflowRunSummary, "
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 /** The figure's tooltip: what is running, in how many runs, and what is held back. */
-export function workflowActivityTip({ runs, reviewers, commands, preparing, waiting }: WorkflowActivityTotals): string {
+export function workflowActivityTip({ runs, withMembers, reviewers, commands, preparing, waiting }: WorkflowActivityTotals): string {
   const parts = [
     ...(reviewers > 0 ? [count(reviewers, "reviewer")] : []),
     ...(commands > 0 ? [count(commands, "Command")] : []),
   ];
-  const where = count(runs, "workflow run");
   const running = parts.length > 0
-    ? `${parts.join(" and ")} ${reviewers + commands === 1 ? "is" : "are"} running in ${where}.`
-    : `${where} ${runs === 1 ? "is" : "are"} getting ready for review.`;
+    ? `${parts.join(" and ")} ${reviewers + commands === 1 ? "is" : "are"} running in ${count(withMembers, "workflow run")}.`
+    : `${count(runs, "workflow run")} ${runs === 1 ? "is" : "are"} getting ready for review.`;
   return [
     running,
     ...(parts.length > 0 && preparing > 0 ? [`${count(preparing, "run")} ${preparing === 1 ? "is" : "are"} getting ready for review.`] : []),

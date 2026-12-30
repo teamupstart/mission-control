@@ -32,11 +32,11 @@ after(async () => {
 const at = (over: Partial<WorkflowRunActivity>) => ({ activity: { reviewers: 0, commands: 0, waiting: 0, preparing: false, ...over } });
 
 test("the figure counts runs with something running, and leaves out what only waits", () => {
-  assert.deepEqual(workflowActivityTotals([]), { runs: 0, reviewers: 0, commands: 0, preparing: 0, waiting: 0 });
+  assert.deepEqual(workflowActivityTotals([]), { runs: 0, withMembers: 0, reviewers: 0, commands: 0, preparing: 0, waiting: 0 });
   assert.equal(workflowActivityTotals([{}, at({ waiting: 4 })]).runs, 0);
   assert.deepEqual(
     workflowActivityTotals([at({ reviewers: 4 }), at({ commands: 1, waiting: 2 }), at({ preparing: true }), at({ waiting: 1 }), {}]),
-    { runs: 3, reviewers: 4, commands: 1, preparing: 1, waiting: 3 },
+    { runs: 3, withMembers: 2, reviewers: 4, commands: 1, preparing: 1, waiting: 3 },
   );
 });
 
@@ -50,7 +50,12 @@ test("the tooltip names what is running, in how many runs, and what is held back
   assert.equal(tip(at({ preparing: true })), "1 workflow run is getting ready for review. Open Runs");
   assert.equal(
     tip(at({ commands: 1 }), at({ preparing: true, waiting: 1 })),
-    "1 Command is running in 2 workflow runs. 1 run is getting ready for review. 1 more is waiting for a free slot or a retry. Open Runs",
+    "1 Command is running in 1 workflow run. 1 run is getting ready for review. 1 more is waiting for a free slot or a retry. Open Runs",
+  );
+  // One run can do both, so the runs that prepare can't just be taken off the total.
+  assert.equal(
+    tip(at({ commands: 1, preparing: true })),
+    "1 Command is running in 1 workflow run. 1 run is getting ready for review. Open Runs",
   );
 });
 
@@ -217,3 +222,20 @@ for (const [kind, create] of [["judge", createJudge], ["Command", createCommand]
     assert.deepEqual(said, [false]);
   });
 }
+
+test("V2: a judge that fails, and whose next try can't be written either, is no longer at work and can be asked again", async () => {
+  const said: boolean[] = [];
+  let asked = 0;
+  const member = createJudge({
+    resolve: () => { asked += 1; throw new Error("no such model"); },
+    store: { results: { get: () => { throw new Error("the disk is full"); } } },
+  } as unknown as Parameters<typeof createJudge>[0]);
+  for (const times of [1, 2]) {
+    member.start({ id: "row", nodeId: "Ann" } as ResultRow, {
+      version: { graph: { nodes: [{ id: "Ann", kind: "persona" }], edges: [] } },
+      atWork: (_row: ResultRow, on: boolean) => { said.push(on); },
+    } as unknown as RoundContext);
+    await assert.rejects(member.settled(), /the disk is full/);
+    assert.deepEqual([asked, said], [times, Array(times).fill(false)]);
+  }
+});

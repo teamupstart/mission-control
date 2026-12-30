@@ -22,7 +22,7 @@ export const PREVIEW_TOPBAR_FLEET = {
 } as const;
 
 /** Two runs at work, for the figure the preview draws while its flag is on. */
-export const PREVIEW_TOPBAR_WORKFLOWS: WorkflowActivityTotals = { runs: 2, reviewers: 3, commands: 1, preparing: 0, waiting: 0 };
+export const PREVIEW_TOPBAR_WORKFLOWS: WorkflowActivityTotals = { runs: 2, withMembers: 2, reviewers: 3, commands: 1, preparing: 0, waiting: 0 };
 
 /** A priced day, so the cost estimate is on the bar with both of its figures. */
 export function previewFleetCost(now: number): FleetCost {

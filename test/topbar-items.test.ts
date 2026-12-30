@@ -250,7 +250,7 @@ test("the panel offers a checkbox per optional item and a size choice per contro
 });
 
 test("the workflow figure stands apart from working, and is gone at zero and without its preview", async () => {
-  const workflows = (runs: number, waiting = 0) => ({ runs, reviewers: runs, commands: 0, preparing: 0, waiting });
+  const workflows = (runs: number, waiting = 0) => ({ runs, withMembers: runs, reviewers: runs, commands: 0, preparing: 0, waiting });
   const draw = (over: Partial<BarProps>): string =>
     renderToStaticMarkup(createElement(Topbar, { ...barProps(DEFAULT_TOPBAR_LAYOUT), ...over }));
   const figure = (html: string): string | undefined => html.match(/pulse-workflows[^>]*>.*?<span class="pulse-n">(\d+)<\/span>/)?.[1];

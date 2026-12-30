@@ -3128,6 +3128,17 @@ test("the timed drain finishes a running Command and preserves the same queued a
   assert.equal(store.checkRunsSpent(`run-${waiting}`, "test", null), 1);
 });
 
+/** Calls that go on until the test ends them, or until it is over, so that a failed one can stop its engine. */
+function heldCalls() {
+  const calls: Array<() => void> = [];
+  let over = false;
+  return {
+    calls,
+    hold: () => new Promise<void>((resolve) => { if (over) resolve(); else calls.push(resolve); }),
+    release: () => { over = true; calls.splice(0).forEach((end) => end()); },
+  };
+}
+
 test("a run's live summary counts what is really running, from its start through its wait to its end", async (t) => {
   const reviewer = (id: string) => ({ id, kind: "persona" as const, persona: persona(id, id, "claude", id), position: { x: 0, y: 0 } });
   const members = ["one", "two", "three"].map(reviewer);
@@ -3143,7 +3154,7 @@ test("a run's live summary counts what is really running, from its start through
   };
   const store = seedSubmission("activity", activityGraph);
   const running = { reviewers: 0, commands: 0 };
-  const calls: Array<() => void> = [];
+  const { calls, hold, release } = heldCalls();
   const command = deferred();
   const published: Array<WorkflowRunSummary["activity"]> = [];
   const engine = new WorkflowEngine(store, (id) => { published.push(store.runSummary(id)?.activity); }, {
@@ -3153,7 +3164,7 @@ test("a run's live summary counts what is really running, from its start through
       ...passingRunner(id),
       run: async (...args) => {
         running.reviewers += 1;
-        await new Promise<void>((resolve) => calls.push(resolve));
+        await hold();
         running.reviewers -= 1;
         return passingRunner(id).run(...args);
       },
@@ -3170,7 +3181,11 @@ test("a run's live summary counts what is really running, from its start through
       },
     }),
   });
-  t.after(() => engine.stop());
+  t.after(() => {
+    release();
+    command.resolve();
+    return engine.stop();
+  });
   engine.start();
   engine.activateSubmission("submission-activity");
   /** The newest update sent to the dashboard says what is running at this moment. */
@@ -3200,20 +3215,23 @@ test("after a restart a run's live summary counts what the new daemon really run
   for (const node of ["p1", "p2"]) store.claimAttempt(store.latestAttemptForNode(`submission-${id}`, node)!.id, "claude", "fake-model", 5);
   assert.deepEqual(summary(), { reviewers: 2, commands: 0, waiting: 0, preparing: false });
 
-  const calls: Array<() => void> = [];
+  const { calls, hold, release } = heldCalls();
   const published: Array<WorkflowRunSummary["activity"]> = [];
   const engine = new WorkflowEngine(store, (run) => { published.push(store.runSummary(run)?.activity); }, {
     concurrency: 1,
     runnerFor: (runner) => ({
       ...passingRunner(runner),
       run: async (...args) => {
-        await new Promise<void>((resolve) => calls.push(resolve));
+        await hold();
         return passingRunner(runner).run(...args);
       },
     }),
     resolveExecution: passingExecution,
   });
-  t.after(() => engine.stop());
+  t.after(() => {
+    release();
+    return engine.stop();
+  });
   engine.start();
   for (const waiting of [1, 0]) {
     await waitFor(() => calls.length === 1);

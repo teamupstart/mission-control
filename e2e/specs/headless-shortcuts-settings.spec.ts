@@ -114,6 +114,13 @@ test("headless shortcuts: the group edits Claude Code's keybindings file, warns,
   writeFileSync(file, JSON.stringify({ bindings: [{ context: "Chat", bindings: edited }] }));
   await expect(capture("Sessions")).toHaveAccessibleName("Change headless shortcut for Sessions (currently ctrl+t)");
 
+  // A read that fails says so, and clears once one answers.
+  const unread = group.getByRole("alert").filter({ hasText: "Could not read the headless shortcuts" });
+  await page.route("**/api/headless/keybindings", (route) => route.abort());
+  await expect(unread).toBeVisible();
+  await page.unroute("**/api/headless/keybindings");
+  await expect(unread).toHaveCount(0);
+
   // A broken file is reported and left alone.
   const broken = "{ not json\n";
   writeFileSync(file, broken);

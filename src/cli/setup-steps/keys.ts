@@ -18,6 +18,9 @@ export const implemented = true;
 export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const deps = resolveDeps(options.deps);
   const path = keybindingsPath(deps.env, deps.home);
+  // Asked before the file is read: Settings > Keyboard writes this file too, and a daemon call
+  // between the read and the write would give its save that long to be overwritten.
+  const answered = options.off ? null : await readOnePress(deps);
   const read = await readKeybindings(path);
   if (read.kind === "invalid") {
     return { id, status: "failed", message: `could not read ${path} (${read.error}); fix or move it, then run \`mctl setup\` again` };
@@ -30,7 +33,7 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
       await writeKeybindings(path, next);
       return { id, status: "ok", message: `removed ${removed} Mission Control keyboard shortcut${removed === 1 ? "" : "s"} from ${path}` };
     }
-    const onePress = await onePressFor(deps, file, await readOnePress(deps));
+    const onePress = await onePressFor(deps, file, answered);
     const { next, added, moved, removed, skipped } = mergeShortcuts(file, onePress);
     if (next) await writeKeybindings(path, next);
     const parts: string[] = [];

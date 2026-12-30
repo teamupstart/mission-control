@@ -52,6 +52,12 @@ test("each warning level matches the table, and no default asks for confirmation
   assert.equal(chordWarning("sessions", "cmd+ctrl+k")?.level, "note");
 });
 
+test("a chord with no key, or with a modifier it does not know, is refused", () => {
+  for (const chord of ["ctrl+", "alt+", "ctrl+shift", "ctrl+alt", "ctrl+ctrl", "ctrl++", "hyper+ctrl+k"]) {
+    assert.equal(chordWarning("sessions", chord)?.level, "refused", chord);
+  }
+});
+
 test("ctrl+shift and a letter is judged as the key a plain terminal sends for it", () => {
   assert.deepEqual(chordWarning("sessions", "ctrl+shift+s"), {
     level: "confirm",

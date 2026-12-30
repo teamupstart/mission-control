@@ -206,3 +206,15 @@ test("the daemon says one-press only while Headless mode and its own preview are
   set(HEADLESS_MODE_FLAG_ID, true);
   assert.equal(onePressShortcutsEnabled(), true);
 });
+
+test("the keys step keeps a change made to the file while it asks the daemon for the flag", async () => {
+  const home = tempDir("mission-one-press-");
+  const path = join(home, ".claude", "keybindings.json");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  const fetch: SetupDeps["fetch"] = async () => {
+    writeFileSync(path, JSON.stringify({ bindings: [{ context: "Chat", bindings: { "ctrl+n": "command:compact" } }] }));
+    return { ok: true, status: 200, json: async () => ({ config: { overrides: {} } }) };
+  };
+  await runKeysStep({ live: false, deps: resolveDeps({ env: { HOME: home }, home, stateDir: join(home, "state"), modSource: join(home, "mod"), fetch }) });
+  assert.equal(chat(JSON.parse(readFileSync(path, "utf8")))["ctrl+n"], "command:compact");
+});

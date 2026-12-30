@@ -26,10 +26,13 @@ export function HeadlessShortcutsGroup({ recording, onRecordingChange }: {
   const [view, setView] = useState<HeadlessKeybindingsView | null>(null);
   const [asking, setAsking] = useState<{ row: HeadlessRowId; chord: string; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unread, setUnread] = useState(false);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const next = await fetchHeadlessKeybindings(signal);
-    if (next && !signal?.aborted) setView(next);
+    if (signal?.aborted) return;
+    setUnread(!next);
+    if (next) setView(next);
   }, []);
 
   useEffect(() => {
@@ -82,6 +85,7 @@ export function HeadlessShortcutsGroup({ recording, onRecordingChange }: {
       recording={recording}
       asking={asking}
       error={error}
+      unread={unread}
       onRecord={(row) => {
         setError(null);
         setAsking(null);
@@ -95,11 +99,13 @@ export function HeadlessShortcutsGroup({ recording, onRecordingChange }: {
 }
 
 /** What the group draws, apart from the reading, recording and saving above, so it renders statically. */
-export function HeadlessShortcutsView({ view, recording, asking, error, onRecord, onReset, onConfirm, onCancel }: {
+export function HeadlessShortcutsView({ view, recording, asking, error, unread, onRecord, onReset, onConfirm, onCancel }: {
   view: HeadlessKeybindingsView | null;
   recording: HeadlessRowId | null;
   asking: { row: HeadlessRowId; chord: string; message: string } | null;
   error: string | null;
+  /** The last read did not answer, so what the rows show may be missing or out of date. */
+  unread?: boolean;
   onRecord: (row: HeadlessRowId) => void;
   onReset: (row: HeadlessRowDef) => void;
   onConfirm: (row: HeadlessRowId, chord: string) => void;
@@ -122,6 +128,7 @@ export function HeadlessShortcutsView({ view, recording, asking, error, onRecord
           One-press shortcuts are not enabled, so the screen combinations cannot be changed. Turn them on in Settings, Feature flags.
         </p>
       )}
+      {unread && <p className="settings-error" role="alert">Could not read the headless shortcuts from Mission Control. Trying again.</p>}
       {error && <p className="settings-error" role="alert">{error}</p>}
       {HEADLESS_ROWS.map((row) => (
         <HeadlessRow

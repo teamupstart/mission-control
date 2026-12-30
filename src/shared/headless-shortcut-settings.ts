@@ -80,6 +80,8 @@ export type ChordWarning =
   | { level: "refused"; message: string }
   | { level: "confirm" | "note"; message: string };
 
+const MODIFIERS: ReadonlySet<string> = new Set(["ctrl", "alt", "cmd", "meta", "shift"]);
+
 /**
  * What saving `chord` on `row` costs, or null for nothing. `chord` is one keystroke in Claude Code's
  * syntax. For "Jump to" it is the starting key, and `ctrl+x`, Claude Code's own leader, costs nothing.
@@ -90,6 +92,9 @@ export function chordWarning(row: HeadlessRowId, chord: string): ChordWarning | 
   if (refused) return { level: "refused", message: `Not saved: ${refused}.` };
   const parts = key.split("+");
   const name = parts[parts.length - 1]!;
+  if (!name || MODIFIERS.has(name) || parts.slice(0, -1).some((part) => !MODIFIERS.has(part))) {
+    return { level: "refused", message: "Not saved: that is not a key with its modifiers." };
+  }
   if (!parts.some((mod) => mod === "ctrl" || mod === "alt") && !/^f\d{1,2}$/.test(name)) {
     return { level: "refused", message: "Not saved: use ctrl or alt, or the key could no longer be typed." };
   }

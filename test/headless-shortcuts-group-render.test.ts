@@ -15,7 +15,7 @@ const panel = (on: boolean) =>
     { value: { enableAll: false, overrides: { [HEADLESS_MODE_FLAG_ID]: on } } }, createElement(KeyboardPanel)));
 
 const nothing = () => {};
-const draw = (view: HeadlessKeybindingsView, props: Partial<Parameters<typeof HeadlessShortcutsView>[0]> = {}) =>
+const draw = (view: HeadlessKeybindingsView | null, props: Partial<Parameters<typeof HeadlessShortcutsView>[0]> = {}) =>
   renderToStaticMarkup(createElement(HeadlessShortcutsView, {
     view, recording: null, asking: null, error: null, onRecord: nothing, onReset: nothing, onConfirm: nothing, onCancel: nothing, ...props,
   }));
@@ -52,6 +52,7 @@ test("a confirmation, a refusal and a broken file are each shown", () => {
   const asked = draw(ok(true), { asking: { row: "sessions", chord: "ctrl+r", message: `Replaces Claude Code's "history search"` } });
   assert.match(asked, /role="alertdialog"[\s\S]*history search[\s\S]*Save anyway[\s\S]*Cancel/);
   assert.match(draw(ok(true), { error: "Not saved: Claude Code keeps ctrl+c for interrupting." }), /role="alert">Not saved: Claude Code keeps ctrl\+c/);
+  assert.match(draw(null, { unread: true }), /role="alert">Could not read the headless shortcuts from Mission Control/);
   const broken = draw({ path: "/fixture/keybindings.json", onePress: true, status: "invalid", error: "not valid JSON" });
   assert.match(broken, /Could not read \/fixture\/keybindings\.json: not valid JSON/);
   assert.match(button(broken, "Change headless shortcut for Jump to"), /disabled/);

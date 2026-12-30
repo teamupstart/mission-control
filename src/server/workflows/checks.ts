@@ -128,6 +128,8 @@ export interface CheckExecutionRequest {
 export type CheckExecutionResult =
   /** The command ran to completion and reported this. */
   | { kind: "exited"; exitCode: number; output: string; truncatedBytes: number;
+      /** Supervisor scheduling and host load on failure, kept out of the command's own output. */
+      scheduling?: string;
       artifacts?: WorkflowCommandArtifactDescriptor[]; review?: CodeRabbitReviewSummary;
       /**
        * Present when the run was proved but its pooled worktree could not be handed back
@@ -642,7 +644,7 @@ export async function runCheck(
         timeoutMs: effectiveWorkflowCommandTimeoutMs(input.command!),
         ...handBack,
       })
-    : outcome(slot, "failed", checkOutcomeNote(command, ` exited ${result.exitCode}.`), {
+    : outcome(slot, "failed", checkOutcomeNote(command, ` exited ${result.exitCode}.${result.scheduling ? " " + result.scheduling : ""}`), {
         command,
         commandSource,
       workingSubpath: resolved.workingSubpath,

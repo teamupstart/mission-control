@@ -23,7 +23,9 @@ export interface ProcessInspector {
    * A process's start time and command line from ONE synchronous read, whitespace-flattened
    * by `flattenProcessText`, or null when either half is unreadable.
    */
-  readStartAndCommandSync(pid: number): { start: string; command: string } | null;
+  readStartAndCommandSync(pid: number, options?: { includePriority: boolean }): {
+    start: string; command: string; priority?: number;
+  } | null;
   /** A process's start time as the system prints it, or null when it cannot be read. */
   readStartTimeSync(pid: number): string | null;
 }

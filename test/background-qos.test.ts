@@ -349,7 +349,7 @@ test("spawnSdkChild preserves fd 3 handshake, exact PID recording, exit code, an
   );
 });
 
-test("spawnCheckProcess executes, propagates exit codes, and cleans up its process group under background QoS", async (t) => {
+test("spawnCheckProcess executes, propagates exit codes, and cleans up its process group under workflow QoS", async (t) => {
   const dir = tempDir("mission-qos-check-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -360,7 +360,11 @@ test("spawnCheckProcess executes, propagates exit codes, and cleans up its proce
     env: { PATH: process.env.PATH ?? "" },
     timeoutMs: 20_000,
   });
-  assert.deepEqual(ok.result, { kind: "exited", exitCode: 3, output: "check-ok", truncatedBytes: 0 });
+  assert.equal(ok.result.kind, "exited");
+  const { scheduling, ...result } = ok.result;
+  assert.deepEqual(result, { kind: "exited", exitCode: 3, output: "check-ok", truncatedBytes: 0 });
+  if (process.platform === "darwin") assert.match(scheduling ?? "", /supervisor priority -?\d+, load averages/);
+  else assert.equal(scheduling, undefined);
   assert.equal(ok.emptiness, "empty");
   assert.ok(ok.supervisor);
   assert.equal(checkGroupAnswers(ok.supervisor.pid), false);
@@ -419,24 +423,37 @@ test(
 );
 
 test(
-  "on macOS workflow checks still propagate PRIO_DARWIN_BG to the supervised command",
+  "macOS command checks use utility, repository providers stay background, and opt-out launches directly",
   { skip: process.platform !== "darwin" || !existsSync("/usr/bin/python3") },
   async (t) => {
-    if (!isBackgroundQosAvailable()) return t.skip("taskpolicy -b is unavailable or disabled");
     const dir = tempDir("mission-qos-check-darwin-");
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const check = await spawnCheckProcess({
-      attemptId: `darwin-qos-check-${process.pid}`,
-      command: ["/usr/bin/python3", "-c", PYTHON_DARWIN_BG_SCRIPT, "0"],
-      cwd: dir,
-      env: { PATH: process.env.PATH ?? "" },
-      timeoutMs: 20_000,
-    });
-    assert.equal(check.emptiness, "empty");
-    assert.equal(check.result.kind, "exited");
-    if (check.result.kind === "exited") {
-      assert.equal(check.result.exitCode, 0);
-      assert.match(check.result.output.trim(), /^\d+:1$/);
+    const direct = spawnSync("/usr/bin/python3", ["-c", PYTHON_DARWIN_BG_SCRIPT, "0"], { encoding: "utf8" });
+    assert.equal(direct.status, 0, direct.stderr);
+    const inherited = direct.stdout.trim().split(":")[1];
+
+    async function probe(purpose: "command" | "repository-provider", disabled: boolean) {
+      return withProcessEnv({ [BACKGROUND_QOS_DISABLE_ENV]: disabled ? "1" : "0" }, async () => {
+        const check = await spawnCheckProcess({
+          attemptId: `darwin-qos-${purpose}-${disabled}-${process.pid}`,
+          purpose,
+          command: ["/usr/bin/python3", "-c", PYTHON_DARWIN_BG_SCRIPT, "3"],
+          cwd: dir,
+          env: { PATH: process.env.PATH ?? "" },
+          timeoutMs: 20_000,
+        });
+        assert.equal(check.emptiness, "empty");
+        assert.equal(check.result.kind, "exited");
+        assert.equal(check.result.exitCode, 3);
+        const expected = purpose === "repository-provider" && isBackgroundQosAvailable() ? "1" : inherited;
+        assert.equal(check.result.output.trim().split(":")[1], expected);
+        return check.result.scheduling;
+      });
     }
+
+    const utility = isBackgroundQosAvailable({ tier: "utility", env: {} });
+    assert.match(await probe("command", false) ?? "", utility ? /macOS utility launch/ : /macOS direct launch/);
+    assert.match(await probe("command", true) ?? "", /macOS direct launch/);
+    assert.equal(await probe("repository-provider", false), undefined);
   },
 );

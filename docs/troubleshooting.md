@@ -682,11 +682,18 @@ again to capture a new artifact. Confirm the checkout contains the work you want
 
 ## SDK sessions, checks or Git subprocesses run slowly on macOS
 
-Mission Control launches managed SDK agent processes with `/usr/sbin/taskpolicy -c utility`.
-This lets the agent and its hooks yield CPU to interactive work while keeping the first tool
-call responsive under load. Workflow check supervisors and background Git readers use the
-lower background priority (`taskpolicy -b`) to leave CPU time for voice transcription and synthesis.
-The policies apply when a process starts. Relaunch existing sessions to pick up the change.
+Mission Control launches managed SDK agents and workflow command supervisors with
+`/usr/sbin/taskpolicy -c utility`. Commands inherit the supervisor's priority. This lets checks
+yield to interactive work without putting builds and tests in the background class, where
+they can get too little CPU to meet their deadlines. Repository Persona workers and background
+Git readers still use `taskpolicy -b`. The policies apply at launch. Relaunch existing sessions
+or run a new check to pick up the change.
+
+On macOS a nonzero exit, signal or timeout includes the launch policy (utility or direct),
+the supervisor's `ps` priority at launch when available, and the system's 1, 5 and 15 minute
+load averages at failure. Look in the failed command summary or the attempt error in Runs.
+A command can change its priority after launch. High load can help explain a timeout but
+does not establish its cause. The command's own output is unchanged.
 
 Builds and tests that a session starts inherit its utility priority and can run on the performance
 cores. The Mac voice listener therefore runs speech recognition at user-interactive priority, above

@@ -1186,6 +1186,9 @@ test("a supervised command timeout persists typed evidence through the engine an
   assert.equal(failed.state, "error");
   assert.equal(failed.verdict, null);
   assert.match(failed.error ?? "", /the check command did not finish within 2500ms/);
+  if (process.platform === "darwin") {
+    assert.match(failed.error ?? "", /macOS (utility|direct) launch, supervisor priority -?\d+, load averages/);
+  }
   assert.ok(failed.output && typeof failed.output === "object" && !Array.isArray(failed.output));
   assert.equal(failed.output.commandTimeoutMs, timeoutMs);
   assert.equal(failed.output.workingSubpath, "");

@@ -11,13 +11,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
+import { processInspector } from "../src/server/process-inspection/index.ts";
 import { spawnCheckProcess } from "../src/server/workflows/check-spawn.ts";
 import { checkGroupAnswers } from "../src/server/workflows/check-group.ts";
 import { onPath } from "../src/server/util/exec.ts";
 import { configureHostSuspendClock } from "../src/server/host-suspend.ts";
 import { tempDir, testTempRoot } from "./temp-root.mjs";
 
-// The streaming adapter, against REAL short-lived processes and no mocks.
+// The streaming adapter, against real short-lived processes. Only the missing priority
+// field is simulated, leaving the actual supervisor identity and teardown reads intact.
 //
 // Every case here is about a claim the buffered `run()` helper cannot make: an exact count of
 // dropped bytes, a tail rather than a head, stdout and stderr interleaved in arrival order, and
@@ -84,7 +86,34 @@ test("the owned supervisor removes Electron Node mode before running the user's 
 
 test("a non-zero exit is `exited`, not a failure of the runtime", async () => {
   const { result } = await run(["sh", "-c", "echo nope 1>&2; exit 7"]);
-  assert.deepEqual(result, { kind: "exited", exitCode: 7, output: "nope\n", truncatedBytes: 0 });
+  assert.equal(result.kind, "exited");
+  const { scheduling, ...exit } = result;
+  assert.deepEqual(exit, { kind: "exited", exitCode: 7, output: "nope\n", truncatedBytes: 0 });
+  if (process.platform === "darwin") assert.match(scheduling ?? "", /supervisor priority -?\d+, load averages/);
+  else assert.equal(scheduling, undefined);
+});
+
+test("macOS checks still run and report unavailable priority when ps cannot read pri", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const inspector = processInspector();
+  const read = inspector.readStartAndCommandSync.bind(inspector);
+  let priorityReadFailed = false;
+  t.mock.method(inspector, "readStartAndCommandSync", (...args: Parameters<typeof read>) => {
+    if (args[1]?.includePriority) {
+      priorityReadFailed = true;
+      return null;
+    }
+    return read(...args);
+  });
+
+  const { result, emptiness } = await run(["sh", "-c", "echo launched; exit 7"]);
+  assert.ok(priorityReadFailed);
+  assert.equal(result.kind, "exited");
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.output, "launched\n");
+  assert.match(result.scheduling ?? "", /macOS (utility|direct) launch, supervisor priority unavailable, load averages/);
+  assert.equal(emptiness, "empty");
 });
 
 test("stdout and stderr share one ring, in arrival order", async () => {
@@ -216,10 +245,13 @@ test("a timeout is infrastructure, never a non-zero exit", async () => {
   const { result, emptiness } = await run(["sh", "-c", "sleep 30"], { timeoutMs: 400 });
   assert.equal(result.kind, "infrastructure");
   const reason = result.kind === "infrastructure" ? result.reason : "";
+  const [message, scheduling] = reason.split(". macOS ");
+  if (process.platform === "darwin") assert.match(scheduling ?? "", /^(utility|direct) launch, supervisor priority .*load averages/);
+  else assert.equal(scheduling, undefined);
   assert.ok(
-    reason ===
+    message ===
       "the check command did not finish within 400ms and its process group was terminated" ||
-      reason === "the check supervisor did not start within the command's 400ms timeout",
+      message === "the check supervisor did not start within the command's 400ms timeout",
     `unexpected timeout reason: ${reason}`,
   );
   // And the tree is provably safe to hand back afterwards.
@@ -289,7 +321,10 @@ test("a check the host slept through still times out once its awake time is spen
 test("a command killed by a signal is infrastructure, never a fail", async () => {
   const { result } = await run([NODE, "-e", "process.kill(process.pid, 'SIGKILL')"]);
   assert.equal(result.kind, "infrastructure");
-  assert.match(result.kind === "infrastructure" ? result.reason : "", /killed by SIGKILL/);
+  assert.match(result.reason, /killed by SIGKILL/);
+  if (process.platform === "darwin") {
+    assert.match(result.reason, /macOS (utility|direct) launch, supervisor priority -?\d+, load averages/);
+  }
 });
 
 test("shell: false - metacharacters are literal arguments, not syntax", async () => {
@@ -410,6 +445,7 @@ test("an unusable working directory is infrastructure, not a missing executable"
     cwd: join(testTempRoot(), "mission-check-spawn-does-not-exist"),
   });
   assert.equal(result.kind, "infrastructure");
+  assert.doesNotMatch(result.reason, /supervisor priority|load averages/);
   assert.equal(supervisor, null, "nothing ran, so there is no owner to record");
 });
 

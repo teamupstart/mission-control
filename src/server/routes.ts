@@ -51,7 +51,7 @@ import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { grantCloneTrust, registerTrustedFolderRoutes, type TrustedFolderRouteDeps } from "./trust/folder-routes.ts";
 import { registerRepoCloneRoutes } from "./repo-clone/routes.ts";
 import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
-import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotEnvironmentRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
 import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
 import { MISSION_MCP_TOOL_HEADER } from "@shared/mission-mcp-calls.ts";
@@ -715,6 +715,7 @@ import {
 } from "@shared/repo-index.ts";
 import { defaultSetupDeps, setupChecksView } from "./setup/index.ts";
 import { registerHeadlessSetupRoutes } from "./headless-setup.ts";
+import { registerHeadlessKeybindingRoutes } from "./headless-keybindings.ts";
 import { registerBackgroundServiceRoutes } from "./background-service-routes.ts";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
 import type { SetupDeps } from "./setup/types.ts";
@@ -2225,6 +2226,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
   registerHeadlessSetupRoutes(app);
+  registerHeadlessKeybindingRoutes(app);
   registerBackgroundServiceRoutes(app);
 
   app.use("/api/*", primaryActionTelemetry());
@@ -2980,7 +2982,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
-    (runId) => workflowsV2?.readForSession(runId) ?? null);
+    () => workflowsV2 ?? null);
   registerWorkflowV2Routes(app, {
     registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
     authed: (c) => checkToken(c.req.header("x-harness-token")),
@@ -11030,9 +11032,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
     const operatorRequest = sessionControlCallerRefusal(c) === null;
-    if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
-    }
     if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
       return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
     }
@@ -11047,7 +11046,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
     }
     if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign a work stream during dispatch." }, 403);
+      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
     }
     const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.
@@ -11148,6 +11147,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // What Copilot remembers about the person, its tips and the one read of their progress.
   // See `docs/copilot.md#memory`.
   registerCopilotMemoryRoutes(app, registry, deps.copilotMemory);
+  // Read-only daemon state directory and narrow host context for Copilot setup help.
+  // See `docs/copilot.md#reading-the-daemon-environment`.
+  registerCopilotEnvironmentRoutes(app, registry);
 
   // ---- achievements ----
 

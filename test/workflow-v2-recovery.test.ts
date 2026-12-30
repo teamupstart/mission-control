@@ -214,6 +214,21 @@ test("a session whose turns can't be seen is never submitted for, and says so", 
   assert.equal(f.run().state, "judging", "it can still submit itself");
 });
 
+test("an error after the look for changes stops nothing, and the next sweep goes on", async (context) => {
+  const logged = context.mock.method(console, "error", () => {});
+  let broken = false;
+  const f = await boundV2({ parts: { tend: {
+    hasWork: async () => { broken = true; return true; },
+    turnEnd: () => { if (broken) throw new Error("unreadable"); return { failure: null, stopped: false, at: 0 }; },
+  } } });
+  await f.pass(2 * MINUTE + SECOND);
+  assert.match(String(logged.mock.calls[0]?.arguments[0]), /could not be looked at/);
+  assert.equal(f.typed.length, 0);
+  broken = false;
+  await f.pass(SECOND);
+  assert.equal(typed(f, "reminder").length, 1);
+});
+
 // ---- a turn that failed ----
 
 test("a failed turn is told to go on after ten minutes, then after longer and longer", async () => {

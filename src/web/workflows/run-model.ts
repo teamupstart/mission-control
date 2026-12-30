@@ -799,6 +799,7 @@ const GATE_WAIT_SENTENCES: Record<WorkflowGateWaitReason, string> = {
   clean_review_pending: "Inspector has no open findings and is waiting to confirm its final clean review on GitHub.",
   review_backoff: "GitHub Inspector's review failed and is waiting out its retry backoff.",
   review_error: "GitHub Inspector's last review attempt errored.",
+  review_too_large: "This change is too large for the Inspector. Push a smaller change or confirm a waiver for this head in Runs.",
   findings: "GitHub Inspector left findings that have to be resolved.",
   pr_closed: "The adopted pull request was closed or switched.",
 };
@@ -856,6 +857,8 @@ export function localReviewGate(detail: WorkflowRunDetail): {
 
 /** The current-truth sentence for a spent gate, with live-gate wording left unchanged. */
 export function inspectorGateSentence(detail: WorkflowRunDetail): string {
+  const waived = detail.inspectorGate?.state.waivedHeadSha;
+  if (waived) return `Operator waived GitHub Inspector for ${shortSha(waived)} on this run. No clean review was recorded.`;
   const local = localReviewGate(detail);
   if (local) {
     return `Reviewed locally: pull request head ${shortSha(local.headSha) ?? local.headSha} has the tree `
@@ -919,6 +922,7 @@ const GATE_SUMMARIES: Record<WorkflowGateSummary, PipelineStatus> = {
   waiting_inspector: { tone: "waiting", label: "Waiting for GitHub Inspector" },
   findings: { tone: "failed", label: "Findings" },
   clean: { tone: "passed", label: "Clean" },
+  waived: { tone: "skipped", label: "Waived" },
   blocked: { tone: "failed", label: "Blocked" },
 };
 

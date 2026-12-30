@@ -30,7 +30,7 @@ const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 
 const NO_STEP = "V2 has no such step";
-type End = typeof NO_STEP | { open: 4 } | (() => Promise<void>);
+type End = typeof NO_STEP | { open: number } | (() => Promise<void>);
 interface Group { stops: number; causes: Record<string, End> }
 
 /** The round goes on as if nothing had happened. */
@@ -65,6 +65,39 @@ async function mayWrite(f: StepFixture): Promise<void> {
   const answer = await f.v2.pullRequests.read(f.session(), { repoSlot: "repo-01" } as never);
   assert.ok(answer.writing);
   assert.deepEqual([f.v2.pullRequests.createProblem(f.session(), "repo-01"), await f.v2.pullRequests.editProblem(f.session(), {} as never)], [null, null]);
+}
+const CLEAN = JSON.stringify({ summary: "Fine.", findings: [], resolved: [] });
+/** Local Inspector in front of Ann, over a provider that answers from the test. */
+async function inspected(say: () => string | Error): Promise<V2Fixture> {
+  const { InspectorConfigSchema } = await import("../src/shared/protocol.ts");
+  const f = await createV2Fixture({
+    stages: [[{ id: "inspector", kind: "check", slot: "inspector" }], ["Ann"]],
+    parts: { inspector: {
+      config: () => InspectorConfigSchema.parse({ enabled: true, localReview: true }), previewOn: () => true, fallback: () => null,
+      execution: async () => ({ runner: { id: "claude" }, model: { id: "a-model" }, effort: null }),
+      runner: (id) => ({ id, label: "Claude", sandbox: null, run: async () => {
+        const reply = say();
+        if (reply instanceof Error) throw reply;
+        return reply;
+      } }) as never,
+    } },
+  });
+  writeFileSync(join(f.repo, "app.txt"), "two\n");
+  f.bind();
+  await f.submit();
+  await f.commandsDone();
+  return f;
+}
+/** It never answers: it is tried for an hour, then the round goes on with a note and without a card. */
+async function inspectorNever(reply: string | Error): Promise<void> {
+  const f = await inspected(() => reply);
+  assert.equal(f.row("inspector").state, "retry");
+  for (let tries = 0; tries < 10 && f.row("inspector").state !== "done"; tries += 1) {
+    await f.pass(16 * MINUTE);
+    await f.commandsDone();
+  }
+  assert.match(f.row("inspector").note!, /It couldn't run/);
+  reviewed(f);
 }
 
 const GROUPS: Record<string, Group> = {
@@ -260,12 +293,21 @@ const GROUPS: Record<string, Group> = {
   "Local Inspector couldn't finish": {
     stops: 75,
     causes: {
-      "Local Inspector: provider unavailable": { open: 4 },
-      "Local Inspector: authentication": { open: 4 },
-      "Local Inspector: deadline": { open: 4 },
-      "Local Inspector: invalid verdict": { open: 4 },
-      "Local Inspector: requested": { open: 4 },
-      "Local Inspector: size": { open: 4 },
+      "Local Inspector: provider unavailable": () => inspectorNever(new Error("provider is down")),
+      "Local Inspector: authentication": () => inspectorNever(new Error("Not logged in. Run /login")),
+      "Local Inspector: deadline": () => inspectorNever(new Error("timed out after 600000ms")),
+      "Local Inspector: invalid verdict": () => inspectorNever("It looks fine to me."),
+      // V1's reviewer asked for more of the repository than its budget allowed. V2's opens files itself.
+      "Local Inspector: requested": async () => {
+        const f = await inspected(() => CLEAN);
+        assert.equal(f.row("inspector").outcome, "passed");
+        reviewed(f);
+      },
+      "Local Inspector: size": async () => {
+        const f = await inspected(() => new Error("prompt is too long: 250000 tokens > 200000 maximum"));
+        assert.match(f.row("inspector").note!, /too long/);
+        reviewed(f);
+      },
     },
   },
   "Local Inspector's own checks": {
@@ -288,7 +330,23 @@ const GROUPS: Record<string, Group> = {
       "Local Inspector: other (2)": NO_STEP,
     },
   },
-  "Command timed out": { stops: 29, causes: { "Command timeout": { open: 4 } } },
+  "Command timed out": { stops: 29, causes: {
+    "Command timeout": async () => {
+      const f = await createV2Fixture({ stages: [[{ id: "test", kind: "check", slot: "test" }], ["Ann"]] });
+      f.setCommand("test", ["sh", "-c", "grep -q fast app.txt || sleep 60"], { timeoutMs: 1_000 });
+      writeFileSync(join(f.repo, "app.txt"), "slow\n");
+      f.bind();
+      await f.submit();
+      await f.commandsDone();
+      await f.pass(11 * SECOND);
+      assert.deepEqual([f.run().state, f.run().cardKind], ["working", null]);
+      assert.match(f.typed.at(-1)!, /didn't finish within 1 second/, "the session gets it like any other failure");
+      writeFileSync(join(f.repo, "app.txt"), "fast\n");
+      await f.submit();
+      await f.commandsDone();
+      reviewed(f, 2);
+    },
+  } },
   "Pull request draft": {
     stops: 173,
     causes: {

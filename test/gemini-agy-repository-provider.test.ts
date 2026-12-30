@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import {
+  INSPECTOR_UNIT_CAPABILITY,
   InspectorUnitProviderResultSchema,
   InspectorWorkloadProviderResultSchema,
   PersonaWorkloadRequestSchema,
@@ -114,7 +115,7 @@ interface ScriptedAgyScenario {
   promptErrors?: Array<{ code: number; message: string; data?: Record<string, unknown> } | null>;
   streamBeforePromptError?: boolean;
   closeStdinAfterInitialize?: boolean;
-  /** Per-turn mode: "ordinary" | "fenced_ordinary" | "invalid_prose" | "invalid_schema" | "quota_refusal" | "max_tokens" | "max_turn_requests" | "refusal" | "serial" | "hang_cancel" */
+  /** Per-turn mode: "ordinary" | "fenced_ordinary" | "invalid_prose" | "invalid_schema" | "invalid_with_finding" | "quota_refusal" | "max_tokens" | "max_turn_requests" | "refusal" | "serial" | "hang_cancel" */
   turns?: string[];
   turnUsages?: Array<Record<string, number> | null>;
   quotaText?: string;
@@ -540,6 +541,11 @@ if (cfg.interactivePrompt) {
       chunk(sessionId, "Here is my analysis: everything looks good!", "step-inv-" + idx);
     } else if (turnKind === "invalid_schema") {
       chunk(sessionId, JSON.stringify({ result: { kind: "inspector_verdict", verdict: { summary: 123 } } }), "step-inv-" + idx);
+    } else if (turnKind === "invalid_with_finding") {
+      const finding = { path: "file.txt", line: 1, title: "Lost change", body: "Restore this line.", severity: "major" };
+      chunk(sessionId, JSON.stringify({ result: { kind: "inspector_unit_v1", verdict: {
+        summary: 123, findings: [finding],
+      } } }), "step-inv-" + idx);
     } else if (turnKind === "fenced_ordinary") {
       chunk(sessionId, "\`\`\`json\\n" + validReply + "\\n\`\`\`", "step-fenced-" + idx);
     } else {
@@ -1283,6 +1289,26 @@ test("D7 bounded in-session repair turn recovers on turn 2 with tools denied, an
       assert.equal(readRecords().filter((r) => r.event === "prompt").length, 1, label);
     }
   }
+});
+
+test("Gemini headless skips in-session repair for an invalid Inspector unit carrying a finding", async t => {
+  const fixture = createGitFixture(t);
+  setScenario({ turns: ["invalid_with_finding", "ordinary"] });
+  const request = createHeadlessRequest({
+    inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: "3".repeat(64),
+      unitId: "1".repeat(64), generation: 1, role: "single" },
+  });
+  // Leave ample repair time so the obligation is the only reason to skip turn two.
+  const executor = createHeadlessExecutor(fixture, { deps: { now: () => request.deadline - 30_000 } });
+  const events: PersonaWorkloadEvent[] = [];
+  for await (const event of executor.dispatch(request, AbortSignal.timeout(20_000))) events.push(event);
+  assert.equal(readRecords().filter(r => r.event === "prompt").length, 1);
+  assert.equal(events.filter(e => e.type === "persona_returned").length, 1);
+  const terminal = events.at(-1)!;
+  assert.equal(terminal.type, "terminal");
+  assert.equal(terminal.result.status, "failed");
+  assert.equal(terminal.result.code, "invalid_verdict");
+  assert.equal(terminal.result.unverifiedObligations, true);
 });
 
 test("D8 failed-turn spend accounting propagates canonical 5-field usage, actualModel, and billing after completed Turn 1", async (t) => {

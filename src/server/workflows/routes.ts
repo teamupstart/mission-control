@@ -19,6 +19,7 @@ import {
   ReadWorkflowCommandOutputSchema,
   ReattachWorkflowBindingSchema,
   RecheckWorkflowInspectorSchema,
+  WaiveWorkflowInspectorSchema,
   RecordWorkflowDecisionSchema,
   RemoveWorkflowPersonaDirectiveSchema,
   RestartFullWorkflowSchema,
@@ -800,6 +801,19 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
   postRecovery(app, "prepare-pr", runRecovery(WorkflowRunActionSchema,
     (manager, id, data) => manager.preparePr(id, data.requestId),
     (_manager, delivery) => ({ delivery })));
+  app.post("/api/workflow-runs/:id/waive-inspector", async (c) => {
+    if (!isOperatorDashboardRequest(c) || !isIntentOperator(c)) {
+      return c.json({ error: "Only the operator dashboard can waive an Inspector review." }, 403);
+    }
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WaiveWorkflowInspectorSchema);
+    if (!parsed.ok) return parsed.res;
+    const { requestId, prKey, head } = parsed.data;
+    const result = await manager.waiveInspector(c.req.param("id"), requestId, prKey, head);
+    return result.ok ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
+      : workflowRuntimeFailure(c, result);
+  });
   postRecovery(app, "recheck-inspector", runRecovery(RecheckWorkflowInspectorSchema,
     (manager, id, data) => data.recoverStaleGrant
       ? manager.recoverStaleInspectorGrant(id, data.requestId, data.recoverStaleGrant)

@@ -1,10 +1,11 @@
+import { fittingEnd } from "../inspector/serial-review.ts";
 import { createHash } from "node:crypto";
 import { INSPECTOR_UNIT_SATURATION, type LocalInspectorFinding } from "@shared/inspector-review.ts";
 import { INSPECTOR_UNIT_QUERY_BYTES, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { buildInspectorUnitPrompt, buildLocalReviewPrompt, REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { DEFAULT_DIFF_BYTES, resolveMaxDiffBytes } from "../inspector/review-core.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { cleanCrlf } from "./repository-artifact/line-endings.ts";
 import { enumerate, InventoryGap, openInventory, type Inventory, type Subject, type Core, type Entry } from "./local-inspector-inventory.ts";
@@ -18,6 +19,7 @@ interface PlanInput extends Subject {
   open: readonly LocalInspectorFinding[];
   context?: 0 | 3;
   reviewerEvidence?: string;
+  resumable?: boolean;
 }
 
 // Serial dispatch fixes the tool and reply limits. Only the trusted context
@@ -46,7 +48,7 @@ function framing(input: Options) {
   }
   const prior = { goal: input.goal, round: input.round, open: input.open.map(f => ({ ...f })) };
   const render = (diff: string, changedPaths: string[]) => input.serial
-    ? buildInspectorUnitPrompt({ ...prior, diff, changedPaths, reviewerEvidence: input.reviewerEvidence })
+    ? buildInspectorUnitPrompt({ ...prior, round: input.resumable ? "current" : prior.round, diff, changedPaths, reviewerEvidence: input.reviewerEvidence })
     : buildLocalReviewPrompt({ ...prior, diff, changedPaths }).prompt;
   const frame = render("", []);
   const budget = Math.min(available - Buffer.byteLength(frame), PERSONA_WORKLOAD_PROMPT_CHARS - frame.length);
@@ -107,29 +109,6 @@ function* pages(store: Inventory) {
 }
 
 type Projections = Map<string, { blob: string; expected: string }>;
-
-// A whole edit may fit the patch budget but exceed the rendered assignment
-// budget. Search only within one edit, and never split a UTF-8 character.
-function fittingEnd(bytes: Buffer, start: number, upper: number, fits: (to: number) => boolean) {
-  let lo = start + 1, hi = upper, best = start;
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    let cut = mid;
-    while (cut > start && (bytes[cut]! & 0xc0) === 0x80) cut--;
-    // A midpoint inside the first character says nothing about whether
-    // that character fits. Its first legal end is still to the right.
-    if (cut === start) {
-      lo = mid + 1;
-      continue;
-    }
-    if (fits(cut)) {
-      best = cut;
-      lo = mid + 1;
-    } else hi = mid - 1;
-  }
-  const newline = bytes.subarray(start, best).lastIndexOf(10);
-  return newline < 0 ? best : start + newline + 1;
-}
 
 // The aggregate Git patch has already been replayed. Otherwise take contiguous units
 // in raw path order, preferring whole edits, then lines, then UTF-8 boundaries.
@@ -330,10 +309,10 @@ export async function planLocalInspector(input: Options) {
     signal.throwIfAborted();
     const index = store = openInventory(input);
     const context = input.context ?? 3;
-    const hash = createHash("sha256").update(JSON.stringify([1, input.submissionId, input.artifactDigest,
+    const hash = createHash("sha256").update(JSON.stringify([input.resumable ? 2 : 1, input.resumable ? null : input.submissionId, input.artifactDigest,
       input.comparison.baseRef, input.comparison.baseTip, input.comparison.mergeBase, input.reviewedCommit,
       input.publicationTree, input.lease.descriptor.policyVersion, input.model, frame.capacity, frame.cap,
-      context, frame.prior.goal, frame.prior.round, frame.frame, frame.prior.open]));
+      context, frame.prior.goal, input.resumable ? null : frame.prior.round, frame.frame, frame.prior.open]));
     const source = await enumerate({ ...input, signal }, index);
     const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial, input.lease.descriptor.worktree, input.reviewerEvidence !== undefined);
     const view = input.lease.descriptor;
@@ -351,7 +330,7 @@ export async function planLocalInspector(input: Options) {
       abort.throwIfAborted();
       if (gaps) return;
       for await (const unit of pack(index, frame, patch, abort, projections, source.count)) {
-        if (scrubSecrets(unit.prompt) !== unit.prompt) throw new InventoryGap("redaction");
+        if (scrubCodeSecrets(unit.prompt) !== unit.prompt) throw new InventoryGap("redaction");
         yield unit;
       }
     }

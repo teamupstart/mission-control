@@ -7237,3 +7237,59 @@ test("Inspector retry targets one failed head and deadline, preserving the gate 
   assert.ok(manager.recheckInspector(ids.run, "retry", now, retry).ok);
   assert.equal(getInspectorPr(key)?.nextAttemptAt, deadline + 1);
 });
+
+test("a push releases a too-large Inspector block and requires fresh review of the changed head", async t => {
+  const seeded = await seed({ head: "a".repeat(40) });
+  const { manager, store, ids, key, head } = seeded;
+  t.after(() => manager.stop());
+  const now = Date.now();
+  updateInspectorPr(key, { observedHeadSha: head, observedState: "OPEN", observedAt: now, lastAttemptSha: head,
+    lastError: "This change is too large for the Inspector.", lastFailKind: "too-large", failCount: 3 }, now);
+  signal(seeded, head, now);
+  await waitFor(() => store.getRun(ids.run)?.currentPhase === "inspector_review_too_large", "expected a size block");
+  // The worker announces the new observation before it clears the old attempt.
+  const nextHead = "b".repeat(40);
+  const at = Date.now() + 1;
+  updateInspectorPr(key, { observedHeadSha: nextHead, observedAt: at }, at);
+  signal(seeded, nextHead, at);
+  await manager.settleBackgroundWork();
+  const run = store.getRun(ids.run)!;
+  assert.equal(run.status, "waiting_for_session");
+  assert.equal(run.currentPhase, "inspector_head_mismatch");
+  assert.equal((run.gateState as unknown as WorkflowInspectorGateState).observedHeadSha, nextHead);
+  assert.equal((await manager.waiveInspector(ids.run, "stale", key, head)).ok, false);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+});
+
+test("too large for the Inspector blocks until a waiver for the current open head, without a clean review", async t => {
+  let hold = true;
+  const seeded = await seed({ head: "a".repeat(40), reobservePullRequest: async () => ({ ok: true, state: "OPEN", reviewHold: hold }) });
+  const { manager, store, ids, key, head } = seeded;
+  t.after(() => manager.stop());
+  const now = Date.now();
+  updateInspectorPr(key, { observedHeadSha: head, observedState: "OPEN", observedAt: now, lastAttemptSha: head,
+    lastError: "This change is too large for the Inspector.", lastFailKind: "too-large", failCount: 3 }, now);
+  signal(seeded, head, now);
+  await waitFor(() => store.getRun(ids.run)?.status === "blocked", "expected a hard stop");
+  assert.equal(store.getRun(ids.run)?.currentPhase, "inspector_review_too_large");
+  assert.equal((await manager.waiveInspector(ids.run, "wrong", key, "b".repeat(40))).ok, false);
+  assert.equal((await manager.waiveInspector(ids.run, "held", key, head)).ok, false);
+  hold = false;
+  const finding: InspectorComment = {
+    id: "waiver-finding", prKey: key, fingerprint: "prior", path: "src/file.ts",
+    line: 1, title: "Unresolved", body: "Repair still needed", severity: "major", round: 1,
+    status: "open", replies: 0, answeredCommentId: null, createdAt: now, updatedAt: now,
+  };
+  upsertInspectorComment(finding);
+  assert.equal((await manager.waiveInspector(ids.run, "open-finding", key, head)).ok, false);
+  assert.equal(store.getRun(ids.run)?.status, "blocked");
+  upsertInspectorComment({ ...finding, status: "resolved" });
+  assert.ok((await manager.waiveInspector(ids.run, "confirmed", key, head)).ok);
+  assert.equal(store.getRun(ids.run)?.status, "completed");
+  assert.equal(store.runSummary(ids.run)?.gate, "waived");
+  assert.ok((await manager.waiveInspector(ids.run, "confirmed", key, head)).ok);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+  assert.equal(getInspectorPr(key)?.headSha, null);
+  assert.equal(store.listEvents(ids.run).filter(e => e.kind === "inspector_gate_waived").length, 1);
+  assert.ok(!store.listEvents(ids.run).some(e => e.kind === "inspector_gate_clean"));
+});

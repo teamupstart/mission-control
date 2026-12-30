@@ -5,6 +5,7 @@ const containers = new Map<string, {depth: number; kind: UnitKind}>([
   [POOLS_ROOT, {depth: 3, kind: "pool-slot"}],
   ["worktrees", {depth: 2, kind: "git-checkout"}],
   ["check-worktrees", {depth: 2, kind: "git-checkout"}],
+  ["workflow-v2-checkouts", {depth: 2, kind: "git-checkout"}],
   ["backups", {depth: 2, kind: "backup"}],
 ]);
 

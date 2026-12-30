@@ -12,7 +12,7 @@ test.beforeAll(() => bundleWhatsNewReleaseDaemon(bundle, "2.8.0"));
 test.afterAll(() => rmSync(bundle, { force: true }));
 test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle }, shippedFlagDefaults: true });
 
-test("the GitHub label mapping announcement follows its preview and opens Task sources", async ({ daemon, dashboard }) => {
+test("the GitHub label mapping announcement shows by default, follows its flag, and opens Task sources", async ({ daemon, dashboard }) => {
   await daemon.shutdown();
   const seen = WHATS_NEW_CARDS.filter(card => card.id !== "github-kind-mapping-preview").map(card => card.id);
   withDaemonDb(daemon, db => db.prepare(
@@ -22,6 +22,13 @@ test("the GitHub label mapping announcement follows its preview and opens Task s
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   await expect(dashboard.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
   const card = dashboard.getByRole("article", { name: "Turn GitHub issue labels into task kinds" });
+  await expect(card).toContainText("bug fixes, feature work, and documentation tasks");
+
+  // Explicit off hides the card live; switching back on restores it.
+  const disabled = await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID, enabled: false },
+  });
+  expect(disabled.ok()).toBe(true);
   await expect(card).toHaveCount(0);
 
   const enabled = await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {

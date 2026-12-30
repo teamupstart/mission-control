@@ -111,6 +111,9 @@ test("Focused Inbox Phase 1: live controls across two windows, safe previews, re
   await setFlag(daemon, "voice", true);
   await setFlag(daemon, "voice-spoken-replies", true);
   await setFlag(daemon, "voice-inbox-replies", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
+  await setFlag(daemon, "inbox-settings-hub", false);
   await setFlag(daemon, "focused-inbox", false);
 
   // Seed a session and two eligible Reports so return-to-Inbox restoration is distinct from default selection.
@@ -513,6 +516,9 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
 
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
+  await setFlag(daemon, "inbox-settings-hub", false);
 
   // 1. Overlapping Written detail + category save: hold the Written detail PUT pending, assert
   //    optimistic Detailed state, toggle Stuck sessions off before the detail PUT resolves, then
@@ -986,6 +992,9 @@ voiceRepliesTest("Focused Inbox Phase 1: Replies visibility toggle and filing/sc
   voiceRepliesTest.setTimeout(240_000);
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
+  await setFlag(daemon, "inbox-settings-hub", false);
   await enableVoiceReplies(daemon);
   await setFlag(daemon, "voice-answer-length", true);
   const speaker = await beSpeaker(daemon);

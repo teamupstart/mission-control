@@ -102,6 +102,7 @@ export class LocalRepositoryWorkloadOwnership {
     const errors = new TailRing(WORKER_STDERR_BYTES);
     let drainRefusal: LiveRunDraining | undefined;
     const outcome = await spawnCheckProcess({
+      purpose: "repository-provider",
       attemptId: id, command, cwd: launch.cwd, env: launch.env, signal: launch.signal,
       interruptionReason: "Repository reviewer was cancelled",
       timeoutMs: Math.max(1, launch.request.deadline - Date.now()),
@@ -146,7 +147,7 @@ export class LocalRepositoryWorkloadOwnership {
       const expected = repositoryResultContract(launch.request).kind;
       return { verdict: result.result.kind === expected ? result.result.verdict : null, ...accounting };
     }
-    if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
+    if (result.code === "invalid_verdict") return { verdict: null, ...accounting, ...(result.unverifiedObligations && { unverifiedObligations: true as const }) };
     const telemetry = result.usage || result.actualModel || result.billing || result.providerAuthFailure
       ? {
           ...(result.usage ? { usage: result.usage } : {}),

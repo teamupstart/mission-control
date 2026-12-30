@@ -254,6 +254,7 @@ test("Settings > Inbox hides system alerts, and desktop alerts for them are off 
   await recordToasts(page);
   await page.goto(`${daemon.baseURL}/#/settings/inbox`);
   await page.reload();
+  await page.getByRole("region", { name: "Inbox sections" }).getByRole("button", { name: "Rows to answer", exact: true }).click();
   // With the preview off neither control is offered.
   await expect(page.getByRole("checkbox", { name: "Stuck sessions" })).toBeVisible();
   const category = page.getByRole("checkbox", { name: "System alerts", exact: true });

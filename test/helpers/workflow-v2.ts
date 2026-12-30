@@ -9,7 +9,9 @@ import type { WorkflowsV2, WorkflowsV2Options } from "../../src/server/workflows
 import type { CreateWorkflowBinding } from "../../src/shared/protocol.ts";
 import type { ReviewItem } from "../../src/shared/types.ts";
 import type { V2CardChoice } from "../../src/shared/workflow-v2/cards.ts";
-import type { PersonaRepositoryAccess, WorkflowBindingDefaults, WorkflowDraftGraph } from "../../src/shared/workflow.ts";
+import type {
+  PersonaRepositoryAccess, WorkflowBindingDefaults, WorkflowCheckSlot, WorkflowCommandView, WorkflowDraftGraph,
+} from "../../src/shared/workflow.ts";
 import { tempDir } from "../temp-root.mjs";
 import { seedGitRepo } from "./git-fixture.ts";
 import { stagedGraph, type GraphMember } from "./workflow-v2-graph.ts";
@@ -66,6 +68,10 @@ export interface V2FixtureOptions {
   /** The clock only moves when the test moves it. */
   frozen?: boolean;
   parts?: WorkflowsV2Options["parts"];
+  /** How many Commands run at once. */
+  atOnce?: number;
+  /** Go on with the database, session and repository of a daemon that was another process. */
+  resume?: { id: string; repo: string };
   /** Use the real judge, with whatever `parts` leaves out. */
   realJudge?: (deps: { store: WorkflowsV2["run"]["store"]; files: WorkflowsV2["files"] }) => StageMember;
 }
@@ -87,22 +93,36 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   const { ReviewManager } = await import("../../src/server/reviews.ts");
   const { createReviewScheduler } = await import("../../src/server/llm/review-scheduler.ts");
   const { patchWorkflowPolicy } = await import("../../src/server/workflows/config.ts");
+  const { createCheckScheduler } = await import("../../src/server/workflows/checks.ts");
+  const { WorkflowCommandManager } = await import("../../src/server/workflows/commands.ts");
   const { WorkflowStore } = await import("../../src/server/workflows/store.ts");
   const { createReviewResolver } = await import("../../src/server/resolve-review.ts");
   const { submitWork } = await import("../../src/server/workflows-v2/submit.ts");
   const { WorkflowsV2: Engine } = await import("../../src/server/workflows-v2/port.ts");
 
   applyFeatureFlagIntent({ kind: "flag", id: WORKFLOWS_V2_FLAG_ID, enabled: true });
-  for (const table of ["events", "messages", "evidence", "results", "rounds", "runs", "bindings"]) openDb().exec(`DELETE FROM workflow2_${table}`);
-  const id = randomUUID().slice(0, 8);
-  const repo = join(realpathSync(tempDir("workflow-v2-repo-")), "app");
-  mkdirSync(repo);
-  seedGitRepo(repo, { files: { "app.txt": "one\n" }, message: "base", branch: "main" });
-  patchWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repo] });
+  const id = options.resume?.id ?? randomUUID().slice(0, 8);
+  const repo = options.resume?.repo ?? join(realpathSync(tempDir("workflow-v2-repo-")), "app");
+  if (!options.resume) {
+    for (const table of ["events", "messages", "evidence", "results", "rounds", "runs", "bindings"]) openDb().exec(`DELETE FROM workflow2_${table}`);
+    openDb().exec("DELETE FROM workflow_commands; DELETE FROM workflow_command_overrides;");
+    mkdirSync(repo);
+    seedGitRepo(repo, { files: { "app.txt": "one\n" }, message: "base", branch: "main" });
+  }
+  patchWorkflowPolicy({ liveEnabled: true, checksEnabled: true, repoAllowlist: [repo] });
 
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
   const workflows = new WorkflowStore();
+  const library = new WorkflowCommandManager(registry, workflows);
+  /** What the Library wouldn't let anyone save, such as a time limit of a second. */
+  const tweaks = new Map<WorkflowCheckSlot, Partial<WorkflowCommandView>>();
+  const commands = {
+    get: (slot: string) => {
+      const view = library.get(slot);
+      return view && { ...view, ...tweaks.get(slot as WorkflowCheckSlot) };
+    },
+  };
   const discovered = (over: Partial<DiscoveredSession> = {}): DiscoveredSession => ({
     syntheticId: `s-${id}`, agent: "claude", name: `work-${id}`, nameSource: "process", cwd: repo, gitBranch: "main",
     gitRoot: repo, repoRoot: repo, pid: 4_000, tty: `ttys-${id}`, terminals: [], startedAt: 1, agentSessionId: `native-${id}`, ...over,
@@ -183,7 +203,8 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   const start = (): WorkflowsV2 => {
     judges = new FakeJudge();
     const engine: WorkflowsV2 = new Engine({
-      registry, reviews, workflows, schedule: createReviewScheduler(), inject,
+      registry, reviews, workflows, schedule: createReviewScheduler(), inject, commands,
+      scheduleCommand: createCheckScheduler(options.atOnce ?? 4),
       parts: {
         members: { judge: judges }, ...options.parts,
         tend: { turnEnd: () => said.end, lastReply: () => said.reply, blockedUntil: () => null, ...options.parts?.tend },
@@ -203,7 +224,30 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   } as Parameters<typeof registry.applyHook>[0]);
   hook("Stop");
 
+  const command = () => v2.run.deps.members.command as unknown as { settled(): Promise<void> };
   const fixture = {
+    id,
+    library,
+    /** Set what a slot runs, with whatever else the Library has for it. */
+    setCommand: (slot: WorkflowCheckSlot, argv: string[] | null, over: Partial<WorkflowCommandView> = {}) => {
+      const view = library.get(slot)!;
+      const { defaultCommand, overrides, maxRuns, onUnavailable, onBudgetExhausted, inspectorSeverity, ...rest } = { ...view, defaultCommand: argv, ...over };
+      const saved = library.replace(slot, {
+        expectedRevision: view.revision, defaultCommand, overrides, maxRuns, onUnavailable, onBudgetExhausted, inspectorSeverity, timeoutMs: null,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      tweaks.set(slot, over.timeoutMs === undefined ? {} : { timeoutMs: rest.timeoutMs });
+    },
+    /** Every Command that is running has ended, and so has what followed from it. */
+    commandsDone: async () => {
+      for (let quiet = 0; quiet < 2; quiet += 1) {
+        await command().settled();
+        await v2.run.settled();
+        if (v2.run.store.openRuns().some((run) => v2.run.store.resultsOf(run.id).some((row) => row.kind === "command" && row.state === "running"))) quiet = -1;
+      }
+    },
+    /** One member's newest row. */
+    row: (nodeId: string): ResultRow => v2.run.store.resultsOf(v2.run.store.allRuns()[0]!.id).filter((row) => row.nodeId === nodeId).at(-1)!,
     registry, reviews, workflows, workflow, publish, repo, said, hook, typed, terminal, discovered, noteKey: noteKeyFor(session), session: live,
     get v2() { return v2; },
     get judges() { return judges; },

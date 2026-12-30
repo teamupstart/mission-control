@@ -33,6 +33,7 @@ import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
 import { openEpisodesByKey } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { onePressShortcutsEnabled } from "./one-press.ts";
 import { noteKeyFor } from "../registry.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
@@ -833,5 +834,6 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
     prefs: { idleBandHidden: getUiConfig().idleBandHidden },
     foreman: foremanPresence(),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    onePressShortcuts: onePressShortcutsEnabled(),
   });
 };

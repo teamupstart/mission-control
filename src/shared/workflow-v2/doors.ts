@@ -8,7 +8,7 @@ import {
 // sets its line to null. The daemon and the pickers both read this file.
 
 export const V2_DOORS = {
-  publishCommand: "V2 workflows can't run Commands yet. Remove the Command, or use a V1 workflow.",
+  publishCommand: null,
   publishStep: null,
   taskLaunch: null,
   localPlan: "Local plans can't use a V2 workflow yet. Choose a V1 workflow.",

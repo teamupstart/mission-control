@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ALL_SHORTCUTS,
   HEADLESS_SHORTCUTS,
   PANE_SHORTCUT_COMMAND,
   SHORTCUT_CONTEXT,
@@ -27,7 +28,7 @@ test("the pane chord has a command of its own, apart from the typed inbox comman
 
 test("every chord is bound in the one context Claude Code runs a command binding from", () => {
   assert.equal(SHORTCUT_CONTEXT, "Chat");
-  assert.deepEqual(shortcutActions(), new Set(HEADLESS_SHORTCUTS.map((s) => `command:${s.command}`)));
+  assert.deepEqual(shortcutActions(), new Set(ALL_SHORTCUTS.map((s) => `command:${s.command}`)));
 });
 
 test("every shortcut has its own chord and command, and every slot from 1 to 9 is reachable", () => {

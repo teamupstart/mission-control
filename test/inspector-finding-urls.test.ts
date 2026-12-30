@@ -31,6 +31,7 @@ const statePath = join(temp, "github-state.json");
 const callsPath = join(temp, "gh-calls.log");
 const claudePath = join(binDir, "claude");
 const ghPath = join(binDir, "gh");
+process.env.MISSION_GH_BIN = ghPath;
 const project = fileURLToPath(new URL("..", import.meta.url));
 
 mkdirSync(binDir, { recursive: true });

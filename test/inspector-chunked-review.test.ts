@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { agyReviewBytes, chunkedReview } from "../src/server/inspector/chunked-review.ts";
+import { prepareInspectorReview } from "../src/server/inspector/review-core.ts";
+import { DEFAULT_SERIAL_WINDOW } from "../src/server/inspector/serial-review.ts";
+import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
+
+function inputFor(files: number) {
+  const changedPaths = Array.from({ length: files }, (_, i) => `source-${i}.ts`);
+  const diff = changedPaths.map(path => `diff --git a/${path} b/${path}
+--- a/${path}
++++ b/${path}
+@@ -0,0 +1,1000 @@
+${("+// " + "界".repeat(24) + "\n").repeat(1000)}`).join("");
+  return prepareInspectorReview({ repoRoot: null, diff, changedPaths, prTitle: "Review", prBody: "",
+    diffTruncated: false, open: [], round: 1 });
+}
+
+test("serial Gemini review covers each UTF-8 byte, merges every level and requires a final synthesis", async () => {
+  const input = inputFor(6);
+  const sections: string[] = [];
+  const calls: string[] = [];
+  const result = await chunkedReview(input, async prompt => {
+    assert.ok(Buffer.byteLength(prompt) <= DEFAULT_SERIAL_WINDOW);
+    assert.match(prompt, /Do not call tools/);
+    const content = prompt.includes("## Diff section");
+    if (content) sections.push(prompt.split("<diff>\n")[1]!.split("\n</diff>")[0]!);
+    const title = "Issue " + calls.length;
+    calls.push(title);
+    return JSON.stringify({ summary: title, findings: [{ title, severity: "major", path: "source-0.ts", body: "details" }],
+      resolved: content ? ["premature"] : [] });
+  }, "fixture", Buffer.byteLength(input.diff), 1000);
+  assert.equal(sections.join(""), input.diff);
+  assert.equal(sections.length, 6);
+  assert.equal(calls.length, 9);
+  assert.deepEqual(result?.findings.map(f => f.title), calls);
+  assert.deepEqual(result.resolved, []);
+  assert.equal(result.summary, calls.at(-1));
+});
+
+test("serial review splits one oversized file without losing lines or misnumbering continuations", async () => {
+  const header = "diff --git a/source-0.ts b/source-0.ts\n";
+  // Label each line with its expected new-side position. A deletion and
+  // its replacement share a position, while context advances it.
+  function hunk(start: number) {
+    const padding = "界".repeat(25);
+    return `@@ -${start},1400 +${start},1400 @@\n` + Array.from({ length: 700 }, (_, i) => {
+      const n = start + 2 * i;
+      return `-${n} old ${padding}\n+${n} new ${padding}\n ${n + 1} context ${padding}\n`;
+    }).join("");
+  }
+  const diff = header + "--- a/source-0.ts\n+++ b/source-0.ts\n" + hunk(41) + hunk(4001);
+  const parts: string[] = [];
+  const result = await chunkedReview({ ...inputFor(1), diff }, async prompt => {
+    assert.ok(agyReviewBytes(prompt) <= DEFAULT_SERIAL_WINDOW);
+    if (prompt.includes("## Diff section")) parts.push(prompt.split("<diff>\n")[1]!.split("\n</diff>")[0]!);
+    return '{"summary":"complete"}';
+  }, "fixture", Buffer.byteLength(diff), 1000);
+  assert.equal(result?.summary, "complete");
+  assert.ok(parts.length >= 3);
+  const restored = parts.map((part, i) => {
+    assert.ok(part.endsWith("\n"), "cuts must fall between lines");
+    if (!i) return part;
+    assert.ok(part.startsWith(header));
+    const continuation = part.slice(header.length).match(/^\(continued, next new-file line (\d+)\)\n/);
+    assert.ok(continuation);
+    const body = part.slice(header.length + continuation[0].length);
+    assert.equal(continuation[1], /^[+ -](\d+) /.exec(body)?.[1]);
+    return body;
+  });
+  assert.equal(restored.join(""), diff);
+});
+
+test("serial review rejects truncation, unsplittable lines and excess sections before spending", async () => {
+  const input = inputFor(2);
+  for (const bad of [{ ...input, diffTruncated: true }, { ...input, diff: "+" + "界".repeat(100_000) }, inputFor(33)]) {
+    let calls = 0;
+    assert.equal(await chunkedReview(bad, async () => { calls++; return ""; }, "fixture", 300000, 1000), null);
+    assert.equal(calls, 0);
+  }
+});
+
+test("an empty chunk discards earlier work and stops after one structured correction", async () => {
+  const input = inputFor(3);
+  let calls = 0;
+  const result = await chunkedReview(input, async () => ++calls === 1 ? '{"summary":"first"}' : "", "fixture", 240000, 1000);
+  assert.equal(result, null);
+  assert.equal(calls, 3);
+});
+
+test("serial review gives each section and synthesis its own timeout and shares it with corrections", async t => {
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  const deadlines: number[] = [];
+  const result = await chunkedReview(inputFor(3), async (_prompt, deadline) => {
+    deadlines.push(deadline);
+    now += deadlines.length === 1 ? 100 : 800;
+    return deadlines.length === 1 ? "invalid" : '{"summary":"complete"}';
+  }, "fixture", 240000, 1000);
+  assert.equal(result?.summary, "complete");
+  assert.deepEqual(deadlines, [1000, 1000, 1900, 2700, 3500]);
+});
+
+test("serial review propagates account, spawn, network and timeout errors without a size block", async () => {
+  const input = inputFor(3);
+  for (const failure of [new ProviderFailure("Sign in again", "unauthenticated"),
+    new Error("spawn agy ENOENT"), new Error("network unavailable"), new Error("gemini headless run timed out")]) {
+    let calls = 0;
+    await assert.rejects(chunkedReview(input, async () => {
+      if (++calls === 2) throw failure;
+      return '{"summary":"first"}';
+    }, "fixture", 240000, 1000), error => error === failure);
+    assert.equal(calls, 2);
+  }
+});

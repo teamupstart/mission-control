@@ -139,7 +139,7 @@ const AUTH_FAILURE_TEXT =
 
 /** One line, secrets scrubbed, bounded. */
 export function redactGeminiDetail(text: string): string {
-  const flat = scrubSecrets(text.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]"))
+  const flat = scrubSecrets(text)
     // Google API keys are 39 characters beginning `AIza`; `scrubSecrets` already knows them.
     // A `key=` query parameter in a quoted request URL is the other place one turns up.
     .replace(/([?&]key=)[^&\s"']+/gi, "$1[redacted]")

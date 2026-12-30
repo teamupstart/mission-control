@@ -20,13 +20,7 @@ export function contextCallFailureCode(purpose: WorkflowLlmPurpose, providerFail
   return providerFailure ? ledgerCodes[providerFailure](purpose) : `${purpose}_infrastructure`;
 }
 
-/**
- * A runner's own error text with its credentials removed, for the capture error and the log.
- *
- * `scrubSecrets` has no rule for an `Authorization: Bearer` value, so the Bearer replacement
- * `ProviderFailure` applies goes first: a plain runner error never passes through that
- * constructor.
- */
+/** A runner's own error text with its credentials removed, for the capture error and the log. */
 export function scrubRunnerError(text: string): string {
-  return scrubSecrets(text.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]"));
+  return scrubSecrets(text);
 }

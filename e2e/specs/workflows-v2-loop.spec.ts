@@ -6,8 +6,6 @@ import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { recordsIn } from "../fixtures/records.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
-import { stagedGraph } from "../../test/helpers/workflow-v2-graph.ts";
-import { V2_DOORS } from "../../src/shared/workflow-v2/doors.ts";
 import { V2_FAST, allowV2, askForWork, bindV2, capturer, detailsOf, openRun, publishV2 } from "../fixtures/workflow-v2.ts";
 
 /**
@@ -121,29 +119,8 @@ test("with the preview off nothing of V2 can be started, and its flag brings it 
   await expect.poll(async () => (await bind()).status).toBe(201);
 });
 
-test("what later phases open is refused in one sentence, and the dashboard doesn't offer V2 workflows", async ({ dashboard: page, daemon }) => {
+test("the dashboard doesn't offer V2 workflows yet", async ({ dashboard: page, daemon }) => {
   await allowV2(daemon);
-  const ask = async (path: string, body: unknown) => {
-    const response = await fetch(`${daemon.baseURL}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    return { status: response.status, text: await response.text() };
-  };
-
-  // Publishing a Command.
-  const graph = stagedGraph([[{ id: "member", kind: "check" }]]);
-  const created = await api(daemon, "/api/workflows", {
-    name: "With a Command", engine: "v2",
-    draft: {
-      nodes: graph.nodes.map((node, index) => ({
-        ...node, position: { x: index * 220, y: 0 }, ...(node.id === "member" ? { slot: "test" } : {}), ...(node.kind === "end" ? { outcome: "Approved" } : {}),
-      })),
-      edges: graph.edges,
-    },
-  }) as { workflow: { id: string } };
-  const published = await ask(`/api/workflows/${created.workflow.id}/publish`, { expectedDraftRevision: 1 });
-  expect(published.status).toBeGreaterThanOrEqual(400);
-  expect(published.text).toContain(V2_DOORS.publishCommand);
-
-  // The dashboard's own lists.
   await publishV2(daemon, { name: "Judges only", stages: [[{ name: "Easy judge", marker: "E2E_PASS_VERDICT" }]] });
   await api(daemon, "/api/workflows", { name: "An ordinary one" });
   await page.goto(`${daemon.baseURL}/#/library/workflows`);

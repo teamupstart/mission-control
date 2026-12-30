@@ -53,6 +53,8 @@ test("automatic summaries: Settings controls, Fixture 1 & 2 rejection across two
   await enable(daemon);
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "reply-briefs", false);
+  await setFlag(daemon, "inbox-settings-hub", false);
   await api(daemon, "/api/voice/config", { spokenReplies: { replyFiling: "always", replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
 

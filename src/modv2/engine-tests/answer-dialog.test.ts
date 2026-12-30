@@ -66,7 +66,7 @@ interface World {
 }
 
 /** The engine beneath the mod, with a daemon whose inbox the test edits and a dialog it answers. */
-function world(on: On, headless = true) {
+function world(on: On, headless = true, onePress = false) {
   const state: World = { headless, items: [], replies: [], asks: [], posts: [], toasts: [], commands: [], whileOpen: null, answeredElsewhere: false, holdNextRegistration: null, inboxDown: false };
   const clock = mock.clock(on);
   mock.store(on);
@@ -101,7 +101,7 @@ function world(on: On, headless = true) {
       const held = state.holdNextRegistration;
       state.holdNextRegistration = null;
       if (held) await held;
-      return on ? reply(200, REGISTRATION) : reply(404, HEADLESS_OFF);
+      return on ? reply(200, onePress ? { ...REGISTRATION, keyboardShortcuts: true, onePressShortcuts: true } : REGISTRATION) : reply(404, HEADLESS_OFF);
     }
     if (!state.headless && path.startsWith("/dispatch/")) return reply(404, HEADLESS_OFF);
     if (path.startsWith("/dispatch/inbox")) {
@@ -332,6 +332,23 @@ test("the banner's Answer button counts what the command would open, and a press
   expect(state.toasts).toContain("Opening 2 questions, oldest first.");
   expect(state.asks.map((ask) => ask.header)).toEqual(["task r1", "task r2"]);
   expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Keep" }]);
+  await ui.unmount();
+});
+
+// The preview-off half is the test above: the same two waiting questions draw "Answer 2".
+test("under one-press shortcuts the banner draws no Answer button, whatever is waiting", async ($, on) => {
+  const { clock, state } = world(on, true, true);
+  await start($, clock);
+  state.items = [question("r1", 1), question("r2", 2)];
+  await clock.advance(ACTIVE_POLL_MS);
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  // The banner is drawn, so the missing button is not a missing band.
+  expect(await ui.find({ type: "Text", text: /Health/ })).toBeDefined();
+  // In the terminal the line of screen keys stands in for every banner button.
+  expect(await ui.find({ type: "Button", key: "inbox-toggle" })).toBeUndefined();
+  expect(await ui.find({ key: "answer" })).toBeUndefined();
+  expect((await ui.findAll({ type: "Button" })).some((button) => /Answer/.test(String(button.props.label)))).toBe(false);
   await ui.unmount();
 });
 

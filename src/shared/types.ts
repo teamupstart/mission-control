@@ -3725,10 +3725,12 @@ export type InspectorPrState = (typeof INSPECTOR_PR_STATES)[number];
  * remedy and the only one - a diff too large to hold in memory is declined until the
  * author shrinks it. `empty-response` has a shorter ceiling because a changed prompt
  * may help. `transient` delays a GitHub retry without incrementing the count.
+ * `too-large` stops automatic attempts on this head after incomplete coverage
+ * or failed serial review. The worker continues observing pushes.
  * `persistent` covers other failures, such as denied access or a model timeout.
  * Only a limited number of pushes can end a persistent wait early.
  */
-export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent", "empty-response", "transient"] as const;
+export const INSPECTOR_FAIL_KINDS = ["push-fixable", "persistent", "empty-response", "transient", "too-large"] as const;
 export type InspectorFailKind = (typeof INSPECTOR_FAIL_KINDS)[number];
 
 export const INSPECTOR_SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
@@ -3810,7 +3812,10 @@ export interface InspectorPr {
    * push is entitled to end it early. Reset alongside `failCount` by a completed round.
    */
   lastFailKind: InspectorFailKind | null;
-  /** Epoch ms before which this PR is not retried. Null when it is due now. */
+  /** Consecutive empty GitHub reviews, independent of reply and GitHub failures. */
+  emptyReviewBytes?: number | null;
+  emptyReviewCount?: number;
+  /** Epoch ms before which this PR is not retried. Null when due or blocked as too large. */
   nextAttemptAt: number | null;
   /**
    * The head we last STARTED work on, whether or not that work finished.

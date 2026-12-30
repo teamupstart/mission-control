@@ -130,9 +130,9 @@ retry or fallback. To read workflow definitions, Personas, Session Actions and C
 ## Workflow authoring through MCP
 
 The `workflow_library` MCP tool lets a session read Mission Control's workflow library through
-the MCP server alone, with no Workflow Builder involved. It is a preview behind the
-`workflow-mcp-authoring` flag in Settings > Advanced, and only the operator can turn it on. It
-reads, validates, and writes drafts, Personas and custom Session Actions directly. Publishing a
+the MCP server alone, with no Workflow Builder involved. It is on by default behind the
+`workflow-mcp-authoring` flag in **Settings > Feature flags > Advanced**, and only the operator can
+toggle it. It reads, validates, and writes drafts, Personas and custom Session Actions directly. Publishing a
 version, changing a built-in's round limits, and editing a Persona in use or the built-in Grill
 action raise an Inbox card instead, and only your answer applies them; see
 [approval cards](#approval-cards).
@@ -290,7 +290,7 @@ See [the workflow builder's warnings](library-and-line.md#warnings-and-repair-re
 | Code | Status | When |
 | --- | --- | --- |
 | `caller_required` | 403 | The call carries the machine token but no current signed session credential |
-| `flag_disabled` | 403 | The `workflow-mcp-authoring` preview is off (the tool stays listed), or a Persona write asks for repository access while that preview is off |
+| `flag_disabled` | 403 | The `workflow-mcp-authoring` flag is off (the tool stays listed), or a Persona write asks for repository access while that flag is off |
 | `invalid_input` | 400 | An unknown operation, input that fails its schema, a bad cursor, both `stages` and `graph`, or a request body over the size limit |
 | `not_found` | 404 | No workflow, version, Persona or Session Action has that id |
 | `revision_conflict` | 409 | A revision token is not the live revision; `current` carries it |
@@ -1311,6 +1311,10 @@ call through its atomic task-completion path. Assigned-agent completions remain 
 work resumes, and dependency edges still require their own bound episode's merge.
 
 ### Command nodes
+
+This section describes V1. In a [Workflows V2](workflows-v2.md#commands) workflow a Command uses the same
+settings, but runs in the session's own checkout, and a timeout or a crash goes back to the session
+instead of stopping the run.
 
 A **Command** represents a deterministic command gate instead of a model review. **A
 configured, authorized Command runs its argv, and a non-zero exit fails the submission** - the
@@ -4759,6 +4763,28 @@ where available. A reviewer who cannot verify a fix leaves the finding open.
 If a reviewer cites invalid proof to close a finding, Inspector retries just
 that reviewer once with fresh evidence. A second rejection keeps the merge
 on hold. Only Inspector can provide the required audit from its own review call.
+
+If a reply is malformed, mismatches its assignment or contradicts a finding
+by claiming it was resolved, Inspector can ask that unit once for a correction.
+The extra call spends the existing work and retry allowance. A clean replacement
+cannot erase a finding on a changed path or a question tied to an assigned item.
+Resubmit also preserves findings and assigned questions from a failed correction.
+Inspector stops for operator action if it cannot safely preserve a reported
+issue or obligation, or if the correction fails. The merge stays on hold.
+
+After a stop, **Resubmit** on the same snapshot can continue at the first
+unfinished unit. Inspector rechecks the earlier receipts and their original
+audits, including the instructions for any correction already spent. Resubmitting
+does not grant another automatic correction for that unit. A change to the head,
+publication tree, base, repository snapshot, review plan, prompt, supplied
+evidence, prior findings or reviewer settings requires a full review. Only a
+complete verified review can pass. Older checkpoints created before this
+capability remain local to the original attempt.
+
+For diagnosis, look for `event=inspector_unit` in `daemon.log`. The entry
+identifies the unit role, decision, reason, reused and retried counts, and
+which assignment check failed with counts. It omits prompt and reply text,
+repository paths and tool arguments.
 
 An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout

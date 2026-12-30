@@ -1564,7 +1564,11 @@ test("Command palette workStreamProvider is pure, filters by kind, and hoists ne
   assert.ok(res.rows.some((r) => r.title === "Filter to All streams"));
 
   // Flag off emits zero work-stream rows.
-  const resOff = searchPalette("payments", { ...stores, featureFlags: FEATURE_FLAGS_DEFAULTS }, null);
+  const resOff = searchPalette(
+    "payments",
+    { ...stores, featureFlags: { enableAll: false, overrides: { [WORK_STREAMS_FLAG_ID]: false } } },
+    null,
+  );
   assert.equal(resOff.rows.some((r) => r.kind === "work-stream"), false);
 });
 

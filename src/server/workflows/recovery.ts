@@ -80,6 +80,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   inspector_review: "resume",
   inspector_review_backoff: "resume",
   inspector_review_error: "resume",
+  inspector_review_too_large: "decision",
   inspector_round_limit: "dismiss",
   inspector_unadopted_pr: "resume",
   inspector_working_tree_not_pushed: "resume",
@@ -189,7 +190,7 @@ export function inspectorRecoveryCanRecheck(
     || run.status === "waiting_for_new_head"
     || (run.status === "waiting_for_session"
       && (run.phase === "pr_handoff" || run.phase === "inspector_head_mismatch"))
-    || (run.status === "blocked" && run.phase === "inspector_disabled")
+    || (run.status === "blocked" && (run.phase === "inspector_disabled" || run.phase === "inspector_review_too_large"))
     // Reopens only on a GitHub read that saw the pull request open, so a recheck of one that
     // really closed changes nothing. See `reopenClosedInspectorGate`.
     || (run.status === "blocked" && run.phase === "inspector_pr_closed")

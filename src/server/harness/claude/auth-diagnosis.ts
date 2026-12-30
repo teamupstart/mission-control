@@ -39,7 +39,7 @@ export function isClaudeAuthFailureText(text: string): boolean {
 
 /** One line of a diagnosis: secrets scrubbed, whitespace collapsed, bounded. */
 export function boundedAuthDetail(text: string): string {
-  const flat = scrubSecrets(text.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim();
+  const flat = scrubSecrets(text).replace(/\s+/g, " ").trim();
   return flat.length > 400 ? `${flat.slice(0, 399)}…` : flat;
 }
 

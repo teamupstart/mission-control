@@ -735,6 +735,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
     actualModel: id.optional(),
     billing: workloadBilling.optional(),
     capabilityReason: capabilityReason.optional(),
+    unverifiedObligations: z.literal(true).optional(),
     resetAt: z.number().int().positive().optional(),
     providerFailure: z.enum(["retryable", "token_exhausted", "authentication", "turn_limit"]).optional(),
     providerAuthFailure: providerAuthFailureKind.optional(),

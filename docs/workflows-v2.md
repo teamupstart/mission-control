@@ -1,8 +1,8 @@
 # Workflows V2 (preview)
 
 Workflows V2 is a second engine for [workflows](workflows.md). It does the same job with fewer rules:
-a session hands in its work, judges review it, and their findings go back in one message until the
-work passes or an inbox card asks you what to do.
+a session hands in its work, Commands and judges check it, and what they find goes back in one message
+until the work passes or an inbox card asks you what to do.
 
 It is off until you turn on **Workflows V2** under **Settings > Feature flags**. The preview is
 opt-in, so **Enable all feature flags** leaves it off. Each workflow belongs to one engine for good.
@@ -19,16 +19,17 @@ Everything in [Workflows](workflows.md) keeps describing V1, which V2 doesn't ch
    later changes nothing the judges are given. A copy that fails is tried again for two minutes. Then
    the judges get the last commit, or the summary and the evidence alone if the repository can't be
    read at all, and a note says what was missing.
-3. **The judges review the copy.** Each stage's judges run together. A judge that can't run is tried
-   again for about an hour and then skipped with a note.
-4. **Findings go back.** When a stage has finished and a judge wants changes, the session gets every
+3. **The judges review the copy.** Each stage's members run together. A judge that can't run is tried
+   again for about an hour and then skipped with a note. Judges also get the result of every Command,
+   with the end of its output. [Commands](#commands) run in the session's own checkout.
+4. **Findings go back.** When a stage has finished and a judge wants changes or a Command failed, the session gets every
    finding of that stage in one message, once it is idle. A judge that passed isn't asked again in
    later rounds, unless the workflow says to recheck it after a repair, or **Skip judges that already
    passed** is off in **Settings > Workflows**.
 5. **Steps run.** A Session Action in the workflow, such as **Pull Request**, starts once the judges
-   before it have passed the work. See [Steps](#steps).
-6. **The work passes** when every judge has passed it and every step is over. If a judge or a step
-   was skipped or switched off, the run says **Passed with notes** and lists why.
+   and Commands before it have passed the work. See [Steps](#steps).
+6. **The work passes** when every judge and Command has passed it and every step is over. If one was
+   skipped or switched off, the run says **Passed with notes** and lists why.
 
 A restart of Mission Control at any point carries on from there.
 
@@ -82,6 +83,57 @@ includes who passed the work, and the open findings and notes the description ha
 Its notes name commits the judges never saw, commits that weren't pushed, and files that weren't
 committed. **Review again** starts another run.
 
+## Commands
+
+A workflow uses the Commands you set in [Library > Commands](library-and-line.md#commands), with the
+same command lines, per-repository exceptions, time limits and allowed runs as V1. Where they run and
+what a problem leads to is different:
+
+- **They run in the session's own checkout**, where everything is installed already, uncommitted files
+  included. The Commands of one run take turns. V1 and V2 together stay within one limit on Commands
+  running at once.
+- **A Command runs again in every round** until its allowed runs are used up. For tests, lint,
+  typecheck, build and documentation that is one run unless you raise **How often this Command may run**. After that the
+  judges get its earlier result. A restart, or a Command that never started, uses none.
+- **A task with several repositories** runs it once in each changed one. Together that is one run, and
+  it fails if any of them fails.
+
+| What happened | Result |
+|---|---|
+| Exit code 0 | Passed |
+| Any other exit code | Failed. The session gets the end of the output |
+| It took longer than its time limit | Failed, with what it printed until then |
+| It was killed, or couldn't start for another reason | Tried once more, then failed |
+| No Command is set for the repository | Skipped with a note, also on **Block** |
+| Commands are off, the repository isn't trusted, or the tool isn't there | The Command's own setting: **Skip** goes on with a note, **Block** opens a card |
+| Its allowed runs are used up | The same setting |
+
+The last 64 KB of the output are kept with the run. The session and the judges get the last 4,000
+characters, and the session can read the rest with `read_workflow_command_output`. When a Command looks
+like it doesn't belong to the repository, such as `make test` without a Makefile, the session can
+propose the right one with `configure_workflow_command`. You confirm it in the inbox, and the run that
+failed doesn't count.
+
+If Mission Control stops in the middle of a Command, it ends the Command's processes at the next start
+and runs it again. When it can't tell for two minutes whether they are gone, it runs the Command anyway
+and says so in a note.
+
+**CodeRabbit** reviews a temporary checkout of the round's copy, which is removed afterwards. Findings at
+its severity or above go back to the session. If it gives no result, for any reason, it is skipped with
+a note, whatever its setting says.
+
+**Local Inspector** is a judge that is kept in the list of Commands. It is one model call, on the provider
+and model of [GitHub Inspector](inspector-and-shipping.md), with the repository's own brief and rules.
+On Claude it can open files in the checkout. On other providers it reviews the diff alone, and the run
+says so. A finding stays open until it says that it is gone. It is skipped with a note when its preview,
+Inspector or **Review in the workflow before the pull request opens** is off, the repository isn't
+trusted, its allowed runs are used up, or it can't run for about an hour. It never opens a card: at the
+judge limit, or when no repair rounds are left, it is switched off for the run. It runs nothing, so it
+also works while Commands are switched off.
+
+Of CodeRabbit's and Local Inspector's lists of findings, the first 64 KB are kept, with a note when a
+list was longer. The findings that go back to the session don't depend on it.
+
 ## A run keeps itself going
 
 **A session that forgets to submit** is reminded once, two minutes after it stopped. If it stops
@@ -105,7 +157,9 @@ is, and so does the session's card when no run is open yet or you may need to do
 | A session that hit its usage limit | It is told to go on a minute after the limit resets |
 | A conversation that is too long to go on | You compact it, or the task gets a new session |
 | The copy | Two minutes of tries, then the last commit or the evidence alone |
-| A judge | It answers, or it is skipped after about an hour of tries |
+| A judge, or Local Inspector | It answers, or it is skipped after about an hour of tries |
+| A Command | It ends, or its time limit does it |
+| Processes an earlier Command left behind | They are ended. After two minutes of tries the next Command starts anyway |
 | A message to arrive | It is sent again |
 | A session that is gone | The task's next session takes the run over and gets the findings again. The run ends with its task, or after 24 hours |
 | A step | It is done, it is skipped after its reminders, or you skip it |
@@ -114,8 +168,9 @@ is, and so does the session's card when no run is open yet or you may need to do
 
 Four waits have no time limit: a workflow you start by hand, Preview delivery, a session you paused,
 and a session whose turns Mission Control can't see the end of. The last one is a Gemini session in a
-terminal, or a session without Mission Control's hooks. It has to submit by itself, or you submit for
-it. At a step, such a session's new commit or pull request ends the step, and so does submitting.
+terminal, a session without Mission Control's hooks, or one whose last turn has no end in its
+transcript. It has to submit by itself, or you submit for it. At a step, such a session's new commit
+or pull request ends the step, and so does submitting.
 
 **A judge that can't run** is tried again after 1, 2, 4, 8, 15, 15 and 15 minutes. These are tries, not
 hours on the clock, so a computer that sleeps doesn't use them up. When Claude is out of usage and
@@ -137,6 +192,7 @@ its reason is gone, also after a restart and after the session has ended. **Remi
 |---|---|---|
 | Repair rounds used up | The last allowed repair round still has findings | 5 more rounds, 15 more rounds, accept the work as it is, stop the run |
 | A judge reached its limit | One judge sent the work back more often than the workflow allows, and the workflow says to ask you | 5 more rounds for that judge, 15 more rounds, switch the judge off, stop the run |
+| A Command can't run | It is set to **Block**, and Commands are off, the repository isn't trusted, the tool isn't there, or its allowed runs are used up | Try again, which allows one more run, skip it for this run, stop the run |
 | No judge could run | Every judge that was due in this round was skipped because it couldn't run | Continue without review, stop the run |
 | No pull request | The run has finished, and a repository it changed has no pull request | Ask the session again, close the card |
 
@@ -156,7 +212,8 @@ and the run's notes say so.
 
 **Runs** lists V1 and V2 runs together. A V2 run has "(V2)" after its workflow's name. Its page says in
 one sentence what is going on and when that changes by itself, and shows its pull requests, the open
-findings and what each judge said in the newest round. **What happened** lists the newest events: rounds, reminders,
+findings and what each member said in the newest round. **Commands** shows each Command's line, exit code, time and, with
+**Show output**, what it printed. If a Command wasn't run again, that is its last result. **What happened** lists the newest events: rounds, reminders,
 failed turns and what was done about them. The buttons are the ones that do something right now:
 
 - **Submit now** has the judges review the work as it is, without waiting for the session.
@@ -174,7 +231,6 @@ delivery off or take back the repository's trust.
 The preview grows in phases. For now, a V2 workflow:
 
 - is created, published and bound through the API. It isn't in the Library or in any picker yet.
-- can't have Commands. Publishing one with a Command is refused.
 - can be given to a task through the API and MCP, but isn't in any picker. An ensemble or a local plan
   can't use one.
 - keeps its session where it is: the session can't move to a terminal or be put to sleep.
@@ -190,10 +246,11 @@ their end, and a task that already names a V2 workflow still gets it.
 | What | Where |
 |---|---|
 | Lists stored in the database, card choices, labels, what isn't open yet | `src/shared/workflow-v2/` |
-| Engine, store, judges, messages, cards | `src/server/workflows-v2/` |
+| Engine, store, messages, cards | `src/server/workflows-v2/` |
+| Judges, Commands, CodeRabbit, Local Inspector | `src/server/workflows-v2/members/` |
 | Run page | `src/web/workflows-v2/` |
 | Tables | `workflow2_*` in `src/server/db.ts` |
-| Copies | `refs/mission-control/workflows-v2/` in the repository, evidence and diffs in `workflow-v2-evidence/` under the state directory |
+| Copies | `refs/mission-control/workflows-v2/` in the repository, evidence, diffs and Command output in `workflow-v2-evidence/` under the state directory. CodeRabbit's temporary checkouts are in `workflow-v2-checkouts/` |
 
 `decide.ts` is a pure function: the facts of a run in, what to do next out. The engine writes each
 step to the database before it carries it out, and looks at every open run again every five seconds,
@@ -211,6 +268,11 @@ function, whether a session has stopped on its own, and gives the reason when it
 failures are counted in the run's `outage_json` by `outage.ts`, which also holds the list of retries.
 How a terminal session's turn ended comes from its transcript, through `turnEnd` in the harness's
 transcript spec. A harness that can't tell has `null` there.
+
+A Command's process is written to its row (`process_json`) before it may start and cleared when its
+whole process group is gone. `processes.ts` ends what a stopped daemon left behind. If the process that
+watches a Command was killed as well, nobody can prove whose group it is, so it is never signalled, and
+the two minutes apply. Judges and Local Inspector share one loop for model calls, `members/ask-model.ts`.
 
 The two engines don't import each other. V2 reads shared workflow code through
 `src/server/workflows-v2/library.ts` alone (Oxlint `repository/workflow-engine-boundary`), and the

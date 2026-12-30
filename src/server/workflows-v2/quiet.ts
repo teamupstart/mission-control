@@ -85,7 +85,7 @@ export function holding(facts: QuietFacts): Exclude<Quiet, { quiet: true }> | nu
 
   if (!facts.ended) {
     const settled = idleSince + V2_TIMES.quiet();
-    return now < settled ? not("session_work", settled, "The session has just stopped.") : UNSEEN;
+    return now < settled ? not("session_work", settled, "The session has just stopped.") : NO_END;
   }
   return null;
 }
@@ -108,6 +108,10 @@ export function quiet(facts: QuietFacts): Quiet {
 
 const UNSEEN = not("session_unseen", null,
   "Mission Control can't see how this session's turns end, so it never submits for it. The session submits, or you do.");
+
+/** Its turns can be seen. The end of this one just isn't in its transcript, or isn't yet. */
+const NO_END = not("session_unseen", null,
+  "Mission Control didn't find the end of this session's last turn, so it doesn't submit for it. The session submits, or you do.");
 
 const FAILED: Record<Exclude<FailureKind, "context_overflow">, string> = {
   exhausted: "The session hit its usage limit.",

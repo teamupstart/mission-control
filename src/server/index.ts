@@ -854,6 +854,8 @@ const workflows = new WorkflowManager(registry, personas.store, {
 const workflowsV1 = new V1WorkflowEngineAdapter(workflows);
 const workflowsV2 = new WorkflowsV2({
   registry, reviews, workflows: personas.store, schedule: reviewScheduler, inject: injectWorkflowPrompt,
+  // The same limit V1's Commands follow, so the two engines together run no more than you allow.
+  scheduleCommand: checkScheduler, commands: workflowCommands,
   canBindSession: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
   afterWorkSkills,
   followCi: () => getForemanConfig().trackCiFailures,

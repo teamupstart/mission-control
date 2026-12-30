@@ -56,7 +56,7 @@ import {
   parseMarker,
   reviewHeader,
 } from "./marker.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets, scrubSecrets } from "../util/scrub-secrets.ts";
 import { configuredGitHubRepositories } from "../github/repository.ts";
 import { maybeMerge, type WorkflowGateReader } from "../shipping/merge.ts";
 import { reviewBaseChanged } from "@shared/shipping.ts";
@@ -501,7 +501,7 @@ function noteFailure(
     : failure === "push-fixable" ? now + BACKOFF_CEILING_MS
     : failure === "empty-response" ? now + Math.min(backoffMs(failCount), 15 * 60_000)
     : now + backoffMs(failCount);
-  reason = scrubSecrets(reason.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim().slice(0, 500);
+  reason = scrubSecrets(reason).replace(/\s+/g, " ").trim().slice(0, 500);
   console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${nextAttemptAt === null ? "blocked" : new Date(nextAttemptAt).toISOString()} ${reason}`);
   updateInspectorPr(
     pr.key,
@@ -1324,7 +1324,7 @@ async function answerFollowUp(
   if (result.kind !== "ok") return noteFailure(pr, `reply failed: ${result.reason}`, tick, run.failureKind);
   const answer = result.value as InspectorReply;
 
-  const reply = scrubSecrets(answer.reply.trim());
+  const reply = scrubCodeSecrets(answer.reply.trim());
   if (!reply) return false;
   if (inspectorPosture(getInspectorConfig(), pr.cwd, pr.repoRoot) !== "live") return false;
 

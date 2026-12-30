@@ -5,7 +5,7 @@ import { INSPECTOR_UNIT_QUERY_BYTES, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shar
 import { approvedPath } from "@shared/repository-policy.ts";
 import { buildInspectorUnitPrompt, buildLocalReviewPrompt, REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { DEFAULT_DIFF_BYTES, resolveMaxDiffBytes } from "../inspector/review-core.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { cleanCrlf } from "./repository-artifact/line-endings.ts";
 import { enumerate, InventoryGap, openInventory, type Inventory, type Subject, type Core, type Entry } from "./local-inspector-inventory.ts";
@@ -329,7 +329,7 @@ export async function planLocalInspector(input: Options) {
       abort.throwIfAborted();
       if (gaps) return;
       for await (const unit of pack(index, frame, patch, abort, projections, source.count)) {
-        if (scrubSecrets(unit.prompt) !== unit.prompt) throw new InventoryGap("redaction");
+        if (scrubCodeSecrets(unit.prompt) !== unit.prompt) throw new InventoryGap("redaction");
         yield unit;
       }
     }

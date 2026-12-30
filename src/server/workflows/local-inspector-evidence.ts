@@ -3,7 +3,7 @@ import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOpera
 import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
 import { locateExecutable } from "../executables/locator.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { inspectorPromptJson, type Anchor, type Assignment, type Source } from "./local-inspector-assignment.ts";
 import { digest, ReviewGap } from "./local-inspector-ledger.ts";
 import type { RepositoryViewLease } from "./persona-workload/contracts.ts";
@@ -23,7 +23,7 @@ export class MissingConsumerGap extends ReviewGap {
 }
 
 export function safeText(raw: string) {
-  if (holdsSecretShape(raw) || scrubSecrets(raw) !== raw) throw new ReviewGap("redaction");
+  if (holdsSecretShape(raw) || scrubCodeSecrets(raw) !== raw) throw new ReviewGap("redaction");
   return raw;
 }
 
@@ -63,7 +63,7 @@ export async function readPriorLocations(lease: RepositoryViewLease, call: strin
         : { text: item.text, evidenceHandleId: item.evidenceHandleId }) });
     const size = Buffer.byteLength(row) + 1;
     const overBudget = result.truncated || rendered + size + start.length + end.length > attemptBytes;
-    if (overBudget || holdsSecretShape(row) || scrubSecrets(row) !== row) {
+    if (overBudget || holdsSecretShape(row) || scrubCodeSecrets(row) !== row) {
       // The reader succeeded but the prompt cannot deliver this result. Charge
       // the read and record the refusal without a citable handle or absence.
       const audit = audits.at(-1)!;

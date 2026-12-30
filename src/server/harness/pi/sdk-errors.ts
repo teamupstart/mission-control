@@ -1,3 +1,7 @@
+import { REDACTED, scrubSecrets } from "../../util/scrub-secrets.ts";
+
+export { REDACTED };
+
 /**
  * What went wrong with a managed Pi session, in words an operator can act on.
  *
@@ -34,43 +38,6 @@ export type PiFailureKind =
 export const PI_FAILURE_MESSAGE_CAP = 400;
 
 /**
- * Fragments that must never leave this boundary, whatever surrounds them.
- *
- * These are matched on the SHAPE of the secret rather than on the wording around it, so a
- * provider that reformats its error next release does not silently start leaking. Bedrock
- * failures are the reason the list exists: an expired-token error from AWS quotes the
- * request's own `Authorization` header and its `X-Amz-Security-Token` back at the caller,
- * and an SSO refusal can carry the session token inline.
- */
-const SECRETS: readonly RegExp[] = [
-  // AWS access key ids: AKIA/ASIA/AROA/AIDA + 16 uppercase alphanumerics.
-  /\b(?:AKIA|ASIA|AROA|AIDA|ANPA|ANVA|ABIA|ACCA)[A-Z0-9]{16}\b/g,
-  // Credential assignments, including JSON keys and quoted values with escaped quotes.
-  /["']?\b(?:aws_)?(?:secret_access_key|session_token|security_token|access_key_id|api[_-]?key|client_secret|refresh_token|id_token|access_token|password)\b["']?\s*[=:]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)/gi,
-  // A scheme-and-token pair, BEFORE the `Authorization` rule below rather than after it.
-  //
-  // The order is the whole of this fix. `Authorization: Bearer <token>` is the commonest
-  // header shape there is, and a whitespace-bounded value pattern consumes only the word
-  // `Bearer` from it - leaving the token, and destroying the very word this rule needs to
-  // find it by. Redacting the pair first means the generic rule below can only ever see an
-  // already-redacted value.
-  // Case-INSENSITIVE, because a provider that lowercases its echo (`bearer <token>`) is
-  // still echoing the token, and this rule is the only one that would have caught it: the
-  // `Authorization` rule below needs the header name, which a bare scheme does not carry.
-  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
-  // Authorization headers, whatever scheme they name, INCLUDING the scheme's own token.
-  // `\S+` alone stops at the first space, which on a two-part credential is exactly where
-  // the secret begins.
-  /\bAuthorization\b\s*[=:]\s*(?:[A-Za-z][\w-]*[ \t]+)?\S+/gi,
-  /\bX-Amz-(?:Security-Token|Credential|Signature)\b\s*[=:]\s*\S+/gi,
-  // JSON web tokens, which carry an identity whether or not they are still valid.
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-];
-
-/** The placeholder a removed secret leaves behind, so the redaction is visible. */
-export const REDACTED = "[redacted]";
-
-/**
  * Strip credential material from a provider message and bound what is left.
  *
  * Applied to EVERY string this driver puts into an event, a thrown error or a log line -
@@ -93,9 +60,7 @@ export function redact(text: string): string {
  * 400-character Bedrock AccessDeniedException that quotes a full IAM ARN back at us.
  */
 function redactWithin(text: string, cap: number): string {
-  let out = text;
-  for (const pattern of SECRETS) out = out.replace(pattern, REDACTED);
-  out = out.replace(/\s+/g, " ").trim();
+  const out = scrubSecrets(text).replace(/\s+/g, " ").trim();
   // A floor, so a future remedy longer than the cap truncates ITSELF rather than computing a
   // negative budget and slicing the detail away to nothing.
   const room = Math.max(cap, MIN_DETAIL_BUDGET);

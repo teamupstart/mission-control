@@ -6,7 +6,7 @@ import type { InspectorComment, InspectorMode, InspectorSeverity } from "@shared
 import { nullAsAbsent } from "../llm/json-schema.ts";
 import type { CommentableLines } from "./diff-lines.ts";
 import { BODY_ONLY_FINDINGS_MARKER, fingerprint, reviewHeader } from "./marker.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 
 // What the reviewer is allowed to say, and what we actually do with it.
 //
@@ -272,7 +272,7 @@ export function planReview(input: PlanInput): ReviewPlan {
   return {
     inline,
     demoted,
-    body: scrubSecrets(reviewBody(verdict.summary, demoted, droppedOverCap, mode, round)),
+    body: scrubCodeSecrets(reviewBody(verdict.summary, demoted, droppedOverCap, mode, round)),
     resolve,
     resolveLocal,
     droppedOffDiff,
@@ -335,8 +335,8 @@ function carriedDrafts(input: PlanInput, raised: Set<string>): PlannedComment[] 
       path: row.path,
       line: snapToLine(fileLines, row.line),
       severity: row.severity,
-      title: scrubSecrets(row.title),
-      body: scrubSecrets(row.body),
+      title: scrubCodeSecrets(row.title),
+      body: scrubCodeSecrets(row.body),
       carried: true,
     });
   }
@@ -385,8 +385,8 @@ function findingPath(path: string): string {
 }
 
 function normalizeFinding(finding: InspectorVerdict["findings"][number], path: string): LocalInspectorFinding {
-  const title = scrubSecrets(finding.title);
-  return { ...finding, path, title, body: scrubSecrets(finding.body), fingerprint: fingerprint(path, title) };
+  const title = scrubCodeSecrets(finding.title);
+  return { ...finding, path, title, body: scrubCodeSecrets(finding.body), fingerprint: fingerprint(path, title) };
 }
 
 export function planLocalReview(input: {
@@ -421,6 +421,6 @@ export function planLocalReview(input: {
   return {
     findings,
     blocked: findings.some(f => SEVERITY_RANK[f.severity] <= SEVERITY_RANK[blockingSeverity]),
-    summary: scrubSecrets(verdict.summary).trim(),
+    summary: scrubCodeSecrets(verdict.summary).trim(),
   };
 }

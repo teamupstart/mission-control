@@ -5,7 +5,7 @@ import { closeSync, constants, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { locateExecutable } from "../executables/locator.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { FULL_SHA } from "./commit-id.ts";
 import type { RepositoryViewLease } from "./persona-workload/contracts.ts";
 import { streamRepositoryGit } from "./persona-workload/git.ts";
@@ -276,7 +276,7 @@ export async function enumerate(subject: Subject, store: Inventory) {
         oldId: String(row.oldId ?? empty), newId: String(row.newId ?? empty), status: row.status as Pair["status"] };
       const id = sha256(JSON.stringify([raw.toString("hex"), fields]));
       const safe = !row.ambiguous && Buffer.from(path).equals(raw) && approvedPath(path) && approvedPath(path.normalize("NFKC"))
-        && !/[<>]/.test(path) && scrubSecrets(path) === path;
+        && !/[<>]/.test(path) && scrubCodeSecrets(path) === path;
       yield { ...fields, id, path: safe ? path : null };
     }
   }

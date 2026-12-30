@@ -285,7 +285,9 @@ Five things stand in the way of that:
 4. **Every finding must name a file the PR changed.** One that doesn't is discarded - so
    "read a secret and repeat it" produces a comment with nowhere to land.
 5. **A secret scrubber** on every outbound string, including the review summary, which is
-   the one output rule 4 does not constrain.
+   the one output rule 4 does not constrain. It uses `scrubCodeSecrets` from the shared
+   [credential redaction](security.md#credential-redaction) module so code-review prose about
+   auth stays readable while credentials are stripped.
 
 **Codex and Gemini GitHub reviews use the supplied diff only.** They receive no repository
 tools and cannot check a caller in another file. The separate [Local Inspector](#local-inspector-preview)

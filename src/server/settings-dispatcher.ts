@@ -38,6 +38,8 @@ export type SettingDescriptor = Descriptor & (
 
 /** Owner validation can fail after merging with the current config. */
 export class InvalidSettingValue extends Error {}
+/** A refusal whose sentence was written for the person asking, so the tool may repeat it. */
+export class RefusedSettingValue extends InvalidSettingValue {}
 export class ProtectedSettingValue extends Error {
   constructor(readonly destination: string) {
     super(`Manage this setting in ${destination}.`);
@@ -133,6 +135,7 @@ export function dispatchSetting(
     if (setting.access === "read-only") return settingsFailure("read_only");
     return writeSetting(setting, request, authorize);
   } catch (error) {
+    if (error instanceof RefusedSettingValue) return settingsFailure("invalid_value", error.message);
     if (error instanceof InvalidSettingValue) return settingsFailure("invalid_value");
     if (error instanceof ProtectedSettingValue) return settingsFailure("protected", error.message);
     // Owner exceptions may include paths, input or config contents. Keep those out of tool responses and logs.

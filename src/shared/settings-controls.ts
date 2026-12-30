@@ -27,6 +27,7 @@ import { HEADLESS_ROWS } from "./headless-shortcut-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "./voice-wake-word.ts";
 import { VOICE_CONVERSATION_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -972,6 +973,28 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["bagel", "split", "next message", "utterance", "always-on", "word"],
     kind: "jump",
     backup: backupDomains("voice"),
+  },
+  {
+    id: "voice-wake-word-required",
+    label: "Require a wake word",
+    description: "Always-on listening ignores speech that does not start with your wake word.",
+    category: "voice",
+    anchor: "voice/wake-word",
+    keywords: ["houston", "wake word", "hotword", "always-on", "listening", "background talk"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+    featureFlag: VOICE_WAKE_WORD_FLAG,
+  },
+  {
+    id: "voice-wake-word",
+    label: "Wake word",
+    description: "The word that starts a message in Always-on listening. Houston unless you change it.",
+    category: "voice",
+    anchor: "voice/wake-word",
+    keywords: ["houston", "hotword", "always-on", "listening", "word"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+    featureFlag: VOICE_WAKE_WORD_FLAG,
   },
   {
     id: "voice-hotkey",

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44978 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44990 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1481,7 +1481,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-answer-length\`|Spoken answer length|default-on|Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). Say "in detail" to hear a longer answer to one message. Pressing the talk key stops it. Requires Spoken inbox announcements.|
 |\`voice-card-fill\`|Voice card fill without a name|default-on|With a question or plan card focused in the inbox, say your answer without a call sign: "first one A, second one B", "option two", "pick B" or "Postgres" fills that card, and "submit" sends a focused plan. Starting with a call sign still sends a message to that agent.|
 |\`voice-conversation\`|Push-to-talk conversations|preview|Say “talk to Sidekick” or “Sidekick, let’s talk” using the agent’s call sign, or use Conversation on a session. On release, ordinary speech goes straight to the connected session, even with a text field focused. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.|
-|\`voice-custom-words\`|Voice custom words|default-on|Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead (starts with "Sidekick: Side Kick", Strong boost), applied to dictation, routed messages and the live preview. Exact whole words only, never sound-alikes; stays on this machine.|
+|\`voice-custom-words\`|Voice custom words|default-on|In Settings > Voice > Names & routing, list words voice mishears and what it wrote instead, for dictation, messages and the live preview. Exact whole words only; stays on this machine.|
 |\`voice-first-preview-hold\`|Voice first-preview hold|default-on|In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, so room noise and typing stop flashing words like "Okay" or "Mm-hmm". What is sent, and to whom, is unchanged. Applies to the macOS listener.|
 |\`voice-form-fill\`|Voice form fill|opt-in preview|Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, options, draft answers and visible setting names. Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. Inferred sends show a two-second countdown you can stop.|
 |\`voice-inbox-replies\`|Voice replies in the inbox|default-on|File a voice request's written reply in the inbox when it was not fully spoken. Play it, mark it read, mute its agent, answer it or start a follow-up task. Its text is deleted after the retention you choose. Requires Spoken inbox announcements.|
@@ -1490,6 +1490,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-speaker-overlay\`|Speaker overlay|default-on|Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.|
 |\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
+|\`voice-wake-word\`|Voice wake word|preview|Let Always-on ignore speech until you say "Houston" or your own word. Turn it on in Voice settings.|
 |\`work-streams\`|Work streams|default-on|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
 |\`workflow-check-controls\`|Workflow check controls|preview|Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.|
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
@@ -1917,4 +1918,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "4fed316848de2053f7dc477df764ef99db7f801909d70ce410486050ca6ff78a";
+export const COPILOT_DIGEST_HASH = "d8af56a65844af4a7a3b76ee5732dc5b2503fc7a634887b1503e9adaaccab28f";

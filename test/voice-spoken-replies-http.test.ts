@@ -38,6 +38,7 @@ import { getVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
 import { featureEnabled } from "../src/server/feature-flags/index.ts";
 import { VOICE_CAPTURE_END_HEADER, VOICE_CAPTURE_START_HEADER, VOICE_CONVERSATION_FLAG, VOICE_FLAG, VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SPEECH_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_WAKE_WORD_FLAG } from "../src/shared/voice-wake-word.ts";
 import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_START_LIMIT_MS } from "../src/shared/voice-speech.ts";
 import { type VoiceCard, VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
@@ -692,12 +693,12 @@ async function automaticPlayback(t: TestContext, onsetDelayUs = 40_000, multipar
     { method: "POST", headers: owner, body: JSON.stringify(body) });
   const onsetUs = now + onsetDelayUs;
   const capturedAt = Date.now();
-  const upload = async (startUs = playback.startedUs, endMs?: number, ageUs?: number) => {
+  const upload = async (startUs = playback.startedUs, endMs?: number, ageUs?: number, text = "First word intact.") => {
     now = endMs !== undefined && ageUs !== undefined ? endMs * 1000 + ageUs : now + 1_000_000;
     const response = await server.request("/voice/utterances?revision=" + grant, { method: "POST",
       headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(startUs),
         [VOICE_SPEECH_START_HEADER]: String(onsetUs), [VOICE_CAPTURE_END_HEADER]: String(endMs ?? Math.floor(now / 1000)) },
-      body: JSON.stringify({ id: randomUUID(), text: "First word intact.", backend: "fluidaudio", capturedAt }) });
+      body: JSON.stringify({ id: randomUUID(), text, backend: "fluidaudio", capturedAt }) });
     assert.equal(response.status, 200);
     return (await response.json()).accepted;
   };
@@ -770,6 +771,62 @@ for (const [reason, accepted] of [["same grant", true], ["before grant", false],
       accepted ? [[onsetUs, job, "First word intact."]] : []);
   });
 }
+
+function requireWakeWord(t: TestContext) {
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled: true }).ok);
+  setVoiceConfig({ wakeWordRequired: true, wakeWord: "Houston" });
+  t.after(() => {
+    setVoiceConfig({ wakeWordRequired: false });
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled: false });
+  });
+}
+
+for (const text of ["Steve, check the build", "send that to Luna", "Houston, check the build"]) {
+  test(`in a conversation the wake word is not needed: "${text}" goes whole to Finch and nobody else`, async t => {
+    requireWakeWord(t);
+    const { job, player, playback, report, advance, onsetUs, upload, submitted, sessionId, notices, store } = await automaticPlayback(t);
+    assert.equal(store.wakeWordGate(), undefined);
+    assert.equal((await player.audio(job)).status, 200);
+    assert.equal((await report({ type: "started", playback })).status, 200);
+    const interruption = { ...playback, onsetUs, stoppedUs: advance(120_000) };
+    assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+    await player.poll();
+    assert.equal(await upload(playback.startedUs, undefined, undefined, text), true);
+    // The fixture fails on any ordinary delivery.
+    assert.deepEqual(submitted.map(turn => [turn.sessionId, turn.utterance.text]), [[sessionId, text]]);
+    assert.deepEqual(notices, []);
+  });
+}
+
+test("Always-on speech starts a conversation only after the wake word", async t => {
+  requireWakeWord(t);
+  const { server, store, headers, player, conversation, put, sessionId, notices } = await routedConversation(t, true);
+  await put("conversation", { action: "end", sessionId, generation: conversation().generation });
+  await flush();
+  const settle = await player.poll();
+  if (settle.speak) await player.event(settle.speak.id, "ended", "stopped");
+  assert.equal(conversation().status, "idle");
+  const say = async (text: string) => {
+    const { revision, capture } = await player.poll();
+    assert.equal(capture, true);
+    const onsetUs = store.hostNowUs();
+    const speech = (body: object) => server.request("/voice/listener/speech?revision=" + encodeURIComponent(revision), {
+      method: "POST", headers, body: JSON.stringify({ ...body, speechStartUs: onsetUs }) });
+    await speech({ phase: "start" });
+    await speech({ phase: "preview", text });
+    const response = await server.request("/voice/utterances?revision=" + encodeURIComponent(revision), { method: "POST",
+      headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(onsetUs), [VOICE_SPEECH_START_HEADER]: String(onsetUs),
+        [VOICE_CAPTURE_END_HEADER]: String(Math.ceil(store.hostNowUs() / 1000)) },
+      body: JSON.stringify({ id: randomUUID(), text, backend: "fluidaudio", capturedAt: Date.now() }) });
+    assert.deepEqual(await response.json(), { accepted: true });
+    await flush();
+  };
+  await say("Talk to Finch.");
+  assert.equal(conversation().status, "idle");
+  assert.deepEqual(notices, []);
+  await say("Houston, talk to Finch.");
+  assert.equal(conversation().target?.sessionId, sessionId);
+});
 
 for (const outcome of ["stopped", "finished"] as const) {
   for (const started of [true, false]) {

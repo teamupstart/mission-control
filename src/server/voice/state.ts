@@ -10,7 +10,8 @@ import { listenerBlock } from "./conversation-listener.ts";
 import { VOICE_CONVERSATION_FLAG } from "@shared/voice.ts";
 import { speakerStore } from "./speakers.ts";
 import { TranscriptPreview } from "./transcript.ts";
-import { FormCaptures, type FormCaptureSubscriber, type FormDeadlineResult } from "./form-capture.ts";
+import { FormCaptures, type FormCaptureSubscriber, type FormDeadlineResult, type FormWake } from "./form-capture.ts";
+import { WakePhrases } from "./wake-phrases.ts";
 import { CaptureGrants } from "./capture-grants.ts";
 import { voiceProcessBirth } from "./process-birth.ts";
 import { watchCaptureProcess } from "./capture-process.ts";
@@ -62,6 +63,7 @@ import {
 } from "@shared/voice.ts";
 import { namesSoundAlike, normalizeSpokenName, type SpokenName } from "@shared/voice-names.ts";
 import { VOICE_CUSTOM_WORDS_FLAG, type VoiceListenerVocabulary } from "@shared/voice-custom-words.ts";
+import { matchWakeWord, VOICE_WAKE_WORD_FLAG } from "@shared/voice-wake-word.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import { getVoiceConfig, onVoiceConfigChanged, setVoiceConfig } from "./config.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
@@ -1050,7 +1052,9 @@ export class VoiceStateStore {
       // later although the answer was over. Words or speech dated later belong to an answer cut off.
       if (issuedHostUs === undefined || sample.onsetUs < issuedHostUs || sample.onsetUs >= withdrawnAtUs ||
           (sample.phase !== "pause" && sample.atUs > withdrawnAtUs)) return false;
-      return this.formCaptures.report(owner, captureRevision, JSON.stringify([owner, captureRevision, sample.onsetUs]), false, sample);
+      // The reply already changed the mode, and only automatic speech is replied over.
+      return this.formCaptures.report(owner, captureRevision, JSON.stringify([owner, captureRevision, sample.onsetUs]), false,
+        ...this.wokenActivity(sample, this.wakeWordGate("finished")));
     }
     if (!kind) return false;
     const release = this.releasedCapture(submitted);
@@ -1060,7 +1064,15 @@ export class VoiceStateStore {
     const press = this.lastDirective?.press;
     if (!release && kind !== "direct" && (issued === undefined || sample.onsetUs < Math.max(issued, press ?? 0))) return false;
     const revision = this.formRevision(submitted)!;
-    return this.formCaptures.report(owner, revision, JSON.stringify([owner, revision, sample.onsetUs]), kind !== "current", sample);
+    return this.formCaptures.report(owner, revision, JSON.stringify([owner, revision, sample.onsetUs]), kind !== "current",
+      ...this.wokenActivity(sample, kind === "current" ? this.wakeWordGate() : undefined));
+  }
+
+  /** A form report without the wake word it opened with, and whether it had one. `wakeWord` is undefined when none is needed. */
+  private wokenActivity(sample: VoiceFormActivity, wakeWord: string | undefined): [VoiceFormActivity, FormWake?] {
+    if (wakeWord === undefined || sample.phase !== "words") return [sample];
+    const match = matchWakeWord(sample.text, [], wakeWord);
+    return match.kind === "heard" ? [{ ...sample, text: match.text }, "heard"] : [sample, "none"];
   }
 
   invalidateFormCapture(revision: string | undefined, onsetUs?: number) {
@@ -1073,7 +1085,7 @@ export class VoiceStateStore {
 
   // Called only after the ordinary endpoint verifies the capture and (for a hold) the release.
   finishFormCapture(owner: string | undefined, submitted: string | undefined, onsetUs: number | undefined,
-    utteranceId: string, text: string, release: ReleasedHold | undefined, formOnset?: string) {
+    utteranceId: string, text: string, release: ReleasedHold | undefined, formOnset?: string, wake?: FormWake) {
     if (!this.formCaptures.active || !owner || !this.ownsCapture(owner)) return false;
     if (formOnset !== undefined && this.formCaptureCapability() === "activity") {
       const parsed = Number(formOnset);
@@ -1082,7 +1094,7 @@ export class VoiceStateStore {
     }
     const revision = this.formRevision(submitted);
     const id = JSON.stringify([owner, revision, onsetUs ?? utteranceId]);
-    return this.formCaptures.final(owner, revision, id, onsetUs, text, release !== undefined, this.formCaptureCapability() === "activity");
+    return this.formCaptures.final(owner, revision, id, onsetUs, text, release !== undefined, this.formCaptureCapability() === "activity", wake);
   }
 
   private reconcileFormCaptures() {
@@ -1117,15 +1129,86 @@ export class VoiceStateStore {
     return true;
   }
 
-  reportTranscript(owner: string | undefined, revision: string | undefined, sample: TranscriptSample) {
-    if (!owner || !this.ownsCapture(owner) || !this.deps.config().showTranscript) return false;
+  /**
+   * The wake word while speech needs it, otherwise undefined: the only check of whether the gate
+   * applies. A phrase still being spoken needs it only while the mode is listening. A finished phrase
+   * may have waited out a spoken reply or a call, so it needs the word whatever the mode is now. A
+   * phrase released from a held key never asks.
+   */
+  wakeWordGate(phrase: "speaking" | "finished" = "speaking"): string | undefined {
+    const config = this.deps.config();
+    const required = this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_WAKE_WORD_FLAG) && config.wakeWordRequired &&
+      config.listeningMode === "always-on" && !this.conversation?.current;
+    return required && (phrase === "finished" || this.state().mode === "listening") ? config.wakeWord : undefined;
+  }
+
+  private readonly wakePhrases = new WakePhrases();
+
+  private wakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number) {
+    return JSON.stringify([owner, this.formRevision(submitted), onsetUs]);
+  }
+
+  /**
+   * The words after the wake word in a phrase still being spoken, or undefined while it is undecided.
+   * `text` is everything heard so far; without it, the last words reported count. A phrase already open
+   * whose latest words lost the wake word gives them back as they are.
+   */
+  hearWakeWord(wakeWord: string, owner: string | undefined, submitted: string | undefined, onsetUs: number, text?: string): string | undefined {
+    const phrase = this.wakePhrase(owner, submitted, onsetUs);
+    const known = this.wakePhrases.words(phrase);
+    if (text === undefined) return known;
+    const match = matchWakeWord(text, [], wakeWord);
+    if (match.kind !== "heard" && known === undefined) return undefined;
+    const words = match.kind === "heard" ? match.text : text;
+    this.wakePhrases.open(phrase, words);
+    return words;
+  }
+
+  finishWakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number) {
+    this.wakePhrases.finish(this.wakePhrase(owner, submitted, onsetUs));
+  }
+
+  /**
+   * What the live transcript may show of a report while the wake word is required, or undefined.
+   * `cut`: the report may have lost the phrase's first words, so it cannot open one.
+   */
+  private wokenSample(wakeWord: string, owner: string, revision: string | undefined, sample: TranscriptSample, cut: boolean): TranscriptSample | undefined {
+    if (sample.phase === "ready") return;
+    const known = this.hearWakeWord(wakeWord, owner, revision, sample.onset);
+    if (sample.phase === "audio") return known === undefined ? undefined : sample;
+    if (cut) return known === undefined ? undefined : sample;
+    const text = this.hearWakeWord(wakeWord, owner, revision, sample.onset, sample.text);
+    return text ? { ...sample, text } : undefined;
+  }
+
+  /**
+   * `cut` marks words that may be only the end of a long phrase. `woken` marks finished words the caller
+   * already matched and stripped of the wake word.
+   */
+  reportTranscript(owner: string | undefined, revision: string | undefined, reported: TranscriptSample,
+    { cut = false, woken = false }: { cut?: boolean; woken?: boolean } = {}) {
+    if (!owner || !this.ownsCapture(owner)) return false;
+    const wakeWord = this.wakeWordGate();
+    const { showTranscript } = this.deps.config();
+    if (!showTranscript && wakeWord === undefined) return false;
     const directive = this.directive();
     const direct = !!directive.localHold && revision?.startsWith(directive.localHold.grant + ":");
     const press = direct ? this.activeDirectPress(directive, revision) : undefined;
     if (direct) {
       if (press === undefined || press <= this.closedPreviewThroughUs || press < (this.preview?.directPress ?? -1) ||
-          (sample.phase !== "ready" && (sample.onset < press || sample.onset > this.hostNowUs()))) return false;
+          (reported.phase !== "ready" && (reported.onset < press || reported.onset > this.hostNowUs()))) return false;
     } else if (!directive.capture || this.resolveCaptureRevision(revision, directive) !== directive.revision) return false;
+    const sample = direct || woken || wakeWord === undefined ? reported
+      : this.wokenSample(wakeWord, owner, revision, reported, cut);
+    if (!showTranscript || !sample) {
+      // Accepted, so the listener goes on decoding, and silent. “Audio detected” from a phrase that ended
+      // after the wake word alone goes when the listener is ready again.
+      if (reported.phase === "ready" && this.preview?.phase && !this.preview.text) {
+        this.preview = undefined;
+        this.publish();
+      }
+      return wakeWord !== undefined;
+    }
     const grant = direct ? revision! : directive.captureRevision ?? directive.revision;
     if (this.preview?.grant !== grant || this.preview.owner !== owner) {
       this.preview = new TranscriptPreview(grant, owner, press);
@@ -2153,6 +2236,16 @@ export class VoiceStateStore {
         now - press < this.holdLimitMs() * 1000) return press;
   }
 
+  /**
+   * Whether a phrase came from a held key: one still down, released, or withdrawn since. The talk key
+   * also works in Always-on mode, while a call mutes it, so the listening mode does not say.
+   */
+  fromHeldKey(revision: string | undefined): boolean {
+    if (this.isDirectHoldRevision(revision) || (revision && this.releasedCapture(revision)) || this.withdrawnRecord(revision)) return true;
+    const directive = this.directive();
+    return this.state().mode === "push-to-talk" && directive.capture && this.resolveCaptureRevision(revision, directive) === directive.revision;
+  }
+
   /** Speech onset can reserve a spoken Cancel before the shell reports key-down.
    * This is read-only. Final delivery still requires a validated release. */
   speechCapture(revision: string | undefined, onsetUs: number, allowReleased: boolean): "direct" | "held" | "current" | undefined {
@@ -2742,6 +2835,8 @@ export class VoiceStateStore {
     const muted = automatic && config.muted;
     // Whether or not a directive is computed meanwhile: Voice off computes none.
     if (this.listeningStopped()) this.noteListeningStopped();
+    // An open phrase must not outlive the rule that opened it, or the capture it belongs to.
+    if (this.listeningStopped() || this.wakeWordGate("finished") === undefined) this.wakePhrases.clear();
     const playbackOff = config?.speech.playback === false;
     const becomingOff = playbackOff && !this.playbackOff;
     this.playbackOff = playbackOff;

@@ -17,6 +17,7 @@ import type { HeardCaptureMode } from "./voice-heard-log.ts";
 import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
+import { VOICE_WAKE_WORD_DEFAULT, WakeWordSchema } from "./voice-wake-word.ts";
 import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
 import { VOICE_FOCUS_PRIORITIES } from "./voice-focus-runtime.ts";
 import { VOICE_RESEND_RULES } from "./voice-resend.ts";
@@ -329,6 +330,10 @@ export const VoiceConfigSchema = z.object({
   endOfSpeechMs: EndOfSpeechMsSchema.default(2000),
   /** The standalone word that splits one Always-on capture into separate messages. */
   separatorWord: SeparatorWordSchema.default(VOICE_SEPARATOR_DEFAULT).catch(VOICE_SEPARATOR_DEFAULT),
+  /** With the `voice-wake-word` preview on: Always-on speech is ignored unless it starts with the wake word. */
+  wakeWordRequired: z.boolean().default(false),
+  /** Kept when the switch or the flag is off. A word this build cannot read falls back to the default. */
+  wakeWord: WakeWordSchema.default(VOICE_WAKE_WORD_DEFAULT).catch(VOICE_WAKE_WORD_DEFAULT),
   speech: z.object({
     voice: SpeechVoiceSchema.nullable().default(null),
     /** Whether a listener that can play speech may speak samples and questions aloud. */
@@ -387,6 +392,8 @@ export const VoiceConfigPatchSchema = z.object({
   captureSeconds: CaptureSecondsSchema,
   endOfSpeechMs: EndOfSpeechMsSchema,
   separatorWord: SeparatorWordSchema,
+  wakeWordRequired: z.boolean(),
+  wakeWord: WakeWordSchema,
   cancelWindow: z.object({
     enabled: z.boolean(),
     seconds: CancelWindowSecondsSchema,

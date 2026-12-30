@@ -86,7 +86,7 @@ test("every listed tool is a real Mission MCP tool, and none is on the Never lis
 
 test("every Act tool and the self-edit are refused on a wake turn (C10), and the list is the Act group", () => {
   assert.deepEqual([...COPILOT_ACT_TOOLS], ACT);
-  for (const tool of [...ACT, "update_copilot_settings"]) {
+  for (const tool of [...ACT, "update_copilot_settings", "copilot_get_daemon_environment"]) {
     assert.ok((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tool), `${tool} is refused on a wake`);
   }
   // A wake may still read, look things up, record the tip rewrite and pace itself.
@@ -171,7 +171,7 @@ test("the gate refuses Never tools from Copilot while allowing them for every ot
 
 test("every Act tool and update_copilot_settings pass on a human turn and are refused on a wake turn", async () => {
   const copilot = credentialFor("copilot-act", COPILOT_PROFILE_ID);
-  for (const tool of [...ACT, "update_copilot_settings"]) {
+  for (const tool of [...ACT, "update_copilot_settings", "copilot_get_daemon_environment"]) {
     humanResidentTurn(copilotRunId);
     assert.equal((await call(copilot, tool)).status, 200, `${tool} on a human turn`);
     db.openDb().prepare("DELETE FROM resident_iterations WHERE run_id = ?").run(copilotRunId);
@@ -417,8 +417,11 @@ test("a restricted MCP server fails closed: no tag, an unlisted call or no crede
   assert.equal(missionMcpToolOffered(allowed, "dispatch_task"), true);
   assert.equal(missionMcpToolOffered(allowed, "request_input"), true);
   assert.equal(missionMcpToolOffered(allowed, "update_copilot_settings"), true);
+  assert.equal(missionMcpToolOffered(allowed, "copilot_get_daemon_environment"), true);
   for (const tool of NEVER) assert.equal(missionMcpToolOffered(allowed, tool), false, tool);
   assert.equal(missionMcpToolOffered(null, "dispatch_task"), true);
-  // No other agent's server offers Copilot's self-edit.
+  // No other agent's server offers Copilot's self-edit or daemon environment inspection.
   assert.equal(missionMcpToolOffered(null, "update_copilot_settings"), false);
+  assert.equal(missionMcpToolOffered(null, "copilot_get_daemon_environment"), false);
+  assert.equal(missionMcpToolOffered(null, "copilot_get_daemon_environment", true), true);
 });

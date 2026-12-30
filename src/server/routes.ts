@@ -51,7 +51,7 @@ import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { grantCloneTrust, registerTrustedFolderRoutes, type TrustedFolderRouteDeps } from "./trust/folder-routes.ts";
 import { registerRepoCloneRoutes } from "./repo-clone/routes.ts";
 import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
-import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotEnvironmentRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
 import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
 import { MISSION_MCP_TOOL_HEADER } from "@shared/mission-mcp-calls.ts";
@@ -11148,6 +11148,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // What Copilot remembers about the person, its tips and the one read of their progress.
   // See `docs/copilot.md#memory`.
   registerCopilotMemoryRoutes(app, registry, deps.copilotMemory);
+  // Read-only daemon state directory and narrow host context for Copilot setup help.
+  // See `docs/copilot.md#reading-the-daemon-environment`.
+  registerCopilotEnvironmentRoutes(app, registry);
 
   // ---- achievements ----
 

@@ -1,4 +1,5 @@
 import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
+import { RUN_TASK_TOOL } from "@shared/headless-run-gate.ts";
 import { existsSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -274,8 +275,8 @@ export function assistantTurnOf(o: unknown): { text: string | null; ended: boole
 function dryRunsOf(o: unknown): string[] {
   const content = (o as { message?: { content?: unknown } } | null)?.message?.content;
   if (!Array.isArray(content)) return [];
-  return content.flatMap((block: { type?: unknown; id?: unknown; input?: { dryRun?: unknown } } | null) =>
-    block?.type === "tool_use" && block.input?.dryRun === true && typeof block.id === "string" ? [block.id] : []);
+  return content.flatMap((block: { type?: unknown; id?: unknown; name?: unknown; input?: { dryRun?: unknown } } | null) =>
+    block?.type === "tool_use" && block.name === RUN_TASK_TOOL && block.input?.dryRun === true && typeof block.id === "string" ? [block.id] : []);
 }
 
 const TASK_FILING_TOOL = /^mcp__mission-control__(?:run_task|dispatch_task)$/;

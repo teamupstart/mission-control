@@ -146,11 +146,18 @@ export function approvesTrust(message: string, asked: string | null = null, repo
   const question = asked !== null && endsWithQuestion(asked) && /\btrust/i.test(asking);
   const names = (text: string, name: string) =>
     name !== "" && new RegExp(String.raw`(?<![\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\w-])`, "i").test(text);
-  // The question names the repository, or says "it" where this is the only one mentioned.
-  const named = question && (names(asking, repoName) || (names(asked!, repoName) && !otherRepos.some((other) => names(asked!, other))));
+  // Another repository mentioned in the text, not counting a name that is only part of this one's path.
+  const another = (said: string) => otherRepos.some((other) => names(repoName === "" ? said : said.split(repoName).join(" "), other));
+  // The question asks about this repository alone, or says "it" where this is the only one mentioned.
+  const named = question && !another(asking) && (names(asking, repoName) || (names(asked!, repoName) && !another(asked!)));
   // A trust question about another repository is what this reply answers.
   if (question && !named) return false;
-  if (TRUST_ORDER.test(text)) return !text.split(/(?<=[.!])\s+|\n+/).some((sentence) => /\btrust/i.test(sentence) && CONDITIONAL.test(sentence));
+  if (TRUST_ORDER.test(text)) {
+    // What an order names as its object, up to the end of its clause.
+    const objects = [...text.matchAll(/\btrust\b([^,;.!\n]*)/gi)].map((match) => match[1]!);
+    if (objects.some((object) => another(object) && !names(object, repoName))) return false;
+    return !text.split(/(?<=[.!])\s+|\n+/).some((sentence) => /\btrust/i.test(sentence) && CONDITIONAL.test(sentence));
+  }
   return named && AFFIRMS.test(text) && !REVISES.test(text);
 }
 

@@ -1,8 +1,8 @@
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeProjectDir, CLAUDE_PROJECTS_DIR } from "../harness/claude/project-dir.ts";
-import { asksToFinish } from "@shared/headless-run-gate.ts";
-import { asksPreview } from "@shared/home-dispatch.ts";
+import { asksToFinish, endsWithQuestion } from "@shared/headless-run-gate.ts";
+import { asksPreview, callsOff, startTimingFor } from "@shared/home-dispatch.ts";
 import { assistantTurnOf, succeededCallsOf, typedPromptOf } from "../harness/claude/transcript.ts";
 
 // What the person typed in the Claude Code session that is calling `run_task`, read from that
@@ -81,7 +81,7 @@ export interface TypedConversation {
   spent: boolean;
   /** How many of the messages belong to requests already completed: they authorize nothing more. */
   retired: number;
-  /** A preview was asked for and none has been shown and answered since. */
+  /** The standing request asked for a preview, and none of its own has been shown and answered since. */
   previewOwed: boolean;
   /** The transcript holds this very call. */
   tied: boolean;
@@ -101,7 +101,10 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
   let retired = 0;
   let previewOwed = false;
   let previewShown = false;
-  const dryRuns = new Set<string>();
+  // Which request is standing, and which request each dry run was made for.
+  let standing = false;
+  let request = 0;
+  const dryRuns = new Map<string, number>();
   for (const line of found.text.split("\n")) {
     if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('"queued_command"')) continue;
     let record: unknown;
@@ -112,9 +115,22 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
     }
     const prompt = typedPromptOf(record);
     if (prompt !== null) {
-      if (spent) retired = typed.length;
+      if (spent) {
+        retired = typed.length;
+        standing = false;
+      }
       if (previewShown) previewOwed = previewShown = false;
-      previewOwed ||= asksPreview(prompt);
+      // A reply to a question continues the request; naming Mission Control otherwise starts another.
+      const named = startTimingFor(prompt) !== null;
+      const replying = standing && said !== null && endsWithQuestion(said);
+      if (callsOff(prompt, standing)) {
+        standing = previewOwed = false;
+        request += 1;
+      } else if (named && !replying) {
+        standing = true;
+        previewOwed = asksPreview(prompt);
+        request += 1;
+      } else if (standing) previewOwed ||= asksPreview(prompt);
       typed.push(prompt);
       ids.push(String((record as { uuid?: unknown }).uuid ?? typed.length));
       asked = said;
@@ -126,13 +142,13 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
     const turn = assistantTurnOf(record);
     if (turn === null) {
       for (const id of succeededCallsOf(record)) {
-        if (dryRuns.has(id)) previewShown = true;
+        if (dryRuns.has(id)) previewShown ||= dryRuns.get(id) === request;
         else if (calls.has(id)) filed = true;
       }
       continue;
     }
     for (const id of turn.calls) calls.add(id);
-    for (const id of turn.previews) dryRuns.add(id);
+    for (const id of turn.previews) dryRuns.set(id, request);
     said = turn.text ?? said;
     if (turn.ended && filed) {
       spent ||= !asksToFinish(turn.text ?? "", true);

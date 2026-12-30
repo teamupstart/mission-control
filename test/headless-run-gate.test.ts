@@ -617,3 +617,14 @@ test("a preview requirement outlasts a clarification, and heredoc text in a comm
   assert.ok(namesMctlRun("# <<EOF\nmctl run x\nEOF"));
   assert.ok(namesMctlRun("echo ok # see <<EOF\nmctl run x\nEOF"));
 });
+
+test("trust names one repository: a choice is not a yes, and an order covers only what it names", () => {
+  for (const repoName of ["backend", "frontend"]) {
+    const other = repoName === "backend" ? "frontend" : "backend";
+    assert.equal(approvesTrust("yes", "Should I trust backend or frontend?", repoName, [other]), false, repoName);
+  }
+  assert.equal(approvesTrust("run these in Mission Control and trust the backend", null, "frontend", ["backend"]), false);
+  assert.equal(approvesTrust("run the frontend fix and trust the backend", null, "frontend", ["backend"]), false);
+  assert.equal(approvesTrust("trust the backend", null, "backend", ["frontend"]), true);
+  assert.equal(approvesTrust("trust the backend and frontend", null, "frontend", ["backend"]), true);
+});

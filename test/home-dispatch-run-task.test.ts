@@ -648,3 +648,35 @@ test("a preview requirement outlasts a clarifying reply until a preview was show
   transcript("shown", first, preview, shown, said("Start it?"), "yes", toolCall("toolu_s"));
   await startedId({ ...real(), sessionId: "shown", toolUseId: "toolu_s" });
 });
+
+const dryRun = (id: string, tool = "mcp__mission-control__run_task") => [
+  { type: "assistant", uuid: `d${id}`, message: { role: "assistant", content: [{ type: "tool_use", id, name: tool, input: { dryRun: true } }] } },
+  { type: "user", uuid: `dr${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "Preview." }] } },
+];
+const previewFirst = "run this in Mission Control, but show me a preview first";
+
+test("a preview requirement belongs to its own request", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  for (const [id, records] of Object.entries({
+    unrelated: ["show me a preview first of the README", "run this in Mission Control"],
+    cancelled: [previewFirst, "cancel", "run this in Mission Control"],
+    replaced: [previewFirst, said("Here is what I would do."), "run the docs task in Mission Control"],
+  })) {
+    transcript(id, ...records, toolCall(`toolu_${id}`));
+    await startedId({ ...real(), prompt: `${brief()} ${id}`, sessionId: id, toolUseId: `toolu_${id}` });
+  }
+});
+
+test("only this request's own run_task preview counts as shown", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  for (const [id, records] of Object.entries({
+    othertool: [previewFirst, ...dryRun("toolu_o", "mcp__mission-control__dispatch_task"), said("Start it?"), "yes"],
+    earlier: ["show me a preview in Mission Control of the docs task, run it", ...dryRun("toolu_e"), said("Done."), previewFirst, said("Which repository?"), "backend"],
+    clarified: [previewFirst, said("Which repository?"), "run it in Mission Control on backend"],
+  })) {
+    transcript(id, ...records, toolCall(`toolu_${id}`));
+    assert.match(await refusalOf({ ...real(), sessionId: id, toolUseId: `toolu_${id}` }), /asked for a preview first/, id);
+  }
+});

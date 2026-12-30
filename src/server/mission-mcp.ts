@@ -540,9 +540,10 @@ export async function missionMcpDescriptor(
     command: runtime.command,
     args: [server],
     // Codex treats an explicit `mcp_servers.<name>.env` table as the MCP process's whole
-    // routing environment. Publish the loopback port and bearer explicitly, but point normal
-    // state resolution at a disposable home. The MCP child can reach the daemon without
-    // learning or opening the directory that contains its database.
+    // routing environment. Publish the loopback port, token file, and capabilities root explicitly,
+    // while pointing normal state resolution at a private session home under `<state>/runtime/agent-state`
+    // so the MCP child never opens the daemon's database directly and OS temp cleanup never deletes
+    // its loopback token.
     env: {
       ...agentSubprocessEnv(runtime.env, { loopbackAccess: true, cwd, stateHome }),
       [PRODUCT_ISSUE_CLIENT_ENV]: missionMcpProductIssueClient(process.versions.electron),

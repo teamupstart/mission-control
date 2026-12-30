@@ -51,7 +51,7 @@ async function fixture(t: TestContext, mode: string, config: { readyMs?: number 
   assert.ok(address && typeof address !== "string");
 
   const locator = randomBytes(32).toString("hex");
-  const credentialDir = join(childTmp, "mission-control-agent-capabilities", `scouts-${address.port}`);
+  const credentialDir = join(stateDir, "runtime", "agent-capabilities", `scouts-${address.port}`);
   const credential = join(credentialDir, createHash("sha256").update(`session:${locator}`).digest("hex"));
   await mkdir(credentialDir, { recursive: true });
   const descriptor = (calls: readonly string[] = CALLS) => ({

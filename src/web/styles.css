@@ -26179,6 +26179,20 @@ button.wf-carried.is-link:focus-visible {
   font-weight: 560;
   color: var(--attention);
 }
+.kb-row-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.kb-row-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--attention);
+}
 .kb-row-controls {
   display: flex;
   align-items: center;
@@ -26545,6 +26559,10 @@ button.wf-carried.is-link:focus-visible {
   background: transparent;
   padding: 0;
   min-width: 0;
+}
+.kb-capture:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .kb-capture.is-recording {
   border-color: var(--working);

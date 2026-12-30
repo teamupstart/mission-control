@@ -740,6 +740,7 @@ import {
 } from "@shared/repo-index.ts";
 import { defaultSetupDeps, setupChecksView } from "./setup/index.ts";
 import { registerHeadlessSetupRoutes } from "./headless-setup.ts";
+import { registerHeadlessKeybindingRoutes } from "./headless-keybindings.ts";
 import { registerBackgroundServiceRoutes } from "./background-service-routes.ts";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
 import type { SetupDeps } from "./setup/types.ts";
@@ -2250,6 +2251,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
   registerHeadlessSetupRoutes(app);
+  registerHeadlessKeybindingRoutes(app);
   registerBackgroundServiceRoutes(app);
 
   app.use("/api/*", primaryActionTelemetry());

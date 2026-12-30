@@ -1,6 +1,8 @@
 import { useChordCapture } from "../lib/useChordCapture.ts";
 import { useContext, useId, useState } from "react";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HeadlessShortcutsGroup } from "./HeadlessShortcutsGroup.tsx";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import {
   ACTIONS,
@@ -187,6 +189,8 @@ export function KeyboardPanel(): React.JSX.Element {
         fleet's ⌘1 … ⌘0, ⌘-, ⌘= session jump keys are reserved too - they address a card's or
         rail row's position rather than an action, and are switched on and off under Display.
       </p>
+
+      {resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, featureFlags) && <HeadlessShortcutsGroup />}
     </section>
   );
 }

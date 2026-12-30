@@ -217,6 +217,8 @@ test("ordinary prose and symbolic code are left unchanged", () => {
     "secret = null;",
     "The token: a short explanation without quotes.",
     'Use the word "token" sparingly in prose.',
+    "https://api.example.com?email=alice@example.com",
+    "https://api.example.com#mailto:alice@example.com",
   ];
 
   for (const line of ordinaryProse) {
@@ -291,6 +293,30 @@ test("streaming redactor holds back split credentials, scans finalized lines onc
     proseStream.snapshot(false);
   }
   assert.equal(proseStream.snapshot(true), prose);
+
+  // A complete single-line PEM block collapses in place without locking the stream in private-key
+  // mode, preserving trailing text on the same line and all subsequent lines.
+  const singleLinePem = createStreamingRedactor();
+  singleLinePem.push("key: -----BEGIN RSA PRIVATE KEY----- MIIEsecret -----END RSA PRIVATE KEY----- ok\n");
+  singleLinePem.push("next line survives\n");
+  assert.equal(
+    singleLinePem.snapshot(true),
+    "key: -----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY----- ok\nnext line survives\n",
+  );
+
+  // A complete single-line PEM block followed by an unclosed PEM header on the same line keeps
+  // the text between them and enters private-key mode only for the trailing unclosed block.
+  const mixedPem = createStreamingRedactor();
+  mixedPem.push(
+    "a -----BEGIN RSA PRIVATE KEY----- s1 -----END RSA PRIVATE KEY----- mid -----BEGIN EC PRIVATE KEY----- s2\n",
+  );
+  mixedPem.push("hidden body\n");
+  mixedPem.push("-----END EC PRIVATE KEY-----\n");
+  mixedPem.push("after end");
+  assert.equal(
+    mixedPem.snapshot(true),
+    "a -----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY----- mid -----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY-----\nafter end",
+  );
 });
 
 test("all harness and provider call sites use the shared redaction module", () => {

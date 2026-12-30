@@ -11,8 +11,9 @@ export const REDACTED = "[redacted]";
 export const URL_CREDENTIAL = /\b(?<!\b[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi;
 
 // Superset of `URL_CREDENTIAL` that also covers empty-user passwords (`redis://:hunter2@host`)
-// and userinfo-only token URLs (`https://opaquetoken@host`) with the same linear lookbehind.
-const URL_USERINFO = /\b(?<!\b[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)(?!\[redacted\]@)[^\s/@]+@/gi;
+// and userinfo-only token URLs (`https://opaquetoken@host`) with the same linear lookbehind,
+// stopping at RFC 3986 authority delimiters (`/`, `?`, `#`).
+const URL_USERINFO = /\b(?<!\b[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)(?!\[redacted\]@)[^\s/@?#]+@/gi;
 
 const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/g;
@@ -491,18 +492,21 @@ export function createStreamingRedactor(
       if (privateKeyAction !== "collapse") {
         return { text: privateKeyAction.suppressWith, skip: false, suppress: true };
       }
-      const collapsed = redactPrivateKeyBlocks(line);
-      const openHeader = PRIVATE_KEY_HEADER.exec(collapsed);
+      const completeSpans = findPrivateKeySpans(line);
+      const tailOffset = completeSpans.length > 0 ? completeSpans.at(-1)!.end : 0;
+      const tail = line.slice(tailOffset);
+      const openHeader = PRIVATE_KEY_HEADER.exec(tail);
       if (openHeader) {
         if (commit) inPrivateKeyBlock = true;
-        const before = collapsed.slice(0, openHeader.index);
-        const marker = redactPrivateKeyBlocks(`${openHeader[0]}\n-----END PRIVATE KEY-----`);
+        const prefix =
+          applyRedactionSpans(line.slice(0, tailOffset), completeSpans) + tail.slice(0, openHeader.index);
         return {
-          text: (before ? streamPolicy.redactLine(before, { partial }) : "") + marker,
+          text: (prefix ? streamPolicy.redactLine(prefix, { partial }) : "") + PEM_REDACTED,
           skip: false,
           suppress: false,
         };
       }
+      const collapsed = applyRedactionSpans(line, completeSpans);
       return { text: streamPolicy.redactLine(collapsed, { partial }), skip: false, suppress: false };
     }
     return { text: streamPolicy.redactLine(line, { partial }), skip: false, suppress: false };

@@ -145,7 +145,10 @@ export class V2Bindings {
   remove(id: string): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.bindings.get(id);
     if (!binding) return refuse("not_found", "No such workflow binding");
-    if (binding.state !== "archived") this.archive(binding, "unbound", "The workflow was unbound.");
+    const reason = "The workflow was unbound.";
+    if (binding.state !== "archived") this.archive(binding, "unbound", reason);
+    // Its task's end was faster. Your word still counts when the task goes on.
+    else if (this.whyArchived(id) === "task_ended") this.store.event(id, null, "unbound", reason, this.engine.now());
     return { ok: true, value: this.wire(this.store.bindings.get(id)!) };
   }
 
@@ -194,10 +197,13 @@ export class V2Bindings {
    * finished one still leaves later work alone. What you unbound stays unbound.
    */
   private goesOn(binding: BindingRow, session: Session): void {
-    const why = this.store.events.first("binding_id = ? AND kind IN ('unbound', 'task_ended') ORDER BY created_at DESC, rowid DESC", binding.id)?.kind;
-    if (why !== "task_ended") return;
+    if (this.whyArchived(binding.id) !== "task_ended") return;
     this.store.bindings.update(binding.id, { state: "active", sessionId: session.id, sessionLeftAt: null, updatedAt: this.engine.now() });
     this.changed(binding.id);
+  }
+
+  private whyArchived(bindingId: string): string | undefined {
+    return this.store.events.first("binding_id = ? AND kind IN ('unbound', 'task_ended') ORDER BY created_at DESC, rowid DESC", bindingId)?.kind;
   }
 
   /** Remember that the launch prompt already said how to submit, so the reminder doesn't say it again. */

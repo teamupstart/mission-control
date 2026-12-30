@@ -108,6 +108,17 @@ test("a workflow you unbound from a task stays unbound, and an ended task gets n
   f.registry.upsertTask(taskFor(f));
   assert.equal(f.v2.bindings().length, 0);
 
+  // It also counts when the task ended a moment before you did it.
+  const late = await fixture();
+  late.registry.upsertTask(taskFor(late));
+  const id = late.v2.bindings()[0]!.id;
+  late.registry.upsertTask(taskFor(late, { status: "done" }));
+  assert.equal(late.v2.unbind(id).ok, true);
+  assert.equal(late.v2.unbind(id).ok, true);
+  assert.equal(late.v2.run.store.events.all("binding_id = ? AND kind = 'unbound'", id).length, 1);
+  late.registry.upsertTask(taskFor(late));
+  assert.equal(late.v2.bindings().length, 0);
+
   const over = await fixture();
   over.registry.upsertTask(taskFor(over, { status: "done" }));
   assert.equal(over.v2.bindings().length, 0);

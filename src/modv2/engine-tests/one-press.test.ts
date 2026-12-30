@@ -28,7 +28,7 @@ const INBOX = { items: [], needsYou: [], counts: { waiting: 0, blocked: 0, ready
 
 function world(on: On, onePress: boolean) {
   // Flipped by a test: what the next inbox read says, with no registration in between.
-  const daemon = { inboxOnePress: onePress, waiting: 0 };
+  const daemon = { inboxOnePress: onePress, waiting: 0, reads: 0 };
   const commands: string[] = [];
   const toasts: string[] = [];
   const shown = new Set<string>();
@@ -48,6 +48,7 @@ function world(on: On, onePress: boolean) {
   on("prompt.read", () => ({ value: { text: "", cursor: 0 } }));
   on("fs.read", (_, e) => ({ value: e.path === KEYBINDINGS_PATH ? KEYBINDINGS : "{}" }));
   on("http.fetch", (_, e) => {
+    if (e.url.includes("/dispatch/inbox")) daemon.reads += 1;
     const body = e.url.includes("/dispatch/sessions")
       ? {
           sessionId: "s1", repoRoot: null, created: true, offerLauncher: false, keyboardShortcuts: true, launcherMenu: false,
@@ -202,6 +203,17 @@ test("with the banner hidden the line of screen keys still counts", async ($, on
   await clock.advance(60_000);
   await clock.settle();
   expect((await inBand($, LINE)).text).toMatch(/Inbox \(1\)/);
+});
+
+test("with the banner hidden, a surface with no line of screen keys does not poll for it", async ($, on) => {
+  const { clock, daemon } = world(on, true);
+  await $.session.start({ cwd: "/repo", surface: "desktop", isInteractive: true });
+  await clock.settle();
+  await press($, clock, "mission-control-banner");
+  const before = daemon.reads;
+  await clock.advance(120_000);
+  await clock.settle();
+  expect(daemon.reads).toBe(before);
 });
 
 test("with the preview off there is no line of screen keys and no command for it", async ($, on) => {

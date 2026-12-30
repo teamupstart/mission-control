@@ -240,7 +240,7 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
 
 /** Polls while something that shows the counts is up. The line of screen keys is drawn only under one-press shortcuts. */
 function syncPolling(): void {
-  poller?.setEnabled(bannerShown || (hintsShown && onePressOn()));
+  poller?.setEnabled(bannerShown || (hintsShown && onePressOn() && inTerminal));
 }
 
 /**

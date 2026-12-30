@@ -247,30 +247,37 @@ export class V1WorkflowEngineAdapter implements WorkflowEnginePort {
   }
 
   ownership(noteKey: string): WorkflowOwnership | null {
-    const active = this.manager.store.activeBindingForNote(noteKey);
-    const binding = active ?? (() => {
+    const activeBindings = this.manager.store.activeBindingsForNote(noteKey);
+    const activePrimary = activeBindings.find((candidate) => candidate.repoRoot === "") ?? null;
+    const binding = activePrimary ?? activeBindings[0] ?? (() => {
       const latest = this.manager.store.latestBindingForNote(noteKey);
       return latest && latest.state !== "archived" ? latest : null;
     })();
     if (!binding || binding.state === "archived") return null;
     const version = this.manager.store.getWorkflowVersionById(binding.workflowVersionId);
-    const allActive = binding.state === "active"
-      ? this.manager.store.activeBindingsForNote(noteKey)
-      : [binding];
+    const allActive = binding.state === "active" ? activeBindings : [binding];
     const acceptsEvidence = allActive.some((candidate) => {
       const candidateVersion = candidate.id === binding.id
         ? version
         : this.manager.store.getWorkflowVersionById(candidate.workflowVersionId);
       return Boolean(candidateVersion && versionSupportsWorkflowEvidence(candidateVersion));
     });
-    const ownSkillIds = version
-      ? [...new Set(
-        version.graph.nodes.flatMap((node) =>
-          node.kind === "session_action" && node.action.requiredSkillId
-            ? [node.action.requiredSkillId]
-            : []),
-      )]
-      : [];
+    const ownSkillIds = [
+      ...new Set(
+        allActive.flatMap((candidate) => {
+          const candidateVersion = candidate.id === binding.id
+            ? version
+            : this.manager.store.getWorkflowVersionById(candidate.workflowVersionId);
+          return candidateVersion
+            ? candidateVersion.graph.nodes.flatMap((node) =>
+                node.kind === "session_action" && node.action.requiredSkillId
+                  ? [node.action.requiredSkillId]
+                  : [],
+              )
+            : [];
+        }),
+      ),
+    ];
     return {
       engine: "v1",
       bindingId: binding.id,

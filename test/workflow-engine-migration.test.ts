@@ -649,6 +649,59 @@ test("settings restore preflight allows same workflow name across engines and bl
     sameExistingBlocked.blockers.some((b) => /workflow name existing v1 only belongs to current id wf-restore-existing-v1/i.test(b)),
     `expected existing same-engine collision blocker, got: ${JSON.stringify(sameExistingBlocked.blockers)}`,
   );
+
+  // Attempting to change an existing workflow's engine via restore is blocked at preflight,
+  // and direct transactional restore refuses the mismatch instead of overwriting the engine.
+  const engineChangeBlocked = preflight([
+    makeBackupWorkflow("wf-restore-existing-v1", "v2", "Existing V1 Only"),
+  ]);
+  assert.ok(
+    engineChangeBlocked.blockers.some((b) => /workflow id wf-restore-existing-v1 belongs to engine v1, not v2/i.test(b)),
+    `expected engine mismatch blocker, got: ${JSON.stringify(engineChangeBlocked.blockers)}`,
+  );
+
+  const stageCatalog = (workflowsPayload: unknown[]) => {
+    const domains = captureSettingsCatalogs(store).map((entry) =>
+      entry.domain === "workflow-definitions"
+        ? { ...entry, payload: workflowsPayload }
+        : entry.domain === "workflow-versions"
+          ? { ...entry, payload: [] }
+          : entry,
+    );
+    return stageSettingsBackupSnapshot(
+      createSettingsBackupEnvelope({
+        format: SETTINGS_BACKUP_FORMAT,
+        formatVersion: SETTINGS_BACKUP_FORMAT_VERSION,
+        id: "daily-2026-12-30",
+        kind: "daily",
+        localDate: "2026-12-30",
+        createdAt: new Date("2026-12-30T00:00:00.000Z").toISOString(),
+        appVersion: "2.8.0",
+        counts: settingsCatalogCounts(domains),
+        domains: [...captureSettingsConfig(), ...domains],
+      }),
+    );
+  };
+  assert.throws(
+    () =>
+      store.restoreSettingsCatalogsInTransaction(
+        stageCatalog([makeBackupWorkflow("wf-restore-existing-v1", "v2", "Existing V1 Only")]),
+        500,
+      ),
+    /Workflow wf-restore-existing-v1 belongs to engine v1, not v2/,
+  );
+  assert.equal(store.getWorkflow("wf-restore-existing-v1")?.engine, "v1");
+
+  // Restoring a brand-new v2 workflow alongside the unchanged v1 workflow keeps each engine intact.
+  store.restoreSettingsCatalogsInTransaction(
+    stageCatalog([
+      makeBackupWorkflow("wf-restore-existing-v1", "v1", "Existing V1 Only"),
+      makeBackupWorkflow("wf-restore-brand-new-v2", "v2", "Brand New V2"),
+    ]),
+    501,
+  );
+  assert.equal(store.getWorkflow("wf-restore-existing-v1")?.engine, "v1");
+  assert.equal(store.getWorkflow("wf-restore-brand-new-v2")?.engine, "v2");
 });
 
 test("legacy session-transfer rows normalize bindings into pinnedBindings for protection and move.unchanged", async () => {

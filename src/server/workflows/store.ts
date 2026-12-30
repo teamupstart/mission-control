@@ -4808,7 +4808,7 @@ export class WorkflowStore {
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name=excluded.name, normalized_name=excluded.normalized_name,
-         description=excluded.description, engine=excluded.engine,
+         description=excluded.description,
          copied_from=excluded.copied_from, draft_graph_json=excluded.draft_graph_json,
          completion_policy_json=excluded.completion_policy_json,
          resumption_policy=excluded.resumption_policy,
@@ -4819,6 +4819,11 @@ export class WorkflowStore {
     );
     for (const row of staged.workflows) {
       const current = currentWorkflowById.get(row.id);
+      if (current && workflowEngineOf(current) !== workflowEngineOf(row)) {
+        throw new Error(
+          `Workflow ${row.id} belongs to engine ${workflowEngineOf(current)}, not ${workflowEngineOf(row)}`,
+        );
+      }
       const highWater = Number((maxSourceRevision.get(row.id) as { value: number }).value);
       const draftRevision = Math.max(
         current?.draftRevision ?? 0,

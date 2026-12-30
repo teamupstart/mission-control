@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -162,6 +163,7 @@ test("Foreman launches a mission-filed chat on its own, with nobody pressing Dis
 
   await api(daemon, "/api/ui/config", { layout: "board" });
   await dashboard.reload();
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Recurring missions" }).click();
   await dashboard.getByRole("button", { name: "Unattended chat mission", exact: false }).first().click();
   await dashboard.getByRole("button", { name: "Run now" }).click();

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { Session } from "../../src/shared/types.ts";
 import { resumeLeaseRootPath } from "../../src/server/terminal/resume-lease.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -35,6 +36,7 @@ async function useRuntime(daemon: DaemonHandle, runtime: "sdk" | "terminal"): Pr
 
 async function dispatchCodex(page: Page, daemon: DaemonHandle, task: string): Promise<void> {
   await page.goto(`${daemon.baseURL}/#/`);
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

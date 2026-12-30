@@ -603,7 +603,7 @@ export function hasUnverifiedWarning(outcome: Pick<WorkflowCheckOutcome, "status
 export function queuedCheckSentence(slot: WorkflowCheckSlot, waitedMs: number | null = null): string {
   const waited = waitedMs === null ? "" : `Queued for ${queuedWaitLabel(waitedMs)} so far. `;
   return waited + (checkTakesSlot(slot)
-    ? "Waiting for a free check slot. The daemon runs a limited number of checks at once across every run, and checks that asked earlier start first. Change the limit in Settings > Workflows > Check concurrency."
+    ? "Waiting for a free check slot. The daemon runs a limited number of checks at once across every run, and checks that asked earlier start first unless an overdue check is prioritized. Change the limit in Settings > Workflows > Check concurrency."
     : "Waiting for this run's other CodeRabbit review to settle first. CodeRabbit reviews do not wait for check slots.");
 }
 

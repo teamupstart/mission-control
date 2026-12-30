@@ -92,6 +92,7 @@ export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_CHECK_CONTROLS_FLAG_ID = "workflow-check-controls" as const;
 export const WORKFLOW_STAGE_LEDGER_FLAG_ID = "workflow-inbox-stage-ledger" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
 export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
@@ -410,6 +411,14 @@ export const FEATURE_FLAGS = [
     keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
   },
   {
+    id: WORKFLOW_CHECK_CONTROLS_FLAG_ID,
+    label: "Workflow check controls",
+    description: "Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.",
+    stage: "preview",
+    sessionSetting: "Only the operator can authorize changes to workflow coverage and check priority.",
+    keywords: ["workflow", "checks", "queue", "disabled", "commands"],
+  },
+  {
     id: WORKFLOW_STAGE_LEDGER_FLAG_ID,
     label: "Workflow Inbox stage ledger",
     description: "Stage progress, redacted errors and scoped reruns. Needs Workflow attention.",
@@ -634,7 +643,7 @@ export const FEATURE_FLAGS = [
   {
     id: ONE_PRESS_SHORTCUTS_FLAG_ID,
     label: "One-press shortcuts",
-    description: "One key opens each screen in Claude Code, and the right pane is Sessions. Needs Headless mode. Then run mctl setup.",
+    description: "One key per Claude Code screen; the right pane is Sessions. Needs Headless mode. Then run mctl setup.",
     stage: "preview",
     sessionSetting: "Changes which keys Claude Code gives Mission Control, once mctl setup runs.",
     keywords: ["shortcut", "keybinding", "ctrl+s", "ctrl+q", "headless", "claude code", "sessions", "inbox", "mctl setup"],

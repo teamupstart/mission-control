@@ -225,6 +225,11 @@ export async function runCodeRabbit(input: RunCheckInput, deps: CheckRunDeps): P
           review: { ...(execution.review ?? summary("incomplete", execution.reason)), remainingRuns: remainingRuns() },
         };
       }
+      if (execution.supervisorTimedOut) {
+        // No review ran, so the empty stream cannot diagnose a vendor failure.
+        return block(execution.reason, undefined, execution.artifacts, false,
+          "CodeRabbit did not run. Retry when the machine is less busy");
+      }
       return block(execution.reason, execution.review, execution.artifacts);
     }
     failureStage = "result";

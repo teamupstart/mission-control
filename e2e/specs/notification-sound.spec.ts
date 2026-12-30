@@ -5,6 +5,7 @@ import type { Session } from "../../src/shared/types.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 test.use({ daemonEnv: { MC_E2E_HOLD_FIRST_TURN: "1" } });
@@ -77,6 +78,7 @@ async function observeDelivery(page: Page, audioState?: AudioContextState): Prom
 async function dispatch(page: Page, daemon: DaemonHandle): Promise<Session> {
   const sessions = async () => (await (await fetch(`${daemon.baseURL}/api/sessions`)).json()) as Session[];
   const existing = new Set((await sessions()).map((s) => s.id));
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expectContentClearsBorder(dialog);
@@ -130,6 +132,7 @@ for (const mode of ["live", "reconnect"] as const) {
   test(`Sound off silences ${mode} desktop alerts and survives reload`, async ({ dashboard: page, daemon }) => {
     await observeDelivery(page);
     await page.reload();
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
     const panel = page.getByRole("dialog", { name: "Alert settings" });
     const sound = panel.getByRole("switch", { name: "Sound", exact: true });
@@ -139,6 +142,7 @@ for (const mode of ["live", "reconnect"] as const) {
     await expect(sound).toHaveAttribute("aria-checked", "false");
     await expect.poll(() => savedSound(daemon)).toBe(false);
     await page.reload();
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
     await expect(sound).toHaveAttribute("aria-checked", "false");
     await expect(panel.getByRole("switch", { name: "Desktop notifications", exact: true }))
@@ -221,6 +225,7 @@ for (const mode of ["live", "reconnect"] as const) {
       expect((await delivery(page)).notes).toBe(0);
 
       if (!sound || mode === "reconnect") return;
+      await waitForDashboardReady(page);
       await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
       await page.keyboard.press("Escape");
       expect((await delivery(page)).notes).toBe(0);
@@ -359,6 +364,7 @@ for (const mode of ["live", "reconnect"] as const) {
   test(`request_input alerts for a second pending question over ${mode} delivery`, async ({ dashboard: page, daemon }) => {
     await observeDelivery(page);
     await page.reload();
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
     const panel = page.getByRole("dialog", { name: "Alert settings" });
     await panel.getByRole("switch", { name: "Desktop notifications", exact: true }).click();

@@ -19,6 +19,8 @@ agent or directory alone never establishes ownership.
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
 `get_workflow_run({runId})` returns the dashboard's run detail, including the binding,
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
+For [compact status and queue controls](#workflow-check-controls-preview), use
+`get_workflow_run({runId, view: "compact"})` with the preview enabled.
 If the serialized result would fill the MCP stdio buffer, the tool returns
 `workflow_run_detail_too_large` and the connection stays open. Open the run in the Mission Control
 dashboard for its full detail and recovery actions. With the
@@ -95,10 +97,10 @@ and `parameters` using the dashboard's existing request body schema:
 | `cancel-and-publish` | `runId` | [Workflow attention](#workflow-attention-preview) must be on. Omit `publish` for the normal checkout check. Pass `false` only to detach without a PR. |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `retryHead` and `retryAt` together for a failed review, or `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
-| `retry` | `runId` | Optional `nodeAttemptId` |
+| `retry` | `runId` | Optional `nodeAttemptId`. With [check controls](#workflow-check-controls-preview), pair it with `moveToFront: true` to prioritize an overdue Command. |
 | `resubmit` | `runId` | Optional `resubmitUnchanged` and `evidence` |
 | `restart-full` | `runId` | `confirmation` when required by the server |
-| `set-nodes-disabled` | `runId` | `nodeIds`, `disabled` |
+| `set-nodes-disabled` | `runId` | `nodeIds`, `disabled`. With the Inbox stage ledger on, see [check controls](#workflow-check-controls-preview) for the grant and scope. |
 | `set-persona-directive` | `runId` | `nodeId`, `feedback` |
 | `remove-persona-directive` | `runId` | `nodeId` |
 | `recover-evidence`, `retry-evidence-readiness` | `runId`, `submissionId` | None |
@@ -1545,8 +1547,9 @@ link, sits below the **Workflow Commands** toggle.
 **Settings > Workflows > Check concurrency** sets how many local Commands (typecheck, lint, test
 and the other build slots) the daemon runs at once, across every run. It defaults to 2, accepts 1
 to 16, and is also a `mission_settings` key, `workflows.checkConcurrency`. A Command beyond the
-limit shows **Queued** and is admitted, in the order it asked, as soon as the configured limit
-allows another check to start; hover the chip to read how long it has waited and what for. The
+limit shows **Queued**. Admission follows arrival order unless a controller
+[prioritizes an overdue check](#workflow-check-controls-preview). Hover the chip to read how long
+it has waited and what for. The
 limit applies to a running daemon within a second. A raise admits waiting Commands at once, before
 any check has finished. A lowering never stops one that is already running, and a Command waits
 until fewer checks than the new limit are running, which can take more than one finishing. Each running
@@ -2413,9 +2416,11 @@ different item cannot link the replacement. If two fresh items explicitly replac
 same failed item, automatic repair waits until only one remains. If the tool lacks this
 field, regenerate the failed source at its original path and register its final bytes
 under a new item id.
-There are at most three automatic capture-repair children per round. The 15-minute idle allowance
+There are at most three automatic capture-repair children per round. The 30-minute idle allowance
 starts at the first eligible sweep after confirmed delivery, persists across restart, and resets
-when the session works or awaits permission. Without relevant evidence progress during that idle
+when the session works, awaits permission or holds an active declared wait (`report_awaiting`
+before its `expectedBy` deadline; once overdue, the idle allowance applies). Without relevant
+evidence progress during that idle
 allowance, the repair is marked visibly stalled. Exhaustion or a stalled repair requires operator
 intervention; neither waives the integrity check.
 
@@ -2780,6 +2785,44 @@ can belong to the reviewer that just finished.
 is no such call to retry. Once the cause is fixed, an attached run that allows another manual
 round offers a fresh review in Runs and through MCP `resubmit`. This captures current evidence
 and spends one repair round. A disabled Check still needs an attempt before it can be skipped.
+
+### Workflow check controls (preview)
+
+Enable **Workflow check controls** under **Settings > Feature flags**. In **Runs**, open a
+Command's **•••** menu and choose **Disable for new runs on this binding**. Only the operator
+can set this default. It applies to new manual and Foreman runs of the same binding. To undo
+it, choose **Enable for new runs on this binding**. The current run keeps its own switches.
+Turning off the preview keeps saved defaults but stops applying them to new runs.
+
+**Disable for this run** works with either flag state. A pending Command skips its retry
+backoff unless it has a Local Inspector reservation. The review worklist names the Command
+and marks it **Skipped**. A disabled result lets the graph advance and earns no review coverage.
+
+With the preview enabled, agents and residents with **Control other sessions** can use
+`trigger_workflow_action` to switch Commands even with the Inbox stage ledger on. Look for
+`set-nodes-disabled` in `recovery.operations` during capture or execution. Use a fresh request
+ID and one or more IDs from `commandNodeIds`. For example, to disable two Commands, use
+`parameters: {requestId: "pause-builds-1", nodeIds: ["bfr-test", "bfr-lint"], disabled: true}`.
+Set `disabled` to false with a new request ID to restore future executions. Scoped Inbox
+exceptions remain operator decisions. With the ledger on and check controls off, disable
+nodes in Runs. Command catalog writes still require ownership.
+
+Use `get_workflow_run({runId, view: "compact"})` with the usual run read permissions. It
+returns the latest submission ID and round, disabled IDs, Command IDs and each node's latest
+non-completed attempt, without the history or output bodies. The machine-wide `queue` reports
+occupied slots, concurrency limit and waiting count. Each attempt includes `ageMs` since
+creation, `retryAt` in epoch milliseconds and a one-based `position` when waiting for a
+local slot. A null position can mean backoff, a held run or work outside the local queue.
+A due retry can still say `retry_wait` until admitted.
+
+When `canPrioritize` is true, a controller can send `retry` with `nodeAttemptId`,
+`moveToFront: true` and a fresh `requestId`. The attempt must have been eligible for at
+least five minutes since it last entered the queue or its retry became due, whichever is
+later. Requeueing a recovered attempt restarts this wait and preserves its original `ageMs`.
+The first waiter already has priority, so its `canPrioritize` is false.
+The daemon records the actor and previous position and moves that same ticket to the front.
+It leaves active work and retry budgets intact. Queue position is live and resets on daemon
+restart. Ordinary retry without this option retains its existing recovery checks.
 
 ### Workflow infrastructure auto-retry (preview)
 
@@ -3575,8 +3618,12 @@ loses the active binding. The Line
 lists blocked runs without a verdict under **stalled**. A failed run leaves Review when its
 session goes away.
 
-Other open runs count under **Needs you** once they have waited longer than 15 minutes by
-default. Work by the session resets the clock. The daemon counts from the latest of the
+Other open runs count under **Needs you** once they have waited longer than 30 minutes by
+default (upgrading a saved 15-minute prior default once while keeping any other chosen value).
+Work by the session resets the clock, and an active declared wait (`report_awaiting` before its
+`expectedBy` deadline) holds off workflow stalls and deferred resubmission or recovery reminders
+until the deadline passes, at which point the stall clock applies. The daemon counts from the
+latest of the
 run update, session activity and scheduled wake, including Local Inspector retries, Inspector
 backoff and mapping retries. A run under review is not stalled while the daemon is running or
 has queued one of its steps, however long the round takes. If no step is live, the count
@@ -4824,7 +4871,9 @@ explicitly raise the allowance in Library > Commands, then submit a new round to
 Retrying the same submission keeps its frozen allowance. YAML-enabled reviews with
 remaining allowance require Commands permission, repository Trust, CodeRabbit CLI >=0.9.1,
 and stored authentication under the daemon's effective `HOME`. Unavailability, authentication
-or vendor-wait problems block with an error and a **Settings > Setup** link. A review that ran but
+or vendor-wait problems block with an error and a **Settings > Setup** link. If the check
+supervisor times out before starting CodeRabbit, the review keeps its allowance and the run
+asks you to retry when the machine is less busy. A review that ran but
 returned a result Mission Control cannot accept blocks with an error that points at the attempt's
 retained output instead, since Setup would show a healthy CLI. Neither spends a repair round or
 sends code-fix instructions. Correct the problem and explicitly retry. No install, login, CLI

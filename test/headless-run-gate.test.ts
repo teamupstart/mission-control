@@ -813,3 +813,17 @@ test("two tasks joined by and keep their own timing, each read from the action t
   assert.equal(startTimingFor("Add this to Mission Control and run it"), "now");
   assert.equal(startTimingFor("File a task in Mission Control for the docs and file a task in MC for the tests"), "backlog");
 });
+
+test("asking for another task does not approve the preview that is waiting", () => {
+  for (const reply of [
+    "Run a separate task in Mission Control for the docs update",
+    "Run another one in MC for the docs",
+    "Start a new task for the docs update",
+  ]) {
+    say("Run the login fix in Mission Control, but show me a preview first");
+    runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
+    runGateTurnComplete("Start it?", undefined);
+    runGatePrompt(typed(reply));
+    assert.notEqual(runGateTaskRefusal(START), null, reply);
+  }
+});

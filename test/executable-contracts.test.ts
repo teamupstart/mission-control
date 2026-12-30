@@ -224,7 +224,7 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved provider CLI verifies its build and isolated MCP inventory before one SDK workload" },
   ],
   "src/server/workflows/check-spawn.ts": [
-    { operation: "spawn", command: "launch.command", contract: "operator-command", reason: "current runtime supervising operator-authored Workflow argv under macOS background QoS when available" },
+    { operation: "spawn", command: "launch.command", contract: "operator-command", reason: "current runtime supervising operator-authored Workflow argv under macOS utility QoS when available" },
   ],
   "src/server/worktrees/claim.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "operator-authored dependency claim step, resolved through the locator and streamed into a bounded tail in its own process group" },

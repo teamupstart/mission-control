@@ -4824,7 +4824,9 @@ explicitly raise the allowance in Library > Commands, then submit a new round to
 Retrying the same submission keeps its frozen allowance. YAML-enabled reviews with
 remaining allowance require Commands permission, repository Trust, CodeRabbit CLI >=0.9.1,
 and stored authentication under the daemon's effective `HOME`. Unavailability, authentication
-or vendor-wait problems block with an error and a **Settings > Setup** link. A review that ran but
+or vendor-wait problems block with an error and a **Settings > Setup** link. If the check
+supervisor times out before starting CodeRabbit, the review keeps its allowance and the run
+asks you to retry when the machine is less busy. A review that ran but
 returned a result Mission Control cannot accept blocks with an error that points at the attempt's
 retained output instead, since Setup would show a healthy CLI. Neither spends a repair round or
 sends code-fix instructions. Correct the problem and explicitly retry. No install, login, CLI

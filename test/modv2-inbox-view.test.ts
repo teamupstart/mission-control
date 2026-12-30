@@ -732,6 +732,13 @@ test("Everything the question dialog answered is answered in the Inbox: ten opti
   assert.ok(!off.some((line) => line.includes("Option 1")), "off, a several-pick question stays with the dashboard");
 });
 
+test("A recommended option too long for the dock keeps its marker", () => {
+  const long = "Rewrite the whole migration so that it can be rolled back one table at a time";
+  const sections = groupInbox(inbox([item({ taskId: "long", title: "long", state: "waiting", pending: { reviewId: "rl", kind: "question", question: "Which?", options: [long], recommended: long, allowsText: false, dashboardOnly: false } })], ["long"]), []);
+  const label = read(inboxNodes(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", sections }), 48, actions)).map((line) => line.trim()).find((line) => line.startsWith("[Rewrite"));
+  assert.ok(label?.endsWith("(Recommended)]") && label.includes("…"), label);
+});
+
 test("A full-width conversation says to press Esc before a combination", () => {
   const followed = snapshot({ shortcuts: ONE_PRESS, chat: chat({ taskId: "fix", title: "fix-auth-bug" }) });
   const full = read(inboxNodes(followed, 80, actions, { full: true }));

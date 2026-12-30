@@ -31,7 +31,8 @@ export interface PressedKey {
  * answers the chord the person bound, so a rebinding works here too and a key setup skipped is left alone.
  */
 export function screenForKey(e: PressedKey, chordOf: (command: string) => string | undefined): Screen | null {
-  if (!e.ctrl && !e.meta) return null;
+  // A character typed on its own is the person's text, whatever it is bound to.
+  if (!e.ctrl && !e.meta && e.key.length === 1) return null;
   const mods = [e.ctrl ? "ctrl" : null, e.shift ? "shift" : null, e.meta ? "alt" : null].filter(Boolean);
   const pressed = normalizeChord([...mods, e.key].join("+"));
   for (const shortcut of SCREEN_SHORTCUTS) {

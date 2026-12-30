@@ -68,6 +68,8 @@ export interface InboxControllerDeps {
   now: () => Promise<number>;
   /** Asks the engine to draw the pane again. */
   redraw: () => void;
+  /** The one-press preview turned on or off: the commands on offer depend on it. */
+  modeChanged?: () => void;
   log: (line: string) => void;
 }
 
@@ -489,7 +491,9 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     const nextWide = on && wide;
     if (shortcuts === on && onePress === nextWide) return false;
     shortcuts = on;
+    const turned = onePress !== nextWide;
     onePress = nextWide;
+    if (turned) deps.modeChanged?.();
     if (!on) sheet = false;
     return true;
   }
@@ -691,7 +695,9 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       // No redraw, as with the composer: the field already shows what was typed.
       answerDrafts.set(reviewId, text);
     },
-    answer: async (ask, what) => {
+    answer: async (ask, asked) => {
+      // Send picks is pressed beside the field: what is typed there goes with the picks.
+      const what = "options" in asked && asked.text === undefined ? { ...asked, text: answerDrafts.get(ask.reviewId) } : asked;
       const several = "options" in what;
       const blank = !("option" in what) && !what.text?.trim();
       if (blank && (!several || what.options.length === 0)) {

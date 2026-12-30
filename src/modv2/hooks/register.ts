@@ -296,7 +296,12 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   };
   registerNow = register;
   // First: it holds what each registration says about the shortcuts, and the launcher registers at once.
-  startInbox($, { fetcher, sessionId, cwd, register });
+  const modeChanged = () => {
+    void offerCommands($).catch((error: unknown) => $.ui.log(`mission-controller: offering the commands failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" }));
+    // The list the person sees is cached until it is invalidated.
+    $.ui.invalidate("command.describe");
+  };
+  startInbox($, { fetcher, sessionId, cwd, register, modeChanged });
   startRepoSetup({ fetcher, sessionId });
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
@@ -776,6 +781,9 @@ export function register(on: On, options: PluginOptions): void {
   // Retired under one-press shortcuts: a session that registered it before the preview went on passes it on.
   on("command.run", { command: ANSWER_COMMAND.name }, async ($, e, next) => (onePressOn() ? next(e) : answerCommand()));
   on("command.run", { command: SESSIONS_COMMAND.name }, async ($) => pressScreen($, "sessions"));
+  // A registered command cannot be taken back, so the other mode's is left out of the typeahead and `/help`.
+  on("command.describe", { command: ANSWER_COMMAND.name }, async ($, e, next) => next(onePressOn() ? { ...e, isHidden: true } : e));
+  on("command.describe", { command: SESSIONS_COMMAND.name }, async ($, e, next) => next(onePressOn() ? e : { ...e, isHidden: true }));
 
   on("turn.complete", async ($, e, next) => {
     // A turn that ends on a question keeps the run gate waiting for the operator's typed reply.

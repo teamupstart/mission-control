@@ -1,4 +1,4 @@
-import { SCREEN_SHORTCUTS, SHORTCUT_CONTEXT, commandAction, keybindingBlocks, shortcutsFor } from "../../shared/headless-shortcuts.ts";
+import { REPLACED_SHORTCUTS, SCREEN_SHORTCUTS, SHORTCUT_CONTEXT, commandAction, keybindingBlocks, shortcutsFor } from "../../shared/headless-shortcuts.ts";
 import { keybindingsPath, mergeShortcuts, readKeybindings, removeShortcuts, writeKeybindings, type SkippedChord } from "../keybindings.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
 import { readOnePress } from "./flag.ts";
@@ -47,17 +47,23 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
 }
 
 /**
- * Which set to bind. With no answer from the daemon the file says: a screen combination already bound
- * means the preview was on at the last run, so a daemon that is down never takes the combinations away.
+ * Which set to bind. With no answer from the daemon the file says, so a daemon that is down never takes
+ * bound keys away: screen combinations alone mean the preview was on at the last run. With the commands
+ * of both modes bound (a combination the person moved outlives the preview) it cannot tell, and `null`
+ * leaves both as they are.
  */
-async function onePressFor(deps: SetupDeps, file: unknown): Promise<boolean> {
-  const screens = new Set(SCREEN_SHORTCUTS.map((shortcut) => commandAction(shortcut.command)));
-  return (await readOnePress(deps)) ?? keybindingBlocks(file).some((block) => Object.values(block.bindings).some((action) => screens.has(action ?? "")));
+async function onePressFor(deps: SetupDeps, file: unknown): Promise<boolean | null> {
+  const answered = await readOnePress(deps);
+  if (answered !== null) return answered;
+  const bound = new Set(keybindingBlocks(file).flatMap((block) => Object.values(block.bindings)));
+  const has = (shortcuts: typeof SCREEN_SHORTCUTS) => shortcuts.some((shortcut) => bound.has(commandAction(shortcut.command)));
+  if (!has(SCREEN_SHORTCUTS)) return false;
+  return has(REPLACED_SHORTCUTS) ? null : true;
 }
 
 /** The chords a person presses: the whole set in short on a first run, else each one, the first four named. */
-function chordList(chords: readonly string[], onePress: boolean): string {
-  if (chords.length === shortcutsFor(onePress).length) {
+function chordList(chords: readonly string[], onePress: boolean | null): string {
+  if (onePress !== null && chords.length === shortcutsFor(onePress).length) {
     const screens = onePress ? "ctrl+s, ctrl+q, ctrl+l, ctrl+f, ctrl+g, ctrl+x a" : "ctrl+x i, d, a";
     return `${chords.length} chords (${screens}, m, w, 1-9, r 1-9, ], [, /)`;
   }
@@ -90,7 +96,7 @@ export async function checkKeys(deps: SetupDeps): Promise<DoctorCheck> {
   const onePress = await onePressFor(deps, file);
   const wanted = shortcutsFor(onePress);
   // Off again and setup not yet run since: those keys do nothing but say so. A daemon's "off" is what counts here.
-  const stale = onePress || (await readOnePress(deps)) !== false ? [] : SCREEN_SHORTCUTS.filter((shortcut) => chat.get(commandAction(shortcut.command)) === shortcut.chord);
+  const stale = onePress !== false || (await readOnePress(deps)) !== false ? [] : SCREEN_SHORTCUTS.filter((shortcut) => chat.get(commandAction(shortcut.command)) === shortcut.chord);
   if (stale.length > 0) {
     return { name: "keys", status: "warn", message: `one-press shortcuts are off, but ${stale.map((shortcut) => shortcut.chord).join(", ")} are still bound`, fix: "Run `mctl setup`, which gives those keys back to Claude Code." };
   }

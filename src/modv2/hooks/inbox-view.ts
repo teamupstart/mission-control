@@ -345,7 +345,10 @@ function answerNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, colum
   const picked = snapshot.picks?.get(pending.reviewId) ?? new Set<string>();
   /** The picks in the question's own order. */
   const chosen = options.filter((option) => picked.has(option));
-  const label = (option: string): string => clip(`${plain(option)}${wide && option === pending.recommended ? " (Recommended)" : ""}`, cardColumns(columns) - (several ? 8 : 4));
+  const label = (option: string): string => {
+    const marker = wide && option === pending.recommended ? " (Recommended)" : "";
+    return `${clip(plain(option), cardColumns(columns) - (several ? 8 : 4) - marker.length)}${marker}`;
+  };
   const out: PaneNode[] = options.map((option, i) =>
     button({
       key: `${several ? "pick" : "answer"}:${item.taskId}:${i + 1}`,

@@ -978,6 +978,35 @@ test("Picked options are sent together, and picking again clears one", async () 
   assert.deepEqual(answers(calls), [{ action: "answer", taskId: "ask", reviewId: "r1", options: ["Tests"] }]);
 });
 
+test("The preview turning at a list read tells the mod once, so its command list follows", async () => {
+  let onePress = true;
+  let changes = 0;
+  const { ctl, fire } = harness({
+    inbox: async () => ok({ ...inbox([item({ taskId: "a" })]), keyboardShortcuts: true, ...(onePress ? { onePressShortcuts: true as const } : {}) }),
+    modeChanged: () => void changes++,
+  });
+  ctl.setShown(true);
+  await settle();
+  assert.equal(changes, 1, "on is a change from the unknown start");
+  await fire();
+  assert.equal(changes, 1, "a read that agrees says nothing");
+  onePress = false;
+  await fire();
+  assert.equal(changes, 2);
+});
+
+test("Send picks takes what is typed in the field with it", async () => {
+  const { ctl, calls } = severalAsked();
+  ctl.setShown(true);
+  await settle();
+  ctl.togglePick("r1", "Tests");
+  ctl.setAnswerDraft("r1", "only the unit ones");
+  // The button names the picks and no text, as the pane presses it.
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { options: ["Tests"] });
+  await settle();
+  assert.deepEqual(answers(calls), [{ action: "answer", taskId: "ask", reviewId: "r1", options: ["Tests"], text: "only the unit ones" }]);
+});
+
 test("Opening the Inbox screen selects its tab and reads the list; Sessions leaves it", async () => {
   const { ctl } = severalAsked();
   ctl.setShown(true);

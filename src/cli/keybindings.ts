@@ -198,11 +198,12 @@ function chordUnder(blocks: readonly KeybindingBlock[], chord: string): { chord:
  * - A default chord bound to something else in `Chat` or `Global` (or unbound with `null`) is left as
  *   it is and reported. A file may hold two blocks for one context; a new chord goes in the first.
  * - `onePress` picks the set (`shortcutsFor`): the other set's default chords are taken away first.
+ *   `null` takes neither mode's own chords away and adds neither.
  */
-export function mergeShortcuts(file: unknown, onePress = false): MergeResult {
+export function mergeShortcuts(file: unknown, onePress: boolean | null = false): MergeResult {
   const out = asFile(file);
   const list = copiedBindings(out);
-  const removed = takeOtherMode(list, onePress);
+  const removed = onePress === null ? [] : takeOtherMode(list, onePress);
   const misplaced = takeModEntries(list, true);
   const chat = blocksFor(list, SHORTCUT_CONTEXT);
   const global = keybindingBlocks({ bindings: list }).filter((block) => block.context === "Global");

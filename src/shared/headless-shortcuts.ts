@@ -135,8 +135,15 @@ const ONE_PRESS_SHORTCUTS: readonly HeadlessShortcut[] = [
   ...HEADLESS_SHORTCUTS.filter((shortcut) => !REPLACED_SHORTCUTS.includes(shortcut)),
 ];
 
-/** The shortcuts `mctl setup` binds and the help sheet lists, with the one-press preview off or on. */
-export function shortcutsFor(onePress: boolean): readonly HeadlessShortcut[] {
+/** The shortcuts both modes bind. */
+const SHARED_SHORTCUTS: readonly HeadlessShortcut[] = HEADLESS_SHORTCUTS.filter((shortcut) => !REPLACED_SHORTCUTS.includes(shortcut));
+
+/**
+ * The shortcuts `mctl setup` binds and the help sheet lists, with the one-press preview off or on.
+ * `null` is a preview nobody can tell: only what both modes bind.
+ */
+export function shortcutsFor(onePress: boolean | null): readonly HeadlessShortcut[] {
+  if (onePress === null) return SHARED_SHORTCUTS;
   return onePress ? ONE_PRESS_SHORTCUTS : HEADLESS_SHORTCUTS;
 }
 

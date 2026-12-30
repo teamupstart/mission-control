@@ -123,19 +123,22 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
   };
   const raise = async (event: string, input: Record<string, unknown>, floor: unknown = {}) => {
     let reachedEngine = false;
+    // What the engine was handed, after the hooks had their say.
+    let handed: unknown;
     const chain = hooks.filter((hook) => hook.event === event && Object.entries(hook.filter).every(([key, value]) => input[key] === value));
     const step = async (index: number, e: unknown): Promise<unknown> => {
       const hook = chain[index];
-      if (!hook) return (reachedEngine = true), floor;
+      if (!hook) return (reachedEngine = true), (handed = e), floor;
       return hook.run(engine, e, (next: unknown) => step(index + 1, next));
     };
     await step(0, input);
     await settle();
-    return { reachedEngine };
+    return { reachedEngine, handed };
   };
 
   await raise("session.start", { cwd: "/repo", surface: "terminal", isInteractive: true }, { cwd: "/repo" });
   return {
+    hidden: async (command: string) => ((await raise("command.describe", { command, isHidden: false })).handed as { isHidden: boolean }).isHidden,
     filed,
     focused,
     logs,
@@ -210,3 +213,12 @@ test("with the preview off the launcher's Prompt takes ctrl+q and saves to the b
   assert.equal(mod.filed[0]?.shelve, true);
   assert.equal(mod.filed[0]?.prompt, "the retry test flakes");
 });
+
+for (const onePress of [true, false]) {
+  test(`with the preview ${onePress ? "on" : "off"} only that mode's command is listed`, async () => {
+    const mod = await start({ onePress });
+
+    assert.equal(await mod.hidden("mission-control-answer"), onePress);
+    assert.equal(await mod.hidden("mission-control-sessions"), !onePress);
+  });
+}

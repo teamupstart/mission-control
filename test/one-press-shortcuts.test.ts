@@ -48,6 +48,8 @@ test("a key in the mod's pane is a screen only on the chord the person has bound
   assert.equal(screenForKey({ key: "q", ctrl: true }, chordOf), null, "rebound, so the default is not the mod's");
   assert.equal(screenForKey({ key: "s" }, chordOf), null, "a letter typed is a letter");
   assert.equal(screenForKey({ key: "g", ctrl: true }, chordOf), null, "a key setup skipped is left alone");
+  assert.equal(screenForKey({ key: "f8" }, () => "f8"), "sessions", "a moved combination needs no Ctrl or Alt");
+  assert.equal(screenForKey({ key: "s" }, () => "s"), null, "a character typed on its own is still text");
 });
 
 test("a first merge with the preview on binds the combinations and neither replaced chord", () => {
@@ -138,6 +140,20 @@ test("a daemon that does not answer never takes bound combinations away", async 
   const down = rig(null);
   down.write(mergeShortcuts(null, true).next);
   assert.equal((await down.run()).message, `the keyboard shortcuts are already bound in ${down.path}`);
+  assert.equal((await checkKeys(down.deps)).status, "ok");
+});
+
+test("with no daemon, a file holding both modes' commands keeps both as they are", async () => {
+  // The person moved ctrl+q, turned the preview off and ran setup: their key stayed and ctrl+x i and d came back.
+  const moved = mergeShortcuts(null, true).next;
+  delete chat(moved)["ctrl+q"];
+  chat(moved)["ctrl+y"] = "command:mission-key-waiting";
+  const installed = mergeShortcuts(moved, false).next;
+
+  const down = rig(null);
+  down.write(installed);
+  await down.run();
+  assert.deepEqual(chat(down.read()), chat(installed), "ctrl+x i and d stay, and no combination returns");
   assert.equal((await checkKeys(down.deps)).status, "ok");
 });
 

@@ -36,6 +36,8 @@ export interface InboxSession {
   cwd: string;
   /** Registers this session with the daemon, which answers `/dispatch/*` only for a registered one. */
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
+  /** The one-press preview turned on or off. */
+  modeChanged: () => void;
 }
 
 /**
@@ -63,6 +65,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
+    modeChanged: session.modeChanged,
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   void refreshInboxChords($);

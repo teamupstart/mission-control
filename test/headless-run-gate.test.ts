@@ -827,3 +827,21 @@ test("asking for another task does not approve the preview that is waiting", () 
     assert.notEqual(runGateTaskRefusal(START), null, reply);
   }
 });
+
+test("a go-ahead that also says no releases nothing", () => {
+  for (const reply of [
+    "Looks good, but don't proceed",
+    "Looks good but do not proceed",
+    "Great plan. We can't go ahead",
+    "Sure, never mind starting it",
+    "ok, not now",
+    "Yes, no launch",
+    "Looks good, stop there",
+  ]) {
+    say("Run this in Mission Control, but show me a preview first");
+    runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
+    runGateTurnComplete("Start it?", undefined);
+    runGatePrompt(typed(reply));
+    assert.notEqual(runGateTaskRefusal(START), null, reply);
+  }
+});

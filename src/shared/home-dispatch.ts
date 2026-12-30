@@ -449,10 +449,13 @@ const GO_AHEAD = /(?:^\W*|[.!,;:]\s*|\b(?:and|so|then|now|please)\s+)(?:yes|yep|
 /** A reply that asks for a task of its own: its "run" is not a go-ahead for what was previewed. */
 const NEW_TASK = /\b(?:separate(?:ly)?|another|a\s+(?:new\s+|second\s+)?(?:[\w-]+\s+)?task)\b/i;
 
+/** Any "no" in the reply. A preview waits for a plain yes, so this outranks whatever agrees beside it. */
+const WITHHOLDS = /\b(?:not?|never|stop|cancel|abort|cannot)\b|n['\u2019]t\b/i;
+
 /** Whether a reply clearly lets a held start go: a go-ahead that is no question, asks for nothing new and puts nothing off. */
 export function releasesStart(reply: string): boolean {
   const own = withoutQuotedText(reply);
-  return !own.includes("?") && !defersStart(reply) && !REVISION.test(own) && !NEW_TASK.test(own) && GO_AHEAD.test(own);
+  return !own.includes("?") && !defersStart(reply) && !REVISION.test(own) && !NEW_TASK.test(own) && !WITHHOLDS.test(own) && GO_AHEAD.test(own);
 }
 
 /** Whether a reply puts the start off: "yes, after CI passes", "not yet". */

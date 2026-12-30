@@ -8,13 +8,13 @@ import { WorkflowLibrary } from "../src/web/workflows/WorkflowLibrary.tsx";
 import { WorkflowProperties } from "../src/web/workflows/WorkflowProperties.tsx";
 import { WorkflowVersionDetail, WorkflowVersionHistory } from "../src/web/workflows/WorkflowVersionHistory.tsx";
 import {
-  nextWorkflowName,
   WORKFLOW_REMOVED_UNSAVED_ERROR,
   WorkflowLoadError,
   workflowLifecycleError,
   workflowSelectionAfterRemoval,
   workflowSelectionRestore,
 } from "../src/web/workflows/WorkflowLibrary.tsx";
+import { nextWorkflowName } from "../src/shared/workflow-names.ts";
 import { WorkflowApiError } from "../src/web/workflows/workflowApi.ts";
 import { PAGE_SEGMENTS } from "../src/shared/topbar-items-settings.ts";
 import {

@@ -386,6 +386,12 @@ export function startTimingFor(prompt: string): StartTiming | null {
   return found.includes("now") ? "now" : null;
 }
 
+/** A reply's run order with a condition on it ("run it after CI passes"). A bare "yes, after CI passes" only holds a preview (`releasesStart`). */
+const DEFERRED_REPLY = new RegExp(
+  String.raw`\b(?:run|start|launch|dispatch|kick|fire|spin)\s+(?:it|this|that|these|those|them|the\s+tasks?)(?:\s+(?:off|up|in\s+(?:mission[\s-]control|mc)))?\s+${WHEN}|(?:^|[.!?\n])\s*(?:after|once|when)\b[^,.!?\n]*,\s*(?:(?:please|then)\s+)?(?:run|start|launch|dispatch)\b`,
+  "i",
+);
+
 /**
  * The timing of a standing request after the operator's next typed reply. It stays as it was unless the
  * reply changes it in so many words or hands over separate work. Naming Mission Control again is not a
@@ -396,7 +402,7 @@ export function followUpTiming(previous: StartTiming, reply: string): StartTimin
   const matched = startTimingFor(reply);
   if (matched === "each") return "each";
   if (matched !== null && matched !== previous && SEPARATE_WORK.test(own)) return "each";
-  if (matched === "backlog") return "backlog";
+  if (matched === "backlog" || DEFERRED_REPLY.test(own)) return "backlog";
   if (matched === "now") return previous === "now" || ORDERS_HANDOVER.test(own) || ORDERS_NOW.test(own) ? "now" : previous;
   return startModeIn(own) ?? (RUNS_THAT.test(own) ? "now" : previous);
 }

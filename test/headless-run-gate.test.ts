@@ -747,3 +747,17 @@ test("timing comes from the action aimed at Mission Control, for each one a sent
   assert.equal(startTimingFor("Run this in Mission Control: then add a task in Mission Control to the menu"), "now", "a brief names nothing");
   assert.equal(startTimingFor("Add this to Mission Control and run it"), "now");
 });
+
+test("a follow-up order that waits for something saves instead of starting", () => {
+  for (const previous of ["now", "backlog"] as const) {
+    for (const reply of [
+      "Run it after CI passes",
+      "Use backend, and start them once the deploy finishes",
+      "kick it off when the freeze lifts",
+      "After CI passes, run it",
+      "Run it in Mission Control after CI passes",
+    ]) assert.equal(followUpTiming(previous, reply), "backlog", `${previous}: ${reply}`);
+  }
+  assert.equal(followUpTiming("now", "When the client reconnects it shows the error"), "now");
+  assert.equal(followUpTiming("backlog", "Run it now"), "now");
+});

@@ -216,7 +216,7 @@ import {
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
 import type { IntentAdoptionRequest, PreparedIntentAdoptions, Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
-import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_CHECK_CONTROLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   changesIntentText,
   INTENT_ADOPT_ERRORS,
@@ -2474,6 +2474,22 @@ export class WorkflowManager {
   ): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.getBinding(id);
     if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    if (input.checkDefault) {
+      if (!featureEnabled(WORKFLOW_CHECK_CONTROLS_FLAG_ID) || binding.state === "archived" || Object.keys(input).length !== 1) {
+        return { ok: false, reason: "conflict", message: "Change only a check default on an available binding with Workflow check controls enabled." };
+      }
+      const { nodeId, disabled } = input.checkDefault;
+      const checks = this.store.getWorkflowVersionById(binding.workflowVersionId)?.graph.nodes.filter(node => node.kind === "check");
+      if (!checks?.some(node => node.id === nodeId)) {
+        return { ok: false, reason: "not_found", message: "Select a Command on this binding's pinned workflow." };
+      }
+      const defaultDisabledNodeIds = checks.map(node => node.id)
+        .filter(id => id === nodeId ? disabled : binding.defaultDisabledNodeIds?.includes(id));
+      const updated = this.store.updateBinding(id, { defaultDisabledNodeIds }, now);
+      if (!updated) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+      this.publishBinding(id);
+      return { ok: true, value: updated };
+    }
     if (this.pendingLiveHandoff(binding)) {
       return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before changing this binding." };
     }
@@ -4170,12 +4186,8 @@ export class WorkflowManager {
   ): WorkflowRuntimeMutation<WorkflowRun> {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
-    const replay = this.store.listEvents(run.id).some((event) =>
-      (event.kind === "node_disabled" || event.kind === "node_enabled")
-      && event.payload
-      && !Array.isArray(event.payload)
-      && typeof event.payload === "object"
-      && event.payload.requestId === input.requestId);
+    const replay = this.store.requestHistory(run.id, input.requestId)?.some(event =>
+      event.kind === "node_disabled" || event.kind === "node_enabled");
     if (replay) return { ok: true, value: run, idempotent: true };
     if (["completed", "cancelled", "failed"].includes(run.status)) {
       return {

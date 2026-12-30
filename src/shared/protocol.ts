@@ -8958,6 +8958,7 @@ export type CreateWorkflowBinding = z.infer<typeof CreateWorkflowBindingSchema>;
 
 export const UpdateWorkflowBindingSchema = z
   .object({
+    checkDefault: z.object({ nodeId: WorkflowIdSchema, disabled: z.boolean() }).strict().optional(),
     triggerMode: z.enum(WORKFLOW_TRIGGER_MODES).optional(),
     deliveryMode: z.enum(WORKFLOW_DELIVERY_MODES).optional(),
     maxRepairRounds: z

@@ -4412,7 +4412,7 @@ to your saved posting instructions and any explicit operator request for more or
 Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
 answers, and spoken answer length stay unchanged.
 
-While the [Report briefs](attention-and-alerts.md#focused-inbox) preview (`report-briefs`) is on
+While [Report briefs](attention-and-alerts.md#focused-inbox) (`report-briefs`, on by default) is on
 as well, that route also answers `brief: true`, and a session started then has a `post_report` that
 requires a `brief`:
 

@@ -76,12 +76,13 @@ test("the Copy button copies a fenced block exactly, in the conversation, plans 
   const turn = detail.locator(".turn-text", { hasText: "Mock reply to: run it:" });
   await expect(turn.locator("pre")).toBeVisible();
 
-  // Off, the default: no button anywhere on the page.
-  await expect(copyButton(detail)).toHaveCount(0);
-
-  // On, live, with the page left open.
-  await setFlag(daemon, "code-block-copy", true);
+  // On by default: the button is already present without enabling any flag.
   const button = copyButton(turn);
+  await expect(button).toHaveCount(1);
+  // Explicit off hides it live, and switching back on restores it.
+  await setFlag(daemon, "code-block-copy", false);
+  await expect(copyButton(detail)).toHaveCount(0);
+  await setFlag(daemon, "code-block-copy", true);
   await expect(button).toHaveCount(1);
   await expect(button).toHaveAccessibleName("Copy");
   await expect(button).toHaveAccessibleDescription("Copy");

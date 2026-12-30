@@ -75,21 +75,21 @@ async function withFinch(page: Page, daemon: DaemonHandle, run: (session: Sessio
 
 test.describe.configure({ mode: "parallel" });
 
-test("the preview is turned on in Settings, which says what it changes", async ({ dashboard: page, daemon }) => {
+test("the flag is on by default under Advanced, and Settings says what it changes", async ({ dashboard: page, daemon }) => {
   await setFlag(daemon, "focused-inbox", true);
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await page.getByRole("button", { name: "Reply briefs: off" }).click();
+  await page.getByRole("button", { name: /Advanced/ }).click();
   await expect(page.getByRole("button", { name: "Reply briefs: on" })).toBeVisible();
-  await page.goto(`${daemon.baseURL}/#/settings/inbox`);
-  await expect(page.getByText(/Long single Replies open on the agent's brief, a conversation of several opens on the newest one's brief, and other Replies show as written/)).toBeVisible();
-  await expect(page.getByText(/^Not used while Reply briefs is on: conversations open on the newest reply/)).toBeVisible();
-  await setFlag(daemon, "report-briefs", true);
+  await page.goto(`${daemon.baseURL}/#/settings/inbox?anchor=inbox/written-detail`);
   await expect(page.getByText(/Reports and long single Replies open on the agent's brief, a conversation of several Replies opens on the newest one's brief, and everything else shows as written/)).toBeVisible();
+  await expect(page.getByText(/^Not used while Reply briefs is on: conversations open on the newest reply/)).toBeVisible();
   await expect(page.getByRole("radio", { name: "Concise" })).toHaveAccessibleDescription(/^Shorter list rows\. /);
   await capture("reply-briefs", page.locator(".settings-pane"), "8-settings-focused-on");
 
-  // Without Focused Inbox the switch does nothing, and Settings offers and claims nothing about it.
   await setFlag(daemon, "report-briefs", false);
+  await expect(page.getByText(/Long single Replies open on the agent's brief, a conversation of several opens on the newest one's brief, and other Replies show as written/)).toBeVisible();
+
+  // Without Focused Inbox the switch does nothing, and Settings offers and claims nothing about it.
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", false);
   await expect(page.getByRole("heading", { name: "Inbox categories" })).toBeVisible();

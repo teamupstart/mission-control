@@ -38,7 +38,13 @@ const { SettingsBackupService } = await import("../src/server/settings-backups/s
 const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
-const { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const {
+  FOCUSED_INBOX_FLAG_ID,
+  INBOX_SETTINGS_HUB_FLAG_ID,
+  INBOX_TITLE_BAR_FLAG_ID,
+  REPLY_BRIEFS_FLAG_ID,
+  REPORT_BRIEFS_FLAG_ID,
+} = await import("../src/shared/feature-flag-registry.ts");
 const { buildInboxWrittenPreview, inboxListPreview } = await import("../src/shared/inbox/preview.ts");
 const { UiConfigPatchSchema, UiConfigSchema } = await import("../src/shared/protocol.ts");
 const { DEFAULT_REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_GUIDANCE_RULES, effectiveReportStyle, postReportGuidance } = await import("../src/shared/reports.ts");
@@ -340,7 +346,15 @@ test("buildInboxWrittenPreview and collapsed cards isolate overflow caused solel
     },
   ];
 
-  const flagsFocused = { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: true } };
+  const flagsFocused = {
+    enableAll: false,
+    overrides: {
+      [FOCUSED_INBOX_FLAG_ID]: true,
+      [INBOX_TITLE_BAR_FLAG_ID]: true,
+      [REPORT_BRIEFS_FLAG_ID]: false,
+      [REPLY_BRIEFS_FLAG_ID]: false,
+    },
+  };
   const flagsOff = { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: false, [INBOX_TITLE_BAR_FLAG_ID]: true } };
 
   for (const tc of formattedCases) {
@@ -483,7 +497,15 @@ test("buildInboxWrittenPreview isolates the four-caveat limit (3, 4, 5 caveats) 
     "Caution: caveat-epsilon cleanup still needs manual retry.",
   ];
 
-  const flagsFocused = { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: true } };
+  const flagsFocused = {
+    enableAll: false,
+    overrides: {
+      [FOCUSED_INBOX_FLAG_ID]: true,
+      [INBOX_TITLE_BAR_FLAG_ID]: true,
+      [REPORT_BRIEFS_FLAG_ID]: false,
+      [REPLY_BRIEFS_FLAG_ID]: false,
+    },
+  };
   const flagsOff = { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: false, [INBOX_TITLE_BAR_FLAG_ID]: true } };
 
   for (const count of [3, 4, 5] as const) {
@@ -585,7 +607,15 @@ test("buildInboxWrittenPreview surfaces caveats beyond a clipped lead cutoff and
   // 2. Long caveat sentences after a two-sentence Concise lead (>220 chars of happy checks before
   //    the late blocker or constraint, including ones starting with an early "Warning:") keep the
   //    actual failure/constraint visible in Caveats and in the collapsed ReportCard.
-  const flagsFocused = { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: true } };
+  const flagsFocused = {
+    enableAll: false,
+    overrides: {
+      [FOCUSED_INBOX_FLAG_ID]: true,
+      [INBOX_TITLE_BAR_FLAG_ID]: true,
+      [REPORT_BRIEFS_FLAG_ID]: false,
+      [REPLY_BRIEFS_FLAG_ID]: false,
+    },
+  };
   for (const [label, thirdSentence, expectedFailure] of [
     [
       "late however + blocker",
@@ -866,7 +896,15 @@ test("buildInboxWrittenPreview surfaces caveats beyond a clipped lead cutoff and
 });
 
 test("buildInboxWrittenPreview preserves negations, dry-run/scope qualifications, and operational-target clauses after positive leads", () => {
-  const flagsFocused = { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: true } };
+  const flagsFocused = {
+    enableAll: false,
+    overrides: {
+      [FOCUSED_INBOX_FLAG_ID]: true,
+      [INBOX_TITLE_BAR_FLAG_ID]: true,
+      [REPORT_BRIEFS_FLAG_ID]: false,
+      [REPLY_BRIEFS_FLAG_ID]: false,
+    },
+  };
 
   const qualificationCases: Array<{ name: string; qualification: string; pattern: RegExp }> = [
     {
@@ -1251,11 +1289,25 @@ test("settings search copy for muted reports follows inbox-title-bar mode, and S
 test("InboxSettingsPanel, ReportsSettingsPanel, ReplyCard, ReportCard, and AttentionInbox respect focused-inbox on/off and legacy modes", () => {
   const flagsFocusedNoVoice = {
     enableAll: false,
-    overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: true, voice: false },
+    overrides: {
+      [FOCUSED_INBOX_FLAG_ID]: true,
+      [INBOX_TITLE_BAR_FLAG_ID]: true,
+      [INBOX_SETTINGS_HUB_FLAG_ID]: false,
+      [REPORT_BRIEFS_FLAG_ID]: false,
+      [REPLY_BRIEFS_FLAG_ID]: false,
+      voice: false,
+    },
   };
   const flagsLegacyFocused = {
     enableAll: false,
-    overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: false, voice: false },
+    overrides: {
+      [FOCUSED_INBOX_FLAG_ID]: true,
+      [INBOX_TITLE_BAR_FLAG_ID]: false,
+      [INBOX_SETTINGS_HUB_FLAG_ID]: false,
+      [REPORT_BRIEFS_FLAG_ID]: false,
+      [REPLY_BRIEFS_FLAG_ID]: false,
+      voice: false,
+    },
   };
   const flagsOff = {
     enableAll: false,
@@ -1283,7 +1335,14 @@ test("InboxSettingsPanel, ReportsSettingsPanel, ReplyCard, ReportCard, and Atten
   // Focused + Voice ready while voiceConfig is still loading: shows loading state instead of defaults.
   const flagsFocusedVoiceLoading = {
     enableAll: false,
-    overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: true, voice: true, "voice-spoken-replies": true, "voice-inbox-replies": true },
+    overrides: {
+      [FOCUSED_INBOX_FLAG_ID]: true,
+      [INBOX_TITLE_BAR_FLAG_ID]: true,
+      [INBOX_SETTINGS_HUB_FLAG_ID]: false,
+      voice: true,
+      "voice-spoken-replies": true,
+      "voice-inbox-replies": true,
+    },
   };
   const loadingSettings = renderToStaticMarkup(
     createElement(FeatureFlagsContext.Provider, { value: flagsFocusedVoiceLoading }, createElement(InboxSettingsPanel, {

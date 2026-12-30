@@ -117,6 +117,36 @@ Mission Control registered, identified by its signed credential. While the index
 they answer 503. Only Copilot's own live session may call them: any other caller is refused with
 403.
 
+## Reading the daemon environment
+
+When you ask a setup question that depends on where the daemon runs (such as where to place
+`FACTORY_API_KEY`, which `MISSION_HOME` is active, or which host and OS account own daemon files),
+Copilot can call `copilot_get_daemon_environment({})` (`POST /mcp/copilot/environment`). The tool
+returns a strict allowlist of read-only daemon facts:
+
+- **Daemon:** `serviceVersion`, `runtimeOrigin` (`bundled`, `electron-development` or
+  `standalone`), and loopback `listen` (`host` and `port`).
+- **Host:** `platform`, `arch`, short `hostname` (any domain suffix after the first `.` is
+  stripped), daemon OS `user` (`null` if unavailable) and daemon `homeDir`.
+- **State directory:** resolved `path`, `canonicalPath`, `configuredBy` (`MISSION_HOME`,
+  `FLEET_HOME`, `HARNESS_HOME`, `default` or `legacy-default`) and `isDefaultLocation` (using the
+  shared filesystem-identity check so packaged launches pointing `MISSION_HOME` at
+  `~/.mission-control` still report the default location).
+- **Non-secret overrides:** `configOverrides.active`, listing only the variable names that are set
+  from the closed allowlist of path, port and executable override variables in
+  `COPILOT_ALLOWED_OVERRIDE_ENV_NAMES` (`src/shared/copilot-environment.ts`), never their raw
+  values.
+- **Visibility boundaries:** explicit `browserHostVisible: false`, `rawEnvironmentExposed: false`
+  and `secretContentsReadable: false` flags reminding Copilot to distinguish observed daemon facts
+  from unobserved browser-machine context.
+
+The route is gated under the `copilot` flag alone, requires the machine token and Copilot's live
+signed caller credential, is hidden from every non-Copilot session's MCP server, is refused on
+daily wake turns with `copilot_wake_cannot_act`, never iterates `process.env` or reads secret
+files, and is excluded from Mission Control telemetry. When Copilot invokes the tool during your
+conversation, its allowlisted JSON answer enters Copilot's prompt context sent to Copilot's
+configured model provider (Anthropic or OpenAI).
+
 ## The console
 
 With the `copilot` flag on, a **Copilot** tab sits on the bottom edge of every page, above the
@@ -331,7 +361,8 @@ recorded as created by Copilot, as for any session.
   where the switch is when a write is refused.
 - **A daily wake never acts.** Mission Control records whether each Copilot turn began with your
   message or with a wake. On a wake turn it refuses every act tool, `update_copilot_settings`,
-  `copilot_show` and `spoken_reply` with `copilot_wake_cannot_act`, whatever the wake's prompt says,
+  `copilot_get_daemon_environment`, `copilot_show` and `spoken_reply` with
+  `copilot_wake_cannot_act`, whatever the wake's prompt says,
   and a wake can never reach a connector (see [Connectors](#connectors)). A wake can only suggest
   (see [The daily wake](#the-daily-wake)).
 - **No session control, ever.** Copilot never messages, steers, reads or controls other sessions:
@@ -564,8 +595,9 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
 - **Flag off.** Turning `copilot` off stops relaunching and ends the live run when it is next idle.
   Nothing is shown while it is off.
 
-**Tools.** Copilot's Mission MCP tools are a fixed list: the two lookup tools above, task,
-schedule, workflow and plan reads, `mission_settings` find and get, `schedule_next_iteration`,
+**Tools.** Copilot's Mission MCP tools are a fixed list: the two lookup tools above,
+`copilot_get_daemon_environment` (see [Reading the daemon environment](#reading-the-daemon-environment)),
+task, schedule, workflow and plan reads, `mission_settings` find and get, `schedule_next_iteration`,
 `copilot_show`, which moves only your dashboard view (see [Showing you around](#showing-you-around)),
 its memory tools `copilot_get_learner`, `copilot_record_learning` and `copilot_get_achievements`
 (see [Memory](#memory)), `spoken_reply`, to answer you by voice, `update_copilot_settings` (see

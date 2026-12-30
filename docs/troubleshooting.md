@@ -684,8 +684,15 @@ again to capture a new artifact. Confirm the checkout contains the work you want
 
 Mission Control launches managed SDK agents and workflow check supervisors with
 `/usr/sbin/taskpolicy -c utility`. Their commands inherit that priority. This lets them yield CPU
-to interactive work while reducing startup delays on a busy Mac. Background Git readers still use
-`taskpolicy -b`. The policies apply at launch. Relaunch existing sessions to pick up the change.
+to interactive work while reducing startup delays on a busy Mac. Repository Persona workers and
+background Git readers still use `taskpolicy -b`. The policies apply at launch. Relaunch existing sessions
+or run a new check to pick up the change.
+
+On macOS a nonzero exit, signal or timeout includes the launch policy (utility or direct),
+the supervisor's `ps` priority at launch when available, and the system's 1, 5 and 15 minute
+load averages at failure. Look in the failed command summary or the attempt error in Runs.
+A command can change its priority after launch. High load can help explain a timeout but
+does not establish its cause. The command's own output is unchanged.
 
 If a check reports **the check supervisor did not start within 30000ms**, its command never
 started. The supervisor has 30 seconds of awake time to report ready. If the run blocks, let

@@ -633,6 +633,15 @@ Voice**. The pane offers **Turn on Voice addressing** using the same flag as **A
 Its model and microphone checks appear only after activation. Practice agents can always be stopped.
 This exception does not change the rule for any other feature.
 
+### Copilot daemon environment ships behind the copilot flag alone
+
+The operator chose to ship Copilot's read-only
+[daemon environment tool](copilot.md#reading-the-daemon-environment)
+(`copilot_get_daemon_environment`, `POST /mcp/copilot/environment`) gated only by the existing
+`copilot` flag (`requireFeature(COPILOT_FLAG_ID)`), with no separate preview flag or Settings UI
+row. Turning `copilot` off disables the route (404) together with the rest of Copilot. This
+exception does not change the rule for any other feature.
+
 ### Voice is on by default
 
 In December 2026 the operator moved nine voice previews to `default-on`: Voice addressing

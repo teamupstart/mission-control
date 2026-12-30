@@ -264,6 +264,11 @@ function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
  * The words a person typed (at the terminal or through Remote Control) in this record, or null for
  * everything else: tool results, injected and meta records, notifications, peer messages and summaries.
  */
+export function assistantTextOf(o: unknown): string | null {
+  const record = decodeClaudeRecord(o);
+  return record?.role === "assistant" && record.text ? record.text : null;
+}
+
 export function typedPromptOf(o: unknown): string | null {
   const record = decodeClaudeRecord(o);
   if (!record || record.role !== "user" || record.toolResult || record.compactionSummary) return null;

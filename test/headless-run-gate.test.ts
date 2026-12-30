@@ -19,6 +19,7 @@ import {
   resetRunGate,
   runGateBashRefusal,
   runGateDispatchRefusal,
+  runGateFiled,
   runGatePrompt,
   runGateTaskRefusal,
   runGateTurnComplete,
@@ -190,7 +191,7 @@ test("pasted, fenced and quoted text is not the operator naming Mission Control"
 });
 
 test("trusting a repository needs an explicit yes", () => {
-  for (const words of ["yes", "yes, trust it", "go ahead", "trust that repo and run it in Mission Control"]) assert.ok(approvesTrust(words), words);
+  for (const words of ["yes", "yes, trust it", "go ahead", "trust that repo and run it in Mission Control"]) assert.ok(approvesTrust(words, TRUST_QUESTION, "backend"), words);
   for (const words of ["no", "don't trust it", "do not trust that repo", "run this in Mission Control", "yes, but which repo?"]) assert.ok(!approvesTrust(words), words);
 });
 
@@ -444,7 +445,111 @@ test("a message that only mentions or asks about trust is not an explicit yes", 
     "run this in Mission Control, I am not sure I can trust it",
     "the trust setting looks odd",
   ]) assert.equal(approvesTrust(words), false, words);
-  for (const words of ["yes, trust it", "trust it", "Please trust this repo", "run this in Mission Control and trust the repo", "yes", "go ahead"]) {
+  for (const words of ["yes, trust it", "trust it", "Please trust this repo", "run this in Mission Control and trust the repo"]) {
     assert.equal(approvesTrust(words), true, words);
   }
+});
+
+const TRUST_QUESTION = "backend is not trusted. Should I trust it?";
+
+test("a bare yes grants trust only as the answer to a trust question about that repository", () => {
+  for (const words of ["yes", "go ahead"]) {
+    assert.equal(approvesTrust(words, TRUST_QUESTION, "backend"), true, words);
+    assert.equal(approvesTrust(words, "Should I use the backend repo?", "backend"), false, words);
+    assert.equal(approvesTrust(words, TRUST_QUESTION, "frontend"), false, words);
+    assert.equal(approvesTrust(words), false, words);
+  }
+  assert.equal(approvesTrust("yes, trust it", TRUST_QUESTION, "frontend"), false, "the question was about another repository");
+});
+
+test("quoted, fenced, pasted and conditional words never grant trust", () => {
+  for (const words of [
+    "> yes",
+    "```\nyes\n```",
+    "> trust it",
+    "<pasted_content id=\"1\">\ntrust it\n</pasted_content id=\"1\">",
+    "trust it after I inspect the repository",
+    "After I look at it, trust the repo",
+    "trust it only if CI is green",
+  ]) assert.equal(approvesTrust(words, TRUST_QUESTION, "backend"), false, words);
+});
+
+test("an untyped prompt closes the gate its turn would have inherited, and the operator can still continue", () => {
+  say("run this in Mission Control: fix the flaky retro test");
+  runGatePrompt({ text: "the build finished", origin: { kind: "task-notification" } });
+  assert.equal(runGateTaskRefusal(START), RUN_NOT_ASKED_LINE);
+  assert.equal(runGateDispatchRefusal(), RUN_NOT_ASKED_LINE);
+  runGateTurnComplete("The build finished.", undefined);
+  runGatePrompt(typed("carry on"));
+  assert.equal(runGateTaskRefusal(START), null);
+});
+
+test("a request is carried forward only while something is still needed to finish it", () => {
+  const after = (answer: string, filed: boolean) => {
+    say("run these in Mission Control");
+    if (filed) runGateFiled();
+    runGateTurnComplete(answer, undefined);
+    runGatePrompt(typed("now tidy the README"));
+    return runGateTaskRefusal(START);
+  };
+  for (const offer of ["Started all three. Anything else?", "Started Nova. Want me to get back to the refactor?", "Is there anything else I should file?"]) {
+    assert.equal(after(offer, true), RUN_NOT_ASKED_LINE, offer);
+  }
+  assert.equal(after("Anything else?", false), RUN_NOT_ASKED_LINE);
+  for (const needed of ["Started two. Which repository should the third one use?", "backend is not trusted. Should I trust it?"]) {
+    assert.equal(after(needed, true), null, needed);
+  }
+});
+
+test("a clarification keeps the save-or-start choice unless the reply changes it", () => {
+  const reply = (request: string, answer: string) => {
+    say(request);
+    runGateTurnComplete("Which repository?", undefined);
+    runGatePrompt(typed(answer));
+    return { start: runGateTaskRefusal(START), save: runGateTaskRefusal(SHELVE) };
+  };
+  const kept = reply("Add this to Mission Control", "Use backend when you run it in Mission Control.");
+  assert.deepEqual(kept, { start: RUN_BACKLOG_LINE, save: null });
+  for (const answer of ["run it", "backend. Run it in Mission Control", "start it now"]) {
+    assert.deepEqual(reply("Add this to Mission Control", answer), { start: null, save: RUN_NOW_LINE }, answer);
+  }
+  assert.deepEqual(reply("Run this in Mission Control", "backend, and also add the docs task to the Mission Control backlog"), { start: null, save: null }, "separate work keeps both");
+});
+
+test("a task's own description cannot turn a filing request into a start", () => {
+  for (const words of [
+    "Create a task in Mission Control to run this month's reports",
+    "Add a task to Mission Control to start the server immediately after deploys",
+    "File a task in Mission Control to work out why users run it twice",
+  ]) assert.equal(dispatchIntentFor(words), "backlog", words);
+  for (const words of [
+    "Create a task in Mission Control and run it",
+    "Add this to Mission Control, then start it",
+    "Create a task in Mission Control for the flaky test. Run it now.",
+    "Create a task in Mission Control and start the fix immediately",
+  ]) assert.equal(dispatchIntentFor(words), "now", words);
+});
+
+test("a batch that mixes running and filing lets each task keep its own choice", () => {
+  say("Run the flaky-test fix in Mission Control. File a task in Mission Control for the docs update.");
+  assert.equal(runGateTaskRefusal(START), null);
+  assert.equal(runGateTaskRefusal(SHELVE), null);
+  assert.equal(runGateDispatchRefusal(), null);
+  assert.match(runHint("each"), /shelve true for the ones they asked to file or save/);
+});
+
+test("the Bash guard reads a quoted executable path and the substitutions of an unquoted heredoc", () => {
+  for (const command of [
+    '"/Applications/Mission Control/bin/mctl" run "fix it"',
+    "'/opt/my tools/mctl' run x",
+    'node "/a b/mctl.mjs" run x',
+    "cat <<EOF\n$(mctl run x)\nEOF",
+    "cat <<EOF\n`mctl run x`\nEOF",
+    "cat <<EOF\n$(\n  mctl run x\n)\nEOF",
+  ]) assert.ok(namesMctlRun(command), command);
+  for (const command of [
+    "cat <<'EOF'\n$(mctl run x)\nEOF",
+    "cat <<EOF\nuse mctl run for that, today is $(date)\nEOF",
+    'git commit -m "explain what /usr/bin/mctl does"',
+  ]) assert.ok(!namesMctlRun(command), command);
 });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isAbsolute, basename } from "node:path";
 import type { Handler } from "hono";
 import { repoAllowlisted } from "@shared/allowlist.ts";
@@ -16,21 +17,20 @@ import {
   type RunTaskRequest,
 } from "@shared/home-dispatch-run-task.ts";
 import { RUN_BACKLOG_LINE, RUN_NOT_ASKED_LINE, approvesTrust } from "@shared/headless-run-gate.ts";
-import { mentionsMissionControl, requestedStartIn } from "@shared/home-dispatch.ts";
+import { standingRequest } from "@shared/home-dispatch.ts";
 import { naturalKey } from "@shared/natural-names.ts";
 import { parseBody } from "../http-body.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
-import { taskOriginOf } from "./caller.ts";
-import { stampTaskOrigin } from "./drafts.ts";
+import { requestKeyOf, stampTaskOrigin } from "./drafts.ts";
 import { repoNameOf } from "./inbox.ts";
 import { nearbyRepos } from "./launcher-facts.ts";
 import { dispatchFromPlan, liveRunFacts, planRun, taskSummary, waitingOnOf, type PlannedRun, type RunFacts, type RunSeams } from "./run.ts";
 import { changeRepositoryTrust } from "./trust.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 import { callerWorkerRefusal } from "./sessions.ts";
-import { typedMessages } from "./typed-request.ts";
+import { typedConversation } from "./typed-request.ts";
 
 // `POST /dispatch/run-task`: what the operator MCP tool `run_task` calls. It is `POST /dispatch/run`
 // for a caller that is not a registered home session: the same planner (`planRun`), the same live
@@ -72,17 +72,20 @@ const RETRY_WINDOW_MS = 10 * 60_000;
 /** How many of the operator's latest typed messages may hold the request a start answers. */
 const REQUEST_MESSAGES = 5;
 
-/** Rows this daemon saved for later: "run it" after "save it" is a new request, not a retry of the save. */
-const savedForLater = new Set<string>();
+/**
+ * One call's identity: the request as it was made, with every setting it named. It is stored on the task
+ * it files, so a retry finds that task after a daemon restart, and any changed setting is a new task.
+ */
+function requestKey(request: RunTaskRequest, repo: string): string {
+  const { dryRun: _dryRun, shelve, ...made } = planRequest(request, repo);
+  return createHash("sha256").update(JSON.stringify({ ...made, shelve: shelve === true })).digest("hex");
+}
 
 /** The task an earlier attempt of this same call filed, if one is still standing. */
-function alreadyFiled(deps: HomeDispatchDeps, filed: { intent: string; repoRoot: string; kind: string; agent: string; shelve: boolean }) {
+function alreadyFiled(deps: HomeDispatchDeps, key: string) {
   const since = Date.now() - RETRY_WINDOW_MS;
   return deps.registry.listTasks().find((task) =>
-    task.createdAt >= since && task.intent === filed.intent && task.repoRoot === filed.repoRoot && task.kind === filed.kind &&
-    task.agent === filed.agent && task.status !== "cancelled" && task.status !== "failed" && taskOriginOf(task.id).originSurface === "mctl" &&
-    // A started task is not a save, and a row saved for later is not a start.
-    (filed.shelve ? task.status === "backlog" : !savedForLater.has(task.id)));
+    task.createdAt >= since && task.status !== "cancelled" && task.status !== "failed" && requestKeyOf(task.id) === key);
 }
 
 /** How long a start waits for a prerequisite's agent to come up; the MCP call gives up at 60 seconds. */
@@ -210,7 +213,10 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   // The planner and the dashboard's checks, exactly as `POST /dispatch/run` runs them. With no
   // repository the plan is built on the directory only so the other settings can be previewed.
   const facts: RunFacts = await liveRunFacts(deps);
-  const planned = planRun(planRequest(request, root ?? request.cwd), facts);
+  const key = request.dryRun || root === null ? null : requestKey(request, root);
+  // A retry's call sign is already held by the task the first attempt filed, so it is not asked for again.
+  const retried = key !== null && request.callSign !== undefined && alreadyFiled(deps, key) !== undefined;
+  const planned = planRun(planRequest(retried ? { ...request, callSign: undefined } : request, root ?? request.cwd), facts);
   if (!planned.ok) return fail({ status: planned.refusal.code === "invalid" ? 400 : 409, refusal: planned.refusal });
 
   const afterWork = planned.plan.afterWork;
@@ -246,20 +252,26 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   const worker = callerWorkerRefusal(deps, c, { sessionId: request.sessionId ?? "", cwd: request.cwd });
   if (worker) return c.json({ error: `${worker.reason}, so nothing was created. Use create_task to save it to the backlog.`, code: "refused" } satisfies RunRefusal, 403);
   if (root === null) return fail(refuse("Repo is not set, so nothing was created. Name a repository.", 400, "invalid"));
-  const typed = typedMessages(request);
-  if (typed !== null && !typed.slice(-REQUEST_MESSAGES).some(mentionsMissionControl)) {
-    return fail(refuse(RUN_NOT_ASKED_LINE));
+  const conversation = typedConversation(request);
+  if (conversation !== null) {
+    const timing = standingRequest(conversation.typed.slice(-REQUEST_MESSAGES));
+    if (timing === null) return fail(refuse(RUN_NOT_ASKED_LINE));
+    if (timing === "backlog" && request.shelve !== true) return fail(refuse(RUN_BACKLOG_LINE));
   }
-  if (typed !== null && request.shelve !== true && requestedStartIn(typed.slice(-REQUEST_MESSAGES)) === "backlog") {
-    return fail(refuse(RUN_BACKLOG_LINE));
-  }
+  const retryKey = key!;
+  const answerFiled = () => {
+    const earlier = alreadyFiled(deps, retryKey);
+    return earlier && c.json({ preview: false, plan: planned.plan, task: taskSummary(earlier), alreadyFiled: true } satisfies RunTaskAnswer & RunAnswer);
+  };
+  const retry = answerFiled();
+  if (retry) return retry;
   if (!trusted) {
     if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}. Nothing was created.`));
     if (request.trustRepo !== true) {
       return fail(refuse(`${preview.repo.name} is not trusted, so nothing was created. Ask the operator, and after they say yes call again with trustRepo: true, which trusts it for workflows.`));
     }
-    const last = typed?.at(-1);
-    if (last === undefined || !approvesTrust(last)) {
+    const last = conversation?.typed.at(-1);
+    if (last === undefined || !approvesTrust(last, conversation!.asked, preview.repo.name ?? "")) {
       return fail(refuse(`${preview.repo.name} is not trusted and no typed yes to trusting it was found, so nothing was created. Ask the operator to reply "yes, trust it", or to trust it in Settings > Workflows.`));
     }
   }
@@ -278,12 +290,9 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
     const error = typeof checked.body.error === "string" ? checked.body.error : "the dispatch was refused";
     return fail(refuse(error, checked.status === 400 ? 400 : 409, checked.status === 400 ? "invalid" : "refused"));
   }
-  const filed = { intent: data.data.intent, repoRoot: data.data.repoRoot, kind: planned.kind, agent: planned.agent, shelve: request.shelve === true };
-  return inTurn(JSON.stringify(filed), async () => {
-  const earlier = alreadyFiled(deps, filed);
-  if (earlier) {
-    return c.json({ preview: false, plan: planned.plan, task: taskSummary(earlier), alreadyFiled: true } satisfies RunTaskAnswer & RunAnswer);
-  }
+  return inTurn(retryKey, async () => {
+  const concurrent = answerFiled();
+  if (concurrent) return concurrent;
   let trustedNow = false;
   if (!trusted) {
     try {
@@ -303,8 +312,7 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   // The origin vocabulary has no MCP value and a new one needs a migration (the Operator control
   // redesign replaces origin recording), so this is the sessionless "mctl" origin. The operation
   // headers the MCP server sends (`x-mission-operation-surface: mcp`) name the surface.
-  stampTaskOrigin(created.task.id, "mctl", null, null);
-  if (request.shelve) savedForLater.add(created.task.id);
+  stampTaskOrigin(created.task.id, "mctl", null, null, retryKey);
   const live = deps.registry.getTask(created.task.id) ?? created.task;
   const waitingOn = waitingOnOf(deps, live);
   return c.json({

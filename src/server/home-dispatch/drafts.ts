@@ -471,10 +471,17 @@ export function stampTaskOrigin(
   surface: "home-session" | "mctl",
   originRepo: string | null,
   originSessionId: string | null,
+  requestKey: string | null = null,
 ): void {
   openDb()
-    .prepare(`UPDATE tasks SET origin_surface = ?, origin_repo = ?, origin_session_id = ? WHERE id = ?`)
-    .run(surface, originRepo, originSessionId, taskId);
+    .prepare(`UPDATE tasks SET origin_surface = ?, origin_repo = ?, origin_session_id = ?, origin_request_key = ? WHERE id = ?`)
+    .run(surface, originRepo, originSessionId, requestKey, taskId);
+}
+
+/** The `run_task` call that filed a task, as `stampTaskOrigin` recorded it. */
+export function requestKeyOf(taskId: string): string | null {
+  const row = openDb().prepare(`SELECT origin_request_key FROM tasks WHERE id = ?`).get(taskId) as { origin_request_key: string | null } | undefined;
+  return row?.origin_request_key ?? null;
 }
 
 /**

@@ -197,3 +197,23 @@ test("the retired chat dispatch tool is gone: only workflow_fix is offered to Cl
   await start($, clock);
   expect(seen.tools).toEqual(["workflow_fix"]);
 });
+
+test("once the work is filed, a closing offer does not carry the request into the next prompt", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
+  expect(answered(await task($))).toContain(STARTED);
+  await turnEnds($, clock, "Started Nova. Anything else?");
+  await $.prompt.submit(typed("tidy the README"));
+  expect(answered(await task($))).toMatch(NOT_ASKED);
+  expect(seen.taskCalls.length).toBe(1);
+});
+
+test("a notification delivered into the operator's turn closes it", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
+  await $.prompt.submit({ text: "the build finished", origin: { kind: "task-notification" } });
+  expect(answered(await task($))).toMatch(NOT_ASKED);
+  expect(seen.taskCalls).toEqual([]);
+});

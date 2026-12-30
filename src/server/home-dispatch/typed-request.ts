@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeProjectDir, CLAUDE_PROJECTS_DIR } from "../harness/claude/project-dir.ts";
-import { typedPromptOf } from "../harness/claude/transcript.ts";
+import { assistantTextOf, typedPromptOf } from "../harness/claude/transcript.ts";
 
 // What the person typed in the Claude Code session that is calling `run_task`, read from that
 // session's own transcript. A session with no mod has no other witness: the tool's arguments are
@@ -65,13 +65,22 @@ function callingTail(call: CallingTranscript, projectsDir: string, now: number):
   return own !== null && now - modifiedAt(own) < LIVE_MS ? tail(own) : null;
 }
 
-/** The messages the person typed in the calling conversation, oldest first, or null when unknown. */
-export function typedMessages(call: CallingTranscript, projectsDir: string = CLAUDE_PROJECTS_DIR, now = Date.now()): string[] | null {
+export interface TypedConversation {
+  /** What the person typed, oldest first. */
+  typed: string[];
+  /** What Claude last said before the newest of those messages: the question it may answer. */
+  asked: string | null;
+}
+
+/** The calling conversation as the person typed into it, or null when its transcript cannot be identified. */
+export function typedConversation(call: CallingTranscript, projectsDir: string = CLAUDE_PROJECTS_DIR, now = Date.now()): TypedConversation | null {
   const text = callingTail(call, projectsDir, now);
   if (text === null) return null;
   const typed: string[] = [];
+  let said: string | null = null;
+  let asked: string | null = null;
   for (const line of text.split("\n")) {
-    if (!line.includes('"user"') && !line.includes('"queued_command"')) continue;
+    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('"queued_command"')) continue;
     let record: unknown;
     try {
       record = JSON.parse(line);
@@ -79,7 +88,11 @@ export function typedMessages(call: CallingTranscript, projectsDir: string = CLA
       continue;
     }
     const prompt = typedPromptOf(record);
-    if (prompt !== null) typed.push(prompt);
+    if (prompt !== null) {
+      typed.push(prompt);
+      asked = said;
+      said = null;
+    } else said = assistantTextOf(record) ?? said;
   }
-  return typed.length > 0 ? typed : null;
+  return { typed, asked };
 }

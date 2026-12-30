@@ -617,6 +617,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 193: generic Mission Control system alerts (`system_notifications` table + status index).
 // 194: bounded Foreman hold claims per task-owned pull request.
 // 195: optional per-binding Command defaults for new workflow runs.
+// 196: `tasks.origin_request_key`, nullable with no backfill: a task filed before it existed is
+//      never taken for a `run_task` retry.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -8446,6 +8448,8 @@ function migrateHomeDispatch(d: DatabaseSync): void {
   addColumn(d, "tasks", "origin_surface", "TEXT");
   addColumn(d, "tasks", "origin_repo", "TEXT");
   addColumn(d, "tasks", "origin_session_id", "TEXT");
+  // 196. The `run_task` call that filed the task, so its retry finds it after a restart.
+  addColumn(d, "tasks", "origin_request_key", "TEXT");
   addColumn(d, "session_standing_instructions", "repo_task_skills", "TEXT");
   d.exec(`
     CREATE TABLE IF NOT EXISTS home_dispatch_sessions (

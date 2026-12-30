@@ -159,8 +159,20 @@ const TASK_NOUN = /\b(?:tasks?|tickets?|jobs?|to-?dos?|sub-?agents?)\b(?!\s+(?:v
 const ORDER_VERB = /\b(?:ship|scout)\b/i;
 /** A filing verb that points at work already on the table: "add this", "create them". */
 const FILES_THAT = /\b(?:create|add|file|log|raise|put)\s+(?:this|that|these|those|it|them)\b/i;
-/** Words that say to run the work, not only to file it: "and start it", "run these". With the start-now phrases, they outrank a filing verb. */
-const RUNS_THAT = /\b(?:run|start|launch|kick\s+off|fire\s+off|dispatch)\s+(?:it|this|that|these|those|them)\b/i;
+/**
+ * Where an order can begin: the start of a sentence or clause, after a word that joins orders, or after
+ * asking for it. "to run this month's reports" is none of these: it describes the task's work.
+ */
+const ORDER_AT = String.raw`(?:^\W*|[.!?;:,\n\u2013\u2014]\s*|\s-\s+|\b(?:and|then|but|so|also|please|just|actually|now|go ahead and|(?:can|could|will|would) you|i (?:want|need|would like) (?:you )?to)\s+)(?:(?:and|then|also|please|just|actually|now|immediately|go ahead and)\s+)*`;
+const RUN_VERBS = String.raw`(?:run|start|launch|kick\s+off|fire\s+off|dispatch|spin\s+up)`;
+/** An order to run the work already named, not only to file it: "and start it", "run these". With a start-now order, it outranks a filing verb. */
+const RUNS_THAT = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:it|this|that|these|those|them)\b`, "i");
+/** An order to run something: "Run the docs task in Mission Control". */
+const ORDERS_WORK = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\b`, "i");
+/** An order to start at once: "start the fix now". */
+const ORDERS_NOW = new RegExp(String.raw`${ORDER_AT}(?:run|start|launch)\b[^.!?]*\b(?:now|immediately)\b`, "i");
+/** Words that hand over more work beside the request already standing. */
+const SEPARATE_WORK = /\b(?:also|another|separately|as well|in addition)\b/i;
 /** A sentence that is nothing but the order to run it, which may follow the sentence that filed it: "Run it now." */
 const ONLY_A_RUN_ORDER = /^\W*(?:(?:and|then|please|also)\s+)*(?:run|start|launch)\s+(?:it|this|that|these|those|them)(?:\s+(?:now|immediately|please))*\W*$/i;
 /** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
@@ -212,7 +224,7 @@ const CLAUSE_BREAK = /[,;\u2013\u2014]|:(?=\s|$)|\s+-\s+|\s+(?:then|and then|aft
 const APP_PART = /^\s+(?:app|application|dashboard|ui|daemon|server|code|codebase|repo|repository|view|page|tab|mod|plugin|poller|settings|window|electron|extension|cli|api|docs|documentation|project|source|frontend|backend)\b/i;
 
 /** Drops text that quotes or mentions things instead of asking: fenced code, inline code and `>` quoted lines. */
-function withoutQuotedText(prompt: string): string {
+export function withoutQuotedText(prompt: string): string {
   // Fences are block-level: an opener starts a line (up to three spaces in), and only a line of the
   // same marker, at least as long, followed by nothing but whitespace closes it. An unclosed fence
   // runs to the end. A backtick opener cannot carry a backtick in its info string, so ```a``` is inline.
@@ -275,7 +287,7 @@ function clauseOf(sentence: string, start: number, end: number): string {
 function onlyFiles(sentence: string, clause: string): boolean {
   const at = (pattern: RegExp) => pattern.exec(clause)?.index ?? Infinity;
   const filing = Math.min(at(FILES_THAT), TASK_NOUN.test(clause) ? at(CREATE_VERB) : Infinity);
-  return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(sentence) && !START_NOW.test(sentence);
+  return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(sentence) && !ORDERS_NOW.test(sentence) && !NEGATED_BACKLOG.test(sentence);
 }
 
 /** Whether a sentence asks to run or to save for later: the first name that is a destination decides, whatever its distance from the verb. */
@@ -319,25 +331,66 @@ function sentenceIntent(sentence: string, ordersARun: boolean): DispatchIntent |
  * home-session rules in `src/server/home-dispatch/sessions.ts` re-export it.
  */
 export function dispatchIntentFor(prompt: string): DispatchIntent | null {
+  const timing = startTimingFor(prompt);
+  return timing === "each" ? "backlog" : timing;
+}
+
+/** When a request's tasks start. `each` asks for some to run and others to be saved, so each task keeps its own. */
+export type StartTiming = DispatchIntent | "each";
+
+/** `dispatchIntentFor`, telling a prompt that both runs and saves apart from one that only saves. */
+export function startTimingFor(prompt: string): StartTiming | null {
   const sentences = withoutQuotedText(prompt).split(/(?<=[.!?])(?=\s)|\n+/);
   const ordersARun = sentences.some((sentence) => ONLY_A_RUN_ORDER.test(sentence));
   const found = sentences.map((sentence) => sentenceIntent(sentence, ordersARun));
-  if (found.includes("backlog")) return "backlog";
+  if (found.includes("backlog")) return found.includes("now") ? "each" : "backlog";
   return found.includes("now") ? "now" : null;
 }
 
 /**
- * When the typed messages, oldest first, ask for the work to start, or `null` when none of them says.
- * A message naming Mission Control sets it; a later reply can change the timing. The daemon reads this
- * so a save cannot start a task in a session that has no mod.
+ * The timing of a standing request after the operator's next typed reply. It stays as it was unless the
+ * reply changes it in so many words or hands over separate work. Naming Mission Control again is not a
+ * change: "use backend when you run it in Mission Control" answers a question about a save.
  */
-export function requestedStartIn(messages: readonly string[]): DispatchIntent | null {
-  let mode: DispatchIntent | null = null;
+export function followUpTiming(previous: StartTiming, reply: string): StartTiming {
+  const own = withoutQuotedText(reply);
+  const matched = startTimingFor(reply);
+  if (matched === "each") return "each";
+  if (matched !== null && matched !== previous && SEPARATE_WORK.test(own)) return "each";
+  if (matched === "backlog") return "backlog";
+  if (matched === "now") return previous === "now" || ORDERS_WORK.test(own) || ORDERS_NOW.test(own) ? "now" : previous;
+  return startModeIn(own) ?? (RUNS_THAT.test(own) ? "now" : previous);
+}
+
+/** A reply that calls a request off. A substantive answer that also declines an option ("No, use backend", "don't run a review") is not one. */
+const OFF_WORDS = String.raw`cancel|never\s*mind|nevermind|forget (?:it|that)|abort|scrap (?:it|that)|call it off`;
+const NEGATED_RUN = String.raw`(?:don'?t|do not|never)\s+(?:run|start|file|dispatch|launch|send|do)\s+(?:it|that|this|these|them|anything|the task|a task)\b`;
+/** What opens a prompt that cancels: it holds for a first prompt as well as for a reply. */
+const OPENS_OFF = String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:${OFF_WORDS}|${NEGATED_RUN})`;
+/** A reply to a standing request may also cancel further in ("use backend, but don't run it"). */
+const CALLS_OFF = new RegExp(String.raw`${OPENS_OFF}|\b${NEGATED_RUN}`, "i");
+/** What opens a first prompt that withdraws the dispatch itself; a task that merely starts with "cancel" or "abort" is a request. */
+const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:cancel (?:it|that|this|the (?:task|request|dispatch))\b|never\s*mind|nevermind|forget (?:it|that)|abort (?:it|that|this)\b|scrap (?:it|that)|call it off|${NEGATED_RUN})`, "i");
+const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
+
+/** Whether a typed message withdraws the request: by any wording while one stands, else only when it opens with the cancellation. */
+export function callsOff(message: string, standing: boolean): boolean {
+  const own = withoutQuotedText(message);
+  return standing ? CALLS_OFF.test(own) || BARE_NO.test(own) : FIRST_OFF.test(own);
+}
+
+/**
+ * The request the typed messages, oldest first, leave standing: one that named Mission Control as where
+ * the work goes and was not withdrawn since, with its timing as later replies left it. `null` when
+ * there is none. The daemon reads this, so a session with no mod is held to the same request.
+ */
+export function standingRequest(messages: readonly string[]): StartTiming | null {
+  let timing: StartTiming | null = null;
   for (const message of messages) {
-    const named = mentionsMissionControl(message) ? dispatchIntentFor(message) : null;
-    mode = named ?? (mode === null ? null : (startModeIn(withoutQuotedText(message)) ?? mode));
+    if (callsOff(message, timing !== null)) timing = null;
+    else timing = timing === null ? startTimingFor(message) : followUpTiming(timing, message);
   }
-  return mode;
+  return timing;
 }
 
 /* -------------------------------------------------------------------- inbox (7.7) */

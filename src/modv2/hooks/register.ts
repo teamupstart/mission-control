@@ -25,7 +25,7 @@ import {
   type InboxSession,
 } from "./inbox-pane.ts";
 import { DISPATCH_TASK_TOOL, RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
-import { resetRunGate, runGateBashRefusal, runGateDispatchRefusal, runGatePrompt, runGateTaskRefusal, runGateTurnComplete } from "./run-gate.ts";
+import { resetRunGate, runGateBashRefusal, runGateDispatchRefusal, runGateFiled, runGatePrompt, runGateTaskRefusal, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
@@ -619,14 +619,21 @@ export function register(on: On, options: PluginOptions): void {
   // Claude starts work with `run_task` or `dispatch_task`, only in a turn the operator opened by naming Mission Control.
   on("tool.call", { tool: RUN_TASK_TOOL }, async ($, e, next) => {
     if (launcherKnownOff()) return next(e);
-    const refusal = runGateTaskRefusal(e as unknown as Record<string, unknown>);
-    return refusal !== null ? { deny: refusal } : next(e);
+    const call = e as unknown as Record<string, unknown>;
+    const refusal = runGateTaskRefusal(call);
+    if (refusal !== null) return { deny: refusal };
+    const outcome = await next(e);
+    if (call.dryRun !== true && outcome.deny === undefined && !outcome.isError) runGateFiled();
+    return outcome;
   });
 
   // Only where this is the operator's own registered session: a worker or resident that dispatches is not gated here.
   on("tool.call", { tool: DISPATCH_TASK_TOOL }, async ($, e, next) => {
     const refusal = launcherLive() ? runGateDispatchRefusal() : null;
-    return refusal !== null ? { deny: refusal } : next(e);
+    if (refusal !== null) return { deny: refusal };
+    const outcome = await next(e);
+    if (outcome.deny === undefined && !outcome.isError) runGateFiled();
+    return outcome;
   });
 
   // Claude no longer starts a task from the shell: every `mctl run` it attempts, dry run or not, is refused.

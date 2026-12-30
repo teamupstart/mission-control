@@ -1411,7 +1411,7 @@ server.registerTool(
       "Repo defaults to the repository holding this session's directory. " +
       "If the repository is not trusted, ask the operator, and only after they say yes call again with trustRepo true. " +
       "run_task cannot turn on Live delivery. dryRun true previews without creating anything, for when the operator asks to see it first. " +
-      "Calling again with the same task does not file it twice. Afterwards report each task's title, repository, agent and dependencies, never an id.",
+      "Calling again with the same values does not file it twice. Afterwards report each task's title, repository, agent and dependencies, never an id.",
     inputSchema: {
       ...RunTaskRequestSchema.omit({ cwd: true, sessionId: true, toolUseId: true }).shape,
       prompt: z.string().min(1).describe("The task's brief, as a standalone brief for a worker that sees nothing of this conversation. No secrets."),

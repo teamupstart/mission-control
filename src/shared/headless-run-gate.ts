@@ -1,4 +1,4 @@
-import type { DispatchIntent } from "./home-dispatch.ts";
+import { withoutQuotedText, type StartTiming } from "./home-dispatch.ts";
 
 /**
  * Claude starts Mission Control work with the `run_task` MCP tool, straight away: the operator's own
@@ -33,29 +33,66 @@ const HEREDOC = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/g;
 /** A command word that runs its input or a string argument as shell. */
 const SHELL_WORD = /(?:^|[;&|(]|\b(?:then|do|else)\b)\s*(?:\S*\/)?(?:ba|z|da|k)?sh\b|\beval\b|\bsource\b|\bxargs\b/;
 
+/** The substitutions a shell runs inside a line of an unquoted heredoc, and how many `$(` it leaves open. */
+function substitutions(line: string, open: number): { run: string; open: number } {
+  let depth = open;
+  let run = "";
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === "\\") i += 1;
+    else if (line.startsWith("$(", i)) {
+      depth += 1;
+      run += "$(";
+      i += 1;
+    } else if (depth > 0) {
+      run += line[i];
+      if (line[i] === "(") depth += 1;
+      else if (line[i] === ")") depth -= 1;
+    } else if (line[i] === "`") {
+      const end = line.indexOf("`", i + 1);
+      const to = end < 0 ? line.length : end + 1;
+      run += line.slice(i, to);
+      i = to - 1;
+    }
+  }
+  return { run, open: depth };
+}
+
+/** A quoted path to the `mctl` executable, which may hold spaces. */
+const QUOTED_MCTL = /(?:^|\/)mctl(?:\.mjs)?$/;
+
 /**
- * The command without the text a shell only carries: heredoc bodies (unless a shell reads them) and
- * the contents of quoted strings that are more than one word. A quoted single word stays, since the
- * shell joins it (`"mctl" r"u"n`), and so does a string handed to `bash -c` or `eval`.
+ * The command without the text a shell only carries: heredoc bodies (unless a shell reads them; the
+ * substitutions of an unquoted one stay) and the contents of quoted strings that are more than one
+ * word. A quoted single word stays, since the shell joins it (`"mctl" r"u"n`), as do a string handed
+ * to `bash -c` or `eval` and a quoted path to `mctl`.
  */
 function executableText(command: string): string {
   const kept: string[] = [];
-  const pending: Array<{ tag: string; runs: boolean }> = [];
+  const pending: Array<{ tag: string; runs: boolean; expands: boolean }> = [];
+  let open = 0;
   for (const line of command.split("\n")) {
-    const open = pending[0];
-    if (open) {
-      if (line.trim() === open.tag) pending.shift();
-      else if (open.runs) kept.push(line);
+    const heredoc = pending[0];
+    if (heredoc) {
+      if (line.trim() === heredoc.tag) {
+        pending.shift();
+        open = 0;
+      } else if (heredoc.runs) kept.push(line);
+      else if (heredoc.expands) {
+        const found = substitutions(line, open);
+        open = found.open;
+        if (found.run !== "") kept.push(found.run);
+      }
       continue;
     }
     kept.push(line);
-    for (const match of line.matchAll(HEREDOC)) pending.push({ tag: match[2]!, runs: SHELL_WORD.test(line) });
+    for (const match of line.matchAll(HEREDOC)) pending.push({ tag: match[2]!, runs: SHELL_WORD.test(line), expands: match[1] === "" });
   }
   return kept
     .join("\n")
     .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, (quoted: string, at: number, whole: string) => {
       const inner = quoted.slice(1, -1);
       if (!/\s/.test(inner) || /\$\(|`/.test(inner)) return quoted;
+      if (QUOTED_MCTL.test(inner)) return "mctl";
       return /(?:\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c|\beval)\s*$/.test(whole.slice(0, at)) ? quoted : " ";
     });
 }
@@ -84,16 +121,33 @@ const REVISES = /\?|\b(?:but|instead|rather|except|however|actually|change|switc
 /** An order to trust, opening a clause: "trust it", "and trust the repo". "If I trust it" and "can you trust this" are not one. */
 const TRUST_ORDER = /(?:^|[,.;:!]|\band\b|\bthen\b)\s*(?:(?:please|also|go ahead and)\s+)*trust\s+(?:it|this|that|the|my|our)\b/i;
 
-/** Whether a typed message is an explicit yes to trusting a repository: an agreement, or an order to trust. A question is neither. */
-export function approvesTrust(text: string): boolean {
-  if (text.includes("?") || /\b(?:don'?t|do not|never|not|no)\b[^.!?]*\btrust/i.test(text)) return false;
-  return TRUST_ORDER.test(text) || (AFFIRMS.test(text) && !REVISES.test(text));
+/** A condition or delay on an order to trust: "trust it after I inspect it" grants nothing yet. */
+const CONDITIONAL = /\b(?:if|when|once|after|until|unless|before|later|provided|as long as)\b/i;
+
+/**
+ * Whether a typed message is an explicit yes to trusting `repoName`: an order to trust with no condition
+ * on it, or an agreement that answers `asked`, the question Claude put just before it, when that question
+ * was about trusting that repository. Quoted and pasted words are not the operator's.
+ */
+export function approvesTrust(message: string, asked: string | null = null, repoName = ""): boolean {
+  const text = withoutQuotedText(message).trim();
+  if (text === "" || text.includes("?") || /\b(?:don'?t|do not|never|not|no)\b[^.!?]*\btrust/i.test(text)) return false;
+  const question = asked !== null && endsWithQuestion(asked) && /\btrust/i.test(asked);
+  const named = question && repoName !== "" && new RegExp(String.raw`(?<![\w-])${repoName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\w-])`, "i").test(asked);
+  // A trust question about another repository is what this reply answers.
+  if (question && !named) return false;
+  if (TRUST_ORDER.test(text)) return !text.split(/(?<=[.!])\s+|\n+/).some((sentence) => /\btrust/i.test(sentence) && CONDITIONAL.test(sentence));
+  return named && AFFIRMS.test(text) && !REVISES.test(text);
 }
 
 /** The hint a prompt that asks for Mission Control work carries. */
-export function runHint(intent: DispatchIntent): string {
-  const what = intent === "now" ? "run this now" : "save this to the backlog";
-  const when = intent === "backlog" ? "Pass shelve true, because they asked for the backlog or did not clearly ask to run it." : "It starts now with autopilot on; do not pass shelve.";
+export function runHint(intent: StartTiming): string {
+  const what = intent === "now" ? "run this now" : intent === "backlog" ? "save this to the backlog" : "run some tasks and save others";
+  const when = intent === "backlog"
+    ? "Pass shelve true, because they asked for the backlog or did not clearly ask to run it."
+    : intent === "now"
+      ? "It starts now with autopilot on; do not pass shelve."
+      : "Leave shelve out for the tasks they asked to run, and pass shelve true for the ones they asked to file or save; when unsure about a task, save it.";
   return [
     `This prompt may ask to ${what} in Mission Control.`,
     "If their own words name Mission Control as where the work goes, call run_task once for each task they named, with no preview and without asking them to approve.",
@@ -112,4 +166,20 @@ export function endsWithQuestion(answer: string): boolean {
   const lines = answer.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   const last = lines.at(-1);
   return last !== undefined && /\?[\s"')\]*_`]*$/.test(last);
+}
+
+/** A question that only offers something further, once the work is filed. */
+const CLOSING_OFFER = /\b(?:anything else|something else|what else|anything more|what(?:'s| is)? next|what should i (?:do|work on) next)\b/i;
+/** What a question still needs before the rest of a request can be filed. */
+const STILL_NEEDED = /\b(?:which|what|where|who|how|trust|repo(?:sitory)?|depend\w*|wait|remaining|rest|second|third|other)\b/i;
+
+/**
+ * Whether a turn's closing question is needed to finish the request, so the operator's reply continues it.
+ * Once the turn has filed something, only a question about what is still missing does.
+ */
+export function asksToFinish(answer: string, filed: boolean): boolean {
+  if (!endsWithQuestion(answer)) return false;
+  const question = answer.split("\n").map((line) => line.trim()).filter((line) => line !== "").at(-1)!;
+  if (CLOSING_OFFER.test(question)) return false;
+  return !filed || STILL_NEEDED.test(question);
 }

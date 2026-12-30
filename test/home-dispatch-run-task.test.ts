@@ -76,6 +76,7 @@ const transcript = (sessionId: string, ...records: Array<string | Record<string,
     ? { type: "user", uuid: `u${i}`, origin: { kind: "human" }, message: { role: "user", content: record } }
     : record)).join("\n") + "\n");
 };
+const said = (text: string) => ({ type: "assistant", uuid: "s", message: { role: "assistant", content: [{ type: "text", text }] } });
 const toolCall = (id: string) => ({ type: "assistant", uuid: "a", message: { role: "assistant", content: [{ type: "tool_use", id, name: "mcp__mission-control__run_task", input: {} }] } });
 
 let asked = 0;
@@ -526,4 +527,67 @@ test("a request that saves cannot start a task, with or without the mod", async 
     transcript(id, ...messages);
     await startedId({ ...real(), prompt: `${brief()} ${id}`, sessionId: id });
   }
+});
+
+const refusalOf = async (body: Record<string, unknown>) => {
+  const res = await start(body);
+  assert.equal(res.status, 409, await res.clone().text());
+  return ((await res.json()) as { error: string }).error;
+};
+
+test("the daemon needs a typed request for Mission Control as the destination, not yet withdrawn", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  for (const [id, messages] of Object.entries({
+    about: ["Explain how the poller works in Mission Control"],
+    cancelled: ["run this in Mission Control", "cancel"],
+    withdrawn: ["run these in Mission Control", "actually don't run them"],
+    empty: [],
+  })) {
+    transcript(id, ...messages, toolCall(`toolu_${id}`));
+    assert.equal(await refusalOf({ ...real(), prompt: `${brief()} ${id}`, sessionId: id, toolUseId: `toolu_${id}` }), RUN_NOT_ASKED_LINE, id);
+  }
+  transcript("again", "run this in Mission Control", "cancel", "no, run it in Mission Control after all");
+  await startedId({ ...real(), sessionId: "again" });
+});
+
+test("a yes grants trust only when it answers the trust question for this repository", async () => {
+  holdCreation();
+  const call = { ...real(), trustRepo: true };
+  for (const [id, question] of Object.entries({ other: "Should I use the repo checkout?", elsewhere: "frontend is not trusted. Should I trust it?" })) {
+    transcript(id, "run this in Mission Control", said(question), "yes");
+    assert.match(await refusalOf({ ...call, sessionId: id }), /no typed yes to trusting it/, id);
+    assert.deepEqual(getWorkflowPolicy().repoAllowlist, [], id);
+  }
+  transcript("asked", "run this in Mission Control", said("repo is not trusted. Should I trust it?"), "yes");
+  await startedId({ ...call, sessionId: "asked" });
+  assert.ok(getWorkflowPolicy().repoAllowlist.includes(repo));
+});
+
+test("the same brief with different settings is a different task", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const codex = { ...real(), agent: "codex" };
+  const first = await startedId({ ...codex, model: "gpt 6.2 sol" });
+  assert.equal(await startedId({ ...codex, model: "gpt 6.2 sol" }), first);
+  assert.notEqual(await startedId({ ...codex, model: "gpt 6 sol" }), first);
+  assert.notEqual(await startedId({ ...codex, model: "gpt 6.2 sol", effort: "high" }), first);
+  assert.notEqual(await startedId({ ...codex, model: "gpt 6.2 sol", priority: "high" }), first);
+});
+
+test("a retry that names its call sign finds its own task instead of refusing the name", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const call = { ...real(), callSign: "Quillon" };
+  const first = await startedId(call);
+  assert.equal(await startedId(call), first);
+});
+
+test("a save is remembered as a save without the daemon's memory", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const saved = await startedId({ ...real(), shelve: true });
+  const stored = openDb().prepare("SELECT origin_request_key FROM tasks WHERE id = ?").get(saved) as { origin_request_key: string | null };
+  assert.ok(stored.origin_request_key, "the retry record is on the row, so a restart keeps it");
+  assert.notEqual(await startedId(real()), saved);
 });

@@ -3,13 +3,13 @@ import { readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Session, ToolCall, TranscriptMessage } from "@shared/types.ts";
-import { TURN_END_TAIL_BYTES, lastTurnEnd, turnFailureOf } from "../turn-end.ts";
-import type { EmitReplyRecord, TranscriptSpec, TurnEnd } from "../types.ts";
+import { type TurnStands, lastTurnEnd, turnEndOfFile, turnFailureOf } from "../turn-end.ts";
+import type { EmitReplyRecord, TranscriptSpec } from "../types.ts";
 import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import { TOOL_INPUT_CAP } from "../claude/transcript.ts";
 import { piTurnFailure } from "./sdk-errors.ts";
 import { piPassiveRead } from "./meta.ts";
-import { readRange, readTailLines } from "../../util/file-tail.ts";
+import { readRange } from "../../util/file-tail.ts";
 
 // Pi's session transcript: where it lives, and what one of its records means.
 //
@@ -222,7 +222,7 @@ export const piMessages = jsonlMessages({
 });
 
 /** How the newest turn ended. pi writes it as the last assistant message's stop reason. */
-export function piTurnEnd(lines: readonly string[]): TurnEnd | null {
+export function piTurnEnd(lines: readonly string[]): TurnStands {
   return lastTurnEnd(lines, (record, at) => {
     const message = record.type === "message" ? record.message as { role?: unknown; stopReason?: unknown; errorMessage?: unknown } | undefined : null;
     if (message?.role === "user") return "open";
@@ -246,7 +246,7 @@ export const piTranscript: TranscriptSpec = {
   locate: locatePiTranscript,
   locateByConversation: (session) => piSessionFileForIdentity(session.cwd, session.agentSessionId),
   passiveRead: piPassiveRead,
-  turnEnd: (path) => piTurnEnd(readTailLines(path, TURN_END_TAIL_BYTES)),
+  turnEnd: (path) => turnEndOfFile(path, piTurnEnd),
   // pi has no TodoWrite-style progress tool, so there is no "what's happening now" one-liner
   // to surface - null degrades to showing nothing, which is the right answer for a harness
   // with no such notion.

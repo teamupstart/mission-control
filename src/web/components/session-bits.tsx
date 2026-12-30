@@ -46,7 +46,8 @@ import { WorkStreamDiamond, WorkStreamRing } from "./work-streams/palette.tsx";
 import { InlineRenameEditor } from "./InlineRenameEditor.tsx";
 import { canChooseInitialEffort, EffortPicker, EffortReading } from "./EffortPicker.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
-import type { WorkflowRunSummary } from "@shared/workflow.ts";
+import type { WorkflowBindingSummary, WorkflowRunSummary } from "@shared/workflow.ts";
+import { waitingSentence } from "../workflows-v2/waiting.ts";
 import { questionBadge, useQuestionAgent } from "../lib/async-questions.ts";
 import { ensembleStageWord, type EnsembleSummary, type TaskEnsembleLink } from "@shared/ensemble.ts";
 import {
@@ -172,6 +173,8 @@ export function workflowRunTone(run: WorkflowRunSummary): WorkflowRunTone {
 }
 
 export function workflowRunLabel(run: WorkflowRunSummary): string {
+  // A V2 run brings its own words.
+  if (run.label) return run.label;
   const tone = workflowRunTone(run);
   if (tone === "passed") return "Approved";
   if (run.gate === "waiting_pr") return "Waiting for PR";
@@ -1146,6 +1149,17 @@ export function WorkflowActionWait({ runs, idPrefix }: { runs: readonly Workflow
       <span>{actionWaitSentence(run.actionWait!)}</span>
     </span>
   ))}</>;
+}
+
+/** What a session with a V2 workflow waits for. Before its first round there is no run page to say it. */
+export function WorkflowBoundWait({ binding, id }: { binding: WorkflowBindingSummary | null | undefined; id?: string }): React.JSX.Element | null {
+  if (!binding?.waiting) return null;
+  return (
+    <span className="workflow-action-wait" id={id}>
+      <strong>{binding.workflowName}</strong>
+      <span>{waitingSentence(binding.waiting.text, binding.waiting)}</span>
+    </span>
+  );
 }
 
 /**

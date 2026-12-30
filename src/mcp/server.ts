@@ -58,6 +58,7 @@ import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
 import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { CopilotDaemonEnvironmentSchema } from "@shared/copilot-environment.ts";
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -117,6 +118,8 @@ import {
 } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
+import { SUBMIT_WORK_DESCRIPTION, submitWorkToDaemon } from "./submit-work.ts";
+import { SubmitWorkInputSchema } from "@shared/workflow-v2/requests.ts";
 import { PlanPublicationContextSchema } from "@shared/plan-publication.ts";
 import { PlanContextInputSchema, SavePlanInputSchema, ReadPlanInputSchema } from "@shared/managed-plans.ts";
 import { GuidanceSetupReadInputSchema, GuidanceSetupSaveInputSchema } from "@shared/guidance-matching.ts";
@@ -469,11 +472,11 @@ server.registerTool("cost_report", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. The optional stageLedger includes redacted progress and failure evidence. attentionMoves lists the current stop’s ordered moves and describes scoped reruns for operator selection. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. The optional stageLedger includes redacted progress and failure evidence. attentionMoves lists the current stop’s ordered moves and describes scoped reruns for operator selection. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. With Workflow check controls enabled, pass view=compact for latest unfinished attempts, disabled nodes, queue depth and position without run history. Use this for oversized runs.",
   inputSchema: GetWorkflowRunSchema,
-}, async ({ runId }) => {
+}, async (input) => {
   try {
-    const res = await http("/mcp/workflows/read", "POST", { runId }, true);
+    const res = await http("/mcp/workflows/read", "POST", input, true);
     const text = await res.text();
     const result = textResult(text, !res.ok);
     // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
@@ -531,7 +534,7 @@ server.registerTool("configure_workflow_command", {
 });
 
 server.registerTool("trigger_workflow_action", {
-  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
+  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. With Workflow check controls and a control grant, use set-nodes-disabled on listed commandNodeIds or retry with nodeAttemptId and moveToFront: true when compact status shows canPrioritize. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
   inputSchema: WorkflowMcpActionSchema,
 }, async ({ request }) => {
   try {
@@ -785,7 +788,7 @@ function taskConfiguration(task: Task) {
     id: task.id,
     // Null for a resident run, and for an older task until it is next dispatched or assigned.
     workUnitId: task.workUnitId ?? null,
-    // Present when the Work streams preview is enabled (null for Default, ws_... for a named stream).
+    // Present when Work streams is enabled (null for Default, ws_... for a named stream).
     ...(task.workStreamId !== undefined ? { workStreamId: task.workStreamId } : {}),
     title: task.title,
     intent: task.intent,
@@ -830,7 +833,7 @@ server.registerTool(
       "planPrerequisites wait for artifact publication; planInputs pin the readable Markdown revision. Repository " +
       "validity is checked locally; Git and the repository host enforce push and pull-request " +
       "authority later. A task created from a plan task's session joins that plan's work unit; any other gets its own " +
-      "unless workUnit is \"inherit\". When the Work streams preview is enabled, omitted or \"inherit\" workStream " +
+      "unless workUnit is \"inherit\". When Work streams is enabled, omitted or \"inherit\" workStream " +
       "inherits the calling task's work stream, \"default\" places the task in Default, and an open work stream id " +
       "from list_work_streams places it in that stream. Use move_tasks_to_work_stream for existing tasks. Returns the new task id, its workUnitId, saved configuration, and canonical repository set. " +
       TASK_REFERENCE_RULE,
@@ -1192,7 +1195,7 @@ server.registerTool(
   {
     title: "List open work streams (read-only)",
     description:
-      "Read-only: list Default and open Mission Control work streams (requires the Work streams preview). " +
+      "Read-only: list Default and open Mission Control work streams (requires Work streams). " +
       "Returns {workStreams, totalOpen, nextCursor} using a 50-row page limit in ascending id order. " +
       "Default appears once on the first page (when cursor is omitted). Pass nextCursor as cursor to continue " +
       "and reach open streams beyond the first page. Use create_work_stream to create a destination " +
@@ -1218,7 +1221,7 @@ server.registerTool(
     title: "Create a work stream",
     description:
       "Create an open Mission Control work stream by name, with an optional palette color. " +
-      "Requires the Work streams preview. Returns the new stream and its id. Existing names and the open-stream " +
+      "Requires Work streams. Returns the new stream and its id. Existing names and the open-stream " +
       "limit are checked as in the dashboard. Use move_tasks_to_work_stream to place existing tasks in the new stream.",
     inputSchema: McpCreateWorkStreamSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -1240,7 +1243,7 @@ server.registerTool(
     title: "Move tasks to a work stream",
     description:
       "Move up to 100 existing tasks in any status to Default or an open work stream from list_work_streams. " +
-      "Requires the Work streams preview. Moves only the supplied tasks and preserves their work units and sessions. " +
+      "Requires Work streams. Moves only the supplied tasks and preserves their work units and sessions. " +
       "Returns one result per task in input order: moved, already_there, not_found, or refused with a reason.",
     inputSchema: McpMoveTasksToWorkStreamSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -2341,6 +2344,38 @@ server.registerTool(
   },
 );
 
+server.registerTool(
+  "copilot_get_daemon_environment",
+  {
+    title: "Read safe daemon host configuration",
+    description:
+      "Read the Mission Control daemon's resolved state directory (MISSION_HOME or default, plus canonical path), " +
+      "daemon home directory, runtime origin, platform/arch, short hostname, daemon OS user, and active non-secret " +
+      "path/port/executable override variable names. Use this for setup questions instead of guessing paths from " +
+      "resident directories. Operator turns only; exposes no raw environment variables, secret file contents, or " +
+      "browser-machine context.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/environment", "POST", {}, true, AbortSignal.timeout(10_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      const parsed = CopilotDaemonEnvironmentSchema.safeParse(body);
+      if (!parsed.success) {
+        return textResult("Not read: Mission Control returned an unexpected daemon environment payload.", true);
+      }
+      return textResult(
+        `${JSON.stringify(parsed.data, null, 2)}\n\n` +
+        "These facts come directly from the Mission Control daemon host. Mission Control cannot observe the operator's browser machine or read secret file contents.",
+      );
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
 // Copilot changing its own settings (docs/copilot.md#changing-its-own-settings): only its daily
 // wake, tips, teaching level and active hours. Copilot only, never on a wake turn. Saving restarts
 // Copilot on its new profile when the current turn ends.
@@ -3058,6 +3093,17 @@ server.registerTool(
     return textResult(result.text, result.isError);
   },
 );
+
+// Submit work to the V2 workflow bound to this session (docs/workflows-v2.md). The daemon finds the
+// session from the launch environment, so the caller names nothing but its work.
+server.registerTool("submit_work", {
+  title: "Submit work for review",
+  description: SUBMIT_WORK_DESCRIPTION,
+  inputSchema: SubmitWorkInputSchema.shape,
+}, async (input) => {
+  const result = await submitWorkToDaemon(input, { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, http);
+  return textResult(result.text, result.isError);
+});
 
 // Submit this scout's finished report and the evidence worth keeping. The scout NEVER names
 // itself or its destination: the daemon verifies the signed checkout credential this bridge

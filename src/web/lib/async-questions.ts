@@ -152,7 +152,7 @@ export function questionBadge(
  *   back all entries while `dismissed` is `null` (loading) and excludes Inbox-dismissed questions
  *   once `dismissed` has loaded.
  */
-export function selectSessionModalReviews<T extends Pick<ReviewItem, "id" | "sessionId" | "snooze">>(
+export function selectSessionModalReviews<T extends Pick<ReviewItem, "id" | "sessionId" | "snooze" | "kind" | "decisions">>(
   pendingReviews: readonly T[],
   sessionId: string,
   dismissed: ReadonlyMap<string, string> | null,
@@ -234,6 +234,12 @@ export function questionOutcome(
 export const PLAN_FORM_SNOOZE_COPY: Pick<(typeof QUESTION_ACTION_COPY)[QuestionWait], "remindLater" | "snooze"> = {
   remindLater: "Not ready to decide? This plan comes back to you later. It stays unapproved, and its agent keeps holding the work it gates",
   snooze: "Park this plan. Nothing is approved; the agent is told so and keeps holding",
+};
+
+/** The same hints on a V2 run's card, which no agent asked and which holds up only its run. */
+export const RUN_CARD_SNOOZE_COPY: typeof PLAN_FORM_SNOOZE_COPY = {
+  remindLater: "Not ready to decide? The run waits, and this card comes back to you later",
+  snooze: "Park this card. The run waits for your answer",
 };
 
 export const QUESTION_ACTION_COPY: Record<QuestionWait, { dismissRow: string; remindLater: string; snooze: string }> = {

@@ -143,6 +143,23 @@ boot's Setup and model-catalog probes running in the daemon, multiplying subproc
 work across four workers. `fixture-startup.spec.ts` measures one application navigation while
 checking that the ordinary dashboard preferences still apply.
 
+**Wait for readiness before the first top bar press after a page load.** The bar is drawn before
+the daemon's first snapshot, when every default-on flag still reads as on. When the snapshot turns
+a fixture's flag off, a title bar control leaves and the right-aligned buttons move. A press that
+starts before the move and ends after it releases over a neighbour, so the browser raises no click
+and the dialog never opens. A visible **Dispatch** button is not readiness. The `dashboard` fixture
+already waits. A spec that loads the page itself (a raw `page`, a second tab, or a `reload()`)
+calls `waitForDashboardReady` from `fixtures/dashboard-ready.ts` before it presses. It has no
+deadline of its own, only the test's, like the press behind it, so a snapshot that is late on a
+loaded machine does not fail the test. `expectDashboardReady` is for asserting readiness within
+the expect timeout. A spec that
+serves `/events` as a single closed frame never reads as live, so it waits with
+`waitForSeededFlagsBeforePress` once the bar is drawn, which also has no deadline of its own.
+`fixture-startup.spec.ts` holds the first snapshot to check that neither `waitForDashboardReady`,
+`waitForSeededFlagsBeforePress` nor the `dashboard` fixture moves on before it.
+Under its own flag seed the fixture keeps the expect timeout on the stored flags. Under a spec's
+own seed it waits on the test's budget, so a snapshot later than the expect timeout still passes.
+
 `live-duration.spec.ts` keeps the dashboard open across the daemon restart. Before clicking
 **Dispatch**, it waits for the new Pi session in the Fleet rail and checks that the fixture's
 stored flags have removed Inbox and Achievements from the title bar. The row proves the
@@ -248,7 +265,7 @@ owned daemon stopped.
 
 ### Closing a source item on backlog delete
 
-`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` preview flag
+`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` flag
 with fake `gh` and `acli` fixtures (no real tracker traffic and no model tokens): flag-off
 immediate delete, live toggle on, local-only deletion with deduplication preserved, GitHub close
 with and without a reason across the Backlog editor and Sitrep, Jira live and unlisted

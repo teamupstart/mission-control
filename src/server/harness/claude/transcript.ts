@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Session, ToolCall, TranscriptAdvisor, TranscriptMessage } from "@shared/types.ts";
+import { type TurnStands, lastTurnEnd, turnEndOfFile, turnFailureOf } from "../turn-end.ts";
 import type { EmitReplyRecord, TranscriptSpec } from "../types.ts";
 import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import { readRange } from "../../util/file-tail.ts";
@@ -623,11 +624,40 @@ export function launchScanCostSoFar(): { scans: number; bytes: number; checked: 
 }
 
 /** Claude Code's transcript capability: a located JSONL file, read as messages and as meta. */
+const CLAUDE_INTERRUPTED = "[Request interrupted by user";
+
+/**
+ * How the newest turn ended. Claude Code writes an error it gave up on as an assistant message
+ * marked `isApiErrorMessage`, and a turn you stopped as a user message in brackets.
+ */
+export function claudeTurnEnd(lines: readonly string[]): TurnStands {
+  return lastTurnEnd(lines, (record, at) => {
+    if (record.isSidechain || record.isMeta === true || (record.type !== "user" && record.type !== "assistant")) return null;
+    const message = record.message as { stop_reason?: unknown; content?: unknown } | undefined;
+    if (!message || typeof message !== "object") return null;
+    const text = typeof message.content === "string" ? message.content
+      : Array.isArray(message.content) ? message.content.map((block: { text?: unknown } | null) =>
+        typeof block?.text === "string" ? block.text : "").join("\n") : "";
+    if (record.type === "user") {
+      // A command Claude Code answered itself starts no turn.
+      if (/^\s*<(?:local-command|command-name)/.test(text)) return null;
+      return text.trimStart().startsWith(CLAUDE_INTERRUPTED) ? { failure: null, stopped: true, at } : "open";
+    }
+    if (record.isApiErrorMessage === true) {
+      return { failure: turnFailureOf(text, typeof record.error === "string" ? record.error : null), stopped: false, at };
+    }
+    // Anything else it can stop for ends the turn too: the longest reply, or a refusal.
+    const done = typeof message.stop_reason === "string" && message.stop_reason !== "tool_use" && message.stop_reason !== "pause_turn";
+    return done ? { failure: null, stopped: false, at } : "open";
+  });
+}
+
 export const claudeTranscript: TranscriptSpec = {
   metaSource: "transcript",
   locate: (session) => resolveTranscriptPath(session),
   locateByConversation: (session) => resolveTranscriptPath({ ...session, transcriptPath: null }),
   passiveRead: claudePassiveRead,
+  turnEnd: (path) => turnEndOfFile(path, claudeTurnEnd),
   messages: { ...jsonlMessages({ parse: toMessage, narration: readCurrentTodo }),
     replyEvidenceAfter: jsonlReplyEvidence(claudeReplyEvidence) },
   matchesUserMessage(sent, recorded) {

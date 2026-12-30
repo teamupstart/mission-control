@@ -1,11 +1,11 @@
 import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
-import { WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_CHECK_CONTROLS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
 import { stageExceptionReceipt, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
 import { isRecordedCodeRabbitError, judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
-import { workflowCommandName } from "@shared/workflow.ts";
+import { wasWorkflowMemberDisabled, workflowCommandName } from "@shared/workflow.ts";
 import {
   EDITABLE_INTENT_FLAG_ID,
   LOCAL_INSPECTOR_FLAG_ID,
@@ -18,6 +18,9 @@ import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQue
 import { workflowHasUnpublishedChanges, workflowPublicationRetained } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { useLibraryEscape } from "../library/useLibraryEscape.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
+import { WorkflowV2RunPage } from "../workflows-v2/RunPage.tsx";
 import { featureAction } from "../lib/experience.ts";
 import { Fragment, createContext, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
@@ -878,6 +881,7 @@ function AttemptCard({
  */
 export type WorklistItem =
   | { kind: "change"; key: string; row: ChangeWorklistRow }
+  | { kind: "disabled-check"; key: string; attempt: WorkflowNodeAttempt; name: string; reason: string }
   | { kind: "check"; key: string; attempt: WorkflowNodeAttempt; outcome: WorkflowCheckOutcome }
   | { kind: "verdict"; key: string; attempt: WorkflowNodeAttempt; verdict: PersonaVerdict }
   | { kind: "attempt"; key: string; attempt: WorkflowNodeAttempt; name: string; checkSlot?: WorkflowCheckSlot | null };
@@ -1096,6 +1100,13 @@ function WorklistRailRow({
           ],
         };
       }
+      case "disabled-check":
+        return {
+          chip: { label: "Skipped", tone: "stopped" },
+          title: item.name,
+          hint: `Show why ${item.name} was skipped`,
+          lines: ["Disabled for this run"],
+        };
       case "check": {
         /*
          * The OUTCOME decides the chip, because the outcome decides the segment.
@@ -1314,12 +1325,14 @@ export function runWorklistSegments(
   const passed: WorklistItem[] = [
     ...verdicts
       .filter(({ attempt, verdict }) => verdict.verdict === "pass" && !judgeRepairSkipped(attempt))
-      .map(({ attempt, verdict }): WorklistItem => ({
-        kind: "verdict",
-        key: attemptKey(attempt),
-        attempt,
-        verdict,
-      })),
+      .map(({ attempt, verdict }): WorklistItem => {
+        // A disabled Command has a routing verdict but neither a process outcome nor a Persona.
+        const slot = checkSlots.get(attempt.nodeId);
+        const row = { key: attemptKey(attempt), attempt };
+        return slot && wasWorkflowMemberDisabled(attempt)
+          ? { kind: "disabled-check", ...row, name: `Command · ${workflowCommandName(slot)}`, reason: verdict.summary }
+          : { kind: "verdict", ...row, verdict };
+      }),
     ...checks
       .filter(({ outcome }) => outcome.status !== "failed")
       .map(({ attempt, outcome }): WorklistItem => ({
@@ -1610,6 +1623,15 @@ function RunWorklist({
         {selected !== null && (
           <>
             <div className="wf-run-worklist-detail-body">
+              {selected.kind === "disabled-check" && (
+                <article className="wf-run-card wf-run-check is-skipped">
+                  <header className="wf-run-card-head">
+                    <span className="workflow-chip workflow-stopped">Skipped</span>
+                    <strong>{selected.name}</strong>
+                  </header>
+                  <p className="wf-run-summary">{selected.reason}</p>
+                </article>
+              )}
               {selected.kind === "check" && (
                 <CheckCard
                   runId={detail.run.id}
@@ -3728,6 +3750,7 @@ export function WorkflowRunView({
   onOpenSession = () => {},
   onOpenInspectorSettings = () => {},
   onRestartFull = async () => {},
+  onWaiveInspector,
   onRetryDelivery = async () => {},
   onResolveDelivery = async () => {},
   onRetryEvidenceReadiness = async () => {},
@@ -3736,6 +3759,7 @@ export function WorkflowRunView({
   onLoadEvents = async () => {},
   onLoadCalls = async () => {},
   onToggleNodesDisabled,
+  onToggleCheckDefault,
   onSetPersonaDirective,
   onRemovePersonaDirective,
   onApplyIntent,
@@ -3810,6 +3834,7 @@ export function WorkflowRunView({
   onOpenSession?: () => void;
   onOpenInspectorSettings?: () => void;
   onRestartFull?: (confirmation?: string) => Promise<void>;
+  onWaiveInspector?: (key: string, head: string) => void;
   onRetryDelivery?: (deliveryId: string) => Promise<void>;
   onResolveDelivery?: (
     deliveryId: string,
@@ -3827,6 +3852,7 @@ export function WorkflowRunView({
    * terminal, because a finished run can no longer be affected.
    */
   onToggleNodesDisabled?: (nodeIds: string[], disabled: boolean) => void;
+  onToggleCheckDefault?: (nodeId: string, disabled: boolean) => void;
   onSetPersonaDirective?: (nodeId: string, feedback: string, intentKey: string) => void;
   onRemovePersonaDirective?: (nodeId: string, revision: number) => void;
   /**
@@ -3844,6 +3870,7 @@ export function WorkflowRunView({
   isActionPending?: (id: RunActionId) => boolean;
 }): React.JSX.Element {
   const version = detail.version;
+  const checkControls = useFeatureFlag(WORKFLOW_CHECK_CONTROLS_FLAG_ID);
   const decisionRecordingPreview = useFeatureFlag(WORKFLOW_DECISION_RECORDING_FLAG);
   // Declared before the scrubber rather than beside the timeline, because a continuation
   // entry names the action it came from and a published action node carries its own snapshot
@@ -3986,6 +4013,10 @@ export function WorkflowRunView({
    * Exactly one of the two is ever non-null - `runNoMoveReason` returns `null` whenever a move
    * exists - so the header cannot show a primary and an excuse for not having one at once.
    */
+  const gateState = detail.inspectorGate?.state;
+  const waiverHead = detail.run.currentPhase === "inspector_review_too_large" && detail.run.status === "blocked"
+    && gateState?.prKey && gateState.targetHeadSha && gateState.targetHeadSha === gateState.observedHeadSha
+    ? { key: gateState.prKey, head: gateState.targetHeadSha } : null;
   const nextMove = runNextMove(detail);
   const alternativeMove = captureAlternativeMove(detail);
   const noMoveReason = runNoMoveReason(detail);
@@ -4181,6 +4212,9 @@ export function WorkflowRunView({
               on. A run can legitimately want all three - it was just granted rounds, it is
               parked, the observer is withholding, and the header still offers a manual round.
               In that order, because it is the order the events happened in. */}
+          {detail.summary.gate === "waived" && <p className="wf-run-why">
+            Inspector waived for {shortSha(gateState?.waivedHeadSha)} by the operator. No clean review was recorded.
+          </p>}
           {grantNotice && <p className="wf-run-granted">{grantNotice}</p>}
           {refusedSentence && <p className="wf-run-refused">{refusedSentence}</p>}
           {/* Under the refusal: that one says what to fix, this one says the session has
@@ -4200,6 +4234,19 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
+          {waiverHead && onWaiveInspector && (
+            <Tooltip label="Confirm a waiver for this commit and run only. Other checks still apply.">
+              <button type="button" className="btn btn-ghost" disabled={isActionPending("waive-inspector")}
+                onClick={() => onConfirm({
+                  title: "Waive GitHub Inspector?",
+                  body: `Skip the missing review of ${waiverHead.key} at ${waiverHead.head} for this run only. Check the changes yourself first. Open findings and other gates still apply. This does not authorize automatic merge.`,
+                  confirmLabel: "Waive review",
+                  confirmHint: "Check the current head and finish without a clean Inspector review if all other gates pass",
+                  danger: true,
+                  onConfirm: () => onWaiveInspector(waiverHead.key, waiverHead.head),
+                })}>Waive Inspector for this head</button>
+            </Tooltip>
+          )}
           {judgeRepairBlock && !stageLedger && onToggleNodesDisabled && (
             <Tooltip label="Leave this judge out for the rest of the run and continue the review">
               <button type="button" className="btn btn-primary"
@@ -4533,6 +4580,8 @@ export function WorkflowRunView({
             // Scoped to the VIEWED round via `latestAttemptByNode`: scrubbing to an
             // earlier round shows that round's real outcomes under the red row treatment.
             disabledStatusFor(detail.run.disabledNodeIds, nodeId, latestAttemptByNode.get(nodeId))}
+          defaultDisabledNodeIds={detail.binding.defaultDisabledNodeIds}
+          onToggleCheckDefault={checkControls && detail.binding.state !== "archived" ? onToggleCheckDefault : undefined}
           onToggleNodes={onToggleNodesDisabled
             && !["completed", "cancelled", "failed"].includes(detail.run.status)
             ? onToggleNodesDisabled
@@ -5095,9 +5144,19 @@ export function WorkflowRuns({
   const [roundId, setRoundId] = useState<string | null>(null);
   const [committedLoadGeneration, setCommittedLoadGeneration] = useState(0);
   const filterKey = JSON.stringify(filters ?? {});
+  const filterStatus = filters?.status;
+  const filterWorkflowId = filters?.workflowId;
+  const filterSession = filters?.session;
+  const matchesFilters = useCallback((run: WorkflowRunSummary): boolean =>
+    (!filterStatus || run.status === filterStatus)
+    && (!filterWorkflowId || run.workflowId === filterWorkflowId)
+    && (!filterSession || run.sessionId === filterSession || run.noteKey === filterSession),
+  [filterSession, filterStatus, filterWorkflowId]);
+  // The history route pages through V1's runs. V2's all arrive live, the finished ones too.
   const ordered = useMemo(
-    () => [...history].sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)),
-    [history],
+    () => [...history, ...runs.filter((run) => isWorkflowV2Id(run.id) && matchesFilters(run))]
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)),
+    [history, matchesFilters, runs],
   );
   const loadGeneration = useRef(0);
   const loadCommit = useRef(createWorkflowLoadCommitBarrier());
@@ -5111,17 +5170,23 @@ export function WorkflowRuns({
   const tourFilterAllRef = useTourTargetRef<HTMLButtonElement>("workflows:run-filter-all");
   const pendingKeyboardFocus = useRef<string | null>(null);
   const selected = selectedRunId ?? ordered[0]?.id ?? null;
+  const selectedSummary = ordered.find((run) => run.id === selected) ?? null;
+  const selectedV2 = selected !== null && isWorkflowV2Id(selected);
   const evidenceSession = sessions.find((session) => session.id === detail?.binding.sessionId) ?? null;
   useLibraryEscape({
     isOverlayOpen,
     onLeave: () => {
+      if (selectedV2) {
+        const live = sessions.find((session) => session.id === selectedSummary?.sessionId);
+        if (live) onOpenSession(live.id);
+        return;
+      }
       // Refuse stale detail and bindings whose session has left the live list.
       if (detail?.run.id === selected && evidenceSession) {
         onOpenSession(evidenceSession.id);
       }
     },
   });
-  const selectedSummary = ordered.find((run) => run.id === selected) ?? null;
   const evidenceScopeSet = useMemo(
     () => workflowEvidenceScopes(evidenceSession, detail?.summary.repoRoot),
     [evidenceSession, detail?.summary.repoRoot],
@@ -5164,9 +5229,6 @@ export function WorkflowRuns({
     listFirstPage();
     return retireListPages;
   }, [filterKey, retireListPages]);
-  const filterStatus = filters?.status;
-  const filterWorkflowId = filters?.workflowId;
-  const filterSession = filters?.session;
 
   useEffect(() => {
     const live = new Map(runs.map((run) => [run.id, run]));
@@ -5175,18 +5237,15 @@ export function WorkflowRuns({
         .filter((run) => live.has(run.id))
         .map((run) => live.get(run.id) ?? run);
       for (const run of runs) {
-        if (reconciled.some((item) => item.id === run.id)) continue;
-        const matches = (!filterStatus || run.status === filterStatus)
-          && (!filterWorkflowId || run.workflowId === filterWorkflowId)
-          && (!filterSession || run.sessionId === filterSession || run.noteKey === filterSession);
+        if (isWorkflowV2Id(run.id) || reconciled.some((item) => item.id === run.id)) continue;
         if (
-          matches
+          matchesFilters(run)
           && !["completed", "cancelled", "failed"].includes(run.status)
         ) reconciled.unshift(run);
       }
       return reconciled;
     });
-  }, [runs, filterKey, filterSession, filterStatus, filterWorkflowId]);
+  }, [runs, filterKey, matchesFilters]);
   useEffect(() => {
     const index = selectedRunId
       ? ordered.findIndex((run) => run.id === selectedRunId)
@@ -5304,7 +5363,8 @@ export function WorkflowRuns({
     // replacement detail has actually committed.
     const committed = loadCommit.current.waitFor(generation);
     if (clear) setDetail(null);
-    if (!selected) {
+    // A V2 run's page reads its own details.
+    if (!selected || selectedV2) {
       setDetail(null);
       setCommittedLoadGeneration(generation);
       return committed;
@@ -5665,7 +5725,7 @@ export function WorkflowRuns({
         <div className="wf-run-list" role="list" aria-label="Workflow runs">
           {ordered.map((run) => (
             <div role="listitem" key={run.id}>
-              <Tooltip label={`Open ${run.sessionName ? `${run.sessionName} (${run.workflowName})` : `this ${run.workflowName}`} run - ${runTriageSentence(run)}`}>
+              <Tooltip label={`Open ${run.sessionName ? `${run.sessionName} (${run.workflowName})` : `this ${run.workflowName}`} run - ${run.label ?? runTriageSentence(run)}`}>
                 <button
                   ref={(node) => {
                     if (node) runRows.current.set(run.id, node);
@@ -5680,10 +5740,10 @@ export function WorkflowRuns({
                     <span className="wf-run-version">v{run.workflowVersion}</span>
                   </span>
                   {run.sessionName && (
-                    <span className="wf-run-row-workflow">{run.workflowName}</span>
+                    <span className="wf-run-row-workflow">{workflowDisplayName({ name: run.workflowName, engine: run.engine })}</span>
                   )}
                   <span className={`workflow-chip workflow-${workflowRunTone(run)}`}>
-                    {runStatusLabel(run.status)}
+                    {run.label ?? runStatusLabel(run.status)}
                   </span>
                   {/* WHY it stopped, beside the chip that says THAT it stopped.
                       The chip has always been able to say "Blocked", which is true of every
@@ -5692,7 +5752,7 @@ export function WorkflowRuns({
                       find out which was theirs. `runIsParked` rather than `status ===
                       "blocked"`, and `blockedPhaseClause` rather than a second lookup, so
                       this row and the Review drawer's cannot disagree about one field. */}
-                  {runIsParked(run) && (
+                  {!run.label && runIsParked(run) && (
                     <span className="wf-run-row-why">{run.recovery?.retryRefusal ?? run.captureRestartRefusal ?? blockedPhaseClause(run.phase)}</span>
                   )}
                   <span className="wf-run-row-session">{run.noteKey}</span>
@@ -5728,7 +5788,17 @@ export function WorkflowRuns({
         {(error || actionController.error) && (
           <p className="wf-run-error" role="alert">{error ?? actionController.error}</p>
         )}
-        {!detail && !error && !actionController.error && selected
+        {selectedV2 && (
+          <WorkflowV2RunPage
+            key={selected}
+            runId={selected}
+            updatedAt={selectedSummary?.updatedAt ?? 0}
+            sessions={sessions}
+            onOpenSession={onOpenSession}
+            onSelectRun={onSelectRun}
+          />
+        )}
+        {selectedV2 ? null : !detail && !error && !actionController.error && selected
           ? <p>Loading run…</p>
           : !detail && !error && !actionController.error
             ? <p>Select a workflow run to inspect its audit history.</p>
@@ -5826,6 +5896,10 @@ export function WorkflowRuns({
                 ...(intentClick ? { intentClick } : {}),
               });
             }}
+            onWaiveInspector={(prKey, head) => actionController.run("waive-inspector", requestId =>
+              workflowRequest(`/api/workflow-runs/${encodeURIComponent(detail.run.id)}/waive-inspector`, {
+                method: "POST", body: JSON.stringify({ requestId, prKey, head, confirmed: true }),
+              }))}
             onRestartFull={async (confirmation) => {
               await mutate(`/api/workflow-runs/${detail.run.id}/restart-full`, {
                 requestId: crypto.randomUUID(),
@@ -5887,6 +5961,12 @@ export function WorkflowRuns({
                   acknowledgedRisk: true,
                 },
               );
+            }}
+            onToggleCheckDefault={(nodeId, disabled) => {
+              actionController.run(`check-default:${nodeId}:${disabled}`, () =>
+                workflowRequest(`/api/workflow-bindings/${encodeURIComponent(detail.binding.id)}`, {
+                  method: "PATCH", body: JSON.stringify({ checkDefault: { nodeId, disabled } }),
+                }));
             }}
             onToggleNodesDisabled={(nodeIds, disabled) => {
               // One action id per target set AND direction. The action store retains a

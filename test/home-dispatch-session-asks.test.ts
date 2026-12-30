@@ -216,9 +216,10 @@ test("a session no task owns that needs the person is its own dashboard-only wai
 
 test("POST /dispatch/answers refuses the id of a real session ask and delivers nothing", async () => {
   const registry = new Registry();
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
   const app = buildApp({
     registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry), queues: new QueueManager(registry),
-    workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
+    workflowRouter: createTestWorkflowRouter(),
   });
   const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
   const dir = join(home, "repo");

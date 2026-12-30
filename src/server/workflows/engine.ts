@@ -1343,12 +1343,20 @@ export class WorkflowEngine {
     this.inFlight.add(pending);
   }
 
+  checkQueue() {
+    return this.checkLimit.snapshot?.();
+  }
+
+  prioritizeCheck(attemptId: string): boolean {
+    return this.checkLimit.prioritize?.(attemptId) ?? false;
+  }
+
   private async pump(): Promise<void> {
     if (this.stopped || this.pumping || !liveRun.allowsStart()) return;
     this.pumping = true;
     try {
       const schedulingNow = this.now();
-      const ready = this.store.listRunnableAttempts(schedulingNow);
+      const ready = this.store.listRunnableAttempts(schedulingNow, { includeDisabledBackoff: true });
       const readyById = new Map(ready.map((attempt) => [attempt.id, attempt]));
       // Withdraw any unstarted waiter whose attempt is no longer runnable or now qualifies to
       // bypass its limiter (for example, after "Disable for this run" or a spent check budget).
@@ -1371,9 +1379,13 @@ export class WorkflowEngine {
         if (this.scheduledAttempts.has(attempt.id)) continue;
         const resolved = this.resolveAttempt(attempt);
         const target = resolved?.node;
+        // Only a disabled Command may settle before its retry deadline. In particular,
+        // interrupted Inspector reservations still honor the persisted backoff.
+        const disabledCheck = resolved && target?.kind === "check" && this.isDisabledAttempt(attempt, resolved.run, target);
+        if (!disabledCheck && (attempt.retryAt ?? 0) > schedulingNow) continue;
         // A CodeRabbit reservation can be returned. Let it settle before a sibling in
         // this run decides the allowance is exhausted, without holding a check slot to wait.
-        const codeRabbitRunId = resolved && target?.kind === "check" && target.slot === "coderabbit"
+        const codeRabbitRunId = !disabledCheck && resolved && target?.kind === "check" && target.slot === "coderabbit"
           ? resolved.run.id : null;
         if (codeRabbitRunId && this.scheduledCodeRabbitRuns.has(codeRabbitRunId)) continue;
         // Honor the persisted retry even during backoff or after restart. Otherwise a
@@ -1414,7 +1426,7 @@ export class WorkflowEngine {
         const promise = (skipLimiter
           ? run()
           : checkLimitHeld
-            ? this.checkLimit(run, { signal: waitAbort!.signal })
+            ? this.checkLimit(run, { signal: waitAbort!.signal, attemptId: attempt.id })
             : this.limit(run, "normal", { signal: waitAbort!.signal }))
           .catch(error => {
             if (error === WAIT_WITHDRAWN) return;

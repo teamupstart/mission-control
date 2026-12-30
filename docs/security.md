@@ -261,6 +261,15 @@ that reach outside a sandbox by design, such as the browser, computer use, apps,
 search, start switched off and are checked off before the thread opens; one that starts anyway
 stops the session. See [Model fallback](copilot.md#model-fallback).
 
+Copilot's read-only environment tool (`copilot_get_daemon_environment`, `POST /mcp/copilot/environment`)
+exposes only a closed, Zod-validated allowlist of daemon-host facts and never iterates
+`process.env`, spawns subprocesses, or reads secret files such as `FACTORY_API_KEY`, `token`, or
+`voice/decision-key.json`. Access is limited to Copilot's own restricted MCP server on operator
+turns, and when invoked its allowlisted answer enters Copilot's conversation context sent to its
+configured model provider (Anthropic or OpenAI). See
+[Reading the daemon environment](copilot.md#reading-the-daemon-environment) for the schema,
+allowlist, gating, and telemetry exclusion contract.
+
 The delegated session-control MCP read/action endpoints require both the machine token and the existing signed
 Registry session credential. A public session id, working directory, task credential, or
 machine token alone cannot select a controller. The daemon checks the current grant and
@@ -647,7 +656,7 @@ delegated sessions from approving a change, not arbitrary shell code running as 
 
 ## Workflow library authoring approvals
 
-A session that edits the workflow library through the `workflow_library` MCP tool (preview
+A session that edits the workflow library through the `workflow_library` MCP tool (default-on
 flag **Workflow authoring through MCP**) writes a draft, a new Persona or a custom Session
 Action directly. Four writes reach live consumers, so the tool only asks for them:
 

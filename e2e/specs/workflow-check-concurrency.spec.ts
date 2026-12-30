@@ -179,6 +179,35 @@ async function startSaturatedRun(
   return { runId, sessionId, states, detail };
 }
 
+test("a binding default leaves the current check queued until Disable for this run skips it", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1500, height: 1000 });
+  const run = await startSaturatedRun(dashboard, daemon, { reviewYaml: false, requestId: "check-default" });
+  const queued = (await run.states()).t === "queued" ? "t" : "l";
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${run.runId}`);
+  const row = dashboard.locator("li.wf-pipeline-reviewer.is-check").filter({ hasText: "Queued" });
+  await expect.poll(async () => (await run.states()).c).toBe("completed");
+  await expect(row).toBeVisible();
+  await expect(row.getByText("Disable for new runs on this binding")).toHaveCount(0);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-check-controls", enabled: true }, "PUT");
+  await row.getByRole("button", { name: /Actions for/ }).click();
+  await row.getByRole("menuitem", { name: "Disable for new runs on this binding" }).click();
+  await expect(row.getByText("Enable for new runs on this binding")).toBeAttached();
+  expect((await run.states())[queued]).toBe("queued");
+  await row.getByRole("button", { name: /Actions for/ }).click();
+  await shoot(dashboard, "check-default");
+  await row.getByRole("menuitem", { name: "Disable for this run" }).click();
+  await expect(dashboard.locator("li.wf-pipeline-reviewer.is-check.is-disabled")).toContainText("Disabled");
+  expect((await run.states())[queued]).toBe("completed");
+  expect((await run.states())[queued === "t" ? "l" : "t"]).toBe("running");
+  const skipped = dashboard.locator(".wf-run-worklist-row").filter({ hasText: "Disabled for this run" });
+  await expect(skipped).toContainText("Skipped");
+  await expect(skipped).toContainText(queued === "t" ? "Command · test" : "Command · lint");
+  await skipped.click();
+  await expect(dashboard.locator(".wf-run-worklist-detail")).toContainText("auto-passed without running");
+  await expect(dashboard.getByText("Missing persona", { exact: true })).toHaveCount(0);
+  await shoot(dashboard, "check-skipped");
+});
+
 for (const skin of ["default", "daylight"] as const) {
   const scheme = skin === "default" ? "dark" : "light";
   test(`a Command beyond the limit shows why it is Queued for how long, and CodeRabbit never waits for the slot (${scheme})`, async ({ dashboard, daemon }) => {
@@ -193,7 +222,7 @@ for (const skin of ["default", "daylight"] as const) {
     await expect(queued).toBeVisible({ timeout: 20_000 });
     await queued.hover();
     await expect(dashboard.locator(".tooltip")).toContainText(/^Queued for \d+s so far\. Waiting for a free check slot/);
-    await expect(dashboard.locator(".tooltip")).toContainText("checks that asked earlier start first");
+    await expect(dashboard.locator(".tooltip")).toContainText("checks that asked earlier start first unless an overdue check is prioritized");
     await expect(dashboard.locator(".tooltip")).toContainText("Settings > Workflows > Check concurrency");
     await shoot(dashboard, `run-queued-tooltip-${scheme}`);
     await dashboard.mouse.move(0, 0);

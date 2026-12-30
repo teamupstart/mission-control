@@ -526,7 +526,7 @@ test("Complete refuses an active transfer for the still-current terminal episode
   const transfer = reserveSessionTransfer({sourceSessionId: session.id, noteKey: session.agentSessionId!, taskId: null,
     facts: {agent: session.agent, nativeId: session.agentSessionId!, sourceName: "Current transfer source",
       sourceRuntime: session.runtime, sourceEpisodeId: id, cwd, repoRoot: session.repoRoot,
-      taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: managedResumeRoot(), leaseId: "transfer-complete-lease",
+      taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: managedResumeRoot(), leaseId: "transfer-complete-lease",
       backend: null, home: null, sourceStopped: false, stopStarted: false,
       sourceProcess: {pid: session.pid, startMs: session.startedAt!}, launchAt: null, launchOutcome: "not_started", canEnd: false}
   });

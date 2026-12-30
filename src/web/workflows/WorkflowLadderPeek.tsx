@@ -1,4 +1,4 @@
-import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowEngineOf, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   nodeLabel,
   stageMembers,
@@ -483,7 +483,8 @@ export function WorkflowLadderPeekPlaceholder({
         </header>
         {progressMeter && <RepairRoundMeter summary={summary} />}
         <p className="wf-tile-peek-unavailable">
-          {error ? "Stage detail is unavailable." : "Loading the current stage…"}
+          {workflowEngineOf(summary) === "v2" ? "Open the run to read what the judges said."
+            : error ? "Stage detail is unavailable." : "Loading the current stage…"}
         </p>
       </a>
     </Tooltip>

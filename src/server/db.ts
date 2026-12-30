@@ -37,7 +37,8 @@ import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_V2_DECISION } from "@shared/workflow-v2/cards.ts";
+import { WORKFLOW_PUBLISH_OUTCOMES, WORKFLOW_PUBLISH_REASONS, WORKFLOW_RUN_TERMINAL_STATUSES, WORKFLOW_STEERING_LIMITS, type WorkflowEngine, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
@@ -616,6 +617,11 @@ let checkpointer: WalCheckpointer | undefined;
 // 192: the brief an agent wrote with its final voice reply, nullable like the report brief in 189.
 // 193: generic Mission Control system alerts (`system_notifications` table + status index).
 // 194: bounded Foreman hold claims per task-owned pull request.
+// 195: optional per-binding Command defaults for new workflow runs.
+// 196: workflow engine marker (`workflow_definitions.engine`, `copied_from`), per-engine unique
+//      workflow names (`idx_workflow_definitions_engine_normalized_name`), and shared
+//      `workflow_owners` / `workflow_open_runs` views.
+// 197: the seven `workflow2_*` tables of the Workflows V2 engine, and its rows in both views.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -895,6 +901,11 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
     // with the current definition below, preserving existing claims and submissions.
     if (databaseSchemaVersion(d) < 54) d.exec("DROP TRIGGER IF EXISTS repository_activation_required");
     if (databaseSchemaVersion(d) < 62) d.exec("DROP TRIGGER IF EXISTS repository_capture_failed");
+    // Drop shared workflow views before base schema creation and migrations when upgrading so no
+    // table rebuild meets a view referencing it. `migrate()` recreates both as its last step.
+    if (databaseSchemaVersion(d) < CURRENT_DATABASE_SCHEMA_VERSION) {
+      d.exec("DROP VIEW IF EXISTS workflow_owners; DROP VIEW IF EXISTS workflow_open_runs;");
+    }
     createSchemaObjects(d);
     d.exec("COMMIT;");
   } catch (error) {
@@ -1938,6 +1949,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       name                   TEXT NOT NULL,
       normalized_name        TEXT NOT NULL,
       description            TEXT NOT NULL DEFAULT '',
+      engine                 TEXT NOT NULL DEFAULT 'v1',
+      copied_from            TEXT,
       draft_graph_json       TEXT NOT NULL,
       completion_policy_json TEXT NOT NULL,
       resumption_policy      TEXT,
@@ -1949,8 +1962,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_definitions_normalized_name
-      ON workflow_definitions(normalized_name);
+    -- idx_workflow_definitions_engine_normalized_name is created by migrate(), NOT here, because
+    -- CREATE TABLE IF NOT EXISTS is a no-op on an existing database that does not have engine yet.
 
     CREATE TABLE IF NOT EXISTS workflow_versions (
       id                     TEXT PRIMARY KEY,
@@ -1972,6 +1985,161 @@ function createSchemaObjects(d: DatabaseSync): void {
       version_id TEXT NOT NULL REFERENCES workflow_versions(id),
       PRIMARY KEY(workflow_id, request_id)
     );
+    -- Workflows V2 (schema 197, src/server/workflows-v2/). Every column its later phases need is
+    -- here from the start. JSON columns hold values that are only ever read with their row. A
+    -- version id has no foreign key, because a built-in's versions aren't rows.
+    CREATE TABLE IF NOT EXISTS workflow2_bindings (
+      id                      TEXT PRIMARY KEY,
+      workflow_version_id     TEXT NOT NULL,
+      task_id                 TEXT,
+      note_key                TEXT NOT NULL,
+      session_id              TEXT,
+      session_agent           TEXT NOT NULL,
+      session_name            TEXT NOT NULL,
+      session_cwd             TEXT NOT NULL,
+      trigger_mode            TEXT NOT NULL,
+      delivery_mode           TEXT NOT NULL,
+      max_repair_rounds       INTEGER NOT NULL,
+      judge_limit_rounds      INTEGER NOT NULL,
+      judge_limit_then        TEXT NOT NULL,
+      state                   TEXT NOT NULL,
+      pending_submission_json TEXT,
+      reminded_at             INTEGER,
+      turn_failure            TEXT,
+      turn_failure_at         INTEGER,
+      continue_tries          INTEGER NOT NULL DEFAULT 0,
+      next_at                 INTEGER,
+      session_left_at         INTEGER,
+      created_at              INTEGER NOT NULL,
+      updated_at              INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow2_bindings_task
+      ON workflow2_bindings(task_id) WHERE state = 'active' AND task_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow2_bindings_conversation
+      ON workflow2_bindings(note_key) WHERE state = 'active';
+    CREATE TABLE IF NOT EXISTS workflow2_runs (
+      id                  TEXT PRIMARY KEY,
+      binding_id          TEXT NOT NULL REFERENCES workflow2_bindings(id),
+      workflow_version_id TEXT NOT NULL,
+      state               TEXT NOT NULL,
+      result              TEXT,
+      round               INTEGER NOT NULL,
+      extra_rounds        INTEGER NOT NULL DEFAULT 0,
+      members_json        TEXT NOT NULL,
+      accepted_at         INTEGER,
+      card_review_id      TEXT,
+      card_kind           TEXT,
+      card_node_id        TEXT,
+      wait_kind           TEXT,
+      next_at             INTEGER,
+      outage_json         TEXT,
+      prs_json            TEXT NOT NULL DEFAULT '[]',
+      notes_json          TEXT NOT NULL DEFAULT '[]',
+      ended_reason        TEXT,
+      created_at          INTEGER NOT NULL,
+      updated_at          INTEGER NOT NULL,
+      ended_at            INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow2_runs_open
+      ON workflow2_runs(binding_id) WHERE state NOT IN ('finished', 'stopped');
+    CREATE INDEX IF NOT EXISTS idx_workflow2_runs_binding ON workflow2_runs(binding_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_workflow2_runs_card
+      ON workflow2_runs(card_review_id) WHERE card_review_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS workflow2_rounds (
+      id              TEXT PRIMARY KEY,
+      run_id          TEXT NOT NULL REFERENCES workflow2_runs(id) ON DELETE CASCADE,
+      round           INTEGER NOT NULL,
+      started_by      TEXT NOT NULL,
+      summary         TEXT NOT NULL,
+      request_text    TEXT NOT NULL,
+      request_version TEXT,
+      messages_json   TEXT NOT NULL DEFAULT '[]',
+      copies_json     TEXT NOT NULL DEFAULT '[]',
+      outcome         TEXT,
+      created_at      INTEGER NOT NULL,
+      updated_at      INTEGER NOT NULL,
+      UNIQUE(run_id, round)
+    );
+    CREATE TABLE IF NOT EXISTS workflow2_results (
+      id              TEXT PRIMARY KEY,
+      run_id          TEXT NOT NULL REFERENCES workflow2_runs(id) ON DELETE CASCADE,
+      round           INTEGER NOT NULL,
+      node_id         TEXT NOT NULL,
+      kind            TEXT NOT NULL,
+      state           TEXT NOT NULL,
+      outcome         TEXT,
+      note            TEXT,
+      summary         TEXT,
+      findings_json   TEXT NOT NULL DEFAULT '[]',
+      tries           INTEGER NOT NULL DEFAULT 0,
+      next_at         INTEGER,
+      first_failed_at INTEGER,
+      error           TEXT,
+      runner          TEXT,
+      model           TEXT,
+      output_ref      TEXT,
+      exit_code       INTEGER,
+      process_json    TEXT,
+      parts_json      TEXT,
+      reused_round    INTEGER,
+      created_at      INTEGER NOT NULL,
+      updated_at      INTEGER NOT NULL,
+      finished_at     INTEGER,
+      UNIQUE(run_id, round, node_id)
+    );
+    CREATE TABLE IF NOT EXISTS workflow2_evidence (
+      id             TEXT PRIMARY KEY,
+      binding_id     TEXT NOT NULL REFERENCES workflow2_bindings(id) ON DELETE CASCADE,
+      run_id         TEXT,
+      round          INTEGER,
+      item_key       TEXT NOT NULL,
+      kind           TEXT NOT NULL,
+      caption        TEXT NOT NULL,
+      repo_slot      TEXT,
+      path           TEXT NOT NULL,
+      sha256         TEXT,
+      bytes          INTEGER NOT NULL,
+      mime           TEXT NOT NULL,
+      exit_code      INTEGER,
+      replaced_by    TEXT,
+      dropped_reason TEXT,
+      created_at     INTEGER NOT NULL,
+      updated_at     INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow2_evidence_binding
+      ON workflow2_evidence(binding_id, created_at);
+    CREATE TABLE IF NOT EXISTS workflow2_messages (
+      id          TEXT PRIMARY KEY,
+      binding_id  TEXT NOT NULL REFERENCES workflow2_bindings(id) ON DELETE CASCADE,
+      run_id      TEXT,
+      round       INTEGER,
+      node_id     TEXT,
+      kind        TEXT NOT NULL,
+      text        TEXT NOT NULL,
+      session_id  TEXT,
+      state       TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      tries       INTEGER NOT NULL DEFAULT 0,
+      next_at     INTEGER,
+      anchor_json TEXT,
+      created_at  INTEGER NOT NULL,
+      updated_at  INTEGER NOT NULL,
+      sent_at     INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow2_messages_binding
+      ON workflow2_messages(binding_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_workflow2_messages_fingerprint
+      ON workflow2_messages(fingerprint);
+    CREATE TABLE IF NOT EXISTS workflow2_events (
+      id         TEXT PRIMARY KEY,
+      binding_id TEXT NOT NULL REFERENCES workflow2_bindings(id) ON DELETE CASCADE,
+      run_id     TEXT,
+      kind       TEXT NOT NULL,
+      text       TEXT NOT NULL,
+      data_json  TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow2_events_run ON workflow2_events(run_id, created_at);
     -- A session's request for a human-approved workflow library write (schema 174,
     -- src/server/workflows/authoring-proposals.ts), bound to the review card that shows it. The
     -- card is what the operator answers; this row is what the answer applies. outcome_json and
@@ -5625,6 +5793,7 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
     addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
     addColumn(d, "workflow_bindings", "judge_repair_policy_json", "TEXT");
+    addColumn(d, "workflow_bindings", "default_disabled_nodes_json", "TEXT");
     addColumn(d, "workflow_evidence_staging", "retained_submission_id", "TEXT");
     addColumn(d, "workflow_submissions", "owner_note_key", "TEXT");
     addColumn(d, "workflow_events", "owner_session_id", "TEXT");
@@ -6972,6 +7141,8 @@ function migrate(d: DatabaseSync): void {
   // it somehow survives alongside a non-zero `fail_count`, since an unnamed class falls
   // under the cap rather than escaping it.
   addColumn(d, "inspector_prs", "last_fail_kind", "TEXT");
+  addColumn(d, "inspector_prs", "empty_review_bytes", "INTEGER");
+  addColumn(d, "inspector_prs", "empty_review_count", "INTEGER NOT NULL DEFAULT 0");
   // `merged_at` / `merge_block`: YOLO mode's half of the ledger - when we landed a PR
   // ourselves, and why we have not. Both nullable, and NULL reads as "never merged by us,
   // and nothing has evaluated it yet", which is the truthful answer for every row written
@@ -7113,6 +7284,13 @@ function migrate(d: DatabaseSync): void {
   // the resumption observer sweeps the handful of non-terminal runs it already holds and
   // never selects on this column.
   addColumn(d, "workflow_definitions", "resumption_policy", "TEXT");
+  addColumn(d, "workflow_definitions", "engine", "TEXT NOT NULL DEFAULT 'v1'");
+  addColumn(d, "workflow_definitions", "copied_from", "TEXT");
+  d.exec(`DROP INDEX IF EXISTS idx_workflow_definitions_normalized_name;`);
+  d.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_definitions_engine_normalized_name
+      ON workflow_definitions(engine, normalized_name);
+  `);
   addColumn(d, "workflow_versions", "resumption_policy", "TEXT");
   // Criterion readiness remains disabled for every historical draft and version. The enum is
   // frozen now so the enforcement phase can consume it without rewriting old rows.
@@ -7777,6 +7955,76 @@ function migrate(d: DatabaseSync): void {
 
   rebuildInFlightIndexIfStale(d);
   rebuildOutstandingFileCommentIndexIfStale(d);
+  installWorkflowEngineViews(d);
+}
+
+/**
+ * Shared read views over all workflow engines' owners and open runs. Dropped before base schema
+ * creation and recreated as the last step of `migrate()` so no table rebuild meets a view over it.
+ */
+function installWorkflowEngineViews(d: DatabaseSync): void {
+  const ownersSql = `CREATE VIEW workflow_owners AS
+      SELECT
+        'v1' AS engine,
+        id AS binding_id,
+        workflow_version_id,
+        note_key,
+        session_id,
+        session_cwd,
+        repo_root,
+        trigger_mode,
+        state
+      FROM workflow_bindings
+      WHERE state <> 'archived'
+      UNION ALL
+      SELECT
+        'v2',
+        b.id,
+        b.workflow_version_id,
+        b.note_key,
+        b.session_id,
+        b.session_cwd,
+        '',
+        b.trigger_mode,
+        CASE (
+          SELECT r.state FROM workflow2_runs r
+          WHERE r.binding_id = b.id ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1
+        ) WHEN 'finished' THEN 'paused' ELSE 'active' END
+      FROM workflow2_bindings b
+      WHERE b.state = 'active'`;
+  const openRunsSql = `CREATE VIEW workflow_open_runs AS
+      SELECT
+        'v1' AS engine,
+        r.id AS run_id,
+        r.binding_id AS binding_id,
+        b.note_key AS note_key,
+        b.session_id AS session_id,
+        b.session_cwd AS session_cwd,
+        b.repo_root AS repo_root
+      FROM workflow_runs r
+      JOIN workflow_bindings b ON b.id = r.binding_id
+      WHERE r.status NOT IN (${sqlLiterals(WORKFLOW_RUN_TERMINAL_STATUSES)})
+      UNION ALL
+      SELECT 'v2', r.id, r.binding_id, b.note_key, b.session_id, b.session_cwd, ''
+      FROM workflow2_runs r
+      JOIN workflow2_bindings b ON b.id = r.binding_id
+      WHERE r.state NOT IN ('finished', 'stopped')`;
+  const existing = new Map(
+    (
+      d
+        .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'view' AND name IN ('workflow_owners', 'workflow_open_runs')")
+        .all() as Array<{ name: string; sql: string }>
+    ).map((row) => [row.name, row.sql]),
+  );
+  if (existing.get("workflow_owners") === ownersSql && existing.get("workflow_open_runs") === openRunsSql) {
+    return;
+  }
+  d.exec(`
+    DROP VIEW IF EXISTS workflow_owners;
+    DROP VIEW IF EXISTS workflow_open_runs;
+    ${ownersSql};
+    ${openRunsSql};
+  `);
 }
 
 /** Preserve the capture ledger and its indexes while allowing genuinely taskless owners. */
@@ -9040,6 +9288,8 @@ const CONTINUATION_STATUS_SQL = `status IN (${sqlLiterals(HUMAN_REVIEW_STATUSES)
  */
 // Correlated, not `NOT IN`: one NULL in the subquery would make `NOT IN` exclude every review.
 const NOT_AN_INTENT_CARD_SQL = "NOT EXISTS (SELECT 1 FROM intent_proposals WHERE intent_proposals.review_id = reviews.id)";
+/** `isWorkflowRunCard`, in SQL: the V2 run acts on the answer, and the session never hears it. */
+const NOT_A_RUN_CARD_SQL = `COALESCE(json_extract(decisions, '$[0].id'), '') <> '${WORKFLOW_V2_DECISION}'`;
 
 /**
  * SQL for "settled by a home session or mctl", built from the same list `isHomeDispatchActor` reads
@@ -9059,7 +9309,7 @@ export function loadReviewContinuationCandidates(id?: string): ReviewItem[] {
       `SELECT * FROM reviews
         WHERE mcp_wait_detached_at IS NOT NULL
           AND continuation_queued_at IS NULL
-          AND ${NOT_AN_INTENT_CARD_SQL}
+          AND ${NOT_AN_INTENT_CARD_SQL} AND ${NOT_A_RUN_CARD_SQL}
           AND ${CONTINUATION_ACTOR_SQL}
           AND ${CONTINUATION_STATUS_SQL}${suffix}
         ORDER BY resolved_at ASC, created_at ASC`,
@@ -9086,7 +9336,7 @@ export function createReviewContinuationPendingTurn(input: ReviewPendingTurnInpu
     turnId: `${mode?.wait_mode === "message" ? MESSAGE_ANSWER_TURN_PREFIX : REVIEW_MESSAGE_TURN_PREFIX}${input.reviewId}`,
     eligible: `mcp_wait_detached_at IS NOT NULL
             AND continuation_queued_at IS NULL
-            AND ${NOT_AN_INTENT_CARD_SQL}
+            AND ${NOT_AN_INTENT_CARD_SQL} AND ${NOT_A_RUN_CARD_SQL}
             AND ${CONTINUATION_ACTOR_SQL}
             AND ${CONTINUATION_STATUS_SQL}`,
     stamp: "continuation_queued_at",
@@ -9378,6 +9628,7 @@ export function loadResolvedWorkflowReviews(sessionId: string, limit = 100, task
           AND status IN ('approved', 'rejected', 'answered')
           AND (resolved_by IS NULL OR resolved_by IN ('human', 'standing-approval'))
           AND (? IS NULL OR task_id = ?)
+          AND ${NOT_A_RUN_CARD_SQL}
         ORDER BY resolved_at DESC, created_at DESC
         LIMIT ?`,
     )
@@ -21893,13 +22144,13 @@ export function consumePromptedGeneration(
         AND (
           ? IS NULL
           OR (? = 'skill' AND NOT EXISTS (
-            SELECT 1 FROM workflow_bindings
+            SELECT 1 FROM workflow_owners
              WHERE note_key = ? AND repo_root = '' AND state <> 'archived'
           ))
           OR (? = 'workflow' AND ? IS NULL AND EXISTS (
-            SELECT 1 FROM workflow_bindings
+            SELECT 1 FROM workflow_owners
              WHERE note_key = ? AND repo_root = '' AND state = 'active'
-               AND id = ? AND workflow_version_id = ? AND trigger_mode = ?
+               AND binding_id = ? AND workflow_version_id = ? AND trigger_mode = ?
           ))
         )
      ON CONFLICT(note_key) DO UPDATE SET
@@ -23053,6 +23304,8 @@ interface InspectorPrRow {
   last_error: string | null;
   fail_count: number;
   last_fail_kind: string | null;
+  empty_review_bytes: number | null;
+  empty_review_count: number;
   next_attempt_at: number | null;
   last_attempt_sha: string | null;
   merged_at: number | null;
@@ -23139,6 +23392,8 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     lastReviewedAt: r.last_reviewed_at,
     lastError: r.last_error,
     failCount: r.fail_count,
+    emptyReviewBytes: r.empty_review_bytes,
+    emptyReviewCount: r.empty_review_count,
     lastFailKind: (r.last_fail_kind as InspectorFailKind | null) ?? null,
     nextAttemptAt: r.next_attempt_at,
     lastAttemptSha: r.last_attempt_sha,
@@ -23242,6 +23497,8 @@ export function updateInspectorPr(
     lastError?: string | null;
     failCount?: number;
     lastFailKind?: InspectorFailKind | null;
+    emptyReviewBytes?: number | null;
+    emptyReviewCount?: number;
     nextAttemptAt?: number | null;
     lastAttemptSha?: string | null;
     mergedAt?: number | null;
@@ -23274,6 +23531,7 @@ export function updateInspectorPr(
           SET state = ?, head_sha = ?, review_posture = ?, round = ?,
               review_complete = ?, clean_review_head_sha = ?,
               last_reviewed_at = ?, last_error = ?, fail_count = ?, last_fail_kind = ?,
+              empty_review_bytes = ?, empty_review_count = ?,
               next_attempt_at = ?, last_attempt_sha = ?,
               merged_at = ?, merge_block = ?,
               observed_head_sha = ?, observed_head_repository = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
@@ -23292,6 +23550,8 @@ export function updateInspectorPr(
       next.lastError,
       next.failCount,
       next.lastFailKind,
+      next.emptyReviewBytes ?? null,
+      next.emptyReviewCount ?? 0,
       next.nextAttemptAt,
       next.lastAttemptSha,
       next.mergedAt,
@@ -25524,4 +25784,26 @@ export function rekeyGeminiRecoveryEvidence(fromKey: string, toKey: string): voi
   openDb()
     .prepare("UPDATE gemini_recovery_note_evidence SET note_key = ? WHERE note_key = ?")
     .run(toKey, fromKey);
+}
+
+/** Whether any workflow engine currently holds an active owner row for `noteKey`. */
+export function hasActiveWorkflowOwner(noteKey: string): boolean {
+  return Boolean(
+    openDb()
+      .prepare("SELECT 1 FROM workflow_owners WHERE note_key = ? AND state = 'active' LIMIT 1")
+      .get(noteKey),
+  );
+}
+
+/** Which workflow engine currently owns `noteKey` (preferring an active owner), or null. */
+export function workflowOwnerEngine(noteKey: string): WorkflowEngine | null {
+  const row = openDb()
+    .prepare(
+      `SELECT engine FROM workflow_owners
+        WHERE note_key = ?
+        ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END
+        LIMIT 1`,
+    )
+    .get(noteKey) as { engine?: unknown } | undefined;
+  return row?.engine === "v2" ? "v2" : row?.engine === "v1" ? "v1" : null;
 }

@@ -5,6 +5,7 @@ import { UpdateController, ALPHA_RECHECK_MS } from "../../src/main/updater.ts";
 import { readUpdatePreferences, writeUpdatePreferences } from "../../src/main/update-preferences.ts";
 import { binaryEnrollmentChoice } from "../../src/shared/binary-enrollment.ts";
 import type { UpdateSnapshot } from "../../src/shared/update.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 test("alpha opt-in persists and automatic and manual checks offer exact main commits through the install flow", async ({ dashboard, daemon }) => {
@@ -82,6 +83,7 @@ test("alpha opt-in persists and automatic and manual checks offer exact main com
   };
   try {
     await dashboard.reload();
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: "Settings" }).click();
     await dashboard.getByRole("tab", { name: "Setup" }).click();
     await expect(dashboard.getByRole("tabpanel", { name: "Setup" })).toContainText("This installation");
@@ -167,6 +169,7 @@ test("Setup keeps rejected alpha changes beside the checkbox and rejected update
     } });
   });
   await dashboard.reload();
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Settings" }).click();
   await dashboard.getByRole("tab", { name: "Setup" }).click();
   const tab = dashboard.getByRole("tabpanel", { name: "Setup" });

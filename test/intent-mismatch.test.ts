@@ -34,11 +34,12 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflowRouter: createTestWorkflowRouter(),
   authorizeSessionControl: async () => false,
 });
 const operator = { host: "127.0.0.1:7317", "content-type": "application/json" };

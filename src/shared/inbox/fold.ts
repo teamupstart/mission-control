@@ -4,7 +4,7 @@
 // two can never disagree about what is owed. `src/web/lib/attention.ts` re-exports these names.
 
 import { workflowItemId, workflowSnoozeId } from "./workflow-keys.ts";
-import type { WorkflowRunSummary } from "../workflow.ts";
+import { workflowEngineOf, type WorkflowRunSummary } from "../workflow.ts";
 import { liveWorkflowAttention } from "../workflow-attention.ts";
 import { workflowAttentionMoves } from "../workflow-recovery-moves.ts";
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
@@ -35,7 +35,7 @@ import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from ".
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
 import { filterVisibleReplies, projectVisibleReplyGroups } from "./reply-groups.ts";
 import { projectReportReplyPairs, standaloneReplyMembershipRevision } from "./report-pairs.ts";
-import { isWorkflowAuthoringCard } from "../workflow-authoring-cards.ts";
+import { isDaemonWorkflowCard, isWorkflowRunCard } from "../workflow-v2/cards.ts";
 
 /**
  * The one display rule for a session correlated with a Pipeline commission.
@@ -130,8 +130,8 @@ export type AttentionItem =
     }
   | {
       /**
-       * A workflow authoring card (`docs/workflows.md`) whose requesting session is settling or
-       * gone. Section (2) groups questions under a live session and drops the rest, but a card
+       * A workflow authoring card (`docs/workflows.md`), or a V2 run's card, whose session is
+       * settling or gone. Section (2) groups questions under a live session and drops the rest, but a card
        * outlives its requester (it is exempt from orphaning) and an approved write still applies,
        * so it is listed here, answerable in place, until the operator answers it. A card whose
        * requester is live stays in its session's group. Not behind the authoring flag: a card
@@ -630,10 +630,11 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
     case "workflow_run":
       return [{ itemId: item.id, occurrence: item.attention.stopKey }];
     case "session_reviews":
-      return item.reviews.map((review) => ({ itemId: reviewDismissalId(review.id), occurrence: questionOccurrence(review) }));
+      return item.reviews.filter((review) => !isWorkflowRunCard(review)).map((review) => ({ itemId: reviewDismissalId(review.id), occurrence: questionOccurrence(review) }));
     case "authoring_card":
       // The question's own key, so a card dismissed while its requester was live stays dismissed.
-      return [{ itemId: reviewDismissalId(item.review.id), occurrence: questionOccurrence(item.review) }];
+      return isWorkflowRunCard(item.review) ? []
+        : [{ itemId: reviewDismissalId(item.review.id), occurrence: questionOccurrence(item.review) }];
     case "ensemble_decision":
       return [{ itemId: item.id, occurrence: "" }];
     case "session_dialog": {
@@ -836,9 +837,11 @@ export function questionOccurrence(review: Pick<ReviewItem, "snooze">): string {
  * questions still require operator attention and which are reopened by a later reminder.
  */
 export function isReviewDismissed(
-  review: Pick<ReviewItem, "id" | "snooze">,
+  review: Pick<ReviewItem, "id" | "snooze" | "kind" | "decisions">,
   dismissed: ReadonlyMap<string, string> | null | undefined,
 ): boolean {
+  // A V2 run waits for its card, so the card stays until it is answered or snoozed.
+  if (isWorkflowRunCard(review)) return false;
   return !!dismissed && dismissed.get(reviewDismissalId(review.id)) === questionOccurrence(review);
 }
 
@@ -880,8 +883,13 @@ export function workflowInboxRows(
     const { sessionId } = run;
     const session = sessionId && reviewSessionById.get(sessionId);
     if (!session || claimedRuns.has(run.id)) continue;
-    const attention = liveWorkflowAttention(run, session);
+    const attention = liveWorkflowAttention(run, session, input.now);
     if (!attention) continue;
+    if (workflowEngineOf(run) === "v2") {
+      // Its card is in the inbox already, as a question of the session.
+      claimedRuns.add(run.id);
+      continue;
+    }
     // A hidden or deferred stop must not resurface as a parked stall or session backstop.
     claimedRuns.add(run.id);
     claimedSessions.add(session.id);
@@ -986,8 +994,8 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     if (review.status !== "pending") continue;
     const session = reviewSessionById.get(review.sessionId);
     if (!session || isSettling(session)) {
-      // A workflow authoring card outlives its requester: its own row, so it stays answerable.
-      if (isWorkflowAuthoringCard(review) && !isReviewDismissed(review, dismissed)) {
+      // A card Mission Control filed outlives its session: its own row, so it stays answerable.
+      if (isDaemonWorkflowCard(review) && !isReviewDismissed(review, dismissed)) {
         strandedCards.push({ kind: "authoring_card", id: `authoring-card:${review.id}`, review, requester: session ?? null });
       }
       continue;

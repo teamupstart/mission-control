@@ -1,3 +1,4 @@
+import { mergeInspectorFindings, reduceInspectorReview } from "../inspector/serial-review.ts";
 import { randomUUID } from "node:crypto";
 import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import type { InspectorSeverity } from "@shared/types.ts";
@@ -167,7 +168,6 @@ function reviewerItems(items: (Content | Child)[]) {
   });
 }
 
-const fanIn = 4;
 const maxFindingsBytes = 4 << 20;
 class SettledFailure extends ReviewGap {}
 
@@ -444,7 +444,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       });
       accepted = { id: unit, anchor: items[0]!.anchor, searches: [], call, receipt: sha256(receipt),
         sources, summary: reply.summary,
-        edges: linked, findings: [...children.flatMap(child => child.findings), ...findings],
+        edges: linked, findings: mergeInspectorFindings(children, findings),
         resolved: [...resolutions, ...children.flatMap(child => child.resolved)] };
     }
     const saved = ledger.lookup(unit, role, hash);
@@ -798,27 +798,9 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     });
   }
 
-  async function* synthesize(children: AsyncIterable<Child>, final: boolean): AsyncGenerator<Child> {
-    const frame = synthesisFrame;
-    let group: Child[] = [];
-    for await (const child of children) {
-      group.push(child);
-      if (group.length === fanIn) {
-        yield await combine(frame, group, final);
-        group = [];
-      }
-    }
-    if (group.length) yield await combine(frame, group, final);
-  }
   return {
-    async reduce() {
-      let stream: AsyncIterable<Child> = content();
-      for (let count = plan.unitCount; count > 1; count = Math.ceil(count / fanIn))
-        stream = synthesize(stream, count <= fanIn);
-      let root: Child | undefined;
-      for await (const node of stream) root = node;
-      if (!root) throw new ReviewGap("integration");
-      return root;
+    reduce() {
+      return reduceInspectorReview(content(), plan.unitCount, (group, final) => combine(synthesisFrame, group, final));
     },
     aggregate(root: Child) {
       // The root carries every child finding in review order, followed by its own.

@@ -195,7 +195,7 @@ test("a draft summary has the 7.6 fields and the Form 3 text", async () => {
   assert.deepEqual(summary.needs, []);
   assert.equal(summary.brief, "add retries\n\n## Context Claude added\nsee client.ts");
   assert.equal(summary.text, [
-    `Repo: ${repo}`, "Kind: ship", "After work: No-Mistakes Review (High Rigor)", "", "Description:", "add retries", "",
+    `Repo: ${repo}`, "Work stream: Default", "Kind: ship", "After work: No-Mistakes Review (High Rigor)", "", "Description:", "add retries", "",
     "Context Claude added:", "see client.ts",
   ].join("\n"));
 });

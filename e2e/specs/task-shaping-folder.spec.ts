@@ -7,6 +7,7 @@ import type { Locator, Page, Request } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { openShaperDetails } from "../fixtures/shaping-details.ts";
 
@@ -68,6 +69,7 @@ async function useLayout(page: Page, daemon: DaemonHandle, layout: "board" | "co
 
 /** Dispatch from the modal, as an operator does, and return the task it filed. */
 async function dispatch(page: Page, daemon: DaemonHandle, intent: string, title: string): Promise<{ id: string }> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

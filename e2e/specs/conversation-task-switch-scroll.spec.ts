@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -29,6 +30,7 @@ for (const { layout, view, pinned } of scenarios) {
       await expect(page.getByRole("complementary", { name: "Residents", exact: true })).toBeVisible();
     }
     for (const title of ["Long conversation", "Other conversation"]) {
+      await waitForDashboardReady(page);
       await page.getByRole("button", { name: "Dispatch", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
       await expectContentClearsBorder(dialog);

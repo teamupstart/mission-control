@@ -339,6 +339,11 @@ export interface LlmToolGrant {
    */
   cwd: string;
   /**
+   * Further absolute directories the granted tools may read, for a review whose work spans
+   * more than one repository. Absent means `cwd` alone.
+   */
+  additionalDirs?: readonly string[];
+  /**
    * Path globs no granted tool may read, enforced by the provider rather than by asking
    * the model nicely.
    *
@@ -710,5 +715,7 @@ export function grantRefusal(
   // check that matters anyway: the failure being prevented is a path resolved against
   // whatever process spawned the run.
   if (!grant.cwd.startsWith("/")) return `grant cwd must be absolute, got ${grant.cwd || "(empty)"}`;
+  const relative = grant.additionalDirs?.find((dir) => !dir.startsWith("/"));
+  if (relative !== undefined) return `grant directories must be absolute, got ${relative || "(empty)"}`;
   return null;
 }

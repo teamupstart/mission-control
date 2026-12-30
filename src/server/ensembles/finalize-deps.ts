@@ -4,7 +4,7 @@ import { paneToken } from "@shared/pane.ts";
 import type { Registry } from "../registry.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { TaskIdCollisionError, type TaskManager } from "../tasks.ts";
-import type { WorkflowManager } from "../workflows/manager.ts";
+import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
 import type { PendingTurnManager } from "../pending-turns.ts";
 import { injectPrompt, paneAcceptsPrompt, resetToCommit, withPaneLockWait } from "../actions.ts";
@@ -39,7 +39,7 @@ import type { EnsembleJson } from "@shared/ensemble.ts";
 export function createFinalizeDeps(deps: {
   registry: Registry;
   tasks: TaskManager;
-  workflows: WorkflowManager;
+  workflows: Pick<WorkflowEngineRouter, "externalHandoff">;
   /** Present so an embedded winner's context can be cleared - see `restoreWinner`. */
   sdk?: SdkClearer & Pick<SdkSupervisor, "withIdleCheckout">;
   /** Coordinates pending delivery with the winner reset boundary. */
@@ -47,16 +47,23 @@ export function createFinalizeDeps(deps: {
   /** Thaws a paused winner before its reset types into it. */
   pause?: PauseRelease;
 }): EnsembleFinalizeDeps {
-  const { registry, tasks, workflows } = deps;
+  const { registry, tasks } = deps;
+  const handoff = (target?: Parameters<WorkflowEngineRouter["externalHandoff"]>[0]) =>
+    deps.workflows.externalHandoff(target);
 
   const workflow: EnsembleWorkflowHandoffDeps = {
-    acceptedReceipt: (bindingId, sourceKey, expectedHeadSha) => workflows.acceptedExternalReceipt(bindingId, sourceKey, expectedHeadSha),
+    acceptedReceipt: (bindingId, sourceKey, expectedHeadSha) =>
+      handoff({ bindingId })?.acceptedExternalReceipt(bindingId, sourceKey, expectedHeadSha) ?? null,
     skipPending(bindingId, sourceKey) {
-      const result = workflows.skipExternalHandoff(bindingId, sourceKey);
+      const port = handoff(bindingId ? { bindingId } : undefined);
+      if (!port) return { ok: false, detail: "Workflow handoff unavailable" };
+      const result = port.skipExternalHandoff(bindingId, sourceKey);
       return result.ok ? { ok: true } : { ok: false, detail: result.message };
     },
     ensureBinding({ sessionId, workflowVersionId, sourceId, resultId }) {
-      const result = workflows.ensureExternalBinding({
+      const port = handoff({ workflowVersionId });
+      if (!port) return { ok: false, reason: "unavailable", detail: "Workflow handoff unavailable" };
+      const result = port.ensureExternalBinding({
         source: { kind: "ensemble", sourceId, resultId },
         workflowVersionId,
         sessionId,
@@ -73,7 +80,9 @@ export function createFinalizeDeps(deps: {
       return { ok: false, reason, detail: result.message };
     },
     async submit({ bindingId, winnerSessionId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false }) {
-      const result = await workflows.submitExternal(bindingId, {
+      const port = handoff({ bindingId });
+      if (!port) return { ok: false, reason: "unavailable", detail: "Workflow handoff unavailable" };
+      const result = await port.submitExternal(bindingId, {
         winnerSessionId,
         source: { kind: "ensemble", sourceId, resultId },
         expectation: { expectedHeadSha, requireCleanWorktree: true },
@@ -130,7 +139,9 @@ export function createFinalizeDeps(deps: {
             if (!winner || winner.cwd !== checkout || winner.runtime !== runtime || paneToken(winner) !== pane) {
               return "Reconnect the winning pane in its original checkout before retrying.";
             }
-            return workflows.externalRestoreIssue(retryBindingId, winner, snapshotSha);
+            const port = handoff({ bindingId: retryBindingId });
+            if (!port) return "Workflow handoff unavailable.";
+            return port.externalRestoreIssue(retryBindingId, winner, snapshotSha);
           });
           return restored.ok ? { ok: true } : { ok: false, detail: restored.error ?? "Checkout restore failed." };
         });
@@ -269,21 +280,23 @@ function readRef(locator: EnsembleJson): string | null {
 
 /** Resolve the immutable pin and check each possible winner before dispatch. */
 export function resolveEnsembleWorkflowVersion(
-  workflows: WorkflowManager,
+  workflows: Pick<WorkflowEngineRouter, "externalHandoff">,
   workflowId: string,
   version: number,
   repoRoot: string,
   agents: AgentType[],
 ): ResolvedWorkflowVersion | null {
-  const v = workflows.version(workflowId, version);
+  const handoff = workflows.externalHandoff(workflowId);
+  if (!handoff) return null;
+  const v = handoff.version(workflowId, version);
   if (!v) return null;
   const { triggerMode, deliveryMode, maxRepairRounds } = v.bindingDefaults;
-  const unsupportedReason = workflows.externalBindingIssue(v.bindingDefaults, repoRoot, agents);
+  const unsupportedReason = handoff.externalBindingIssue(v.bindingDefaults, repoRoot, agents);
   return {
     workflowId,
     workflowVersionId: v.id,
     workflowVersion: v.version,
-    workflowName: workflows.store.getWorkflow(workflowId)?.name ?? workflowId,
+    workflowName: handoff.workflowName(workflowId) ?? workflowId,
     triggerMode,
     deliveryMode,
     maxRepairRounds,

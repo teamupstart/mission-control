@@ -55,6 +55,9 @@ For these changes, the gate requires all of the following before completion.
   and every Inspector finding is resolved. Live mode also requires a confirmed clean review.
   A human can resolve individual threads on GitHub while other findings remain open.
 
+The [large-review waiver](#when-the-same-gemini-review-keeps-failing) can excuse the missing
+Inspector review and clean publication for one head. It leaves the other requirements in place.
+
 The explicit `restart_workflow` policy retains its fresh-review requirement for changed content.
 With no completion policy the workflow ends at publication. Shipping still considers the live PR.
 
@@ -458,17 +461,48 @@ Gemini headless reviews run in an empty workspace. The prompt asks for a verdict
 supplied diff and context alone. A request to use a tool can end the turn without a message
 when the runner denies permission. Inspector keeps that denial in place and retries an empty
 answer once in a fresh session. Both calls can consume quota. Two empty answers count as one
-failed attempt. The wait starts at one poll interval (normally 90 seconds), doubles up to 15
-minutes, and ends when Inspector observes a new head. A missing checkout or a GitHub
-permission refusal keeps the usual backoff up to six hours.
+failed attempt. The first wait is one poll interval (normally 90 seconds). Later waits
+double up to 15 minutes. A new head resets the empty-answer count. A missing checkout
+or a GitHub permission refusal keeps the usual backoff up to six hours.
 
-**Runs** shows the failure, count and next retry time. **Retry now** makes this head due
+During backoff, **Runs** shows the failure, count and next retry time. **Retry now** makes this head due
 on the next Inspector poll. It leaves the review requirement in force. **Settings → GitHub
 Inspector** shows the same failure in the ledger. Each failed attempt writes one line to
 `daemon.log` with the PR key, count, next attempt time and reason. For an empty agy turn,
 the diagnostic includes the stop reason, thought and tool activity, permission denial, prompt
 size in bytes, model and effort. It omits the prompt, reply, tool arguments and raw stderr.
 An explicit quota or account refusal calls for waiting for quota or restoring access.
+
+#### When the same Gemini review keeps failing
+
+After three consecutive empty review attempts with the same head and prompt byte count,
+Inspector stops sending the whole prompt. A changed size starts a new count. Follow-up
+replies and GitHub errors do not count as empty reviews. The count survives daemon restarts.
+There is no assumed Gemini failure threshold. A successful first review still takes one call.
+
+Inspector keeps the configured Gemini runner and tool restrictions. It groups files into
+up to 32 sections, splitting large files between lines. Each request, including guidance,
+prior findings and the agy response schema, must fit within 128,000 UTF-8 bytes. Inspector
+reviews sections in order and combines up to four results at a time for cross-file review.
+Each section and each synthesis has its own review timeout. A correction or fresh session
+uses the time remaining for that step. Inspector retains earlier findings through the
+final synthesis. Only the complete result can advance a review round
+or publish comments. The decision in `daemon.log` includes the PR key, `promptBytes` and
+`chunks`. A zero count means Inspector could not safely start the split review.
+
+Quota and account refusals, runner or connection failures and timeouts keep the normal
+retry backoff. For the same head and prompt size, Inspector restarts the split review
+without sending the whole prompt again. Partial results are discarded.
+
+If the Gemini diff was truncated, a request cannot fit, or a section or synthesis
+ends without a usable verdict after its allowed retries,
+automatic review stops. **Runs** and the workflow **Inbox** show **too large for the Inspector**.
+Push a smaller change, or review the change yourself and choose **Waive Inspector for this head**
+in Runs. Check the pull request and commit in the confirmation and select **Waive review**.
+Mission Control checks GitHub again and refuses a stale head or unresolved feedback.
+The waiver applies only to that run and commit. It records **Waived**, leaves other workflow
+checks in force and supplies no clean review for automatic merge. A push releases the size
+block. The new head needs its own review and may require a fresh workflow submission.
 
 ### Whether a finding reached GitHub
 

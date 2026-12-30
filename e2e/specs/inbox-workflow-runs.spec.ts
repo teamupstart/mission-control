@@ -254,14 +254,19 @@ test("the Inbox keeps a Persona authentication failure after daemon restart", as
 test("settings, snooze and dismissal follow one stop, then Runs resubmits the next", async ({ dashboard: page, daemon }) => {
   const { runId, sessionId } = await seedRoundLimitedRun(page, daemon);
   await page.goto(daemon.baseURL + "/#/settings/inbox");
+  const sections = page.getByRole("region", { name: "Inbox sections" });
+  const workflowCard = sections.getByRole("button", { name: "Workflow runs", exact: true });
   const category = page.getByRole("checkbox", { name: "Workflow runs", exact: true });
   const minutes = page.getByRole("spinbutton", { name: "Workflow stall threshold in minutes" });
-  await expect(page.getByRole("checkbox", { name: "Stuck sessions" })).toBeVisible();
+  await expect(sections.getByRole("button", { name: "Rows to answer", exact: true })).toBeVisible();
+  await expect(workflowCard).toHaveCount(0);
   await expect(category).toHaveCount(0);
   await expect(minutes).toHaveCount(0);
   await preview(daemon);
+  await expect(workflowCard).toBeVisible();
+  await workflowCard.click();
   await expect(category).toBeChecked();
-  await expect(minutes).toHaveValue("15");
+  await expect(minutes).toHaveValue("30");
   await expect(mark(page, 1)).toBeVisible();
   await category.uncheck();
   await mark(page, 0).click();
@@ -276,6 +281,7 @@ test("settings, snooze and dismissal follow one stop, then Runs resubmits the ne
   await minutes.press("Enter");
   expect((await saved).ok()).toBe(true);
   await page.reload();
+  await workflowCard.click();
   await expect(minutes).toHaveValue("27");
   await minutes.scrollIntoViewIfNeeded();
   await capture(page, "settings");
@@ -371,6 +377,73 @@ test.describe("overdue waits", () => {
         })), now, runId);
     });
   }
+
+  test("an active report_awaiting holds a workflow run out of the stalled Inbox until expectedBy passes", async ({ dashboard: page, daemon }) => {
+    const { runId, sessionId, bindingId } = await seedOwedRun(page, daemon);
+    await preview(daemon);
+    const liveSession = (await api<Session[]>(daemon, "/api/sessions")).find(item => item.id === sessionId)!;
+    const client = await connect(daemon, liveSession);
+    try {
+      // Switch the binding to live auto-resumption so waiting_for_session uses the stall clock.
+      withDaemonDb(daemon, db => {
+        db.prepare("UPDATE workflow_bindings SET delivery_mode = 'live' WHERE id = ?").run(bindingId);
+        // Mark the round-1 delivery delivered so live auto-resumption waits on the session rather than redelivering.
+        db.prepare("UPDATE workflow_deliveries SET state = 'delivered' WHERE run_id = ?").run(runId);
+      });
+      const expectedBy = Date.now() + 12_000;
+      const declared = await client.callTool({
+        name: "report_awaiting",
+        arguments: {
+          what: "Long CI run for workflow repair",
+          wakeSource: "monitor",
+          expectedBy: new Date(expectedBy).toISOString(),
+        },
+      });
+      expect(declared.isError).not.toBe(true);
+      await expect.poll(async () =>
+        (await api<Session[]>(daemon, "/api/sessions")).find(item => item.id === sessionId)?.awaiting?.what ?? "",
+      ).toBe("Long CI run for workflow repair");
+
+      // Publish the updated binding/run through the manager, then let the 3s stall threshold elapse
+      // while the declared wait is still active.
+      await publish(daemon, runId);
+      const publishedAt = Date.now();
+      await expect.poll(() => Date.now() - publishedAt, { timeout: 10_000 }).toBeGreaterThan(3_500);
+      expect(Date.now()).toBeLessThan(expectedBy);
+
+      // Force an immediate projector tick via UI config change while still inside expectedBy.
+      await api(daemon, "/api/ui/config", { keybindingHints: false }, "PUT");
+      const heldDetail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+      expect(heldDetail.summary.attention).toBeNull();
+      await expect(mark(page, 0)).toBeVisible();
+      await capture(page, "awaiting-holds-stall");
+
+      // Once expectedBy passes, the wait stops counting and the daemon's stall clock surfaces the run in Inbox.
+      const stalledButton = mark(page, 1);
+      await expect(stalledButton).toBeVisible({ timeout: 45_000 });
+      expect(Date.now()).toBeGreaterThanOrEqual(expectedBy);
+      await stalledButton.click();
+      const stop = card(page).getByRole("group", { name: "Why this run stopped" });
+      await expect(stop).toContainText("waiting for the session");
+      await expect(page.getByRole("group", { name: "Workflow runs · Stalled" }).getByRole("option")).toHaveCount(1);
+      await capture(page, "awaiting-expired-stalled");
+
+      // Declaring a new active wait withdraws the stalled card from the Inbox immediately.
+      const redeclared = await client.callTool({
+        name: "report_awaiting",
+        arguments: {
+          what: "Retrying CI checks",
+          wakeSource: "monitor",
+          expectedBy: new Date(Date.now() + 60_000).toISOString(),
+        },
+      });
+      expect(redeclared.isError).not.toBe(true);
+      await expect(card(page)).toBeHidden();
+      await expect(mark(page, 0)).toBeVisible();
+    } finally {
+      await client.close();
+    }
+  });
 
   test("an idle wait for a PR reaches the Inbox on the daemon clock", async ({ dashboard: page, daemon }) => {
     const { runId } = await seedOwedRun(page, daemon);

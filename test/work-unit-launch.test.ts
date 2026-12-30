@@ -788,6 +788,31 @@ test("assign refuses an agent started for another work unit", async () => {
   assert.notEqual((await tasks.assign("any-unit", unrecorded.id)).error, shared.WORK_UNIT_REUSE_REFUSAL);
 });
 
+test("a restore pre-approves submit_work while Workflows V2 is on, and only then", async (t) => {
+  const flags = await import("../src/server/feature-flags/index.ts");
+  const flag = (enabled: boolean) => flags.applyFeatureFlagIntent({ kind: "flag", id: "workflows-v2", enabled });
+  const calls: SdkLaunchOptions[] = [];
+  const real = HARNESSES.claude.sdk;
+  HARNESSES.claude.sdk = { answersRequests: true, launch: async (opts) => { calls.push(opts); return idleHandle(); } };
+  t.after(() => { HARNESSES.claude.sdk = real; flag(false); });
+  const restored = async (conversation: string): Promise<readonly string[]> => {
+    upsertSdkSession({
+      id: `sdk:${conversation}`, agent: "claude", agentSessionId: conversation, cwd: `/wt/${conversation}`,
+      taskId: null, model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: false,
+    });
+    const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+    await supervisor.restore();
+    await supervisor.stop(`sdk:${conversation}`).catch(() => {});
+    const call = calls.find((item) => item.resume === conversation);
+    assert.ok(call, "the suspended row was relaunched");
+    return call.preapprovedMissionTools ?? [];
+  };
+  flag(false);
+  assert.deepEqual([...await restored("submits-off")], []);
+  flag(true);
+  assert.deepEqual([...await restored("submits-on")], ["submit_work"]);
+});
+
 test("a restore pre-approves the intent tools from the task that owns the session now, even one the registry dropped", async (t) => {
   const flags = await import("../src/server/feature-flags/index.ts");
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);

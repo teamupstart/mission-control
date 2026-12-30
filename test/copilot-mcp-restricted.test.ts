@@ -87,7 +87,7 @@ test("only the tools Copilot's calls name are offered", async () => {
   const offered = new Set(COPILOT_MISSION_MCP_TOOLS.map((entry) => entry.split(":")[0]!));
   assert.deepEqual([...names].sort(), [...offered].sort());
   // The Act tools are Copilot's since Phase 5; session control and session reads never are.
-  for (const name of ["dispatch_task", "create_task", "request_input", "withdraw_question", "update_copilot_settings", "update_schedule", "set_schedule_enabled", "archive_schedule"]) {
+  for (const name of ["dispatch_task", "create_task", "request_input", "withdraw_question", "update_copilot_settings", "update_schedule", "set_schedule_enabled", "archive_schedule", "copilot_get_daemon_environment"]) {
     assert.equal(names.has(name), true, `${name} is offered`);
   }
   for (const name of ["control_session", "request_session_control", "read_sessions", "report_status", "publish_plan"]) {
@@ -167,4 +167,46 @@ test("update_copilot_settings reports a save whose restart failed as saved, not 
   scripted.set("/mcp/copilot/settings", { status: 403, body: { error: "a wake only suggests" } });
   const refused = await call("update_copilot_settings", { tips: { enabled: false } });
   assert.equal(refused.text, "Not changed (403): a wake only suggests");
+});
+
+test("copilot_get_daemon_environment sends a tagged, signed POST and adds the daemon-host visibility note", async () => {
+  writeFileSync(credentialPath, "signed-credential\n");
+  requests.length = 0;
+  const payload = {
+    daemon: { serviceVersion: "2.8.0", runtimeOrigin: "standalone", listen: { host: "127.0.0.1", port: 7317 } },
+    host: { platform: "linux", arch: "x64", hostname: "devbox-04", user: "ubuntu", homeDir: "/home/ubuntu" },
+    stateDir: { path: "/srv/mission-control", canonicalPath: "/srv/mission-control", configuredBy: "MISSION_HOME", isDefaultLocation: false },
+    configOverrides: { active: ["MISSION_HOME"] },
+    visibility: { browserHostVisible: false, rawEnvironmentExposed: false, secretContentsReadable: false },
+  };
+  scripted.set("/mcp/copilot/environment", { status: 200, body: payload });
+  const ok = await call("copilot_get_daemon_environment", {});
+  assert.equal(ok.isError, false);
+  assert.deepEqual(requests, [{ url: "/mcp/copilot/environment", tool: "copilot_get_daemon_environment", caller: "signed-credential" }]);
+  assert.match(ok.text, /\/srv\/mission-control/);
+  assert.match(ok.text, /cannot observe the operator's browser machine/i);
+
+  scripted.set("/mcp/copilot/environment", { status: 403, body: { error: "a wake only suggests" } });
+  const refused = await call("copilot_get_daemon_environment", {});
+  assert.equal(refused.isError, true);
+  assert.equal(refused.text, "Not read (403): a wake only suggests");
+});
+
+test("an ordinary unrestricted server never offers copilot_get_daemon_environment", async () => {
+  const unrestricted = new Client({ name: "unrestricted-mcp", version: "1" });
+  const env = { ...process.env, TMPDIR: childTmp, MISSION_HOME: home, HARNESS_HOME: home } as Record<string, string>;
+  delete env[MISSION_MCP_ALLOWED_CALLS_ENV];
+  delete env.MISSION_MCP_PROBE;
+  await unrestricted.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: ["--import", "tsx", fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url))],
+    env,
+    stderr: "pipe",
+  }));
+  try {
+    const names = new Set((await unrestricted.listTools()).tools.map((tool) => tool.name));
+    assert.equal(names.has("copilot_get_daemon_environment"), false);
+  } finally {
+    await unrestricted.close();
+  }
 });

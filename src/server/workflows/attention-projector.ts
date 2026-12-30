@@ -179,6 +179,7 @@ export class WorkflowAttentionProjector {
     const session = owner && {
       id: owner.id, noteKey: noteKeyFor(owner), state: owner.state,
       lastActivity: Math.max(owner.lastActivity ?? 0, this.stoppedAt.get(run.id) ?? 0),
+      awaiting: owner.awaiting ?? null,
     };
     const ctx = { now, session: session ?? null, thresholdMs: this.threshold, work: () => this.work(run.id) };
     if (!session || run.bindingState !== "active" || run.status !== "blocked") return workflowRunAttention(run, ctx);

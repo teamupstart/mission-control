@@ -21,6 +21,7 @@ import type {
 } from "./types.ts";
 import { snoozedToolResultText } from "./review-snooze.ts";
 import { isIntentProposalReview } from "./intent.ts";
+import { isWorkflowRunCard } from "./workflow-v2/cards.ts";
 
 /**
  * The terminal statuses a person can put a review into.
@@ -178,6 +179,8 @@ export function deliversContinuation(review: ReviewItem): boolean {
   // An intent card is the daemon's, not the session's: it waits in no call, and the session hears
   // its answer through an intent notice (docs/plans/editable-intent, finding F5), never this outbox.
   if (isIntentProposalReview(review)) return false;
+  // Nor is a V2 run's card: the run acts on the answer.
+  if (isWorkflowRunCard(review)) return false;
   const { anyWait, messageWait } = CONTINUATION_ACTOR_POLICY;
   if ((anyWait.actors as readonly string[]).includes(by) || anyWait.prefixes.some((prefix) => by.startsWith(prefix))) return true;
   return review.waitMode === "message" && (messageWait.actors as readonly string[]).includes(by);

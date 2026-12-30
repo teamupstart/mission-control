@@ -316,7 +316,8 @@ test("best-of-N members, a retry and the replacement share one work unit for the
   for (const id of [b, c, retry]) assert.equal(db.getTask(id)?.workUnitId, first, id);
 
   const replacement = randomUUID();
-  const deps = createFinalizeDeps({ registry, tasks, workflows: {} as never });
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+  const deps = createFinalizeDeps({ registry, tasks, workflows: createTestWorkflowRouter() });
   const materialized = await deps.materializeReplacement({
     taskId: replacement, runId: "run-1", repoRoot: repo, title: "selected result", intent: "Continue",
     agent: "claude", model: null, effort: null, snapshotSha: "a".repeat(40), workUnitFrom: [b, a, c],

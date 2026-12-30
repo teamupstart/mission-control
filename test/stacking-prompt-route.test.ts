@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
+import { createTestWorkflowRouter } from "./helpers/workflow-engine-router.ts";
 import type { Session } from "../src/shared/types.ts";
 import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { Registry } from "../src/server/registry.ts";
@@ -81,7 +82,8 @@ function fixture(observation: Partial<StackObservation> = {}) {
   const app = buildApp({
     registry, reviews: {} as RouteDeps["reviews"], tasks: {} as RouteDeps["tasks"],
     queues: { get: () => ({ items: [] }) } as unknown as RouteDeps["queues"],
-    workflows: { runs: () => runs, localPlanPublication: () => undefined, reconcileDispatchedTaskWorkflows: () => {} } as unknown as RouteDeps["workflows"],
+    workflowRouter: createTestWorkflowRouter({ runs: () => runs }),
+    workflows: { localPlanPublication: () => undefined, reconcileDispatchedTaskWorkflows: () => {} } as unknown as RouteDeps["workflows"],
     sdkSessions: { send: async (_id: string, input: { text: string }, guard: () => string | null) => {
       atLock();
       const blocked = guard(); if (blocked) throw new Error(blocked);

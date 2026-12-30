@@ -4,8 +4,13 @@ import { join } from "node:path";
 import { test, expect } from "../fixtures/test.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectCheckoutStatus } from "../fixtures/session-history.ts";
 import type { ManagedEpisodeView } from "../../src/shared/types.ts";
+
+test.beforeEach(async ({ daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "worktrees-split-view", false);
+});
 
 // The mixed-episode bundle admits the primary checkout and installs the isolated test reader.
 // The wall-clock preload lets a spec move the daemon to a recovery link's deadline.

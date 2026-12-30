@@ -89,9 +89,10 @@ async function put(body: unknown, headers: Record<string, string> = {}): Promise
   });
 }
 
-test("resident text is preview-gated, bounded, normalized and saved with the shared ETag", async () => {
+test("resident text is flag-gated, bounded, normalized and saved with the shared ETag", async () => {
   const before = await view();
   assert.equal(before.residents, "");
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled: false }).ok);
   assert.equal((await put({ expectedEtag: before.etag, residents: "resident note" })).status, 404);
   assert.ok(applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, enabled: true }).ok);
   assert.equal((await put({

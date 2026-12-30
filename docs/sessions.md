@@ -3491,9 +3491,10 @@ While a wait stands and its deadline has not passed, the same idle-triggered aut
 blocker holds leaves the session alone: prompted completion (without consuming the work-cycle
 generation), queue drain and the wrap-up ask, pre-PR ship recovery, review follow-through,
 backlog autopilot assignment, stack readiness for dependents, workflow resumption (the run page
-says the session is waiting on a background process it started) and the stuck-session idle
+says the session is waiting on a background process it started), workflow stall and evidence
+capture-repair idle checks, and the stuck-session idle
 rules. The deadline is the safety net: once it passes the hold lifts, the session reads as
-**Overdue**, and the normal handling, the stuck-session alerts included, applies again.
+**Overdue**, and the normal handling, the stuck-session and workflow stall alerts included, applies again.
 
 On the Board a waiting card stays in Idle, under an **awaiting background work** rule at the top
 of the column, soonest due first, and the column head counts them (**1 awaiting**), a pinned
@@ -4411,7 +4412,7 @@ to your saved posting instructions and any explicit operator request for more or
 Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
 answers, and spoken answer length stay unchanged.
 
-While the [Report briefs](attention-and-alerts.md#focused-inbox) preview (`report-briefs`) is on
+While [Report briefs](attention-and-alerts.md#focused-inbox) (`report-briefs`, on by default) is on
 as well, that route also answers `brief: true`, and a session started then has a `post_report` that
 requires a `brief`:
 

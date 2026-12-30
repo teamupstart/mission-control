@@ -170,6 +170,7 @@ import { HARNESS_MODEL_INPUT_MODES } from "./model.ts";
 import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } from "./inspector.ts";
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+  WORKFLOW_ENGINES,
   DEFAULT_WORKFLOW_POLICY,
   WORKFLOW_CHECK_CONCURRENCY_LIMITS,
   DEFAULT_WORKFLOW_CONFIG,
@@ -221,6 +222,7 @@ import {
   WORKFLOW_RESUMPTION_POLICIES,
   WORKFLOW_RUN_STATUSES,
   WORKFLOW_SOURCE_PORTS,
+  WORKFLOW_STALL_DEFAULT_MINUTES,
   WORKFLOW_SUBMISSION_MODES,
   WORKFLOW_SUBMISSION_STATUSES,
   WORKFLOW_TARGET_PORTS,
@@ -3655,6 +3657,8 @@ export const InspectorInspectionSchema = z.object({
   lastError: z.string().nullable(),
   failCount: z.number().int(),
   lastFailKind: z.enum(INSPECTOR_FAIL_KINDS).nullable(),
+  emptyReviewBytes: z.number().int().nonnegative().nullable().optional(),
+  emptyReviewCount: z.number().int().nonnegative().optional(),
   nextAttemptAt: z.number().nullable(),
   lastAttemptSha: z.string().nullable(),
   mergedAt: z.number().nullable(),
@@ -5158,6 +5162,40 @@ export function seedLineHiddenDefault(raw: unknown): unknown {
   };
 }
 
+const PRIOR_WORKFLOW_STALL_DEFAULT_MINUTES = 15;
+
+/**
+ * Raise a saved prior default of 15 minutes in `inbox.workflowRuns.stallMinutes` to the
+ * shipped 30-minute default once on upgrade, while preserving every other chosen value and
+ * letting an operator explicitly choose 15 again afterwards.
+ *
+ * Takes and returns the RAW stored record so absence of `workflowStallDefaultApplied: true`
+ * identifies a pre-upgrade record before schema defaults run. Shared between
+ * `server/ui-config.ts` and `web/lib/uiCache.ts` so the first paint and the daemon agree.
+ */
+export function seedWorkflowStallDefault(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const stored = raw as Record<string, unknown>;
+  if (stored.workflowStallDefaultApplied === true) return raw;
+  const inbox = typeof stored.inbox === "object" && stored.inbox !== null && !Array.isArray(stored.inbox)
+    ? stored.inbox as Record<string, unknown>
+    : null;
+  const workflowRuns = inbox && typeof inbox.workflowRuns === "object" && inbox.workflowRuns !== null && !Array.isArray(inbox.workflowRuns)
+    ? inbox.workflowRuns as Record<string, unknown>
+    : null;
+  const migratedInbox = workflowRuns?.stallMinutes === PRIOR_WORKFLOW_STALL_DEFAULT_MINUTES
+    ? {
+        ...inbox,
+        workflowRuns: { ...workflowRuns, stallMinutes: WORKFLOW_STALL_DEFAULT_MINUTES },
+      }
+    : undefined;
+  return {
+    ...stored,
+    ...(migratedInbox ? { inbox: migratedInbox } : {}),
+    workflowStallDefaultApplied: true,
+  };
+}
+
 /**
  * Tours the startup tour picker features once to a profile that existed before they shipped.
  *
@@ -5254,7 +5292,7 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
-    workflowRuns: { stallMinutes: 15, alerts: "off" as const },
+    workflowRuns: { stallMinutes: WORKFLOW_STALL_DEFAULT_MINUTES, alerts: "off" as const },
     writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
     automaticSummaries: DEFAULT_INBOX_AUTOMATIC_SUMMARIES as boolean,
   },
@@ -5264,6 +5302,11 @@ export const UI_CONFIG_DEFAULTS = {
    * reports out of the inbox keeps them out.
    */
   inboxCategoriesSeeded: false,
+  /**
+   * Whether the one-time 15-to-30 minute workflow stall default upgrade has run on this profile
+   * (`seedWorkflowStallDefault`). Fresh profiles start true so an explicit 15 is never overwritten.
+   */
+  workflowStallDefaultApplied: true,
   richText: true,
   keybindingHints: true,
   guidedDispatch: true,
@@ -5561,6 +5604,8 @@ export const UiConfigSchema = z.object({
     .prefault({}),
   /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
   inboxCategoriesSeeded: z.boolean().default(UI_CONFIG_DEFAULTS.inboxCategoriesSeeded),
+  /** See `UI_CONFIG_DEFAULTS.workflowStallDefaultApplied`. A migration marker, never an operator choice. */
+  workflowStallDefaultApplied: z.boolean().default(UI_CONFIG_DEFAULTS.workflowStallDefaultApplied),
   /** Render agent/human turns as markdown. On by default: agents write markdown. */
   richText: z.boolean().default(UI_CONFIG_DEFAULTS.richText),
   /* `usageBarCollapsed` lived here and is gone: the topbar's second row it folded was
@@ -5834,7 +5879,12 @@ export const UiConfigPatchSchema = z.preprocess(
     }
     return bridgeLineDensityPatch(raw);
   },
-  partialPatch(UiConfigSchema.omit({ namePromptSeen: true, whatsNewSeen: true, lineHiddenDefaultApplied: true })).extend({
+  partialPatch(UiConfigSchema.omit({
+    namePromptSeen: true,
+    whatsNewSeen: true,
+    lineHiddenDefaultApplied: true,
+    workflowStallDefaultApplied: true,
+  })).extend({
     // Strict, unlike the stored field's `.catch`: a `.partial()` of that would quietly turn
     // `{ skin: "nope" }` into a successful write of Default.
     skin: SkinIdSchema.optional(),
@@ -8846,6 +8896,8 @@ export const CreateWorkflowSchema = z.object({
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicySchema
     .prefault(DEFAULT_WORKFLOW_EVIDENCE_READINESS_POLICY),
   bindingDefaults: WorkflowBindingDefaultsSchema.prefault(DEFAULT_WORKFLOW_BINDING_DEFAULTS),
+  /** Which engine runs it, for good. Missing means V1. `v2` needs the `workflows-v2` flag. */
+  engine: z.enum(WORKFLOW_ENGINES).optional(),
 });
 export type CreateWorkflow = z.infer<typeof CreateWorkflowSchema>;
 
@@ -8911,6 +8963,7 @@ export type CreateWorkflowBinding = z.infer<typeof CreateWorkflowBindingSchema>;
 
 export const UpdateWorkflowBindingSchema = z
   .object({
+    checkDefault: z.object({ nodeId: WorkflowIdSchema, disabled: z.boolean() }).strict().optional(),
     triggerMode: z.enum(WORKFLOW_TRIGGER_MODES).optional(),
     deliveryMode: z.enum(WORKFLOW_DELIVERY_MODES).optional(),
     maxRepairRounds: z
@@ -9016,6 +9069,12 @@ export const RecoverStaleInspectorGrantSchema = z.object({
   currentHeadSha: z.string().min(1).max(100),
 }).strict();
 export type RecoverStaleInspectorGrant = z.infer<typeof RecoverStaleInspectorGrantSchema>;
+export const WaiveWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
+  prKey: z.string().min(1).max(1000),
+  head: z.string().regex(/^[0-9a-f]{40,64}$/),
+  confirmed: z.literal(true),
+}).strict();
+
 export const RecheckWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
   recoverStaleGrant: RecoverStaleInspectorGrantSchema.optional(),
   retryHead: z.string().min(1).max(100).optional(),
@@ -9107,6 +9166,7 @@ export const WorkflowInspectorGateStateSchema = z.object({
     verifiedAt: z.number().int().nonnegative(),
     ciChecks: z.enum(["passing", "failing", "pending", "none"]),
   }).optional(),
+  waivedHeadSha: z.string().min(1).max(100).optional(),
 });
 
 /**

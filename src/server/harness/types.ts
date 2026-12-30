@@ -480,6 +480,15 @@ export interface TranscriptMessages {
   narration(path: string): string | null;
 }
 
+/** How a turn ended, read from a harness's own record of it (`TranscriptSpec.turnEnd`). */
+export interface TurnEnd {
+  /** Null when it ended normally. */
+  failure: SdkTurnFailure | null;
+  /** The operator stopped it, so its error is no failure. */
+  stopped: boolean;
+  at: number;
+}
+
 /** Live or persisted identity sufficient to locate one conversation's native transcript. */
 export type TranscriptSession = Pick<Session, "agent" | "id" | "cwd" | "agentSessionId" | "startedAt" | "transcriptPath">;
 
@@ -510,6 +519,12 @@ export interface TranscriptSpec {
   locateByConversation?(session: TranscriptSession & { agentSessionId: string; cwd: string }): string | null;
   /** One bounded read of that file for the passive poller. Cheap enough for a hot loop. */
   passiveRead(path: string): TranscriptPassiveRead;
+  /**
+   * How the newest turn ended, or null when this file doesn't show an ended one. `null` for a
+   * harness whose record can't tell a turn that failed from one that finished: Workflows V2 never
+   * submits for such a session in a terminal, because it could be sitting at a usage limit.
+   */
+  turnEnd: ((path: string) => TurnEnd | null) | null;
   /** Conversation reading, or null when the file carries metadata but no messages. */
   messages: TranscriptMessages | null;
   /** Whether the reader's formatting accounts for a difference on an identified delivery. */

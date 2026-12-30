@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { loadavg } from "node:os";
 import { CHECK_SUPERVISOR_MARKER, resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
 import { currentOwnedRuntime } from "../owned-runtime.ts";
 import type { Socket } from "node:net";
@@ -13,7 +14,7 @@ import {
 } from "./check-group.ts";
 import { applyBackgroundQos } from "../platform/background-qos.ts";
 import { processLifetime } from "../platform/process-lifetime.ts";
-import { processStartIdentity } from "./check-identity.ts";
+import { checkLaunchSnapshot, processStartIdentity } from "./check-identity.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
 
 // Running branch-authored code: the streaming adapter, and the gate that makes its owner
@@ -46,6 +47,8 @@ export interface CheckSupervisorIdentity {
 }
 
 export interface CheckSpawnRequest {
+  /** Repository providers share the gate but keep their background scheduling policy. */
+  purpose?: "command" | "repository-provider";
   /** The owner can cancel before launch or while the command is running. */
   signal?: AbortSignal;
   interruptionReason?: string;
@@ -95,7 +98,7 @@ export interface CheckSpawnOutcome {
   supervisor: CheckSupervisorIdentity | null;
 }
 
-/** How long the shim gets to say "ready". Generous: it is one `node` start, nothing else. */
+/** Bound a stuck supervisor start independently of the command's longer deadline. */
 const DEFAULT_READY_MS = 30_000;
 
 /**
@@ -331,7 +334,18 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     request.attemptId,
     ...request.command,
   ];
-  const launch = applyBackgroundQos(runtime.command, argv);
+  // Background priority can starve even the shim's readiness handshake on a busy Mac.
+  const isCommand = request.purpose !== "repository-provider";
+  const reportScheduling = isCommand && process.platform === "darwin";
+  const launch = applyBackgroundQos(runtime.command, argv, { tier: isCommand ? "utility" : "background" });
+  let launchPriority: number | undefined;
+
+  // This is the policy the command inherits. A command can change its own priority later.
+  function scheduling(): string {
+    const averages = loadavg().map(value => value.toFixed(2)).join(", ");
+    return `macOS ${launch.wrapped ? "utility" : "direct"} launch, supervisor priority ${launchPriority ?? "unavailable"}, `
+      + `load averages (1, 5, 15 min) ${averages}.`;
+  }
 
   let child: ChildProcess;
   try {
@@ -416,10 +430,10 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
    * abandoned, always abandoned.
    */
   let aborted = false;
-  const abortBeforeRelease = (reason: string): void => {
+  const abortBeforeRelease = (reason: string, details?: { supervisorTimedOut: true }): void => {
     if (aborted) return;
     aborted = true;
-    failure ??= infrastructure(reason);
+    failure ??= { kind: "infrastructure", reason, ...details };
     gate.destroy();
     child.kill("SIGKILL");
   };
@@ -429,6 +443,7 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
   const readyTimer = setAwakeTimeout(() => {
     abortBeforeRelease(
       `the check supervisor did not start within ${request.readyMs ?? DEFAULT_READY_MS}ms`,
+      { supervisorTimedOut: true },
     );
   }, request.readyMs ?? DEFAULT_READY_MS);
 
@@ -448,6 +463,7 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     if (!supervisor) {
       abortBeforeRelease(
         `the check supervisor did not start within the command's ${request.timeoutMs}ms timeout`,
+        { supervisorTimedOut: true },
       );
       return;
     }
@@ -509,7 +525,8 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
       abortBeforeRelease("the check supervisor reported ready without a pid");
       return;
     }
-    const identity = processStartIdentity(pid);
+    const { identity, priority } = isCommand ? checkLaunchSnapshot(pid) : { identity: processStartIdentity(pid) };
+    launchPriority = priority;
     if (identity === null) {
       abortBeforeRelease(
         "the check supervisor's process start identity could not be read, so it could not be " +
@@ -576,7 +593,14 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     // two answers, and it would be strange for the process tracking to be the one place that
     // let go early.
     if (supervisor && emptiness === "empty") unwatchCheckGroup(supervisor.pid);
-    return { result: failure ?? resultFrom(shimReport, ring), emptiness, supervisor };
+    const result = failure ?? resultFrom(shimReport, ring);
+    if (reportScheduling) {
+      if (result.kind === "exited" && result.exitCode !== 0) result.scheduling = scheduling();
+      if (result.kind === "infrastructure" && (result.supervisorTimedOut || result.commandTimeoutMs || shimReport?.signal)) {
+        result.reason += `. ${scheduling()}`;
+      }
+    }
+    return { result, emptiness, supervisor };
   }
 
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));

@@ -54,15 +54,25 @@ import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { findingPublication } from "@shared/inspector-findings.ts";
 import type { TaskManager } from "../tasks.ts";
-import { LocalPlanPublication, freezeLocalPlanSubmission, verifyLocalPlanEvidence, localPlanRecoveryPending } from "../plans/publication.ts";
+import { LocalPlanPublication, freezeLocalPlanSubmission, verifyLocalPlanEvidence, localPlanRecoveryPending, type PlanPublicationWorkflows } from "../plans/publication.ts";
 import { getSessionTransfer, runtimeTransferConnects, transferForNote, transferProtectsBinding, transferForTask, taskWorkflowTransferred, TRANSFER_HOLD_REASON } from "../session-transfers/store.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { WorkflowRecoveryNotifier, type RecoveryNoteOutbox } from "./recovery-notifier.ts";
 import type { ReviewManager } from "../reviews.ts";
-import { INSPECTOR_RECOVERY_FLAG_ID, ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { checkBlockedReason, checkRunBudgetSpent, defaultWorkflowCommandMaxRuns, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { INSPECTOR_RECOVERY_FLAG_ID, ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { checkBlockedReason, checkRunBudgetSpent, defaultWorkflowCommandMaxRuns, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowEngineOf, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import {
+  INTENT_PROPOSAL_OPEN_MESSAGE,
+  IntentProposalOpenError,
+  type WorkflowRuntimeMutation,
+} from "../workflow-engines/port.ts";
+export {
+  INTENT_PROPOSAL_OPEN_MESSAGE,
+  IntentProposalOpenError,
+};
+export type { WorkflowRuntimeMutation };
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
@@ -216,7 +226,7 @@ import {
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
 import type { IntentAdoptionRequest, PreparedIntentAdoptions, Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
-import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_CHECK_CONTROLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   changesIntentText,
   INTENT_ADOPT_ERRORS,
@@ -424,7 +434,8 @@ function evidenceReadinessOverrideRequestKey(runId: string, requestId: string): 
 export type WorkflowMutation =
   | { ok: true; workflow: WorkflowDefinition; summary: WorkflowSummary }
   | Exclude<WorkflowStoreWrite, { ok: true }>
-  | WorkflowKindDefaultRefusal;
+  | WorkflowKindDefaultRefusal
+  | { ok: false; reason: "engine_off"; current: null };
 
 /**
  * Archive or delete refused because the workflow is a task kind's dispatch default
@@ -433,7 +444,7 @@ export type WorkflowMutation =
 export type WorkflowKindDefaultRefusal = KindDefaultRefusal & { ok: false; current: WorkflowDefinition };
 
 /** Evidence eligibility is a fact of the immutable version already in hand. */
-function versionSupportsWorkflowEvidence(version: WorkflowVersion): boolean {
+export function versionSupportsWorkflowEvidence(version: WorkflowVersion): boolean {
   return version.graph.nodes.some((node) => node.kind === "persona");
 }
 
@@ -459,44 +470,6 @@ export type WorkflowValidationMutation =
       ok: false;
       reason: "not_found" | "revision_conflict";
       current: WorkflowDefinition | null;
-    };
-
-/** Why a run does not start, or a completion claim waits, while an intent card is open. */
-export const INTENT_PROPOSAL_OPEN_MESSAGE = "An intent card is waiting for you. Answer it in the inbox, then submit again.";
-
-/** Foreman's completion claim refused while an intent card is open; the route answers its code. */
-export class IntentProposalOpenError extends Error {
-  readonly code = "intent_proposal_open";
-  constructor(readonly reviewId: string) {
-    super(INTENT_PROPOSAL_OPEN_MESSAGE);
-  }
-}
-
-export type WorkflowRuntimeMutation<T> =
-  | { ok: true; value: T; idempotent?: boolean }
-  | {
-      ok: false;
-      reason:
-        | "not_found"
-        | "conflict"
-        | "unsupported_mode"
-        | "session_unavailable"
-        | "incompatible_session"
-        | "inactive_binding"
-        | "run_active"
-        | "run_not_waiting"
-        | "unchanged_evidence"
-        | "unchanged_repository"
-        | "round_limit"
-        | "not_infrastructure_failure"
-        | "stale_capture"
-        | "invalid_delivery_state"
-        | "confirmation_required"
-        | "ineligible_session"
-        | "artifact_mismatch"
-        | "intent_proposal_open";
-      message: string;
-      current?: unknown;
     };
 
 type WorkflowRuntimeRefusal = Extract<WorkflowRuntimeMutation<never>, { ok: false }>;
@@ -674,6 +647,11 @@ export interface WorkflowManagerOptions {
    * "no orchestrator to consult" and every session is eligible, which is the pre-Phase-6 behaviour.
    */
   canBindSessionToWorkflow?: (sessionId: string) => string | null;
+  /**
+   * Whether another workflow engine already owns this conversation (`noteKey`).
+   * Refuses V1 manual bindings, ensemble bindings, and reattachments on that conversation.
+   */
+  otherEngineOwnsConversation?: (noteKey: string) => boolean;
   /**
    * Which task kinds' dispatch default names a workflow, for the rule that refuses archiving or
    * deleting one (`kindDefaultRule`). Defaults to the daemon's configured dispatch defaults.
@@ -1270,7 +1248,12 @@ export class WorkflowManager {
   private lastRetentionCompacted = 0;
   private lastRetentionDeleted = 0;
   private orphanedEvidenceImages = 0;
+  private otherEngineOwnsConversation?: (noteKey: string) => boolean;
   readonly pullRequestWriting: WorkflowPullRequestWriting;
+
+  setOtherEngineOwnershipCheck(check: (noteKey: string) => boolean): void {
+    this.otherEngineOwnsConversation = check;
+  }
 
   get repositoryArtifacts(): WorkflowRepositoryArtifactService {
     return WorkflowRepositoryArtifactService.forRoot(this.store);
@@ -1281,6 +1264,7 @@ export class WorkflowManager {
     readonly store = new WorkflowStore(),
     private readonly options: WorkflowManagerOptions = {},
   ) {
+    this.otherEngineOwnsConversation = options.otherEngineOwnsConversation;
     this.reader = new WorkflowReader(store);
     this.pullRequestWriting = new WorkflowPullRequestWriting(this.store, registry,
       options.readRepositoryHead, options.readUnchangedRepository, async (input) => {
@@ -1403,24 +1387,34 @@ export class WorkflowManager {
         }),
       },
     );
-    this.registry.initializeWorkflowRuns(this.store.listRunSummaries().map(run => this.attention.stamp(run)));
-    this.registry.initializeWorkflowBindings(this.bindingSummaries());
-    this.registry.registerWorkflowReset((noteKey) => {
-      const removed = this.store.resetForNoteKey(noteKey);
-      for (const digest of this.store.pendingRepositoryCleanup()) this.repositoryArtifacts.scheduleDigestCleanup(digest);
-      this.trackBackgroundTask(this.reconcileFiles().catch(error => {
-        workflowLog("error", { event: "retention_failed", error: workflowErrorCode(error) });
-      }));
-      for (const id of removed.runIds) {
-        this.inspectorFeedbackRefreshes.delete(id);
-        this.registry.removeWorkflowRun(id);
-      }
-      // The bindings too. A reset deletes them in the same transaction as the runs, and
-      // retiring only the runs left the stream publishing a binding whose row was gone - so a
-      // reset session's chip kept naming a workflow that no longer existed and could never
-      // run. Every other path that ends a binding retires it here as well.
-      for (const id of removed.bindingIds) this.registry.removeWorkflowBinding(id);
-    }, noteKey => this.store.workflowResetBlocker(noteKey));
+    this.registry.initializeWorkflowRuns("v1", this.store.listRunSummaries().map(run => this.attention.stamp(run)));
+    this.registry.initializeWorkflowBindings("v1", this.bindingSummaries());
+    this.registry.registerWorkflowReset(
+      "v1",
+      (noteKey) => this.applyWorkflowReset(noteKey),
+      (noteKey) => this.workflowResetBlocker(noteKey),
+    );
+  }
+
+  workflowResetBlocker(noteKey: string): string | null {
+    return this.store.workflowResetBlocker(noteKey);
+  }
+
+  applyWorkflowReset(noteKey: string): void {
+    const removed = this.store.resetForNoteKey(noteKey);
+    for (const digest of this.store.pendingRepositoryCleanup()) this.repositoryArtifacts.scheduleDigestCleanup(digest);
+    this.trackBackgroundTask(this.reconcileFiles().catch(error => {
+      workflowLog("error", { event: "retention_failed", error: workflowErrorCode(error) });
+    }));
+    for (const id of removed.runIds) {
+      this.inspectorFeedbackRefreshes.delete(id);
+      this.registry.removeWorkflowRun(id);
+    }
+    // The bindings too. A reset deletes them in the same transaction as the runs, and
+    // retiring only the runs left the stream publishing a binding whose row was gone - so a
+    // reset session's chip kept naming a workflow that no longer existed and could never
+    // run. Every other path that ends a binding retires it here as well.
+    for (const id of removed.bindingIds) this.registry.removeWorkflowBinding(id);
   }
 
   start(): void {
@@ -1552,8 +1546,17 @@ export class WorkflowManager {
   }
 
   private localPlans: LocalPlanPublication | null = null;
+  private planPublicationWorkflows(): NonNullable<PlanPublicationWorkflows> {
+    return {
+      planOwner: (of) =>
+        "sessionId" in of
+          ? this.planPublicationContext(of.sessionId)
+          : this.taskPlanPublicationContext(of.taskId),
+      localPlanStore: () => this.store,
+    };
+  }
   localPlanPublication(tasks: TaskManager): LocalPlanPublication {
-    return this.localPlans ??= new LocalPlanPublication(this.registry, this, tasks);
+    return this.localPlans ??= new LocalPlanPublication(this.registry, this.planPublicationWorkflows(), tasks);
   }
 
   async stop(): Promise<void> {
@@ -1717,7 +1720,7 @@ export class WorkflowManager {
     if (!session || session.state === "exited" || !session.agentSessionId) return;
     const detail = this.get(task.workflowId);
     const versionId = detail?.workflow.currentVersionId ?? null;
-    if (!detail || detail.workflow.archivedAt !== null || !versionId) return;
+    if (!detail || workflowEngineOf(detail.workflow) !== "v1" || detail.workflow.archivedAt !== null || !versionId) return;
     const current = this.store.activeBindingForNote(noteKeyFor(session));
     if (current) {
       const conflict = this.assignmentWorkflowBlock(task.workflowId, session);
@@ -1745,6 +1748,9 @@ export class WorkflowManager {
       Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">>,
     now = Date.now(),
   ): WorkflowMutation {
+    if (input.engine === "v2" && !featureEnabled(WORKFLOWS_V2_FLAG_ID)) {
+      return { ok: false, reason: "engine_off", current: null };
+    }
     const result = this.store.insertWorkflow({
       ...input,
       id: randomUUID(),
@@ -2070,6 +2076,13 @@ export class WorkflowManager {
     const prerequisite = this.bindingModeBlock(session, triggerMode, deliveryMode);
     if (prerequisite) return prerequisite;
     const noteKey = noteKeyFor(session);
+    if (this.otherEngineOwnsConversation?.(noteKey)) {
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "This conversation already has an active workflow binding",
+      };
+    }
     const current = this.store.activeBindingForNote(noteKey);
     if ((current && !input.replaceBindingId)
       || (input.replaceBindingId && (current?.id !== input.replaceBindingId
@@ -2474,6 +2487,22 @@ export class WorkflowManager {
   ): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.getBinding(id);
     if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    if (input.checkDefault) {
+      if (!featureEnabled(WORKFLOW_CHECK_CONTROLS_FLAG_ID) || binding.state === "archived" || Object.keys(input).length !== 1) {
+        return { ok: false, reason: "conflict", message: "Change only a check default on an available binding with Workflow check controls enabled." };
+      }
+      const { nodeId, disabled } = input.checkDefault;
+      const checks = this.store.getWorkflowVersionById(binding.workflowVersionId)?.graph.nodes.filter(node => node.kind === "check");
+      if (!checks?.some(node => node.id === nodeId)) {
+        return { ok: false, reason: "not_found", message: "Select a Command on this binding's pinned workflow." };
+      }
+      const defaultDisabledNodeIds = checks.map(node => node.id)
+        .filter(id => id === nodeId ? disabled : binding.defaultDisabledNodeIds?.includes(id));
+      const updated = this.store.updateBinding(id, { defaultDisabledNodeIds }, now);
+      if (!updated) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+      this.publishBinding(id);
+      return { ok: true, value: updated };
+    }
     if (this.pendingLiveHandoff(binding)) {
       return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before changing this binding." };
     }
@@ -3968,7 +3997,7 @@ export class WorkflowManager {
       }
     }
     const conflict = this.store.activeBindingForNote(noteKey);
-    if (conflict && conflict.id !== binding.id) {
+    if ((conflict && conflict.id !== binding.id) || this.otherEngineOwnsConversation?.(noteKey)) {
       return {
         ok: false,
         reason: "conflict",
@@ -4170,12 +4199,8 @@ export class WorkflowManager {
   ): WorkflowRuntimeMutation<WorkflowRun> {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
-    const replay = this.store.listEvents(run.id).some((event) =>
-      (event.kind === "node_disabled" || event.kind === "node_enabled")
-      && event.payload
-      && !Array.isArray(event.payload)
-      && typeof event.payload === "object"
-      && event.payload.requestId === input.requestId);
+    const replay = this.store.requestHistory(run.id, input.requestId)?.some(event =>
+      event.kind === "node_disabled" || event.kind === "node_enabled");
     if (replay) return { ok: true, value: run, idempotent: true };
     if (["completed", "cancelled", "failed"].includes(run.status)) {
       return {
@@ -5221,6 +5246,37 @@ export class WorkflowManager {
       this.scheduleGateEvaluation(runId, null, { recoveryRequestId: requestId });
     }
     return { ok: true, value: recovered.run, idempotent: recovered.idempotent };
+  }
+
+  // Only a dashboard confirmation can supply this one-evaluation exception.
+  // No change to the PR ledger, Shipping provenance or any other run.
+  async waiveInspector(runId: string, requestId: string, prKey: string, head: string): Promise<WorkflowRuntimeMutation<WorkflowRun>> {
+    return this.withGateLock<WorkflowRuntimeMutation<WorkflowRun>>(runId, async () => {
+      const run = this.store.getRun(runId);
+      const gate = run && this.gateState(run);
+      const refusal: WorkflowRuntimeRefusal = { ok: false, reason: "conflict",
+        message: "Cannot waive this review. Verify the open head, outstanding findings and other workflow requirements." };
+      if (!run || !gate) return refusal;
+      if (run.status === "completed" && gate.waivedHeadSha === head && gate.prKey === prKey) {
+        return { ok: true, value: run, idempotent: true };
+      }
+      const matches = (pr: InspectorPr | null) => pr?.lastFailKind === "too-large" && pr.lastAttemptSha === head
+        && pr.observedHeadSha === head && pr.observedState === "OPEN" && pr.state === "open";
+      const before = getInspectorPr(prKey);
+      if (run.status !== "blocked" || run.currentPhase !== "inspector_review_too_large"
+          || gate.waitReason !== "review_too_large" || gate.prKey !== prKey || gate.targetHeadSha !== head
+          || gate.observedHeadSha !== head || !matches(before) || !this.options.reobservePullRequest) return refusal;
+      const fresh = await this.options.reobservePullRequest(prKey).catch(() => null);
+      const ledger = loadInspectorInspection(prKey);
+      if (!fresh?.ok || fresh.state !== "OPEN" || fresh.reviewHold || !ledger || !matches(ledger)
+          || ledger.observedAt === null || ledger.baseRefName !== before?.baseRefName
+          || loadInspectorComments(prKey).some(row => row.status !== "resolved")) return refusal;
+      await this.evaluateInspectorGate(runId, { prKey, observedHeadSha: head, observedAt: ledger.observedAt,
+        observedState: "OPEN", ledger }, undefined, { prKey, head, requestId });
+      const updated = this.store.getRun(runId);
+      return updated?.status === "completed" && this.gateState(updated)?.waivedHeadSha === head
+        ? { ok: true, value: updated } : refusal;
+    });
   }
 
   recheckInspector(
@@ -6820,6 +6876,13 @@ export class WorkflowManager {
     if (ineligible) {
       return { ok: false, reason: "ineligible_session", message: ineligible };
     }
+    if (this.otherEngineOwnsConversation?.(noteKeyFor(session))) {
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "This conversation already has an active workflow binding",
+      };
+    }
     const resolved = this.store.ensureExternalBindingClaim({
       sourceKind: input.source.kind,
       sourceKey,
@@ -8153,6 +8216,7 @@ export class WorkflowManager {
     runId: string,
     observation: InspectionUpdated | null,
     recoveryCheck?: PendingInspectorRecoveryCheck,
+    waiver?: { prKey: string; head: string; requestId: string },
   ): Promise<void> {
     let run = this.store.getRun(runId);
     if (run?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return;
@@ -8517,6 +8581,11 @@ export class WorkflowManager {
     const baseAtReadback = ledger.baseRefName ?? null;
     const showReviewFailure = (gateRun: WorkflowRun, gate: WorkflowInspectorGateState, inspection: InspectorPr) => {
       if (!gate.targetHeadSha || inspection.lastAttemptSha !== gate.targetHeadSha || !inspection.lastError) return false;
+      if (inspection.lastFailKind === "too-large") {
+        this.transitionInspectorGate(gateRun, gate, { ...gate, waitReason: "review_too_large" },
+          "blocked", "inspector_review_too_large", null, null, now);
+        return true;
+      }
       const backedOff = inspection.nextAttemptAt !== null && inspection.nextAttemptAt > now;
       this.transitionInspectorGate(gateRun, gate,
         { ...gate, reviewPosture: inspection.reviewPosture, waitReason: backedOff ? "review_backoff" : "review_error" },
@@ -8937,7 +9006,12 @@ export class WorkflowManager {
               : "GitHub Inspector review of changes after verified publication",
             expectedState: state,
             state: nextState,
-            allowedStatuses: ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
+            // Accepted proof clears the old head's size block only. The store
+            // also matches expectedState before pinning the new review.
+            allowedStatuses: latestRun.status === "blocked" && latestRun.currentPhase === "inspector_review_too_large"
+              && state.waitReason === "review_too_large"
+              ? ["blocked"]
+              : ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
             expectedAdoptionSequence: latestRun.intentAdoption?.sequence ?? null,
             now,
           });
@@ -9162,7 +9236,7 @@ export class WorkflowManager {
     }
 
     if (state.postReviewRepair && !verifiedPostReviewRepair && state.prKey && state.prUrl && state.targetHeadSha
-      && !(submission.mode === "inspector_only" && ledger.headSha !== state.targetHeadSha)) {
+      && (waiver || !(submission.mode === "inspector_only" && ledger.headSha !== state.targetHeadSha))) {
       let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
       try {
         check = await this.verifyGatePostReviewRepair({
@@ -9235,8 +9309,10 @@ export class WorkflowManager {
       }
     }
 
-    if (showReviewFailure(run, state, ledger)) return;
-    if (ledger.headSha !== state.targetHeadSha
+    const waived = waiver && waiver.prKey === state.prKey && waiver.head === state.targetHeadSha
+      && ledger.lastAttemptSha === waiver.head && ledger.lastFailKind === "too-large";
+    if (!waived && showReviewFailure(run, state, ledger)) return;
+    if ((!waived && ledger.headSha !== state.targetHeadSha)
       || stackReviewPending(ledger, verifiedPostReviewRepair ?? verifiedPublication)
       || (verifiedPostReviewRepair && ledger.reviewedBaseRef && ledger.reviewedBaseRef !== verifiedPostReviewRepair.baseRefName)) {
       this.transitionInspectorGate(
@@ -9260,7 +9336,7 @@ export class WorkflowManager {
       await this.handleInspectorFindings(run, submission, binding, version, state, ledger.round, findings, now);
       return;
     }
-    if (ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== state.targetHeadSha) {
+    if (!waived && ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== state.targetHeadSha) {
       this.transitionInspectorGate(run, state,
         { ...state, reviewPosture: ledger.reviewPosture, waitReason: "clean_review_pending" },
         "waiting_for_inspector", "inspector_clean_review", null, null, now);
@@ -9279,7 +9355,7 @@ export class WorkflowManager {
         waitForReadback(run, state, threadProblem);
         return;
       }
-      if (ledger.reviewPosture === "live" && !verifiedPostReviewRepair.inspectorStatus.cleanReviewOnHead) {
+      if (!waived && ledger.reviewPosture === "live" && !verifiedPostReviewRepair.inspectorStatus.cleanReviewOnHead) {
         waitForReadback(run, state, "Fresh GitHub proof did not confirm an Inspector clean review on the repaired pull request head.");
         return;
       }
@@ -9334,11 +9410,15 @@ export class WorkflowManager {
       return;
     }
     if (workflowInspectorGateNeedsFreshReview(state)) return;
+    if (waived && (latestInspection.lastFailKind !== "too-large" || latestInspection.lastAttemptSha !== waiver.head
+        || latestInspection.observedHeadSha !== waiver.head || latestInspection.observedState !== "OPEN"
+        || loadInspectorComments(waiver.prKey).some(row => row.status !== "resolved"))) return;
     const cleanState: WorkflowInspectorGateState = {
       ...state,
       reviewPosture: ledger.reviewPosture,
       waitReason: null,
       findingFingerprints: [],
+      ...(waived ? { waivedHeadSha: waiver.head } : {}),
     };
     this.transitionInspectorGate(
       run,
@@ -9346,12 +9426,13 @@ export class WorkflowManager {
       cleanState,
       "completed",
       "complete",
-      "inspector_gate_clean",
+      waived ? "inspector_gate_waived" : "inspector_gate_clean",
       {
         prKey: state.prKey,
         targetHeadSha: state.targetHeadSha,
         reviewPosture: ledger.reviewPosture,
-        path: "github",
+        path: waived ? "operator" : "github",
+        ...(waived ? { requestId: waiver.requestId } : {}),
         ...(state.postReviewRepair ? { postReviewRepair: state.postReviewRepair } : {}),
       },
       now,
@@ -9599,6 +9680,13 @@ export class WorkflowManager {
         ok: false,
         reason: "not_found",
         message: "The workflow for this immutable version is unavailable",
+      };
+    }
+    if (workflowEngineOf(workflow) !== "v1") {
+      return {
+        ok: false,
+        reason: "unsupported_mode",
+        message: "This workflow belongs to another engine and cannot be bound by V1",
       };
     }
     if (workflow.archivedAt !== null) {
@@ -12770,7 +12858,7 @@ export class WorkflowManager {
       // The row, not the caller's copy. A repair round is captured from a run object the
       // caller resolved some time ago, and the frozen intent is read here rather than passed
       // in so a resumed capture and a first one review against the same ask.
-      freezeLocalPlanSubmission(this.registry, this, binding, submission);
+      freezeLocalPlanSubmission(this.registry, this.planPublicationWorkflows(), binding, submission);
       // As the round reviews it: an intent applied after this round was reserved waits for the next.
       const runRow = this.store.getRunForRound(run.id, submission.round) ?? run;
       /*

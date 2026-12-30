@@ -68,7 +68,9 @@ import { realpathSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { stateDir } from "@shared/harness-runtime.mjs";
 import { canRenameTerminal } from "./terminal/registry.ts";
-import { WORKFLOW_STEERING_LIMITS, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { isWorkflowRunCard } from "@shared/workflow-v2/cards.ts";
+import { workflowListed } from "@shared/workflow-v2/doors.ts";
+import { WORKFLOW_STEERING_LIMITS, type WorkflowEngine, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { PERMISSION_MODES, SESSION_AWAITING_LIMITS } from "@shared/types.ts";
 import { currentShaping, type TaskShaping } from "@shared/shaping.ts";
 import { sessionShapingForReads, taskShapingForReads } from "./shaping/reads.ts";
@@ -475,6 +477,7 @@ import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
 import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
 import { bindSessionBundleSighting } from "./skills/session-bundle.ts";
 import { takeTerminalLaunchWorkUnit, type TerminalLaunchWorkUnit } from "./terminal-launch-work-units.ts";
+import { typedByWorkflowV2 } from "./workflows-v2/store.ts";
 import { claimReviewDeliveryEcho, expireReviewDeliveryEchoes, pruneReviewDeliveries } from "./review-deliveries.ts";
 
 /**
@@ -898,6 +901,11 @@ const OVERLAY_TTL_MS = 30 * 60 * 1000;
  * allowed to take over so an idle card doesn't freeze on a stale exact figure.
  */
 const STATUSLINE_TTL_MS = 3 * 60 * 1000;
+
+/** The workflows the dashboard lists, by id. */
+function listedWorkflows(workflows: readonly WorkflowSummary[]): Map<string, WorkflowSummary> {
+  return new Map(workflows.filter(workflowListed).map((workflow) => [workflow.id, workflow]));
+}
 
 /**
  * Passive effort revisions are source-specific. Codex supplies ISO timestamps, which
@@ -1469,6 +1477,8 @@ export class Registry extends EventEmitter {
   private workflowSummaries = new Map<string, WorkflowSummary>();
   /** Compact execution projections only. Graphs, evidence, and timelines stay on HTTP. */
   private workflowRuns = new Map<string, WorkflowRunSummary>();
+  /** Which workflow engine owns each run in `workflowRuns`, so per-engine initializes stay isolated. */
+  private workflowRunEngines = new Map<string, WorkflowEngine>();
   /**
    * What each conversation is ARMED with, as distinct from what is running on it.
    *
@@ -1477,6 +1487,8 @@ export class Registry extends EventEmitter {
    * run by the whole length of the session's work. Archived bindings never enter.
    */
   private workflowBindings = new Map<string, WorkflowBindingSummary>();
+  /** Which workflow engine owns each binding in `workflowBindings`. */
+  private workflowBindingEngines = new Map<string, WorkflowEngine>();
   /** Compact ensemble projections only. Members, artifacts and evaluations stay on HTTP. */
   private ensembles = new Map<string, EnsembleSummary>();
   /**
@@ -1551,8 +1563,10 @@ export class Registry extends EventEmitter {
    * is constructed, which is also every build and test that has no ensembles at all.
    */
   private ensembleProjection: ((taskId: string) => TaskEnsembleLink | null) | null = null;
-  private workflowReset: ((noteKey: string) => void) | null = null;
-  private checkWorkflowReset: ((noteKey: string) => string | null) | null = null;
+  private workflowResets = new Map<
+    WorkflowEngine,
+    { cleanup: (noteKey: string) => void; check: (noteKey: string) => string | null }
+  >();
   /** Explicit grants, bounded by live sessions and never persisted. */
   private sessionControlGrants = new Map<string, { identity: string; scope: SessionGrantScope; grantId: string }>();
   /**
@@ -3365,6 +3379,17 @@ export class Registry extends EventEmitter {
     return () => this.off("driver_turn_done", fn);
   }
 
+  /** The operator stopped a session's running turn. Whatever it ends with is no failure of its own. */
+  noteTurnStopped(sessionId: string): void {
+    this.emit("turn_stopped", sessionId);
+  }
+
+  /** Listeners must not throw. */
+  onTurnStopped(fn: (sessionId: string) => void): () => void {
+    this.on("turn_stopped", fn);
+    return () => this.off("turn_stopped", fn);
+  }
+
   /** Internal Inspector-to-workflow wakeup. This is deliberately not browser SSE. */
   onInspectionUpdated(fn: (e: InspectionUpdated) => void): () => void {
     this.on("inspection_updated", fn);
@@ -3533,7 +3558,7 @@ export class Registry extends EventEmitter {
     const personas = new Map(catalogs.personas.map((row) => [row.id, row]));
     const sessionActions = new Map(catalogs.sessionActions.map((row) => [row.id, row]));
     const workflowCommands = new Map(catalogs.workflowCommands.map((row) => [row.slot, row]));
-    const workflows = new Map(catalogs.workflows.map((row) => [row.id, row]));
+    const workflows = listedWorkflows(catalogs.workflows);
     this.personas = personas;
     this.sessionActions = sessionActions;
     this.workflowCommands = workflowCommands;
@@ -3603,10 +3628,11 @@ export class Registry extends EventEmitter {
   // ---- workflow definition catalog ----
 
   initializeWorkflows(workflows: WorkflowSummary[]): void {
-    this.workflowSummaries = new Map(workflows.map((workflow) => [workflow.id, workflow]));
+    this.workflowSummaries = listedWorkflows(workflows);
   }
 
   upsertWorkflow(workflow: WorkflowSummary): void {
+    if (!workflowListed(workflow)) return this.removeWorkflow(workflow.id);
     this.workflowSummaries.set(workflow.id, workflow);
     this.emitEvent({ type: "workflow_upsert", workflow });
   }
@@ -3615,8 +3641,17 @@ export class Registry extends EventEmitter {
     if (this.workflowSummaries.delete(id)) this.emitEvent({ type: "workflow_remove", id });
   }
 
-  initializeWorkflowRuns(runs: WorkflowRunSummary[]): void {
-    this.workflowRuns = new Map(runs.map((run) => [run.id, run]));
+  initializeWorkflowRuns(engine: WorkflowEngine, runs: WorkflowRunSummary[]): void {
+    for (const [id, owner] of this.workflowRunEngines) {
+      if (owner === engine) {
+        this.workflowRuns.delete(id);
+        this.workflowRunEngines.delete(id);
+      }
+    }
+    for (const run of runs) {
+      this.workflowRuns.set(run.id, run);
+      this.workflowRunEngines.set(run.id, engine);
+    }
   }
 
   /** Live workflow ownership without computing the full dashboard snapshot. */
@@ -3624,25 +3659,40 @@ export class Registry extends EventEmitter {
     return [...this.workflowRuns.values()];
   }
 
-  upsertWorkflowRun(run: WorkflowRunSummary): void {
+  upsertWorkflowRun(run: WorkflowRunSummary, engine?: WorkflowEngine): void {
     const firstPublication = !this.workflowRuns.has(run.id);
     this.workflowRuns.set(run.id, run);
+    this.workflowRunEngines.set(run.id, engine ?? this.workflowRunEngines.get(run.id) ?? "v1");
     // The first run freezes the binding's Goal before the manager publishes it.
     if (firstPublication) this.syncSessionsForGoal(run.noteKey);
     this.emitEvent({ type: "workflow_run_upsert", run });
   }
 
   removeWorkflowRun(id: string): void {
+    this.workflowRunEngines.delete(id);
     if (this.workflowRuns.delete(id)) this.emitEvent({ type: "workflow_run_remove", id });
   }
 
-  initializeWorkflowBindings(bindings: WorkflowBindingSummary[]): void {
-    this.workflowBindings = new Map(bindings.map((binding) => [binding.id, binding]));
+  initializeWorkflowBindings(engine: WorkflowEngine, bindings: WorkflowBindingSummary[]): void {
+    for (const [id, owner] of this.workflowBindingEngines) {
+      if (owner === engine) {
+        this.workflowBindings.delete(id);
+        this.workflowBindingEngines.delete(id);
+      }
+    }
+    for (const binding of bindings) {
+      this.workflowBindings.set(binding.id, binding);
+      this.workflowBindingEngines.set(binding.id, engine);
+    }
   }
 
-  upsertWorkflowBinding(binding: WorkflowBindingSummary): void {
+  upsertWorkflowBinding(binding: WorkflowBindingSummary, engine?: WorkflowEngine): void {
     const previous = this.workflowBindings.get(binding.id);
     this.workflowBindings.set(binding.id, binding);
+    this.workflowBindingEngines.set(
+      binding.id,
+      engine ?? this.workflowBindingEngines.get(binding.id) ?? "v1",
+    );
     const oldActiveKey = previous?.state === "active" ? previous.noteKey : null;
     const activeKey = binding.state === "active" ? binding.noteKey : null;
     if (activeKey !== oldActiveKey) {
@@ -3656,6 +3706,7 @@ export class Registry extends EventEmitter {
     const previous = this.workflowBindings.get(id);
     if (!previous) return;
     this.workflowBindings.delete(id);
+    this.workflowBindingEngines.delete(id);
     if (previous.state === "active") this.syncSessionsForGoal(previous.noteKey);
     this.emitEvent({ type: "workflow_binding_remove", id });
   }
@@ -4000,17 +4051,26 @@ export class Registry extends EventEmitter {
     }
   }
 
-  registerWorkflowReset(cleanup: (noteKey: string) => void, check: (noteKey: string) => string | null): void {
-    this.workflowReset = cleanup;
-    this.checkWorkflowReset = check;
+  registerWorkflowReset(
+    engine: WorkflowEngine,
+    cleanup: (noteKey: string) => void,
+    check: (noteKey: string) => string | null,
+  ): void {
+    this.workflowResets.set(engine, { cleanup, check });
   }
 
   workflowResetBlocker(noteKey: string): string | null {
-    return this.checkWorkflowReset?.(noteKey) ?? null;
+    for (const hook of this.workflowResets.values()) {
+      const blocker = hook.check(noteKey);
+      if (blocker !== null) return blocker;
+    }
+    return null;
   }
 
   clearWorkflowState(noteKey: string): void {
-    this.workflowReset?.(noteKey);
+    for (const hook of this.workflowResets.values()) {
+      hook.cleanup(noteKey);
+    }
   }
 
   // ---- passive discovery ----
@@ -9769,7 +9829,7 @@ export class Registry extends EventEmitter {
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is
     // left to its own deadline.
-    if (review.kind === "input" && review.sessionId) {
+    if (review.kind === "input" && review.sessionId && !isWorkflowRunCard(review)) {
       try {
         this.clearAwaiting(review.sessionId, "input");
       } catch (err) {
@@ -12441,7 +12501,7 @@ export class Registry extends EventEmitter {
         error: `This session's task is already ${task.status}, so there is nothing left to wait for.`,
       };
     }
-    if (this.pendingReviews(s.id).some((r) => r.kind === "input")) {
+    if (this.pendingReviews(s.id).some((r) => r.kind === "input" && !isWorkflowRunCard(r))) {
       return {
         ok: false,
         status: 409,
@@ -12930,7 +12990,9 @@ export class Registry extends EventEmitter {
     const reviewEcho = claimReviewDeliveryEcho(noteKey, submittedText === null ? [prompt] : [submittedText, prompt], now,
       () => { this.captureAcceptedPrompt(s.id, prompt, noteKey); });
     const daemonEcho = this.isDaemonAuthoredPrompt(s, spec, evt, prompt);
-    if (reviewEcho || daemonEcho) return;
+    const workflowV2Echo = typedByWorkflowV2(noteKey,
+      (submittedText === null ? [prompt] : [submittedText, prompt]).map(injectionFingerprint));
+    if (reviewEcho || daemonEcho || workflowV2Echo) return;
     const claim = this.claimHumanFollowUpEcho(s, spec, evt, prompt, now);
     if (claim.kind === "skip") return;
     // A prompt the operator typed through Remote Control reaches this hook too. Its Remote Control

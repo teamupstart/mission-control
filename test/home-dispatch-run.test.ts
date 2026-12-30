@@ -307,6 +307,8 @@ test("the live facts keep only this task's reports, runs and questions, and the 
     ({ id, sessionId, startedAt, workflowId: "wf", workflowName: "Flow", status: "running", updatedAt: dispatchedAt + 1 });
   const reviews = [{ id: "q-old", title: "old", createdAt: dispatchedAt - 1 }, { id: "q-new", title: "new", createdAt: dispatchedAt + 1 }];
   const sessions = new Map([["sess-mine", { state: "running", prUrl: "https://github.com/acme/app/pull/7", prNumber: 7 }]]);
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+  const allRuns = [run("mine", "sess-mine", dispatchedAt + 2), run("stale", "sess-mine", dispatchedAt - 5), run("theirs", "sess-other", dispatchedAt + 2), run("unstamped", "sess-mine")];
   const deps = {
     registry: {
       getTask: (id: string) => (id === task.id ? registry.getTask(id) : undefined),
@@ -315,7 +317,9 @@ test("the live facts keep only this task's reports, runs and questions, and the 
       subscribe: () => () => {},
     },
     reports: { listForSession: (sessionId: string) => (sessionId === "sess-mine" ? [report("before", dispatchedAt - 1), report("after", dispatchedAt + 1)] : [report("other", dispatchedAt + 1)]) },
-    workflows: { bindingSummaries: () => [], runEndedReason: () => null, runs: () => [run("mine", "sess-mine", dispatchedAt + 2), run("stale", "sess-mine", dispatchedAt - 5), run("theirs", "sess-other", dispatchedAt + 2), run("unstamped", "sess-mine")] },
+    workflowRouter: createTestWorkflowRouter({
+      runs: (filter) => (filter?.sessionId ? allRuns.filter((r) => r.sessionId === filter.sessionId) : allRuns) as never,
+    }),
   } as unknown as Parameters<typeof liveRunWatchFacts>[0];
 
   const facts = liveRunWatchFacts(deps, task.id)!;

@@ -6,7 +6,8 @@ import { scoutReportDirectory } from "@shared/scouts.ts";
 import { validateStaticReportHtml } from "../archives/html.ts";
 import { captureWorktreeTree, isolatedGitEnvironment, LocalArtifactChangedError, type CaptureWorktreeTreeOptions } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { inspectCheckoutTextArtifact, localReportStagingId } from "./images.ts";
+import { inspectCheckoutTextArtifact } from "./evidence-files.ts";
+import { localReportStagingId } from "./images.ts";
 
 /**
  * Reports have an explicit local-artifact convention. A suffix alone grants no exemption:

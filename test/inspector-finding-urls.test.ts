@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Registry } from "../src/server/registry.ts";
 import type { InspectorComment } from "../src/shared/types.ts";
@@ -31,6 +31,7 @@ const statePath = join(temp, "github-state.json");
 const callsPath = join(temp, "gh-calls.log");
 const claudePath = join(binDir, "claude");
 const ghPath = join(binDir, "gh");
+process.env.MISSION_GH_BIN = ghPath;
 const project = fileURLToPath(new URL("..", import.meta.url));
 
 mkdirSync(binDir, { recursive: true });
@@ -39,7 +40,8 @@ process.env.MISSION_CLAUDE_BIN = claudePath;
 process.env.MISSION_INSPECTOR_POLL_MS = "25";
 process.env.FAKE_GITHUB_STATE = statePath;
 process.env.FAKE_GH_CALLS = callsPath;
-process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+// Named outright: the server searches the login shell's PATH first, where the real `gh` may be.
+process.env.MISSION_GH_BIN = join(binDir, "gh");
 
 writeFileSync(
   claudePath,

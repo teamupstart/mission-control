@@ -1,5 +1,7 @@
+import { WORKFLOW_CHECK_CONTROLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
-import { WORKFLOW_EXECUTION_FAILURE_KINDS } from "@shared/workflow.ts";
+import { WORKFLOW_ENGINES, WORKFLOW_EXECUTION_FAILURE_KINDS, workflowEngineOf, type WorkflowEngine } from "@shared/workflow.ts";
 import { stageExceptionSchema, verifiedMemberVerdict, workflowCoverage, type WorkflowStageException } from "@shared/workflow-stage-exceptions.ts";
 import { PullRequestPublicationScopeSchema } from "@shared/pull-request-writing.ts";
 import type { PublishHandoff } from "./publish-handoff.ts";
@@ -255,6 +257,7 @@ import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
 import { BUILTIN_SESSION_ACTIONS } from "./builtin-session-actions.ts";
 import { BUILTIN_WORKFLOWS, type BuiltinWorkflow } from "./builtin-workflows.ts";
 import { validateWorkflowGraph } from "@shared/workflow-graph.ts";
+import { v2DraftDiagnostics } from "@shared/workflow-v2/doors.ts";
 import { TERMINAL_ITEM_STATES } from "@shared/queue.ts";
 import { WorkflowImageEvidenceError, textAggregateError } from "./evidence-error.ts";
 import { priorFindingFingerprintAudit } from "./finding-audit.ts";
@@ -647,7 +650,7 @@ function assertRunLifecycle(
 
 function compactGate(run: WorkflowRunMetadata, gate: WorkflowInspectorGateState | null): WorkflowGateSummary {
   if (!gate) return "none";
-  if (run.status === "completed") return "clean";
+  if (run.status === "completed") return gate.waivedHeadSha ? "waived" : "clean";
   if (run.status === "blocked") return "blocked";
   if (
     run.status === "waiting_for_pr"
@@ -1430,6 +1433,8 @@ const WorkflowDefinitionRowSchema = z.object({
   name: nonempty,
   normalized_name: nonempty,
   description: text,
+  engine: z.enum(WORKFLOW_ENGINES).optional().default("v1"),
+  copied_from: nullableText.optional().default(null),
   draft_graph_json: nonempty,
   completion_policy_json: nonempty,
   // Tolerant on READ for the reason `readResumptionPolicy` documents: an absent column on an
@@ -1452,6 +1457,8 @@ export function parseWorkflowDefinitionRow(value: unknown): WorkflowDefinition {
     name: row.name,
     normalizedName: row.normalized_name,
     description: row.description,
+    engine: row.engine,
+    copiedFrom: row.copied_from,
     draft: parseJson("workflow_definitions", row.id, "draft_graph_json", row.draft_graph_json, WorkflowDraftGraphSchema),
     completionPolicy: parseJson(
       "workflow_definitions",
@@ -1590,6 +1597,7 @@ const WorkflowBindingRowSchema = z.object({
   state: z.enum(WORKFLOW_BINDING_STATES),
   max_repair_rounds: integer.min(WORKFLOW_LIMITS.repairRoundsMin).max(WORKFLOW_LIMITS.repairRoundsMax),
   judge_repair_policy_json: nullableText.optional(),
+  default_disabled_nodes_json: nullableText.optional(),
   created_at: integer,
   updated_at: integer,
 });
@@ -1616,6 +1624,9 @@ export function parseWorkflowBindingRow(value: unknown): WorkflowBinding {
     state: row.state,
     maxRepairRounds: row.max_repair_rounds,
     ...(judgeRepairPolicy ? { judgeRepairPolicy } : {}),
+    ...(row.default_disabled_nodes_json && { defaultDisabledNodeIds: parseNullableJson(
+      "workflow_bindings", row.id, "default_disabled_nodes_json", row.default_disabled_nodes_json, DisabledNodesSchema,
+    ) ?? [] }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -2959,6 +2970,8 @@ type WorkflowDefaultedPolicyField = "resumptionPolicy" | "evidenceReadinessPolic
 export interface WorkflowInsert extends Omit<CreateWorkflow, WorkflowDefaultedPolicyField> {
   resumptionPolicy?: CreateWorkflow["resumptionPolicy"];
   evidenceReadinessPolicy?: CreateWorkflow["evidenceReadinessPolicy"];
+  engine?: WorkflowEngine;
+  copiedFrom?: string | null;
   id: string;
   normalizedName: string;
   createdAt: number;
@@ -3647,16 +3660,21 @@ export class WorkflowStore {
    * transaction; every other caller reads them here.
    */
   validateDraft(
-    workflow: Pick<WorkflowDefinition, "draft" | "completionPolicy">,
+    workflow: Pick<WorkflowDefinition, "draft" | "completionPolicy" | "engine">,
     catalogs?: { personas: readonly Persona[]; sessionActions: readonly SessionAction[] },
   ): WorkflowValidationResult {
-    return validateWorkflowGraph({
+    const result = validateWorkflowGraph({
       graph: workflow.draft,
       personas: catalogs?.personas ?? this.personaCatalog(),
       sessionActions: catalogs?.sessionActions ?? this.sessionActionCatalog(),
       completionPolicy: workflow.completionPolicy,
       sessionActionCompletionCapabilities: this.sessionActionCompletions,
     });
+    if (workflowEngineOf(workflow) !== "v2") return result;
+    const unsupported = v2DraftDiagnostics(workflow.draft);
+    return unsupported.length === 0
+      ? result
+      : { valid: false, diagnostics: [...result.diagnostics, ...unsupported] };
   }
 
   /**
@@ -4783,14 +4801,15 @@ export class WorkflowStore {
     }
     const writeWorkflow = this.db.prepare(
       `INSERT INTO workflow_definitions (
-         id, name, normalized_name, description, draft_graph_json,
+         id, name, normalized_name, description, engine, copied_from, draft_graph_json,
          completion_policy_json, resumption_policy, evidence_readiness_policy,
          binding_defaults_json, draft_revision, current_version_id, archived_at,
          created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name=excluded.name, normalized_name=excluded.normalized_name,
-         description=excluded.description, draft_graph_json=excluded.draft_graph_json,
+         description=excluded.description,
+         copied_from=excluded.copied_from, draft_graph_json=excluded.draft_graph_json,
          completion_policy_json=excluded.completion_policy_json,
          resumption_policy=excluded.resumption_policy,
          evidence_readiness_policy=excluded.evidence_readiness_policy,
@@ -4800,6 +4819,11 @@ export class WorkflowStore {
     );
     for (const row of staged.workflows) {
       const current = currentWorkflowById.get(row.id);
+      if (current && workflowEngineOf(current) !== workflowEngineOf(row)) {
+        throw new Error(
+          `Workflow ${row.id} belongs to engine ${workflowEngineOf(current)}, not ${workflowEngineOf(row)}`,
+        );
+      }
       const highWater = Number((maxSourceRevision.get(row.id) as { value: number }).value);
       const draftRevision = Math.max(
         current?.draftRevision ?? 0,
@@ -4812,6 +4836,8 @@ export class WorkflowStore {
         row.name,
         row.normalizedName,
         row.description,
+        workflowEngineOf(row),
+        row.copiedFrom ?? null,
         JSON.stringify(row.draft),
         JSON.stringify(row.completionPolicy),
         row.resumptionPolicy,
@@ -5120,9 +5146,12 @@ export class WorkflowStore {
     return builtin ? withBuiltinRoundLimit(builtin, this.builtinRoundLimits(id).get(id)) : null;
   }
 
-  private builtinWorkflowNamed(normalizedName: string): WorkflowDefinition | null {
+  private builtinWorkflowNamed(normalizedName: string, engine: WorkflowEngine = "v1"): WorkflowDefinition | null {
     const id = this.builtinWorkflows
-      .find((builtin) => builtin.definition.normalizedName === normalizedName)?.definition.id;
+      .find((builtin) =>
+        builtin.definition.normalizedName === normalizedName
+        && workflowEngineOf(builtin.definition) === engine,
+      )?.definition.id;
     return id === undefined ? null : this.builtinWorkflowById(id)?.definition ?? null;
   }
 
@@ -5192,13 +5221,14 @@ export class WorkflowStore {
 
   insertWorkflow(input: WorkflowInsert): WorkflowStoreWrite {
     return this.mutate(() => {
+      const engine = workflowEngineOf(input);
       const shipped = this.builtinWorkflowById(input.id);
       if (shipped) return { ok: false, reason: "builtin", current: shipped.definition };
-      const named = this.builtinWorkflowNamed(input.normalizedName);
+      const named = this.builtinWorkflowNamed(input.normalizedName, engine);
       if (named) return { ok: false, reason: "name_conflict", current: named };
       const conflict = this.db
-        .prepare(`SELECT * FROM workflow_definitions WHERE normalized_name = ?`)
-        .get(input.normalizedName);
+        .prepare(`SELECT * FROM workflow_definitions WHERE engine = ? AND normalized_name = ?`)
+        .get(engine, input.normalizedName);
       if (conflict) {
         let current: WorkflowDefinition | null = null;
         try { current = parseWorkflowDefinitionRow(conflict); } catch (error) { diagnose(error); }
@@ -5206,16 +5236,18 @@ export class WorkflowStore {
       }
       this.db.prepare(
         `INSERT INTO workflow_definitions (
-           id, name, normalized_name, description, draft_graph_json,
+           id, name, normalized_name, description, engine, copied_from, draft_graph_json,
            completion_policy_json, resumption_policy, evidence_readiness_policy,
            binding_defaults_json, draft_revision,
            current_version_id, archived_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, ?, ?)`,
       ).run(
         input.id,
         input.name,
         input.normalizedName,
         input.description,
+        engine,
+        input.copiedFrom ?? null,
         JSON.stringify(input.draft),
         JSON.stringify(input.completionPolicy),
         input.resumptionPolicy ?? DEFAULT_WORKFLOW_RESUMPTION_POLICY,
@@ -5244,13 +5276,14 @@ export class WorkflowStore {
         return { ok: false, reason: "revision_conflict", current };
       }
       if (patch.normalizedName !== undefined) {
-        const named = this.builtinWorkflowNamed(patch.normalizedName);
+        const engine = workflowEngineOf(current);
+        const named = this.builtinWorkflowNamed(patch.normalizedName, engine);
         if (named && named.normalizedName !== current.normalizedName) {
           return { ok: false, reason: "name_conflict", current: named };
         }
         const conflict = this.db
-          .prepare(`SELECT id FROM workflow_definitions WHERE normalized_name = ? AND id <> ?`)
-          .get(patch.normalizedName, id);
+          .prepare(`SELECT id FROM workflow_definitions WHERE engine = ? AND normalized_name = ? AND id <> ?`)
+          .get(engine, patch.normalizedName, id);
         if (conflict) return { ok: false, reason: "name_conflict", current };
       }
       const assignments: string[] = [];
@@ -5296,9 +5329,9 @@ export class WorkflowStore {
         return { ok: false, reason: "revision_conflict", current };
       }
       const active = this.db.prepare(
-        `SELECT 1 FROM workflow_bindings b
-           JOIN workflow_versions v ON v.id = b.workflow_version_id
-          WHERE v.workflow_id = ? AND b.state = 'active' LIMIT 1`,
+        `SELECT 1 FROM workflow_owners o
+           JOIN workflow_versions v ON v.id = o.workflow_version_id
+          WHERE v.workflow_id = ? AND o.state = 'active' LIMIT 1`,
       ).get(id);
       if (active) return { ok: false, reason: "active_binding", current };
       this.db.prepare(
@@ -5638,6 +5671,7 @@ export class WorkflowStore {
       id: workflow.id,
       name: workflow.name,
       description: workflow.description,
+      engine: workflowEngineOf(workflow),
       draftRevision: workflow.draftRevision,
       currentVersionId: workflow.currentVersionId,
       publishedVersion: current?.version ?? null,
@@ -5923,12 +5957,16 @@ export class WorkflowStore {
 
   updateBinding(
     id: string,
-    patch: Partial<Pick<WorkflowBinding, "triggerMode" | "deliveryMode" | "state" | "maxRepairRounds">>,
+    patch: Partial<Pick<WorkflowBinding, "defaultDisabledNodeIds" | "triggerMode" | "deliveryMode" | "state" | "maxRepairRounds">>,
     now = Date.now(),
   ): WorkflowBinding | null {
     return this.mutate(() => {
       const assignments: string[] = [];
       const values: Array<string | number> = [];
+      if (patch.defaultDisabledNodeIds !== undefined) {
+        assignments.push("default_disabled_nodes_json = ?");
+        values.push(JSON.stringify(patch.defaultDisabledNodeIds));
+      }
       if (patch.triggerMode !== undefined) { assignments.push("trigger_mode = ?"); values.push(patch.triggerMode); }
       if (patch.deliveryMode !== undefined) { assignments.push("delivery_mode = ?"); values.push(patch.deliveryMode); }
       if (patch.state !== undefined) { assignments.push("state = ?"); values.push(patch.state); }
@@ -9043,6 +9081,16 @@ export class WorkflowStore {
     return result;
   }
 
+  /** Snapshot the current binding inside both run-creation transactions, never on replay or repair. */
+  private applyCheckDefaults(runId: string, bindingId: string, now: number): void {
+    if (!featureEnabled(WORKFLOW_CHECK_CONTROLS_FLAG_ID)) return;
+    const defaults = this.getBinding(bindingId)?.defaultDisabledNodeIds;
+    if (!defaults?.length) return;
+    this.setRunDisabledNodes(runId, defaults, defaults.map(nodeId => ({
+      kind: "node_disabled", payload: { nodeId, source: "binding_default", bindingId },
+    })), now);
+  }
+
   /** Freeze the entire manual fan-out before publishing any of its runs. */
   reserveManualSubmissionGroup(
     requests: { run: WorkflowRunInsert; submission: Omit<WorkflowRootSubmissionInsert, "runId" | "round"> }[],
@@ -9097,6 +9145,7 @@ export class WorkflowStore {
         provenance.json,
       );
       this.announceIntentProvenance(run.id, provenance.provenance);
+      this.applyCheckDefaults(run.id, run.binding.id, run.now);
       this.insertSubmissionInTransaction({
         ...submission,
         runId: run.id,
@@ -9393,6 +9442,7 @@ export class WorkflowStore {
           provenance.json,
         );
         this.announceIntentProvenance(input.runId, provenance.provenance);
+        this.applyCheckDefaults(input.runId, binding.id, input.now);
         this.insertSubmissionInTransaction({
           id: input.submissionId,
           runId: input.runId,
@@ -12197,6 +12247,18 @@ export class WorkflowStore {
     return verifiedMemberVerdict("persona", attempt) === "pass" ? attempt : null;
   }
 
+  /** Latest attempt per node without loading verdicts, prompts, logs or evidence. */
+  pendingAttemptSummaries(submissionId: string) {
+    return this.db.prepare(`SELECT a.id, a.node_id AS nodeId, a.attempt, a.state,
+        a.created_at AS createdAt, a.updated_at AS updatedAt, a.retry_at AS retryAt, a.started_at AS startedAt
+      FROM workflow_node_attempts a
+      WHERE a.submission_id = ? AND a.state <> 'completed'
+        AND NOT EXISTS (SELECT 1 FROM workflow_node_attempts newer
+          WHERE newer.submission_id = a.submission_id AND newer.node_id = a.node_id AND newer.attempt > a.attempt)
+      ORDER BY a.created_at, a.id LIMIT ?`).all(submissionId, WORKFLOW_LIMITS.graphNodes) as unknown as
+      Pick<WorkflowNodeAttempt, "id" | "nodeId" | "attempt" | "state" | "createdAt" | "updatedAt" | "retryAt" | "startedAt">[];
+  }
+
   listAttempts(submissionId: string): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT * FROM workflow_node_attempts
@@ -12301,16 +12363,18 @@ export class WorkflowStore {
     });
   }
 
-  listRunnableAttempts(now = Date.now()): WorkflowNodeAttempt[] {
+  listRunnableAttempts(now = Date.now(), options?: { includeDisabledBackoff: boolean }): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT a.* FROM workflow_node_attempts a
          JOIN workflow_submissions s ON s.id = a.submission_id
          JOIN workflow_runs r ON r.id = s.run_id
         WHERE a.state IN ('queued', 'retry_wait')
-          AND (a.retry_at IS NULL OR a.retry_at <= ?)
+          AND (a.retry_at IS NULL OR a.retry_at <= ?
+            OR (CASE WHEN ? AND json_valid(r.disabled_nodes_json)
+                THEN a.node_id IN (SELECT value FROM json_each(r.disabled_nodes_json)) ELSE 0 END))
           AND s.status = 'running' AND r.status = 'running'
         ORDER BY a.created_at ASC, a.id ASC`,
-    ).all(now) as unknown[]).map(parseWorkflowNodeAttemptRow);
+    ).all(now, Number(!!options?.includeDisabledBackoff)) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
   listAttemptsDueAfter(now = Date.now()): number | null {

@@ -4,7 +4,7 @@ import { readStandards } from "../standards.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
 import { parseModelReply, runStructured } from "../llm/structured.ts";
 import { readBrief } from "./brief.ts";
-import { buildReviewPrompt, type ReviewPromptInput } from "./prompt.ts";
+import type { ReviewPromptInput } from "./prompt.ts";
 import { InspectorVerdictSchema } from "./verdict.ts";
 
 /**
@@ -46,16 +46,19 @@ export function resolveMaxDiffBytes(model?: string | null): number {
 }
 export const INSPECTOR_VERDICT_JSON_SCHEMA = providerJsonSchema(InspectorVerdictSchema);
 
-export function runInspectorReview(
+export function prepareInspectorReview(
   input: Omit<ReviewPromptInput, "brief" | "standards"> & { repoRoot: string | null },
-  run: (prompt: string) => Promise<string>,
-  repositoryReads: boolean,
 ) {
-  const prompt = buildReviewPrompt({
+  return {
     ...input,
     brief: readBrief(input.repoRoot),
     standards: readStandards(input.repoRoot, input.changedPaths),
-  }, repositoryReads);
+  };
+}
+
+export function runInspectorReview(
+  prompt: string, run: (prompt: string) => Promise<string>,
+) {
   return runStructured<typeof InspectorVerdictSchema>(
     run, prompt, raw => parseModelReply(raw, InspectorVerdictSchema), "The inspector",
     undefined, { deferOnDrain: true },

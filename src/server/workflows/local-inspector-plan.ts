@@ -1,3 +1,4 @@
+import { fittingEnd } from "../inspector/serial-review.ts";
 import { createHash } from "node:crypto";
 import { INSPECTOR_UNIT_SATURATION, type LocalInspectorFinding } from "@shared/inspector-review.ts";
 import { INSPECTOR_UNIT_QUERY_BYTES, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
@@ -107,29 +108,6 @@ function* pages(store: Inventory) {
 }
 
 type Projections = Map<string, { blob: string; expected: string }>;
-
-// A whole edit may fit the patch budget but exceed the rendered assignment
-// budget. Search only within one edit, and never split a UTF-8 character.
-function fittingEnd(bytes: Buffer, start: number, upper: number, fits: (to: number) => boolean) {
-  let lo = start + 1, hi = upper, best = start;
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    let cut = mid;
-    while (cut > start && (bytes[cut]! & 0xc0) === 0x80) cut--;
-    // A midpoint inside the first character says nothing about whether
-    // that character fits. Its first legal end is still to the right.
-    if (cut === start) {
-      lo = mid + 1;
-      continue;
-    }
-    if (fits(cut)) {
-      best = cut;
-      lo = mid + 1;
-    } else hi = mid - 1;
-  }
-  const newline = bytes.subarray(start, best).lastIndexOf(10);
-  return newline < 0 ? best : start + newline + 1;
-}
 
 // The aggregate Git patch has already been replayed. Otherwise take contiguous units
 // in raw path order, preferring whole edits, then lines, then UTF-8 boundaries.

@@ -43,7 +43,7 @@ import {
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { REVIEWED_BASE_CHANGED_CODE, blockedPhaseClause, decodeWorkflowRunLifecycle, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { REVIEWED_BASE_CHANGED_CODE, WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS, blockedPhaseClause, decodeWorkflowRunLifecycle, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -799,6 +799,7 @@ const GATE_WAIT_SENTENCES: Record<WorkflowGateWaitReason, string> = {
   clean_review_pending: "Inspector has no open findings and is waiting to confirm its final clean review on GitHub.",
   review_backoff: "GitHub Inspector's review failed and is waiting out its retry backoff.",
   review_error: "GitHub Inspector's last review attempt errored.",
+  review_too_large: "This change is too large for the Inspector. Push a smaller change or confirm a waiver for this head in Runs.",
   findings: "GitHub Inspector left findings that have to be resolved.",
   pr_closed: "The adopted pull request was closed or switched.",
 };
@@ -856,6 +857,8 @@ export function localReviewGate(detail: WorkflowRunDetail): {
 
 /** The current-truth sentence for a spent gate, with live-gate wording left unchanged. */
 export function inspectorGateSentence(detail: WorkflowRunDetail): string {
+  const waived = detail.inspectorGate?.state.waivedHeadSha;
+  if (waived) return `Operator waived GitHub Inspector for ${shortSha(waived)} on this run. No clean review was recorded.`;
   const local = localReviewGate(detail);
   if (local) {
     return `Reviewed locally: pull request head ${shortSha(local.headSha) ?? local.headSha} has the tree `
@@ -919,6 +922,7 @@ const GATE_SUMMARIES: Record<WorkflowGateSummary, PipelineStatus> = {
   waiting_inspector: { tone: "waiting", label: "Waiting for GitHub Inspector" },
   findings: { tone: "failed", label: "Findings" },
   clean: { tone: "passed", label: "Clean" },
+  waived: { tone: "skipped", label: "Waived" },
   blocked: { tone: "failed", label: "Blocked" },
 };
 
@@ -2104,9 +2108,10 @@ function preparationRecoverySentence(detail: WorkflowRunDetail): string | null {
     status: detail.run.status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null,
   });
   if (!recovery) return null;
+  const idleLimitMinutes = Math.round(WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS / 60_000);
   if (recovery.kind === "pr_draft") {
     if (recovery.state === "stalled") {
-      return "Automatic pull request draft repair stopped: the session is idle and no draft was staged within 15 minutes of the repair request. Inspect the delivery and stage the draft before retrying manually.";
+      return `Automatic pull request draft repair stopped: the session is idle and no draft was staged within ${idleLimitMinutes} minutes of the repair request. Inspect the delivery and stage the draft before retrying manually.`;
     }
     if (recovery.state === "exhausted") {
       return `Automatic pull request draft repair stopped after ${recovery.limit} attempts. Stage a valid pull request draft for the current checkout before retrying manually.`;
@@ -2116,7 +2121,7 @@ function preparationRecoverySentence(detail: WorkflowRunDetail): string | null {
     }
     return `Automatic pull request draft repair ${recovery.attempts + 1} of ${recovery.limit} asks the session to stage the required pull request draft. Review will begin in this same round after delivery is confirmed, the draft is staged and the session settles.`;
   }
-  if (recovery.state === "stalled") return "Automatic evidence repair stopped: the session is idle and no new evidence was registered within 15 minutes of the repair request. Inspect the delivery and repair the evidence before retrying manually.";
+  if (recovery.state === "stalled") return `Automatic evidence repair stopped: the session is idle and no new evidence was registered within ${idleLimitMinutes} minutes of the repair request. Inspect the delivery and repair the evidence before retrying manually.`;
   if (recovery.state === "exhausted") return `Automatic evidence ${recovery.kind === "capture" ? "repair" : "mapping recovery"} stopped after ${recovery.limit} attempts. The integrity check remains enforced. Inspect the failure before retrying manually.`;
   if (detail.binding.state !== "active" || detail.binding.deliveryMode !== "live") {
     return "Automatic evidence recovery is paused until this binding is active with live delivery.";

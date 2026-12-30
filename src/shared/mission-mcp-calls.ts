@@ -65,6 +65,8 @@ export const MISSION_MCP_RESTRICTED_ONLY_TOOLS = [
   // Phase 5: editing a recurring mission's definition, which Copilot's Act group needs. Other agents
   // edit missions on the Missions page, as before, so their servers keep not offering it.
   "update_schedule",
+  // Read-only daemon state directory and narrow host context for Copilot setup help.
+  "copilot_get_daemon_environment",
 ] as const;
 
 /**

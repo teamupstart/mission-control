@@ -102,6 +102,7 @@ export class LocalRepositoryWorkloadOwnership {
     const errors = new TailRing(WORKER_STDERR_BYTES);
     let drainRefusal: LiveRunDraining | undefined;
     const outcome = await spawnCheckProcess({
+      purpose: "repository-provider",
       attemptId: id, command, cwd: launch.cwd, env: launch.env, signal: launch.signal,
       interruptionReason: "Repository reviewer was cancelled",
       timeoutMs: Math.max(1, launch.request.deadline - Date.now()),

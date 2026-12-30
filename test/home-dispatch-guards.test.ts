@@ -328,7 +328,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
   // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
-  assert.equal(others.length, 663);
+  assert.equal(others.length, 665);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -400,8 +400,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Phase 2 adds `inbox.categories.systemAlerts: true` and `alerts.notify.systemAlerts: false` to GET /api/ui/config.
   // The Scouts reader layout adds `scoutHeaderCollapsed: false` and `scoutPromptHeight: null` to
   // GET /api/ui/config.
+  // The headless shortcuts add GET and PUT /api/headless/keybindings, which answer 404 with headless mode off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "5c5bdd1126b92f2e2ca34d72ae83a0d3ae4aa9167079e256bc36662927f2e8f3");
+    "9ff298a3060f6ede4e219bf19a9f120cecdf117c5c82669dd3e64f762c81e123");
 });
 
 function sourceFiles(dir: string): string[] {

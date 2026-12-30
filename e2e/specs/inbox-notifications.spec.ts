@@ -379,7 +379,7 @@ test("a resolved permission notification cannot open another session's pending a
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(inboxOf(page)).toBeHidden();
   await expect(page.getByRole("button", { name: "1 Yes", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Inbox categories" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Inbox sections" })).toBeVisible();
   expect(await pendingRequestId(daemon, other)).toBe(otherId);
 });
 

@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import type { Session, Task } from "@shared/types.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { mergeBaseWithSource } from "../diff.ts";
@@ -44,6 +45,8 @@ export interface CopyInput {
   session: Pick<Session, "id" | "cwd">;
   cwd: string;
   task: Task | null;
+  /** The tries are used up. Give the judges whatever there is, and say what is missing. */
+  lastResort?: boolean;
 }
 
 export type TakeCopy = (input: CopyInput) => Promise<Copy>;
@@ -58,11 +61,33 @@ export function createCopies(deps: {
   const now = deps.now ?? Date.now;
   return async (input) => {
     const takenAt = now();
-    const checkouts = await checkoutsOf(input.cwd, input.task);
+    const checkouts = await checkoutsOf(input.cwd, input.task).catch((error: unknown) => {
+      if (input.lastResort) return null;
+      throw error;
+    });
     const repos: CopyRepo[] = [];
-    for (const checkout of checkouts) repos.push(await copyOne(checkout, input, takenAt));
+    for (const checkout of checkouts ?? []) {
+      repos.push(await (input.lastResort ? copyWhatIsThere(checkout, input, takenAt) : copyOne(checkout, input, takenAt)));
+    }
+    if (!checkouts) repos.push(nothing({ slot: "repo-01", name: basename(input.cwd) || input.cwd, root: input.cwd }));
     return { after: input.after, takenAt, repos };
   };
+
+  /** Never fails: the files as they are, else the last commit, else only a note. */
+  async function copyWhatIsThere(checkout: Checkout, input: CopyInput, at: number): Promise<CopyRepo> {
+    try {
+      return await copyOne(checkout, input, at);
+    } catch {
+      try {
+        const head = await git(checkout.root, ["rev-parse", "--verify", "HEAD"]);
+        await git(checkout.root, ["update-ref", `${V2_COPY_REF_PREFIX}/${head}`, head]);
+        const repo = await describe(checkout, input, head, head);
+        return { ...repo, note: [LAST_COMMIT_NOTE, repo.note].filter(Boolean).join(" ") };
+      } catch {
+        return nothing(checkout);
+      }
+    }
+  }
 
   async function copyOne(checkout: Checkout, input: CopyInput, at: number): Promise<CopyRepo> {
     const { root } = checkout;
@@ -73,8 +98,14 @@ export function createCopies(deps: {
     ], { ...IDENTITY, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
     if (!OBJECT_ID.test(commit)) throw new Error("git commit-tree returned no commit");
     await git(root, ["update-ref", `${V2_COPY_REF_PREFIX}/${commit}`, commit]);
-    const { base, note } = headOid
-      ? await baseOf(checkout, headOid, input)
+    return describe(checkout, input, commit, headOid);
+  }
+
+  /** What a commit changes, as a copy records it. `head` is the branch's own commit under it. */
+  async function describe(checkout: Checkout, input: CopyInput, commit: string, head: string | null): Promise<CopyRepo> {
+    const { root } = checkout;
+    const { base, note } = head
+      ? await baseOf(checkout, head, input)
       : { base: null, note: "Nothing is committed here yet, so every file counts as new." };
     const diff = await materializeSnapshotDiff({
       repoPath: root, baseSha: base ?? EMPTY_TREE, snapshotSha: commit, maxPatchBytes: MAX_DIFF_BYTES,
@@ -128,6 +159,13 @@ export function createCopies(deps: {
   }
 }
 
+export const LAST_COMMIT_NOTE = "The files couldn't be copied, so this is the last commit. Anything not committed was not reviewed.";
+export const NO_COPY_NOTE = "This repository couldn't be read, so the judges had only the summary and the evidence.";
+
+const nothing = (checkout: Checkout): CopyRepo => ({
+  ...checkout, commit: "", base: null, note: NO_COPY_NOTE, files: [], insertions: 0, deletions: 0, diffSha: null, omittedBytes: 0,
+});
+
 /** The current text of one file in a copy, or null when it isn't text, isn't there or is too long. */
 export async function copiedFile(repo: Pick<CopyRepo, "root" | "commit">, path: string, maxBytes: number): Promise<string | null> {
   if (!approvedPath(path)) return null;
@@ -142,6 +180,7 @@ export async function copiedFile(repo: Pick<CopyRepo, "root" | "commit">, path: 
 /** Drop the refs of copies nobody keeps any more. Git removes their objects in its own time. */
 export async function dropCopies(repos: ReadonlyArray<Pick<CopyRepo, "root" | "commit">>): Promise<void> {
   for (const { root, commit } of repos) {
+    if (!commit) continue;
     await git(root, ["update-ref", "-d", `${V2_COPY_REF_PREFIX}/${commit}`]).catch(() => undefined);
   }
 }

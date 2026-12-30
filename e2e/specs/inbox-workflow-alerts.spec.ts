@@ -6,10 +6,15 @@ test.use({ legacyInbox: false });
 
 test("Workflow desktop alerts appear with the preview and persist across reloads", async ({ dashboard: page, daemon }) => {
   await page.goto(daemon.baseURL + "/#/settings/inbox");
+  const sections = page.getByRole("region", { name: "Inbox sections" });
+  const workflowCard = sections.getByRole("button", { name: "Workflow runs", exact: true });
   const alerts = page.getByRole("combobox", { name: "Workflow desktop alerts" });
-  await expect(page.getByRole("checkbox", { name: "Stuck sessions" })).toBeVisible();
+  await expect(sections.getByRole("button", { name: "Rows to answer", exact: true })).toBeVisible();
+  await expect(workflowCard).toHaveCount(0);
   await expect(alerts).toHaveCount(0);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-cards", enabled: true }, "PUT");
+  await expect(workflowCard).toBeVisible();
+  await workflowCard.click();
   await expect(alerts).toBeVisible();
   await expect(alerts).toHaveAccessibleDescription("Choose which workflow runs can send a desktop alert");
   await expect(alerts).toHaveValue("off");
@@ -19,6 +24,7 @@ test("Workflow desktop alerts appear with the preview and persist across reloads
     await alerts.selectOption({ label });
     expect((await saved).ok()).toBe(true);
     await page.reload();
+    await workflowCard.click();
     await expect(alerts).toHaveValue(value);
     await expect(page.getByRole("spinbutton", { name: "Workflow stall threshold in minutes" })).toHaveValue("30");
   }
@@ -31,6 +37,7 @@ test("Workflow desktop alerts appear with the preview and persist across reloads
   for (const enabled of [true, false]) {
     await api(daemon, "/api/feature-flags", { kind: "flag", id: "focused-inbox", enabled }, "PUT");
     await page.reload();
+    if (enabled) await workflowCard.click();
     await expect(alerts).toBeVisible();
     await expect(alerts).toHaveValue("all");
     await expect(page.getByRole("checkbox", { name: "Workflow runs", exact: true })).toHaveCount(0);

@@ -92,6 +92,7 @@ export interface CopyRepo {
   slot: string;
   name: string;
   root: string;
+  /** Empty when nothing of this repository could be read. */
   commit: string;
   base: string | null;
   note: string | null;
@@ -386,6 +387,12 @@ export class V2Store {
   }
   event(bindingId: string, runId: string | null, kind: string, text: string, at: number, data: unknown = null): void {
     this.events.insert({ id: randomUUID(), bindingId, runId, kind, text, data, createdAt: at });
+  }
+
+  /** When the run's open card was opened. The run itself moves on under it while judges are tried. */
+  askedAt(run: RunRow): number {
+    if (run.state !== "asking") return run.updatedAt;
+    return this.events.first("run_id = ? AND kind = 'card_opened' ORDER BY created_at DESC", run.id)?.createdAt ?? run.updatedAt;
   }
 
   /** Remember an operator's request, so the same one sent twice does its work once. */

@@ -167,9 +167,17 @@ type Pending = NonNullable<HomeDispatchInboxItem["pending"]>;
  * Whether the pane answers an item in place, as v1's Needs you does: a question or a resident's
  * request the dashboard does not keep for itself. Plans are decided (`approvable`), not answered;
  * reviews and dashboard-only asks are neither.
+ *
+ * With `multiSelect`, a question that takes several of its options is answerable too. The daemon keeps
+ * such a question `dashboardOnly` for a mod too old to send several.
  */
-export function answerable(item: HomeDispatchInboxItem): item is HomeDispatchInboxItem & { pending: Pending } {
-  return item.pending !== undefined && !item.pending.dashboardOnly && isQuestionLike(item.pending.kind);
+export function answerable(item: HomeDispatchInboxItem, multiSelect = false): item is HomeDispatchInboxItem & { pending: Pending } {
+  if (item.pending === undefined || !isQuestionLike(item.pending.kind)) return false;
+  return !item.pending.dashboardOnly || (multiSelect && takesSeveral(item.pending));
+}
+
+export function takesSeveral(pending: Pick<Pending, "multiSelect" | "options">): boolean {
+  return pending.multiSelect === true && (pending.options?.length ?? 0) > 0;
 }
 
 /**

@@ -7628,7 +7628,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ error: "no such session" }, 404);
     const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
     if (unsupported) return c.json({ error: unsupported }, 400);
-    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
     observeSessionOperation({
       session,
       operation: "interrupt",
@@ -10482,7 +10482,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (command === "stop") {
         const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
         if (unsupported) return { outcome: "failed", detail: unsupported };
-        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
         return result.ok ? "sent" : { outcome: "failed", detail: result.error || "Interrupt refused." };
       }
       if (!pendingTurns) return { outcome: "failed", detail: "Pending turns are unavailable." };
@@ -11030,9 +11030,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
     const operatorRequest = sessionControlCallerRefusal(c) === null;
-    if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
-    }
     if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
       return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
     }
@@ -11047,7 +11044,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
     }
     if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign a work stream during dispatch." }, 403);
+      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
     }
     const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.

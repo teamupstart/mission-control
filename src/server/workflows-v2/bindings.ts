@@ -3,7 +3,7 @@ import type { CreateWorkflowBinding, UpdateWorkflowBinding } from "@shared/proto
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { Session, Task } from "@shared/types.ts";
 import {
-  DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY, liveDeliveryLaunchBlock, workflowEngineOf, type WorkflowBinding,
+  DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY, liveDeliveryLaunchBlock, workflowEngineOf, type WorkflowBinding, type WorkflowBindingSummary,
 } from "@shared/workflow.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { noteKeyFor } from "../registry.ts";
@@ -43,8 +43,15 @@ export class V2Bindings {
     const binding = this.store.bindings.get(bindingId);
     if (!binding) return;
     this.engine.deps.registry.upsertWorkflowBinding(
-      bindingSummary(binding, this.store.latestRunOf(bindingId), this.engine.named(binding.workflowVersionId)), "v2",
+      this.summary(binding), "v2",
     );
+  }
+
+  summary(binding: BindingRow): WorkflowBindingSummary {
+    return {
+      ...bindingSummary(binding, this.store.latestRunOf(binding.id), this.engine.named(binding.workflowVersionId)),
+      waiting: this.engine.tend.onCard(binding),
+    };
   }
 
   create(input: CreateWorkflowBinding): WorkflowRuntimeMutation<WorkflowBinding> {
@@ -157,7 +164,8 @@ export class V2Bindings {
         binding = this.store.bindings.get(early.id);
       }
     }
-    if (!binding || session.state === "exited") return;
+    if (session.state === "exited") return;
+    if (!binding) return this.takeOver(session, noteKey);
     const task = binding.taskId ? null : this.engine.deps.registry.taskForSession(session.id, session.cwd);
     const patch = {
       sessionId: session.id, sessionName: session.name, sessionCwd: session.cwd ?? binding.sessionCwd, sessionAgent: session.agent, sessionLeftAt: null,
@@ -168,7 +176,32 @@ export class V2Bindings {
     this.changed(binding.id);
   }
 
-  /** The session is gone. Its run and its card stay as they are until you act. */
+  /** The task goes on in another conversation, and its workflow with it. */
+  private takeOver(session: Session, noteKey: string): void {
+    const task = this.engine.deps.registry.taskForSession(session.id, session.cwd);
+    if (!task || task.sessionId !== session.id) return;
+    const binding = this.store.activeBindingForTask(task.id);
+    if (!binding || this.ownedElsewhere(noteKey)) return;
+    const at = this.engine.now();
+    this.store.write(() => {
+      this.store.bindings.update(binding.id, {
+        noteKey, sessionId: session.id, sessionName: session.name, sessionAgent: session.agent, sessionCwd: session.cwd ?? binding.sessionCwd,
+        sessionLeftAt: null, turnFailure: null, turnFailureAt: null, continueTries: 0, nextAt: null, updatedAt: at,
+      });
+      this.store.event(binding.id, this.store.openRunOf(binding.id)?.id ?? null, "session_followed",
+        `The task went on in ${session.name}, so the workflow follows it there.`, at);
+      this.engine.tellAgain(binding.id);
+    });
+    afterCommit(() => this.changed(binding.id));
+  }
+
+  /** A task was given to a session that is already here. */
+  taskMoved(task: Pick<Task, "sessionId">): void {
+    const session = task.sessionId ? this.engine.deps.registry.getSession(task.sessionId) : undefined;
+    if (session) this.follow(session);
+  }
+
+  /** The session is gone. Its run waits for the next one, and its card for you. */
   left(sessionId: string): void {
     for (const binding of this.store.activeBindings()) {
       if (binding.sessionId !== sessionId || binding.sessionLeftAt !== null) continue;

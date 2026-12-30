@@ -7143,6 +7143,8 @@ function migrate(d: DatabaseSync): void {
   // it somehow survives alongside a non-zero `fail_count`, since an unnamed class falls
   // under the cap rather than escaping it.
   addColumn(d, "inspector_prs", "last_fail_kind", "TEXT");
+  addColumn(d, "inspector_prs", "empty_review_bytes", "INTEGER");
+  addColumn(d, "inspector_prs", "empty_review_count", "INTEGER NOT NULL DEFAULT 0");
   // `merged_at` / `merge_block`: YOLO mode's half of the ledger - when we landed a PR
   // ourselves, and why we have not. Both nullable, and NULL reads as "never merged by us,
   // and nothing has evaluated it yet", which is the truthful answer for every row written
@@ -23306,6 +23308,8 @@ interface InspectorPrRow {
   last_error: string | null;
   fail_count: number;
   last_fail_kind: string | null;
+  empty_review_bytes: number | null;
+  empty_review_count: number;
   next_attempt_at: number | null;
   last_attempt_sha: string | null;
   merged_at: number | null;
@@ -23392,6 +23396,8 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     lastReviewedAt: r.last_reviewed_at,
     lastError: r.last_error,
     failCount: r.fail_count,
+    emptyReviewBytes: r.empty_review_bytes,
+    emptyReviewCount: r.empty_review_count,
     lastFailKind: (r.last_fail_kind as InspectorFailKind | null) ?? null,
     nextAttemptAt: r.next_attempt_at,
     lastAttemptSha: r.last_attempt_sha,
@@ -23495,6 +23501,8 @@ export function updateInspectorPr(
     lastError?: string | null;
     failCount?: number;
     lastFailKind?: InspectorFailKind | null;
+    emptyReviewBytes?: number | null;
+    emptyReviewCount?: number;
     nextAttemptAt?: number | null;
     lastAttemptSha?: string | null;
     mergedAt?: number | null;
@@ -23527,6 +23535,7 @@ export function updateInspectorPr(
           SET state = ?, head_sha = ?, review_posture = ?, round = ?,
               review_complete = ?, clean_review_head_sha = ?,
               last_reviewed_at = ?, last_error = ?, fail_count = ?, last_fail_kind = ?,
+              empty_review_bytes = ?, empty_review_count = ?,
               next_attempt_at = ?, last_attempt_sha = ?,
               merged_at = ?, merge_block = ?,
               observed_head_sha = ?, observed_head_repository = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
@@ -23545,6 +23554,8 @@ export function updateInspectorPr(
       next.lastError,
       next.failCount,
       next.lastFailKind,
+      next.emptyReviewBytes ?? null,
+      next.emptyReviewCount ?? 0,
       next.nextAttemptAt,
       next.lastAttemptSha,
       next.mergedAt,

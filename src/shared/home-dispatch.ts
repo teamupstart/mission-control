@@ -115,6 +115,11 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
+  /**
+   * Whether the `one-press-shortcuts` preview is on as well as Headless mode: each screen then has one
+   * combination and the right pane is Sessions. Optional so an older daemon's answer still parses; absent means off.
+   */
+  onePressShortcuts: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
@@ -858,6 +863,8 @@ export const HomeDispatchInboxSchema = z.object({
    * pane treats that 404 as the shortcuts being off, clearing its keycaps, launch order and sheet.
    */
   keyboardShortcuts: z.boolean().optional(),
+  /** The registration answer's `onePressShortcuts`, sent with every inbox so the pane follows the flag at the next poll. */
+  onePressShortcuts: z.boolean().optional(),
   /** Foreman's presence, sent with the inbox the mod already polls. Optional so an older daemon's answer still parses. */
   foreman: HomeDispatchForemanSchema.optional(),
 });

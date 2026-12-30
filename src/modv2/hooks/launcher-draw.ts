@@ -32,9 +32,9 @@ export const WORKING_STILL = "✻";
 /** The band key of a menu row's button, stable across redraws. */
 export const rowKey = (row: LauncherMenuRow): string => (row.id === "kind" ? `launcher:kind:${row.kind}` : `launcher:${row.id}`);
 
-export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[], highlight: number, onPick: (row: LauncherMenuRow, index: number) => void): unknown {
+export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[], highlight: number, onPick: (row: LauncherMenuRow, index: number) => void, chord?: string): unknown {
   const width = Math.max(...rows.map((row) => row.label.length));
-  const drawn: unknown[] = [ui.Text({ key: "launcher:title", bold: true, children: MENU_TITLE })];
+  const drawn: unknown[] = [ui.Text({ key: "launcher:title", bold: true, children: chord ? `${MENU_TITLE}  ${chord}` : MENU_TITLE })];
   rows.forEach((row, i) => {
     // Just chat is not a task: a rule sets it apart from the kinds above it.
     if (row.id === "chat") drawn.push(ui.Text({ key: "launcher:rule", dimColor: true, children: "─".repeat(width + 4) }));

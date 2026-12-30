@@ -86,6 +86,7 @@ export const WORKFLOW_INSPECTOR_GATE_PHASES = [
   "inspector_working_tree_not_pushed",
   "inspector_clean_review",
   "inspector_reviewed_tree_changed",
+  "inspector_review_too_large",
 ] as const;
 
 /**
@@ -113,6 +114,7 @@ export const WORKFLOW_INSPECTOR_ENTRY_PHASE: Record<WorkflowGateWaitReason, Work
   clean_review_pending: "inspector_clean_review",
   review_backoff: "inspector_review_backoff",
   review_error: "inspector_review_error",
+  review_too_large: "inspector_review_too_large",
   findings: "inspector_findings",
   pr_closed: "inspector_pr_closed",
 };
@@ -319,6 +321,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   inspector_clean_review: ["waiting_for_inspector"],
   inspector_review_backoff: ["waiting_for_inspector"],
   inspector_review_error: ["waiting_for_inspector"],
+  inspector_review_too_large: ["blocked"],
   inspector_round_limit: ["blocked"],
   inspector_unadopted_pr: ["waiting_for_pr"],
   inspector_working_tree_not_pushed: ["waiting_for_session"],
@@ -370,6 +373,7 @@ const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   evidence_reconciliation_error: "criterion mapping unavailable",
   inspector_findings: "GitHub Inspector findings",
   inspector_disabled: "GitHub Inspector off",
+  inspector_review_too_large: "too large for the Inspector",
   inspector_pr_closed: "PR closed",
   inspector_head_mismatch: "head moved",
   inspector_gate_context_invalid: "gate context lost",
@@ -651,6 +655,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   inspector_clean_review: [],
   inspector_review_backoff: [],
   inspector_review_error: [],
+  inspector_review_too_large: [],
   inspector_round_limit: ["maxRepairRounds", "parkedPhase"],
   inspector_unadopted_pr: [],
   inspector_working_tree_not_pushed: [],

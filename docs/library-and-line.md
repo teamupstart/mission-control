@@ -149,9 +149,9 @@ home you are leaving for.
 
 ### Warnings and Repair resumption in the workflow builder
 
-These two additions to the workflow builder are a preview. They appear only while the
-`workflow-mcp-authoring` flag is on in Settings > Advanced. With the flag off, the builder looks
-as it always has.
+These two additions to the workflow builder are on by default behind the
+`workflow-mcp-authoring` flag in **Settings > Feature flags > Advanced**. With the flag off, the
+builder looks as it always has.
 
 **Warnings.** The validation rails list three warnings after any errors. A warning blocks
 nothing: a draft with warnings and no errors still reads **Ready to publish.** and can be

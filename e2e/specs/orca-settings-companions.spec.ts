@@ -9,6 +9,7 @@ import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { DASHBOARD_REQUEST_HEADERS } from "../fixtures/dashboard-request.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -411,6 +412,7 @@ test("Settings Worktrees capacity bar paints in Orca Dark and Orca Light", async
 }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await setFeatureFlag(daemon.baseURL, "worktrees-split-view", false);
   await acquireWorktreeLease(daemon);
 
   for (const skin of Object.keys(ORCA_SKINS) as OrcaSkinId[]) {

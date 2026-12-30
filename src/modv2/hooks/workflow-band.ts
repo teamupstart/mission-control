@@ -213,6 +213,10 @@ async function toggleWorkflowBandNow($: EngineInterface, args: string, beforeOpe
   return { text: workflowBandOpened(history) };
 }
 
+export async function workflowBandOpen($: EngineInterface): Promise<boolean> {
+  return (await read($, viewAtom)).isOpen;
+}
+
 /** Closes the band, as `/mission-control-retros` does before it opens: one band is above the prompt at a time. */
 export async function closeWorkflowBand($: EngineInterface): Promise<void> {
   if ((await read($, viewAtom)).isOpen) await setOpen($, false);

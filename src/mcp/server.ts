@@ -790,7 +790,7 @@ function taskConfiguration(task: Task) {
     id: task.id,
     // Null for a resident run, and for an older task until it is next dispatched or assigned.
     workUnitId: task.workUnitId ?? null,
-    // Present when the Work streams preview is enabled (null for Default, ws_... for a named stream).
+    // Present when Work streams is enabled (null for Default, ws_... for a named stream).
     ...(task.workStreamId !== undefined ? { workStreamId: task.workStreamId } : {}),
     title: task.title,
     intent: task.intent,
@@ -835,7 +835,7 @@ server.registerTool(
       "planPrerequisites wait for artifact publication; planInputs pin the readable Markdown revision. Repository " +
       "validity is checked locally; Git and the repository host enforce push and pull-request " +
       "authority later. A task created from a plan task's session joins that plan's work unit; any other gets its own " +
-      "unless workUnit is \"inherit\". When the Work streams preview is enabled, omitted or \"inherit\" workStream " +
+      "unless workUnit is \"inherit\". When Work streams is enabled, omitted or \"inherit\" workStream " +
       "inherits the calling task's work stream, \"default\" places the task in Default, and an open work stream id " +
       "from list_work_streams places it in that stream. Use move_tasks_to_work_stream for existing tasks. Returns the new task id, its workUnitId, saved configuration, and canonical repository set. " +
       TASK_REFERENCE_RULE,
@@ -1197,7 +1197,7 @@ server.registerTool(
   {
     title: "List open work streams (read-only)",
     description:
-      "Read-only: list Default and open Mission Control work streams (requires the Work streams preview). " +
+      "Read-only: list Default and open Mission Control work streams (requires Work streams). " +
       "Returns {workStreams, totalOpen, nextCursor} using a 50-row page limit in ascending id order. " +
       "Default appears once on the first page (when cursor is omitted). Pass nextCursor as cursor to continue " +
       "and reach open streams beyond the first page. Use create_work_stream to create a destination " +
@@ -1223,7 +1223,7 @@ server.registerTool(
     title: "Create a work stream",
     description:
       "Create an open Mission Control work stream by name, with an optional palette color. " +
-      "Requires the Work streams preview. Returns the new stream and its id. Existing names and the open-stream " +
+      "Requires Work streams. Returns the new stream and its id. Existing names and the open-stream " +
       "limit are checked as in the dashboard. Use move_tasks_to_work_stream to place existing tasks in the new stream.",
     inputSchema: McpCreateWorkStreamSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -1245,7 +1245,7 @@ server.registerTool(
     title: "Move tasks to a work stream",
     description:
       "Move up to 100 existing tasks in any status to Default or an open work stream from list_work_streams. " +
-      "Requires the Work streams preview. Moves only the supplied tasks and preserves their work units and sessions. " +
+      "Requires Work streams. Moves only the supplied tasks and preserves their work units and sessions. " +
       "Returns one result per task in input order: moved, already_there, not_found, or refused with a reason.",
     inputSchema: McpMoveTasksToWorkStreamSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

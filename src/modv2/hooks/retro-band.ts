@@ -256,6 +256,10 @@ async function tick($: EngineInterface): Promise<void> {
   $.ui.invalidate("ui.render");
 }
 
+export async function retroBandOpen($: EngineInterface): Promise<boolean> {
+  return (await read($, choiceAtom)).isOpen;
+}
+
 /** Closes the band, as `/mission-control-workflows` does before it opens: one band is above the prompt at a time. */
 export async function closeRetroBand($: EngineInterface): Promise<void> {
   if ((await read($, choiceAtom)).isOpen) await setOpen($, false);
@@ -610,14 +614,14 @@ export function retroBandFocus(element: string | undefined, _origin: UiFocusOrig
 // ── drawing ────────────────────────────────────────────────────────────────
 
 /** The band, or null while it is closed. */
-export async function renderRetroBand($: EngineInterface, ui: RetroBandElements, columns: number, hasTerminal: boolean): Promise<RenderElement | null> {
+export async function renderRetroBand($: EngineInterface, ui: RetroBandElements, columns: number, hasTerminal: boolean, chord?: string): Promise<RenderElement | null> {
   surfaceHasTerminal = hasTerminal;
   const choice = await read($, choiceAtom);
   if (!choice.isOpen || !session) return null;
   const [data, reader] = await Promise.all([read($, dataAtom), read($, readerAtom)]);
   const reading = reader ? `${reader.retroId}:${reader.memoryId}` : null;
   // The draw is pure and its elements are the engine's, so what it builds is the engine's element.
-  return drawRetroBand(ui, { columns, isFocused: ringOnBand, reading, now: data.now }, { band: data.band, choice, notes: data.notes, problem: data.problem, loaded: data.loaded }, actionsFor($)) as RenderElement;
+  return drawRetroBand(ui, { columns, isFocused: ringOnBand, reading, now: data.now, ...(chord ? { chord } : {}) }, { band: data.band, choice, notes: data.notes, problem: data.problem, loaded: data.loaded }, actionsFor($)) as RenderElement;
 }
 
 /** The reader pane beside the chat. A decision or the person's words close it, and the band selects the next undecided memory. */

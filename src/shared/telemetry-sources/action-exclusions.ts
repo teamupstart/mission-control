@@ -24,6 +24,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/plans/publish", "Idempotent local artifact receipt recorded by the plan ledger; task completion remains observed by the task lifecycle owner, not counted again per plan."],
   ["POST", "/api/sessions/:id/workflow-review", "Phase 4 owns workflow run/submission facts through the WorkflowStore mutation observer."],
   ["POST", "/api/workflow-runs/:id/record-decision", "Private operator decision recorded in the run audit log, excluded from action telemetry."],
+  ["POST", "/api/workflow-runs/:id/waive-inspector", "The run audit event inspector_gate_waived records the operator decision. Keep the PR and commit out of action telemetry."],
   ["POST", "/api/workflows/trust", "An operator's `mctl trust` grant or revoke of a repository for Workflows; a settings change, not a primary action, and the repository path stays out of telemetry."],
   ["POST", "/api/open-ack", "A dashboard window acknowledging an `mctl open` link by its one-time nonce; a handshake that settles the waiting CLI, not a feature action."],
   ["POST", "/api/sessions/:id/html-block-anchor", "Read-only renderer handshake; Files entry/preview owns intentional use."],

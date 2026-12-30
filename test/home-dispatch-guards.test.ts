@@ -19,6 +19,7 @@ const {
   "GET /api/tours/voice-practice/preferences": practicePreferences,
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   "POST /api/workflow-runs/:id/skip-stage": skipStage,
+  "POST /api/workflow-runs/:id/waive-inspector": waiveInspector,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
   "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
   "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
@@ -79,6 +80,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Pin the recovery routes independently so the digest still checks every pre-existing route.
   assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
   assert.equal(skipStage, '503 {"error":"Workflow manager unavailable"}');
+  assert.equal(waiveInspector, '403 {"error":"Only the operator dashboard can waive an Inspector review."}');
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
   assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');
@@ -89,7 +91,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
   assert.equal(cleanupSnooze, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
-  assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
+  assert.match(bulkSyncResolve ?? "", /^400 \{"error":.*invalid_value.*choice.*reviews/);
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(costReport, '401 {"error":"unauthorized"}');
@@ -408,8 +410,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Raising the default workflow stall threshold from 15 to 30 minutes updates
   // `inbox.workflowRuns.stallMinutes` to 30 and adds `workflowStallDefaultApplied: true` in GET /api/ui/config.
   // Copilot daemon environment adds POST /mcp/copilot/environment (401 without the MCP token).
+  // Promoting eleven preview flags to default-on enables GET/DELETE /api/tasks/:id/source-close,
+  // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
+  // adds `brief` to GET /api/reports/guidance in the default build.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "2ad783ec6421ca430ab84ea9a4b5de3634dd231694892695de471481ef91b44a");
+    "77d0d43d7195ba88e9eb1691c098ba90d0d4859367c187afe1bb8914ba7d5f12");
 });
 
 function sourceFiles(dir: string): string[] {

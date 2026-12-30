@@ -135,20 +135,22 @@ test("a live resident is a card in its color with one footer of actions, and the
   // Each compaction layer keeps its own value, not just its name.
   await expect(status.locator(".resident-compaction-layer")).toHaveText(claudeCompactionLayers());
 
-  // The footer holds the run controls and the control status on one line: Resume, Run now, then
-  // the status with the existing session control menu at the right edge.
+  // The footer holds the run controls (Resume, Run now, Restart) on one line and the control
+  // status with the session control menu aligned to the right edge.
   const resume = footer.getByRole("button", { name: "Resume", exact: true });
   const runNow = footer.getByRole("button", { name: "Run now", exact: true });
+  const restart = footer.getByRole("button", { name: "Restart resident", exact: true });
   const control = footer.getByRole("status", { name: "control not granted", exact: true });
   const menu = footer.getByRole("button", { name: "Session control: Off" });
   await expect(control).toHaveText("No control");
   await expect(menu).toBeVisible();
-  const line = await Promise.all([resume, runNow, control, menu].map(box));
-  for (const item of line) {
-    expect(Math.abs(middle(item) - middle(line[0]!)), "the footer's actions share one line").toBeLessThan(2);
+  const runControls = await Promise.all([resume, runNow, restart].map(box));
+  for (const item of runControls) {
+    expect(Math.abs(middle(item) - middle(runControls[0]!)), "the run controls share one line").toBeLessThan(2);
   }
+  const [controlBox, menuBox] = await Promise.all([control, menu].map(box));
+  expect(Math.abs(middle(controlBox) - middle(menuBox)), "the control status and menu share one line").toBeLessThan(2);
   const footerBox = await box(footer);
-  const menuBox = line.at(-1)!;
   expect(footerBox.x + footerBox.width - (menuBox.x + menuBox.width), "the control status ends the footer").toBeLessThan(1);
 
   // Open ends the card's top line, on the name's line and at its right edge.

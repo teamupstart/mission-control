@@ -29,6 +29,7 @@ export function NewWorkflowEngineModal({ onChoose, onClose }: {
       className="modal wf-engine-choice"
       role="dialog"
       ariaLabel="New workflow"
+      ariaModal
     >
       <header className="modal-head">
         <h2>New workflow</h2>

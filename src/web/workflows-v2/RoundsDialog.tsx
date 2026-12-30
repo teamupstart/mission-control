@@ -25,6 +25,7 @@ export function RoundsDialog({ limits, busy, refused, act, onClose }: Pick<V2Sec
       className="modal wf-v2-rounds-dialog"
       role="dialog"
       ariaLabel="Give more rounds"
+      ariaModal
       closable={busy === null}
     >
       <header className="modal-head">

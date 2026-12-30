@@ -2413,9 +2413,11 @@ different item cannot link the replacement. If two fresh items explicitly replac
 same failed item, automatic repair waits until only one remains. If the tool lacks this
 field, regenerate the failed source at its original path and register its final bytes
 under a new item id.
-There are at most three automatic capture-repair children per round. The 15-minute idle allowance
+There are at most three automatic capture-repair children per round. The 30-minute idle allowance
 starts at the first eligible sweep after confirmed delivery, persists across restart, and resets
-when the session works or awaits permission. Without relevant evidence progress during that idle
+when the session works, awaits permission or holds an active declared wait (`report_awaiting`
+before its `expectedBy` deadline; once overdue, the idle allowance applies). Without relevant
+evidence progress during that idle
 allowance, the repair is marked visibly stalled. Exhaustion or a stalled repair requires operator
 intervention; neither waives the integrity check.
 
@@ -3575,8 +3577,12 @@ loses the active binding. The Line
 lists blocked runs without a verdict under **stalled**. A failed run leaves Review when its
 session goes away.
 
-Other open runs count under **Needs you** once they have waited longer than 15 minutes by
-default. Work by the session resets the clock. The daemon counts from the latest of the
+Other open runs count under **Needs you** once they have waited longer than 30 minutes by
+default (upgrading a saved 15-minute prior default once while keeping any other chosen value).
+Work by the session resets the clock, and an active declared wait (`report_awaiting` before its
+`expectedBy` deadline) holds off workflow stalls and deferred resubmission or recovery reminders
+until the deadline passes, at which point the stall clock applies. The daemon counts from the
+latest of the
 run update, session activity and scheduled wake, including Local Inspector retries, Inspector
 backoff and mapping retries. A run under review is not stalled while the daemon is running or
 has queued one of its steps, however long the round takes. If no step is live, the count

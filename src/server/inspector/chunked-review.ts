@@ -15,7 +15,7 @@ const sectionFrame = "## Diff section";
 const synthesisFrame = "## Cross-file synthesis";
 class IncompleteReview extends Error {}
 
-const ReplyEvidence = z.object({ summary: z.string().trim().min(1) });
+export const ReplyEvidence = z.object({ summary: z.string().trim().min(1) });
 const evidenceSchema = providerJsonSchema(ReplyEvidence);
 export const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
 type SerialRun = (prompt: string, deadline: number, schema: Record<string, unknown>) => Promise<string>;

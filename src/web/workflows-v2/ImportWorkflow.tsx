@@ -111,6 +111,7 @@ function ImportDialog({ file, onClose, onImported }: {
       className="modal wf-share-import"
       role="dialog"
       ariaLabel="Import a workflow"
+      ariaModal
       closable={!adding}
     >
       <header className="modal-head">

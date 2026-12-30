@@ -336,6 +336,7 @@ export function WorkflowLibrary({
     .filter((workflow) => engineFilter === null || workflowEngineOf(workflow) === engineFilter);
   const [choosingEngine, setChoosingEngine] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const exportButton = useRef<HTMLButtonElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [transitioning, setTransitioning] = useState(false);
   const transitionRef = useRef(false);
@@ -1116,7 +1117,7 @@ export function WorkflowLibrary({
                 </Tooltip>
                 {engine === "v2" && (
                   <Tooltip label="Save this workflow as a file that another Mission Control can import">
-                    <button className="btn btn-ghost" disabled={transitioning} onClick={() => void runTransition(async () => {
+                    <button ref={exportButton} className="btn btn-ghost" disabled={transitioning} onClick={() => void runTransition(async () => {
                       if (await draft.saveNow()) setExporting(true);
                     })}>Export</button>
                   </Tooltip>
@@ -1459,7 +1460,11 @@ export function WorkflowLibrary({
         <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />
       )}
       {exporting && workflow && (
-        <ExportDialog workflow={workflow} versions={draft.versions} onClose={() => setExporting(false)} />
+        <ExportDialog workflow={workflow} versions={draft.versions} onClose={() => {
+          setExporting(false);
+          // Saving the draft turned the button off for a moment, so the dialog doesn't know who opened it.
+          exportButton.current?.focus({ preventScroll: true });
+        }} />
       )}
       {choosingEngine && (
         <NewWorkflowEngineModal

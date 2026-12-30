@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import { startDaemon, type DaemonHandle } from "../fixtures/daemon.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "../fixtures/feature-flag-registry.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
+import { expectKeepsFocus } from "../fixtures/modal-focus.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { expect, test } from "../fixtures/test.ts";
@@ -60,8 +61,14 @@ test("export from one Mission Control, import into an empty one, bind it and run
   });
   await openLibrary(page, daemon);
   await shelf(page).getByRole("button", { name: /Travelling review/ }).click();
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const exporting = page.getByRole("button", { name: "Export", exact: true });
+  await exporting.click();
   const asked = page.getByRole("dialog", { name: "Export workflow" });
+  await expectKeepsFocus(asked);
+  await page.keyboard.press("Escape");
+  await expect(asked).toBeHidden();
+  await expect(exporting).toBeFocused();
+  await exporting.click();
   await expect(asked).toContainText("It never has your Commands");
   await expectContentClearsBorder(asked);
   await asked.getByLabel("What to export").selectOption({ label: "Published version 1" });
@@ -86,6 +93,7 @@ test("export from one Mission Control, import into an empty one, bind it and run
     await expect(preview.getByRole("region", { name: "Good to know" })).toContainText("No typecheck Command is configured");
     await expectContentClearsBorder(preview);
     await capture(page, preview, "import");
+    await expectKeepsFocus(preview);
     // Looking saved nothing.
     expect(await personas(other)).toEqual([]);
 
@@ -190,6 +198,7 @@ test("a file that can't be read says why, and a change since the preview shows i
     await expect(shown.getByRole("alert")).toHaveText(sentence);
     await expect(shown.getByRole("button", { name: "Add workflow" })).toHaveCount(0);
     await shown.getByRole("button", { name: "Cancel" }).click();
+    await expect(shelf(page).getByRole("button", { name: "Import", exact: true })).toBeFocused();
   };
   await refused("not json", "This isn't a workflow file from Mission Control.");
   await refused({ ...source, formatVersion: 2 }, "This file is from a newer Mission Control. Update this one, then import it again.");

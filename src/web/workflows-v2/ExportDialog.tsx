@@ -36,6 +36,7 @@ export function ExportDialog({ workflow, versions, onClose }: {
       className="modal wf-v2-rounds-dialog"
       role="dialog"
       ariaLabel="Export workflow"
+      ariaModal
       closable={!saving}
     >
       <header className="modal-head">

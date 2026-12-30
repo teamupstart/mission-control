@@ -838,9 +838,10 @@ test.describe("Inspector waiver", () => {
     })).status, { endpoint, data })).toBe(400);
     const waive = header.getByRole("button", { name: "Waive Inspector for this head" });
     await shoot(dashboard, header, "large-block");
+    const hint = "Confirm a waiver for this commit and run only. Other checks still apply.";
+    await expect(waive).toHaveAccessibleDescription(hint);
     await waive.hover();
-    await expect(dashboard.locator(".tooltip")).toContainText("this commit and run only. Other checks still apply.");
-    await expect(dashboard.locator(".tooltip")).toBeVisible();
+    await expect(dashboard.locator(".tooltip").filter({ hasText: hint })).toBeVisible();
     await shoot(dashboard, dashboard, "large-waiver-tooltip", true);
     await waive.click();
     const modal = dashboard.getByRole("dialog", { name: "Waive GitHub Inspector?" });

@@ -9002,7 +9002,12 @@ export class WorkflowManager {
               : "GitHub Inspector review of changes after verified publication",
             expectedState: state,
             state: nextState,
-            allowedStatuses: ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
+            // Accepted proof clears the old head's size block only. The store
+            // also matches expectedState before pinning the new review.
+            allowedStatuses: latestRun.status === "blocked" && latestRun.currentPhase === "inspector_review_too_large"
+              && state.waitReason === "review_too_large"
+              ? ["blocked"]
+              : ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
             expectedAdoptionSequence: latestRun.intentAdoption?.sequence ?? null,
             now,
           });

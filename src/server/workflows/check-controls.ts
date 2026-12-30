@@ -44,7 +44,8 @@ export function compactWorkflowRun(manager: WorkflowManager, runId: string, cont
     const position = queue?.positions.get(attempt.id) ?? null;
     // Requeueing an Inspector attempt updates its state timestamp but preserves its original age.
     const eligibleAt = Math.max(updatedAt, attempt.retryAt ?? 0);
-    const canPrioritize = control && position !== null && run.status === "running" && latest?.status === "running"
+    const canPrioritize = control && position !== null && position > 1
+      && run.status === "running" && latest?.status === "running"
       && recovery?.phaseKnown === true && commandNodeIds.includes(attempt.nodeId)
       && !disabledNodeIds.includes(attempt.nodeId) && (attempt.state === "queued" || attempt.state === "retry_wait")
       && now - eligibleAt >= OVERDUE_MS;

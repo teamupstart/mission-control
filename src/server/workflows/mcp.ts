@@ -302,7 +302,7 @@ export function registerWorkflowMcpRoutes(
       const result = nodeAttemptId && !requestId.startsWith("recovery-")
         && prioritizeCheck(manager, request.runId, nodeAttemptId, requestId, mcpRecoveryOrigin(registry, caller));
       return result ? c.json(result) : c.json({ code: "check_not_overdue",
-        error: "Choose a pending local Command waiting at least five minutes past eligibility. Read compact status again." }, 409);
+        error: "Choose a local Command behind another waiter with at least five minutes of eligible wait time. Read compact status again." }, 409);
     }
     if (route?.preview && !cards) {
       return c.json({ code: "feature_disabled", error: "Workflow attention is disabled." }, 409);

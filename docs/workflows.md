@@ -2817,6 +2817,7 @@ When `canPrioritize` is true, a controller can send `retry` with `nodeAttemptId`
 `moveToFront: true` and a fresh `requestId`. The attempt must have been eligible for at
 least five minutes since it last entered the queue or its retry became due, whichever is
 later. Requeueing a recovered attempt restarts this wait and preserves its original `ageMs`.
+The first waiter already has priority, so its `canPrioritize` is false.
 The daemon records the actor and previous position and moves that same ticket to the front.
 It leaves active work and retry budgets intact. Queue position is live and resets on daemon
 restart. Ordinary retry without this option retains its existing recovery checks.

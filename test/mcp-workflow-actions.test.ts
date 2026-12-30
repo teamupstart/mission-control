@@ -1221,7 +1221,11 @@ test("MCP controllers can inspect, prioritize and disable pending Commands witho
     await f.act("retry", { runId: first.runId }, priority, /check_not_overdue/);
     assert.equal((await f.act("retry", { runId }, priority)).idempotent, false);
     assert.equal((await f.act("retry", { runId }, priority)).idempotent, true);
-    assert.equal((await compact()).attempts[0].position, 1);
+    const front = await compact();
+    assert.equal(front.attempts[0].position, 1);
+    assert.equal(front.attempts[0].canPrioritize, false);
+    assert.ok(!front.recovery.operations.includes("retry"));
+    await f.act("retry", { runId }, { ...priority, requestId: "already-first" }, /check_not_overdue/);
     assert.equal(f.store.listEvents(runId).filter(e => e.kind === "check_prioritized").length, 1);
     assert.equal(f.store.getAttempt(attemptId)?.state, "retry_wait");
     await f.act("set-nodes-disabled", { runId }, { ...toggle, nodeIds: ["reviewer", "session"] }, /Use Runs/);
@@ -1250,6 +1254,7 @@ test("a recovered Command keeps its age but waits five minutes from requeue for 
   overrideFeatureFlag(t, "workflow-check-controls", true);
   const hold = deferred();
   const occupant = scheduler(() => hold.promise);
+  const ahead = scheduler(async () => {});
   try {
     f.workflows.engine.start();
     const { run, submission } = f.seedRun(f.bind(undefined, undefined, true));
@@ -1262,6 +1267,7 @@ test("a recovered Command keeps its age but waits five minutes from requeue for 
     f.workflows.engine.wake();
     await waitFor(() => scheduler.snapshot().positions.has(attempt.id), "recovered check queued");
     const status = (elapsed: number) => compactWorkflowRun(f.workflows, run.id, true, resumed + elapsed)!.attempts[0]!;
+    assert.equal(status(0).position, 2);
     assert.equal(status(0).ageMs, 3_600_000);
     assert.equal(status(299_999).canPrioritize, false);
     assert.equal(status(300_000).canPrioritize, true);
@@ -1269,7 +1275,7 @@ test("a recovered Command keeps its age but waits five minutes from requeue for 
     assert.ok(!f.store.listEvents(run.id).some(event => event.kind === "check_prioritized"));
   } finally {
     hold.resolve();
-    await occupant;
+    await Promise.all([occupant, ahead]);
   }
 });
 

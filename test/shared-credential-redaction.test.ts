@@ -246,26 +246,108 @@ test("ordinary prose and symbolic code are left unchanged", () => {
 
   assert.equal(scrubSecrets("connect failed with password: swordfish"), "connect failed with password: [redacted]");
   assert.equal(containsCredential("connect failed with password: swordfish"), true);
+  assert.equal(
+    scrubCodeSecrets("password: correcthorsebatterystaple.prod"),
+    "password: [redacted]",
+  );
 });
 
 test("streaming redactor holds back split credentials, scans finalized lines once, and leaves prose unchanged", () => {
-  // Split every credential family across chunk boundaries in inline mode.
-  const secretStreams: ReadonlyArray<[name: string, chunks: string[], forbidden: string]> = [
-    ["Basic split mid-payload", ["Header: Basic dXNl", "cjpwYXNz", "d29yZDEyMw== done"], "dXNlcjpwYXNzd29yZDEyMw=="],
-    ["Bearer split mid-token", ["Authorization: Bea", "rer opaque-secr", "et-token-999 ok"], "opaque-secret-token-999"],
-    ["Quoted token split", ['{"authToken": "syn', 'thetic-sec', 'ret"} end'], "synthetic-secret"],
-    ["password= split", ["cfg pass", "word=hun", "ter2 ok"], "hunter2"],
-    ["URL creds split", ["db postgres://ad", "min:secretpw@db.in", "ternal:5432/app ok"], "secretpw"],
-    ["Known prefix split", ["key sk-an", "t-api03-AbCdEf0123456789-XyZ ok"], "sk-ant-api03-AbCdEf0123456789-XyZ"],
-    ["Secretlint token split", [`stripe ${STRIPE_LIVE.slice(0, 12)}`, `${STRIPE_LIVE.slice(12)} ok`], STRIPE_LIVE],
-    ["Multiline PEM split", ["before\n-----BEGIN RSA ", "PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJ\n", "-----END RSA PRIVATE KEY-----\nafter"], "MIIEowIBAAKCAQEA0Z3VS5JJ"],
+  // Split every credential family across chunk boundaries in inline mode and assert exact
+  // intermediate snapshots so no partial secret prefix can slip through.
+  const secretStreams: ReadonlyArray<[name: string, steps: ReadonlyArray<readonly [chunk: string, expectedMid: string]>, forbidden: string]> = [
+    [
+      "Basic split mid-payload",
+      [
+        ["Header: Basic dXNl", "Header: Basic "],
+        ["cjpwYXNz", "Header: Basic "],
+        ["d29yZDEyMw== done", "Header: Basic [redacted] "],
+      ],
+      "dXNlcjpwYXNzd29yZDEyMw==",
+    ],
+    [
+      "Bearer split mid-token",
+      [
+        ["Authorization: Bea", "Authorization: "],
+        ["rer opaque-secr", "Authorization: [redacted] "],
+        ["et-token-999 ok", "Authorization: Bearer [redacted] "],
+      ],
+      "opaque-secret-token-999",
+    ],
+    [
+      "Quoted token split",
+      [
+        ['{"authToken": "syn', '{"authToken": '],
+        ['thetic-sec', '{"authToken": '],
+        ['ret"} end', '{"authToken": [redacted]} '],
+      ],
+      "synthetic-secret",
+    ],
+    [
+      "Unclosed quoted credential with space",
+      [
+        ['password="alpha ', "password=[redacted]"],
+        ["beta", "password=[redacted]"],
+      ],
+      "alpha",
+    ],
+    [
+      "password= split",
+      [
+        ["cfg pass", "cfg "],
+        ["word=hun", "cfg "],
+        ["ter2 ok", "cfg password=[redacted] "],
+      ],
+      "hunter2",
+    ],
+    [
+      "URL creds split",
+      [
+        ["db postgres://ad", "db "],
+        ["min:secretpw@db.in", "db "],
+        ["ternal:5432/app ok", "db postgres://[redacted]@db.internal:5432/app "],
+      ],
+      "secretpw",
+    ],
+    [
+      "Known prefix split",
+      [
+        ["key sk-an", "key "],
+        ["t-api03-AbCdEf0123456789-XyZ ok", "key [redacted] "],
+      ],
+      "sk-ant-api03-AbCdEf0123456789-XyZ",
+    ],
+    [
+      "Secretlint token split",
+      [
+        [`stripe ${STRIPE_LIVE.slice(0, 12)}`, "stripe "],
+        [`${STRIPE_LIVE.slice(12)} ok`, "stripe [redacted] "],
+      ],
+      STRIPE_LIVE,
+    ],
+    [
+      "Multiline PEM split",
+      [
+        ["before\n-----BEGIN RSA ", "before\n-----BEGIN RSA "],
+        [
+          "PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJ\n",
+          "before\n-----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY-----",
+        ],
+        [
+          "-----END RSA PRIVATE KEY-----\nafter",
+          "before\n-----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY-----\n",
+        ],
+      ],
+      "MIIEowIBAAKCAQEA0Z3VS5JJ",
+    ],
   ];
 
-  for (const [name, chunks, forbidden] of secretStreams) {
+  for (const [name, steps, forbidden] of secretStreams) {
     const stream = createStreamingRedactor();
-    for (const chunk of chunks) {
+    for (const [chunk, expectedMid] of steps) {
       stream.push(chunk);
       const mid = stream.snapshot(false);
+      assert.equal(mid, expectedMid, `${name}: unexpected mid-stream snapshot`);
       assert.ok(!mid.includes(forbidden), `${name}: leaked mid-stream in ${JSON.stringify(mid)}`);
     }
     const final = stream.snapshot(true);
@@ -316,6 +398,23 @@ test("streaming redactor holds back split credentials, scans finalized lines onc
   assert.equal(
     mixedPem.snapshot(true),
     "a -----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY----- mid -----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY-----\nafter end",
+  );
+
+  // An END marker followed immediately by another BEGIN header on the same line re-enters
+  // private-key mode so the second key's body lines are dropped too.
+  const backToBackPem = createStreamingRedactor();
+  backToBackPem.push("-----BEGIN RSA PRIVATE KEY-----\n");
+  backToBackPem.push("FIRSTBODY\n");
+  backToBackPem.push("-----END RSA PRIVATE KEY----- -----BEGIN EC PRIVATE KEY-----\n");
+  backToBackPem.push("SECONDBODY\n");
+  backToBackPem.push("-----END EC PRIVATE KEY-----\n");
+  backToBackPem.push("tail");
+  const backToBackFinal = backToBackPem.snapshot(true);
+  assert.ok(!backToBackFinal.includes("FIRSTBODY"));
+  assert.ok(!backToBackFinal.includes("SECONDBODY"));
+  assert.equal(
+    backToBackFinal,
+    "-----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY-----\n -----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY-----\ntail",
   );
 });
 
@@ -373,23 +472,25 @@ test("all harness and provider call sites use the shared redaction module", () =
   assert.equal(evidence.project("t1")?.text, "[Factory output redacted]");
   assert.equal(evidence.project("t1", true)?.text, "[Factory output redacted]");
 
-  // Factory streaming monotonicity: a line masked while partial is never revealed once final.
-  const factoryStreamCases: ReadonlyArray<readonly [string, string, string, string]> = [
-    ["spaced password:", "password: hun", "ter2", "hunter2"],
-    ["Password =", "Password = hun", "ter2", "hunter2"],
-    ["spaced api_key:", "api_key: abc", "123def", "abc123def"],
-    ["space-separated API key:", "Your API key: ab", "c123", "abc123"],
-    ["space-separated refresh token =", "refresh token = x", "yz", "xyz"],
-    ["space-separated access token:", "access token: s3", "cr3t", "s3cr3t"],
-    ["quoted numeric api_key", '"api_key": 1234', "5678", "12345678"],
-    ["redis empty-user URL", "redis://:hun", "ter2@host", "hunter2"],
-    ["https userinfo token URL", "https://opaque", "token@host", "opaquetoken"],
-    ["Bearer with colon", "Bearer abc:sec", "retpart", "secretpart"],
+  // Factory streaming monotonicity: a line masked while partial is never revealed once final,
+  // and exact intermediate snapshots never expose a partial secret prefix.
+  const factoryStreamCases: ReadonlyArray<readonly [string, string, string, string, string]> = [
+    ["spaced password:", "password: hun", "ter2", "[Factory output redacted]", "hunter2"],
+    ["Password =", "Password = hun", "ter2", "[Factory output redacted]", "hunter2"],
+    ["spaced api_key:", "api_key: abc", "123def", "[Factory output redacted]", "abc123def"],
+    ["space-separated API key:", "Your API key: ab", "c123", "[Factory output redacted]", "abc123"],
+    ["space-separated refresh token =", "refresh token = x", "yz", "[Factory output redacted]", "xyz"],
+    ["space-separated access token:", "access token: s3", "cr3t", "[Factory output redacted]", "s3cr3t"],
+    ["quoted numeric api_key", '"api_key": 1234', "5678", "[Factory output redacted]", "12345678"],
+    ["redis empty-user URL", "redis://:hun", "ter2@host", "", "hunter2"],
+    ["https userinfo token URL", "https://opaque", "token@host", "", "opaquetoken"],
+    ["Bearer with colon", "Bearer abc:sec", "retpart", "[Factory output redacted]", "secretpart"],
   ];
-  for (const [label, partialDelta, finalDelta, forbidden] of factoryStreamCases) {
+  for (const [label, partialDelta, finalDelta, expectedMid, forbidden] of factoryStreamCases) {
     const streamEvidence = new FactoryEvidence(`s-${label}`, "live-factory-key", () => false);
     streamEvidence.observe({ type: "assistant_text_delta", messageId: "m1", blockIndex: 0, textDelta: partialDelta });
     const mid = streamEvidence.project("t1", false)?.text ?? "";
+    assert.equal(mid, expectedMid, `Factory partial ${label}`);
     assert.ok(!mid.includes(forbidden), `Factory partial ${label}: ${mid}`);
     streamEvidence.observe({ type: "assistant_text_delta", messageId: "m1", blockIndex: 0, textDelta: finalDelta });
     const settled = streamEvidence.project("t1", true)?.text ?? "";

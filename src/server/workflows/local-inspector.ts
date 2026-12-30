@@ -56,7 +56,7 @@ export interface LocalInspectorInput extends InspectorGrants {
 
 /** Scrub before taking excerpts, including inherited logs and the opening ask. */
 function excerpt(text: string, limit: number) {
-  const clean = scrubCodeSecrets(text);
+  const clean = scrubSecrets(text);
   if (holdsSecretShape(clean)) return "[withheld]";
   if (clean.length <= limit) return clean;
   return clean.slice(0, limit / 2) + " [...] " + clean.slice(-limit / 2);

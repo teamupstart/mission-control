@@ -162,6 +162,13 @@ const CREDENTIAL_UNQUOTED_ASSIGNMENT = new RegExp(
 // (`const token = readToken();`, `The token: a short explanation`) stays untouched.
 const LONG_GENERIC_TOKEN_ASSIGNMENT = /\b(token)\b(\s*[:=]\s*)([A-Za-z0-9+/=._~-]{20,})/gi;
 
+// Unclosed quoted credential value extending to end-of-line (covers mid-stream quoted values
+// containing spaces after holdback and truncated end-of-stream quoted values).
+const UNCLOSED_QUOTED_ASSIGNMENT = new RegExp(
+  String.raw`((?:(?:"(?:${QUOTED_ASSIGNMENT_KEYS})"|'(?:${QUOTED_ASSIGNMENT_KEYS})')|\b(?:${HEADER_AND_ASSIGNMENT_KEYS}|token)\b)\s*[:=]\s*|\bBearer\s+)(?:"(?:\\.|[^"\\\n])*|'(?:\\.|[^'\\\n])*)$`,
+  "gim",
+);
+
 // Derived from the exact same key vocabulary so whole-line callers (such as Factory) stay in sync.
 export const CREDENTIAL_ASSIGNMENT_PREFIX = new RegExp(
   String.raw`(?:["'](?:${QUOTED_ASSIGNMENT_KEYS})["']\s*[:=]|\b(?:${HEADER_AND_ASSIGNMENT_KEYS})["']?\s*[:=])`,
@@ -178,7 +185,7 @@ const CODE_PRIMITIVE_TYPES = new Set([
 const CODE_IDENTIFIER = /^[A-Za-z_]{1,19}$/;
 const CODE_CALL = /^[A-Za-z_$][\w$.]*\([^)]*\)$/;
 const CODE_CALL_OPEN = /^[A-Za-z_$][\w$.]*\($/;
-const CODE_PROPERTY = /^[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+$/;
+const CODE_PROPERTY = /^[A-Za-z_$][A-Za-z_$]{0,18}(?:\.[A-Za-z_$][A-Za-z_$]{0,18})+$/;
 
 function caseTransitions(text: string): number {
   let count = 0;
@@ -363,6 +370,11 @@ export function findCredentialSpans(
     const start = match.index + prefixLen;
     spans.push({ start, end: match.index + match[0].length, replacement: REDACTED });
   }
+  for (const match of text.matchAll(UNCLOSED_QUOTED_ASSIGNMENT)) {
+    const prefixLen = match[1]!.length;
+    const start = match.index + prefixLen;
+    spans.push({ start, end: match.index + match[0].length, replacement: REDACTED });
+  }
 
   // 8. Credentials embedded in URLs (`scheme://user:pass@host`, `redis://:pass@host`,
   //    `https://token@host` -> `scheme://[redacted]@host`).
@@ -472,21 +484,11 @@ export function createStreamingRedactor(
   let suppressedWith: string | null = null;
   let finalizedScans = 0;
 
-  function processLine(
+  function processOpenLine(
     line: string,
     partial: boolean,
     commit: boolean,
   ): { text: string; skip: boolean; suppress: boolean } {
-    if (inPrivateKeyBlock) {
-      if (!line) return { text: "", skip: true, suppress: false };
-      const endMatch = PEM_END_TEST.exec(line);
-      if (endMatch) {
-        if (commit) inPrivateKeyBlock = false;
-        const after = line.slice(endMatch.index + endMatch[0].length);
-        if (after) return { text: streamPolicy.redactLine(after, { partial }), skip: false, suppress: false };
-      }
-      return { text: "", skip: true, suppress: false };
-    }
     if (!line) return { text: "", skip: false, suppress: false };
     if (PRIVATE_KEY_HEADER.test(line)) {
       if (privateKeyAction !== "collapse") {
@@ -510,6 +512,24 @@ export function createStreamingRedactor(
       return { text: streamPolicy.redactLine(collapsed, { partial }), skip: false, suppress: false };
     }
     return { text: streamPolicy.redactLine(line, { partial }), skip: false, suppress: false };
+  }
+
+  function processLine(
+    line: string,
+    partial: boolean,
+    commit: boolean,
+  ): { text: string; skip: boolean; suppress: boolean } {
+    if (inPrivateKeyBlock) {
+      if (!line) return { text: "", skip: true, suppress: false };
+      const endMatch = PEM_END_TEST.exec(line);
+      if (endMatch) {
+        if (commit) inPrivateKeyBlock = false;
+        const after = line.slice(endMatch.index + endMatch[0].length);
+        if (after) return processOpenLine(after, partial, commit);
+      }
+      return { text: "", skip: true, suppress: false };
+    }
+    return processOpenLine(line, partial, commit);
   }
 
   return {

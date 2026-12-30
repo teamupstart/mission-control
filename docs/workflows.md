@@ -4785,6 +4785,18 @@ Resubmit also preserves findings and assigned questions from a failed correction
 Inspector stops for operator action if it cannot safely preserve a reported
 issue or obligation, or if the correction fails. The merge stays on hold.
 
+If the daemon restarts during a call, Inspector confirms that the old worker
+has stopped and checks the frozen review inputs and sealed receipts. It keeps
+the verified work, runs the interrupted unit again with a new call ID and
+continues with any remaining units. A reply without a sealed receipt still
+counts toward spend and cannot decide the review. The replacement uses the
+existing call and retry allowances and leaves the deadline in place.
+
+Inspector can automatically restart a unit once per snapshot. A second
+interruption or a failed safety check keeps the merge on hold. Runs names the
+failed check. For an unchanged review with a verified checkpoint, use
+**Resubmit** to continue. A restart never waives the required review.
+
 After a stop, **Resubmit** on the same snapshot can continue at the first
 unfinished unit. Inspector rechecks the earlier receipts and their original
 audits, including the instructions for any correction already spent. Resubmitting
@@ -4796,7 +4808,9 @@ capability remain local to the original attempt.
 
 For diagnosis, look for `event=inspector_unit` in `daemon.log`. The entry
 identifies the unit role, decision, reason, reused and retried counts, and
-which assignment check failed with counts. It omits prompt and reply text,
+which assignment check failed with counts. A restart reports
+`workload_interrupted` or `unsealed_return`. Reused counts include reviewed
+units and syntheses, excluding inventory pages. The log omits prompt and reply text,
 repository paths and tool arguments.
 
 An ordinary review can finish in one call.

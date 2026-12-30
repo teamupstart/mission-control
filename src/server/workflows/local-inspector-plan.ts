@@ -9,7 +9,7 @@ import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { cleanCrlf } from "./repository-artifact/line-endings.ts";
 import { enumerate, InventoryGap, openInventory, type Inventory, type Subject, type Core, type Entry } from "./local-inspector-inventory.ts";
-import { bodies, core, indexEdits } from "./local-inspector-edits.ts";
+import { bodies, core, indexEdits, restoreLegacyContextLabels } from "./local-inspector-edits.ts";
 import { contentItem, renderAssignment, serialCapacity, sizingDigest, type ReviewCapacity } from "./local-inspector-assignment.ts";
 
 interface PlanInput extends Subject {
@@ -20,6 +20,7 @@ interface PlanInput extends Subject {
   context?: 0 | 3;
   reviewerEvidence?: string;
   resumable?: boolean;
+  legacyPages?: readonly string[];
 }
 
 // Serial dispatch fixes the tool and reply limits. Only the trusted context
@@ -315,6 +316,17 @@ export async function planLocalInspector(input: Options) {
       context, frame.prior.goal, input.resumable ? null : frame.prior.round, frame.frame, frame.prior.open]));
     const source = await enumerate({ ...input, signal }, index);
     const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial, input.lease.descriptor.worktree, input.reviewerEvidence !== undefined);
+    // Some version 1 operations already used the new labels. Prefer the
+    // current inventory. The ledger still requires the full root and identity.
+    if (input.legacyPages?.length && input.reviewerEvidence !== undefined && context === 0 && !input.resumable) {
+      let n = 0;
+      for (const page of pages(index)) {
+        if (sha256(JSON.stringify(page)) !== input.legacyPages[n++]) {
+          await restoreLegacyContextLabels(index, signal);
+          break;
+        }
+      }
+    }
     const view = input.lease.descriptor;
     const raw = frame.serial && view.worktreeTree !== input.publicationTree
       ? new Map(view.worktree.map(file => [file.path, file.blob])) : undefined;

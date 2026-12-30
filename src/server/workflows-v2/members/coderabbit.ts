@@ -4,7 +4,7 @@ import {
   codeRabbitUnverifiedWarning, effectiveWorkflowCommandTimeoutMs, formatCheckCommand, type CodeRabbitSeverity, type WorkflowPolicy,
 } from "@shared/workflow.ts";
 import { commandCheckoutsOf, type CommandCheckout } from "../checkouts.ts";
-import { OUTPUT_BYTES, keepOutput, plainOutput, sentence, type CommandParts } from "../command-rows.ts";
+import { keepFindings, plainOutput, sentence, type CommandParts } from "../command-rows.ts";
 import type { V2Files } from "../files.ts";
 import {
   CodeRabbitResultParser, captureCodeRabbitConfig, getWorkflowPolicy, probeCodeRabbit, resolveReviewComparison,
@@ -134,7 +134,7 @@ export function createCodeRabbit(deps: CodeRabbitDeps): RunSlot {
       `[${finding.severity}] ${several ? `${part.repoSlot}/` : ""}${where(finding)}\n${body(finding)}\n`,
     ))).join("\n");
     const parts: CommandParts = { ...(all.some((one) => one.ran) ? { ran: true } : {}), repos: all.map((one) => one.part) };
-    const { outputRef, lost } = keepOutput(files, Buffer.from(text).subarray(0, OUTPUT_BYTES));
+    const { outputRef, lost } = keepFindings(files, text);
     store.results.update(row.id, {
       parts, outputRef,
       exitCode: all.find((one) => one.part.outcome === "failed")?.part.exitCode ?? all.find((one) => one.part.exitCode !== null)?.part.exitCode ?? null,

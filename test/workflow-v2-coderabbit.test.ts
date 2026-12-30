@@ -94,6 +94,15 @@ test("findings go back with their file and line, smaller ones are only counted, 
   assert.deepEqual(left(f), []);
 });
 
+test("a list of findings that is too long keeps its start, and says so", async () => {
+  const f = await reviewed({ script: { verifiedSeverities: Array(900).fill("minor") } });
+  const kept = f.v2.files.read(f.row("rabbit").outputRef)!;
+  assert.equal(kept.length, 64 * 1_024);
+  assert.match(kept.toString("utf8"), /^\[minor\] README\.md:1\nSynthetic minor verified finding 1\n/);
+  assert.equal(f.row("rabbit").outcome, "passed");
+  assert.match(f.row("rabbit").note!, /only the first 64 KB is kept/);
+});
+
 test("a severity set for the repository decides what holds the work back", async () => {
   const f = await reviewed({ script: { verifiedSeverities: ["minor"] } }, (at) => at.setCommand("coderabbit", ["coderabbit", "review"], {
     overrides: [{ repoRoot: at.repo, command: [], review: { kind: "coderabbit", baseRef: null, severity: "minor" } }],

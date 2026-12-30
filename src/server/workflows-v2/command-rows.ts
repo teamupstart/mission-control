@@ -79,6 +79,16 @@ export function keepOutput(files: V2Files, data: Buffer): { outputRef: string | 
   }
 }
 
+/** Keep a list of findings: its start, up to a whole character, and a note when some of it didn't fit. */
+export function keepFindings(files: V2Files, text: string): { outputRef: string | null; lost: string[] } {
+  const data = Buffer.from(text);
+  if (data.length <= OUTPUT_BYTES) return keepOutput(files, data);
+  let end = OUTPUT_BYTES;
+  while ((data[end]! & 0xc0) === 0x80) end -= 1;
+  const kept = keepOutput(files, data.subarray(0, end));
+  return kept.outputRef ? { ...kept, lost: ["Its output was too long, so only the first 64 KB is kept."] } : kept;
+}
+
 /** Printed text without colours, other control characters and secrets, so it can be typed and shown. */
 export function plainOutput(text: string): string {
   const plain = stripVTControlCharacters(text).replace(/\r\n?/g, "\n");

@@ -19,7 +19,7 @@ import { boundedSection } from "../../review/prompt.ts";
 import { readStandardsFromGitTree } from "../../standards.ts";
 import { scrubSecrets } from "../../util/scrub-secrets.ts";
 import { commandCheckoutsOf, type CommandCheckout } from "../checkouts.ts";
-import { OUTPUT_BYTES, keepOutput, partsOf, type CommandParts } from "../command-rows.ts";
+import { keepFindings, partsOf, type CommandParts } from "../command-rows.ts";
 import { copiedFile } from "../copy.ts";
 import { splitPatch } from "../diff-text.ts";
 import type { V2Files } from "../files.ts";
@@ -111,7 +111,7 @@ export function createLocalInspector(deps: LocalInspectorDeps): RunSlot {
         };
       }),
     };
-    const { outputRef, lost } = keepOutput(files, Buffer.from(text).subarray(0, OUTPUT_BYTES));
+    const { outputRef, lost } = keepFindings(files, text);
     const notes = [...asked.notes, ...lost, ...left.map((checkout) => `${NAME} didn't review ${checkout.copy.name}: ${why(checkout)}`)].join(" ");
     store.results.update(row.id, { parts, note: notes || null, outputRef });
     const summary = [

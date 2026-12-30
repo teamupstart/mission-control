@@ -114,6 +114,19 @@ test("findings that can't be stored lose neither the result nor that it ran", as
   assert.equal(calls.length, 1);
 });
 
+test("a list of findings that is too long keeps its start in whole characters, and says so", async () => {
+  // Each title is one byte longer, so whichever byte the limit falls on, one of these cuts a character.
+  for (const pad of ["", "a", "aa"]) {
+    const findings = Array.from({ length: 12 }, (_, index) => ({ ...found("minor", `${pad}Finding ${index}`), body: "€".repeat(3_000) }));
+    const { f } = await inspected(() => ({ ...CLEAN, findings }));
+    const kept = f.v2.files.read(f.row("inspector").outputRef)!;
+    assert.ok(kept.length <= 64 * 1_024 && kept.length > 64 * 1_024 - 3, String(kept.length));
+    assert.ok(kept.toString("utf8").endsWith("€"), "no broken character");
+    assert.equal(f.row("inspector").outcome, "passed");
+    assert.match(f.row("inspector").note!, /only the first 64 KB is kept/);
+  }
+});
+
 test("only what reaches the severity holds the work back, and the rest is named", async () => {
   const both = { summary: "Two things.", findings: [found("minor", "A small one"), found("major", "A big one")], resolved: [] };
   const { f } = await inspected(() => both);

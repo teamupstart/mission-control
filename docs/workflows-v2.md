@@ -79,6 +79,9 @@ trusted, its allowed runs are used up, or it can't run for about an hour. It nev
 judge limit, or when no repair rounds are left, it is switched off for the run. It runs nothing, so it
 also works while Commands are switched off.
 
+Of CodeRabbit's and Local Inspector's lists of findings, the first 64 KB are kept, with a note when a
+list was longer. The findings that go back to the session don't depend on it.
+
 ## A run keeps itself going
 
 **A session that forgets to submit** is reminded once, two minutes after it stopped. If it stops

@@ -688,3 +688,16 @@ test("only a ready preview counts as shown", () => {
   assert.equal(isReadyPreview(`${heading}\n\nCannot start yet: Repo is not set.\n\nPrompt, verbatim:\n-----\nx\n-----`), false);
   assert.equal(isReadyPreview("Mission Control refused: no"), false);
 });
+
+test("after a preview only a clear go-ahead releases the hold", () => {
+  say("Run this in Mission Control, but show me a preview first");
+  runGatePreviewShown(runGateTurn());
+  runGateTurnComplete("Start it?", undefined);
+  for (const reply of ["Yes, after CI passes", "How is CI looking?", "use opus", "what does the second one do"]) {
+    runGatePrompt(typed(reply));
+    assert.notEqual(runGateTaskRefusal(START), null, reply);
+    runGateTurnComplete("Noted.", undefined);
+  }
+  runGatePrompt(typed("CI passed, go ahead"));
+  assert.equal(runGateTaskRefusal(START), null);
+});

@@ -1,4 +1,4 @@
-import { asksPreview, callsOff, defersStart, followUpTiming, startTimingFor, type StartTiming } from "@shared/home-dispatch.ts";
+import { asksPreview, callsOff, followUpTiming, releasesStart, startTimingFor, type StartTiming } from "@shared/home-dispatch.ts";
 import {
   DISPATCH_BACKLOG_LINE,
   RUN_BACKLOG_LINE,
@@ -66,9 +66,9 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Start
   const matched = startTimingFor(prompt.text);
   const startMode = g.pending ? followUpTiming(g.startMode, prompt.text) : (matched ?? "now");
   // Asked for, a preview is still owed through any clarification until one has been shown and answered,
-  // and an answer that puts the start off releases nothing.
+  // and only a clear go-ahead releases it: a deferral or a status question keeps it.
   const asked = asksPreview(prompt.text);
-  const held = g.pending && g.previewFirst && (!g.previewShown || defersStart(prompt.text));
+  const held = g.pending && g.previewFirst && (!g.previewShown || !releasesStart(prompt.text));
   g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst: asked || held, previewShown: !asked && held && g.previewShown, turn: g.turn + 1 };
   // The hint says what the gate will allow, which a clarification can leave different from the reply's own words.
   return matched === null ? null : startMode;

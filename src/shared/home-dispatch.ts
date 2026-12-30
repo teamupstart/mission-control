@@ -381,6 +381,15 @@ export function asksPreview(message: string): boolean {
   return PREVIEW_FIRST.test(withoutQuotedText(message));
 }
 
+/** Where a reply can give a go-ahead: its start, or after punctuation or a joining word. */
+const GO_AHEAD = /(?:^\W*|[.!,;:]\s*|\b(?:and|so|then|now|please)\s+)(?:yes|yep|yeah|yup|sure|ok|okay|approved?|go|go ahead|go for it|do it|proceed|ship it|send it|start|run|launch|file|looks good|looks great|sounds good|lgtm|that works|perfect|confirmed?)\b/i;
+
+/** Whether a reply clearly lets a held start go: a go-ahead that is no question and puts nothing off. */
+export function releasesStart(reply: string): boolean {
+  const own = withoutQuotedText(reply);
+  return !own.includes("?") && !defersStart(reply) && GO_AHEAD.test(own);
+}
+
 /** Whether a reply puts the start off: "yes, after CI passes", "not yet". */
 export function defersStart(reply: string): boolean {
   return /\b(?:after|once|when|until|unless|before|if|later|tomorrow|tonight|wait|hold (?:off|on)|not yet)\b/i.test(withoutQuotedText(reply));

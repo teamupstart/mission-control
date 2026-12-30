@@ -705,3 +705,10 @@ test("a preview that cannot start yet is not the preview the operator asked for"
   transcript("blocked", previewFirst, ...blocked, said("Which repository?"), "repo", toolCall("toolu_after"));
   assert.match(await refusalOf({ ...real(), sessionId: "blocked", toolUseId: "toolu_after" }), /asked for a preview first/);
 });
+
+test("a status question after a deferral releases nothing", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  transcript("status", previewFirst, ...dryRun("toolu_st"), said("Start it?"), "Yes, after CI passes", said("I will wait."), "How is CI looking?", toolCall("toolu_q"));
+  assert.match(await refusalOf({ ...real(), sessionId: "status", toolUseId: "toolu_q" }), /asked for a preview first/);
+});

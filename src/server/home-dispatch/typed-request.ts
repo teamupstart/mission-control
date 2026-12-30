@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { claudeProjectDir, CLAUDE_PROJECTS_DIR } from "../harness/claude/project-dir.ts";
 import { asksToFinish, endsWithQuestion } from "@shared/headless-run-gate.ts";
 import { isReadyPreview } from "@shared/home-dispatch-run-task.ts";
-import { asksPreview, callsOff, defersStart, startTimingFor } from "@shared/home-dispatch.ts";
+import { asksPreview, callsOff, releasesStart, startTimingFor } from "@shared/home-dispatch.ts";
 import { assistantTurnOf, succeededCallsOf, typedPromptOf } from "../harness/claude/transcript.ts";
 
 // What the person typed in the Claude Code session that is calling `run_task`, read from that
@@ -120,7 +120,7 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
         retired = typed.length;
         standing = false;
       }
-      if (previewShown && !defersStart(prompt)) previewOwed = previewShown = false;
+      if (previewShown && releasesStart(prompt)) previewOwed = previewShown = false;
       // A reply to a question continues the request; naming Mission Control otherwise starts another.
       const named = startTimingFor(prompt) !== null;
       const replying = standing && said !== null && endsWithQuestion(said);

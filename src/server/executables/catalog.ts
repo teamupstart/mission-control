@@ -216,7 +216,7 @@ export const FIXED_OS_EXECUTABLES = {
   // LaunchServices' own listing of running apps and the coalition each one started. The OS's tool at its
   // fixed path, so nothing selects between candidates; a missing or failing one means "unknown", never "empty".
   lsappinfo: "/usr/bin/lsappinfo",
-  // macOS utility clamp for SDK sessions and background priority for checks and Git readers.
+  // macOS utility clamp for SDK sessions and checks, background priority for Git readers.
   taskpolicy: MACOS_TASKPOLICY_PATH,
 } as const;
 

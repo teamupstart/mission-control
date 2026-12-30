@@ -152,6 +152,8 @@ export type CheckExecutionResult =
    */
   | (CheckInfrastructureFailure & {
     started?: boolean;
+    /** Either deadline expired while the supervisor still held the launch gate. */
+    supervisorTimedOut?: true;
     ranNothing?: boolean;
     /** The executor withheld the result because it could not account for the worktree. */
     cleanupFailed?: true;

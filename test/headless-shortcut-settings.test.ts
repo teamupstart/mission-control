@@ -52,6 +52,22 @@ test("each warning level matches the table, and no default asks for confirmation
   assert.equal(chordWarning("sessions", "cmd+ctrl+k")?.level, "note");
 });
 
+test("ctrl+shift and a letter is judged as the key a plain terminal sends for it", () => {
+  assert.deepEqual(chordWarning("sessions", "ctrl+shift+s"), {
+    level: "confirm",
+    message: `Many terminals send ctrl+shift+s as ctrl+s, so it may never fire there (ctrl+s is Claude Code's "stash prompt")`,
+  });
+  assert.equal(chordWarning("inbox", "ctrl+shift+z")?.message, `Many terminals send ctrl+shift+z as ctrl+z, so it may never fire there (ctrl+z is Claude Code's "suspend")`);
+  assert.equal(chordWarning("inbox", "ctrl+shift+q")?.message, "Many terminals send ctrl+shift+q as ctrl+q, so it may never fire there");
+  for (const chord of ["ctrl+shift+c", "ctrl+shift+d", "ctrl+shift+m", "shift+ctrl+h", "control+shift+i"]) {
+    assert.equal(chordWarning("sessions", chord)?.level, "refused", chord);
+  }
+  assert.equal(chordWarning("jump", "ctrl+shift+r")?.level, "confirm");
+  assert.equal(chordWarning("sessions", "ctrl+alt+shift+c")?.level, "confirm", "alt keeps it apart from ctrl+c");
+  assert.equal(chordWarning("sessions", "alt+shift+p"), null, "a terminal keeps Shift with alt alone");
+  assert.equal(chordWarning("sessions", "ctrl+shift+f5"), null, "only letters lose Shift");
+});
+
 test("a screen row renames only its own entry, in place, and keeps everything else", () => {
   const file = setup();
   chat(file)["ctrl+shift+z"] = "command:compact";

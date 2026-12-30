@@ -83,8 +83,15 @@ test("headless shortcuts: the group edits Claude Code's keybindings file, warns,
   await expect(row("Sessions")).toContainText(`Replaces Claude Code's "history search"`);
   expect(chat()).toMatchObject({ "ctrl+r": "command:mission-key-sessions", "ctrl+shift+z": "command:compact" });
 
-  // A key the person bound is refused.
+  // Ctrl+Shift+letter asks first, since many terminals drop the Shift.
+  await press("Sessions", "Control+Shift+S");
+  await expect(confirm).toContainText("Many terminals send ctrl+shift+s as ctrl+s");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  expect(chat()["ctrl+shift+s"]).toBeUndefined();
+
+  // A key the person bound is refused, even once confirmed.
   await press("Sessions", "Control+Shift+Z");
+  await confirm.getByRole("button", { name: "Save anyway" }).click();
   await expect(group.getByRole("alert")).toContainText("already runs command:compact");
   expect(chat()["ctrl+shift+z"]).toBe("command:compact");
 

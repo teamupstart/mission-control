@@ -493,6 +493,8 @@ A key that the file binds to anything else, or unbinds with `null`, or that woul
 | Confirm and note | `ctrl+r`, `ctrl+o`, `ctrl+b`, `ctrl+j`, `ctrl+v`, `ctrl+a`, `ctrl+e`, `ctrl+k`, `ctrl+u`, `ctrl+w`, `ctrl+y` | Asks before saving, and the row says what it replaces |
 | Note only | Any other Claude Code default | The row says what it replaces, such as `Replaces Claude Code's "stash prompt"` |
 
+Many terminals send `ctrl+shift+<letter>` as `ctrl+<letter>`, unless they report extended keys, and the daemon cannot tell which terminal you use. Such a key is refused when the key without Shift is refused, and otherwise asks before saving, naming the risk that it never fires there.
+
 The list of Claude Code's defaults is `src/shared/claude-default-keys.ts`; recheck it at each Claude Code upgrade. `mission_settings` can find and get the six values (`headlessShortcuts.sessions` and the rest) and cannot set them. The file is the one in the daemon's `$CLAUDE_CONFIG_DIR`, else `~/.claude`, so a daemon started without a variable your shell sets reads a different file. The rules are `src/shared/headless-shortcut-settings.ts` and the routes `src/server/headless-keybindings.ts`; `test/headless-shortcut-settings.test.ts` and `e2e/specs/headless-shortcuts-settings.spec.ts` cover them.
 
 ## The v2 mod's launcher (preview)

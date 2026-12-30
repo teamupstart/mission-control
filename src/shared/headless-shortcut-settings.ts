@@ -93,6 +93,19 @@ export function chordWarning(row: HeadlessRowId, chord: string): ChordWarning | 
   if (!parts.some((mod) => mod === "ctrl" || mod === "alt") && !/^f\d{1,2}$/.test(name)) {
     return { level: "refused", message: "Not saved: use ctrl or alt, or the key could no longer be typed." };
   }
+  // Without extended key reporting a terminal drops Shift from ctrl and a letter, so the key is
+  // judged by what it may arrive as too. The daemon cannot know which terminal is in use.
+  if (parts.includes("ctrl") && parts.includes("shift") && /^[a-z]$/.test(name)) {
+    const plain = parts.filter((part) => part !== "shift").join("+");
+    const lost = `many terminals send ${key} as ${plain}`;
+    const never = REFUSED_KEYS[plain];
+    if (never) return { level: "refused", message: `Not saved: ${lost}, and ${never}.` };
+    const does = CLAUDE_DEFAULT_KEYS[plain]?.does;
+    return {
+      level: "confirm",
+      message: `${lost[0]!.toUpperCase()}${lost.slice(1)}, so it may never fire there${does ? ` (${plain} is Claude Code's "${does}")` : ""}`,
+    };
+  }
   const known = CLAUDE_DEFAULT_KEYS[key];
   if (known) return { level: known.confirm ? "confirm" : "note", message: `Replaces Claude Code's "${known.does}"` };
   if (key === "ctrl+x" && row !== "jump") return { level: "note", message: `Replaces Claude Code's "ctrl+x shortcuts"` };

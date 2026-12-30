@@ -1058,6 +1058,19 @@ checks the ordered receipts, workload and spend records, audits and active autho
 Only a published aggregate pass qualifies for a Shipping match on the same tree
 and base. An incomplete result never qualifies.
 
+Version 2 automatic operations use a stable manifest and unit key. The prompt
+labels the submission round as current. Text artifacts and image captions
+keep their original capture round, so inheriting them on Resubmit leaves
+the prompt unchanged.
+The submission, round, segment and attempt still identify the writer. At a
+stop the gap record seals the accepted chain, recovery instruction digests,
+issues from the failed correction and any preceding attempt. An unchanged resubmission within the same review
+of the same run and node may replay this prefix. The daemon verifies every
+source chain before dispatch and again at publication. It replays each unit
+through the verifier against its original call and audit, with the newly
+computed input digest. Calls, cost and receipts remain on the original attempt.
+No graph receipt or previous aggregate crosses submissions.
+
 ### Automatic recovery limits
 
 Both automatic policies share the outer call and time limits below.
@@ -1069,7 +1082,14 @@ An invalid closure uses the affected reviewer's one correction. Its replacement
 gets fresh reads and handles. Completed units stay accepted, and the correction
 retains new findings and questions from the rejected reply. Another invalid
 closure stops with `resolution` and keeps the merge on hold for Inspector.
-Earlier `automatic-v1` submissions retain the focused checks described below.
+The same correction covers malformed replies, assignment mismatches and
+conflicting closures. A later report of a previously closed issue requires
+a fresh review of the contradiction and keeps the finding open. Only assigned
+questions and findings on changed paths may carry forward. Unverifiable
+obligations, including those detected while rejecting malformed structured
+output, stop the review. A failed correction cannot buy another correction
+through Resubmit. Earlier `automatic-v1` submissions retain the focused checks
+described below.
 
 Schema 155 adds progress and retry records alongside the existing operation.
 For N admitted units, allow one binary subdivision each. Budget N refused

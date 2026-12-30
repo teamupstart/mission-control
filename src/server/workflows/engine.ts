@@ -2454,6 +2454,9 @@ export class WorkflowEngine {
         automatic ? { inspectorCondition: "snapshot" } : undefined);
       return;
     }
+    // Existing operations must rebuild their original prompt and attempt-local IDs.
+    const legacyInspector = inspector && automatic && this.store.transact(db =>
+      db.prepare("SELECT version FROM workflow_inspector_operations WHERE attempt_id=?").get(claimed.id)?.version === 1);
     const serial = automatic ? { context: 0 as const } : this.serialInspector;
     const serialAuthorized = () => !signal.aborted && !shutdown.aborted && !localInspectorDenial(
       liveInspectorGrants(automatic, getInspectorConfig()), this.workflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -2466,7 +2469,7 @@ export class WorkflowEngine {
           automatic,
           loginResumed: credentials?.loginResumed,
           reviewer: context.data.evidence.localInspectorPolicy === "reviewer-v1"
-            ? { evidence: reviewerEvidence(context.data.evidence, claimed.checkEvidence ?? [], submission.round, reviewHead) } : undefined,
+            ? { evidence: reviewerEvidence(context.data.evidence, claimed.checkEvidence ?? [], submission.round, reviewHead, !!legacyInspector) } : undefined,
           ...liveInspectorGrants(automatic, inspector),
           captured: context.data.evidence.localInspectorEnabled,
           hasArtifact: () => this.store.hasActiveRepositoryClaim(submission.id),
@@ -2484,7 +2487,7 @@ export class WorkflowEngine {
             waitForLogin: (callId, timeout, deadline) =>
               this.inspectorLogins.park(run.id, claimed, callId, credentials!, timeout, deadline),
             store: this.store, review: this.repositoryReview, schedule: this.limit, resolve: () => resolveInspector(inspector),
-            signal: AbortSignal.any([signal, shutdown]), ...serial, automatic,
+            signal: AbortSignal.any([signal, shutdown]), ...serial, automatic, legacy: !!legacyInspector,
             changed: automatic ? () => this.onRunChanged(run.id) : undefined,
             onReviewStart: limitMs => this.startStepLimit(claimed.id, limitMs),
             runId: run.id, nodeId: node.id, attemptId: claimed.id, submissionId: submission.id,

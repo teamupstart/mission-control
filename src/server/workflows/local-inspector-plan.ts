@@ -19,6 +19,7 @@ interface PlanInput extends Subject {
   open: readonly LocalInspectorFinding[];
   context?: 0 | 3;
   reviewerEvidence?: string;
+  resumable?: boolean;
 }
 
 // Serial dispatch fixes the tool and reply limits. Only the trusted context
@@ -47,7 +48,7 @@ function framing(input: Options) {
   }
   const prior = { goal: input.goal, round: input.round, open: input.open.map(f => ({ ...f })) };
   const render = (diff: string, changedPaths: string[]) => input.serial
-    ? buildInspectorUnitPrompt({ ...prior, diff, changedPaths, reviewerEvidence: input.reviewerEvidence })
+    ? buildInspectorUnitPrompt({ ...prior, round: input.resumable ? "current" : prior.round, diff, changedPaths, reviewerEvidence: input.reviewerEvidence })
     : buildLocalReviewPrompt({ ...prior, diff, changedPaths }).prompt;
   const frame = render("", []);
   const budget = Math.min(available - Buffer.byteLength(frame), PERSONA_WORKLOAD_PROMPT_CHARS - frame.length);
@@ -308,10 +309,10 @@ export async function planLocalInspector(input: Options) {
     signal.throwIfAborted();
     const index = store = openInventory(input);
     const context = input.context ?? 3;
-    const hash = createHash("sha256").update(JSON.stringify([1, input.submissionId, input.artifactDigest,
+    const hash = createHash("sha256").update(JSON.stringify([input.resumable ? 2 : 1, input.resumable ? null : input.submissionId, input.artifactDigest,
       input.comparison.baseRef, input.comparison.baseTip, input.comparison.mergeBase, input.reviewedCommit,
       input.publicationTree, input.lease.descriptor.policyVersion, input.model, frame.capacity, frame.cap,
-      context, frame.prior.goal, frame.prior.round, frame.frame, frame.prior.open]));
+      context, frame.prior.goal, input.resumable ? null : frame.prior.round, frame.frame, frame.prior.open]));
     const source = await enumerate({ ...input, signal }, index);
     const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial, input.lease.descriptor.worktree, input.reviewerEvidence !== undefined);
     const view = input.lease.descriptor;

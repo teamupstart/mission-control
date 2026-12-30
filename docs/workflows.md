@@ -4764,6 +4764,28 @@ If a reviewer cites invalid proof to close a finding, Inspector retries just
 that reviewer once with fresh evidence. A second rejection keeps the merge
 on hold. Only Inspector can provide the required audit from its own review call.
 
+If a reply is malformed, mismatches its assignment or contradicts a finding
+by claiming it was resolved, Inspector can ask that unit once for a correction.
+The extra call spends the existing work and retry allowance. A clean replacement
+cannot erase a finding on a changed path or a question tied to an assigned item.
+Resubmit also preserves findings and assigned questions from a failed correction.
+Inspector stops for operator action if it cannot safely preserve a reported
+issue or obligation, or if the correction fails. The merge stays on hold.
+
+After a stop, **Resubmit** on the same snapshot can continue at the first
+unfinished unit. Inspector rechecks the earlier receipts and their original
+audits, including the instructions for any correction already spent. Resubmitting
+does not grant another automatic correction for that unit. A change to the head,
+publication tree, base, repository snapshot, review plan, prompt, supplied
+evidence, prior findings or reviewer settings requires a full review. Only a
+complete verified review can pass. Older checkpoints created before this
+capability remain local to the original attempt.
+
+For diagnosis, look for `event=inspector_unit` in `daemon.log`. The entry
+identifies the unit role, decision, reason, reused and retried counts, and
+which assignment check failed with counts. It omits prompt and reply text,
+repository paths and tool arguments.
+
 An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout
 applies to each workload. The first response spends one execution for the

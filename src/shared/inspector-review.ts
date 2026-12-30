@@ -118,3 +118,15 @@ export const InspectorUnitSchema = z.strictObject({
 }).refine(v => new TextEncoder().encode(JSON.stringify(v)).length < INSPECTOR_UNIT_REPLY_BYTES,
   "Local Inspector reply exceeded its budget");
 export type InspectorUnit = z.infer<typeof InspectorUnitSchema>;
+
+// An invalid envelope cannot supply trusted findings or evidence. Carry only
+// a refusal bit across the worker boundary so a retry cannot erase them.
+export function hasInspectorObligations(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  const links = row.interactions;
+  // Compatible search hits are recovered independently from the audit.
+  return (links != null && (!Array.isArray(links) || links.some(link => link?.disposition !== "compatible"))) ||
+    ["findings", "gaps", "resolved"].some(key =>
+      row[key] != null && (!Array.isArray(row[key]) || row[key].length > 0));
+}

@@ -457,7 +457,7 @@ A screen's own combination closes it, and another's switches straight to it. Eac
 
 **Where a combination reaches the mod.** Claude Code runs a `command:` binding only while its prompt, or a band above it, has the keyboard. While the docked pane has it, the mod receives the key itself and does the same thing. While a pane has the **whole window** (a followed session), Claude Code delivers neither, so press Esc first; the pane says so.
 
-**Launcher steps.** `ctrl+q` opens the Inbox there too, so the Prompt step has no backlog key: use its **Save to the backlog** row. No key takes its place, so this save needs a pointer or the focus ring.
+**Launcher steps.** `ctrl+q` opens the Inbox there too, so the Prompt step has no backlog key: use its **Save to the backlog** row. No key takes its place, so this save needs a pointer or the focus ring. A screen combination pressed on the Live delivery question answers it with no, so nothing is turned on or filed and your words go back in the box, then moves as usual.
 
 **Step 0 results.** Whether each key reaches Mission Control, on Claude Code 2.1.358 in tmux 3.8 with an isolated config and a probe mod. "Binding" is the `command:` keybinding; "mod" is the key arriving at the mod as `ui.key`.
 

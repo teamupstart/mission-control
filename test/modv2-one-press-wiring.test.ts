@@ -42,7 +42,9 @@ const waiting = (taskId: string, changedAt: number) => ({
 });
 
 /** A started mod. `needsYou` is the daemon's order, oldest first; the items are listed the other way round. */
-async function start({ onePress = true, needsYou = [] as string[], denyFocus = "", bound = COMBOS as Record<string, string> } = {}) {
+async function start({ onePress = true, needsYou = [] as string[], denyFocus = "", bound = COMBOS as Record<string, string>, needsLive = false } = {}) {
+  // The words the mod put back in the prompt box.
+  const refilled: unknown[] = [];
   // What the keybindings file holds now; a test changes it as setup would.
   const bindings = { ...bound };
   const shown = new Set<string>();
@@ -68,8 +70,8 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
   const repo = { name: "mission-control", path: "/repo", trusted: true, refusal: null };
   const model = { id: "opus-5-5", label: "Opus 5.5", efforts: ["high"], defaultEffort: "high" };
   const choices = {
-    kind: "bugfix", kindLabel: "Fix a bug", afterWorkApplies: true, liveEnabled: true,
-    afterWork: [{ value: "wf-bug", label: "Bug Fix Review", default: true, needsLive: false }],
+    kind: "bugfix", kindLabel: "Fix a bug", afterWorkApplies: true, liveEnabled: !needsLive,
+    afterWork: [{ value: "wf-bug", label: "Bug Fix Review", default: true, needsLive }],
     agents: [{ value: "claude", label: "Claude Code", defaultModel: "opus-5-5", defaultEfforts: [], defaultEffort: null, models: [model] }],
   };
   // Set to hold the next registration until the test lets it go.
@@ -83,6 +85,7 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     "store.get": () => undefined,
     "fs.read": (path: unknown) => (path === "/home/test/.claude/keybindings.json" ? JSON.stringify({ bindings: [{ context: "Chat", bindings }] }) : "{}"),
     "prompt.read": () => ({ text: "the retry test flakes", cursor: 0 }),
+    "prompt.fill": (input: unknown) => void refilled.push(input),
     "http.fetch": (url: unknown, options?: unknown) => {
       const path = String(url);
       if (path.endsWith("/dispatch/run")) filed.push(JSON.parse(String((options as { body?: string }).body)));
@@ -154,6 +157,9 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     },
     /** What `/clear` and a resume raise: a new wiring for the conversation that loaded. */
     swapConversation: () => raise("session.load", {}, { id: "s2" }),
+    refilled,
+    /** The person presses Enter on the launcher's Prompt. */
+    submit: (text: string) => raise("prompt.submit", { text, origin: { kind: "composer" } }),
     filed,
     bindings,
     focused,
@@ -200,6 +206,21 @@ test("a press still waiting on the daemon when the conversation is swapped opens
 
   assert.equal(mod.shown.size, 0);
 });
+
+for (const [name, command] of [["its own", "mission-key-launcher"], ["another screen's", "mission-key-sessions"]] as const) {
+  test(`${name} combination dismisses the Live delivery question and files nothing`, async () => {
+    const mod = await start({ needsLive: true });
+    await mod.command("mission-control-dispatch", "bugfix");
+    await mod.submit("the retry test flakes");
+    assert.deepEqual(mod.filed, [], "the question is waiting");
+
+    await mod.command(command);
+    assert.ok(mod.refilled.length > 0, "the words are back in the box");
+    assert.deepEqual(mod.filed, []);
+    // The question is gone: Enter is an ordinary prompt again, not one the launcher holds.
+    assert.equal((await mod.submit("an ordinary prompt")).reachedEngine, true);
+  });
+}
 
 test("with the preview off the pane passes a bound combination on", async () => {
   const mod = await start({ onePress: false });

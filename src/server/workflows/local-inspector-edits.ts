@@ -766,6 +766,35 @@ function editsClearRedaction(entry: Entry, data: Bodies) {
   return true;
 }
 
+function entryChecks(pair: Pair, reviewer: boolean, gap: Entry["gap"]) {
+  const { oldMode, newMode } = pair;
+  const checks = reviewer ? [] : ["group", "consumers", "registrations", "schema-readers-writers", "tests"];
+  if (oldMode !== newMode) checks.push("metadata");
+  if (oldMode === "120000" || newMode === "120000") checks.push("literal-link");
+  if (gap) checks.push(gap);
+  if (pair.status !== "A" && pair.oldId !== pair.newId) checks.push("removed-symbols", "surviving-callers");
+  if (pair.status === "D") checks.push("absence");
+  return checks;
+}
+
+// Before the shared redactor, short assignments in unchanged lines didn't
+// add a context label. This is a candidate for matching old hashes only.
+// Never use this historical pattern to decide which source bytes are safe.
+const oldAssignment = /\b(password|passwd|secret|token|api[-_]?key|access[-_]?key|client[-_]?secret)\b\s*[:=]\s*(["'][^"'\n]{8,}["']|[A-Za-z0-9+/=_-]{20,})/i;
+
+export async function restoreLegacyContextLabels(store: Inventory, signal: AbortSignal) {
+  for (const { entry, save } of store.rows()) {
+    // Only editsClearRedaction can produce "context". Keep the exact ranges
+    // it allowed. No body, withheld edit, or unchanged line can be restored.
+    if (entry.withheld !== "context") continue;
+    const data = await bodies(store, entry, signal);
+    if ([data.old, data.new].some(bytes => oldAssignment.test(bytes.toString()))) continue;
+    delete entry.withheld;
+    entry.checks = entryChecks(entry, true, null);
+    save();
+  }
+}
+
 export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal,
   serial = false, worktree?: readonly WorktreeFile[], reviewer = false) {
   let expanded = 0, gaps = 0, single = source.count > 0 && source.count <= REVIEW_PROMPT_CAPS.changedPathRows;
@@ -779,12 +808,7 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
     expanded += (data?.old.length ?? 0) + (data?.new.length ?? 0);
     if (expanded > 1024 ** 3) throw new InventoryGap("quota", pair.id);
     single &&= !gap && expanded <= diffLimit && pair.status !== "T" && /^[\w./ -]+$/.test(path!);
-    const checks = reviewer ? [] : ["group", "consumers", "registrations", "schema-readers-writers", "tests"];
-    if (oldMode !== newMode) checks.push("metadata");
-    if (oldMode === "120000" || newMode === "120000") checks.push("literal-link");
-    if (gap) checks.push(gap);
-    if (pair.status !== "A" && pair.oldId !== pair.newId) checks.push("removed-symbols", "surviving-callers");
-    if (pair.status === "D") checks.push("absence");
+    const checks = entryChecks(pair, reviewer, gap);
     const entry: Entry = {
       ...pair, oldBytes: data && oldMode !== "160000" ? data.old.length : null,
       newBytes: data && newMode !== "160000" ? data.new.length : null,

@@ -276,7 +276,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   // Keep the keyboard hints and stage captions. Give the selected members' statuses room
   // before the glyph legend, and fill any space left with details and decorative gaps.
   const stageRows = stages.map((_, i) => stageRow(i));
-  const available = frame.maxRows - 3 - stageRows.reduce((count, row) => count + row.length, 0);
+  const available = frame.maxRows - 3 - (frame.chord ? 1 : 0) - stageRows.reduce((count, row) => count + row.length, 0);
   const footer = available - hint.length < headings.size ? keys : hint;
   const remaining = Math.max(0, available - footer.length);
   const gaps = Math.min(3, Math.max(0, remaining - Math.min(Math.max(2, headings.size), lines.length)));

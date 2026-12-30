@@ -176,7 +176,8 @@ function screenKeycap(snapshot: Pick<InboxSnapshot, "shortcuts">, screen: keyof 
 /** The pane's header: its two ways in, each with its combination, the one showing lit. */
 function screenHeader(snapshot: InboxSnapshot): InboxNode[] {
   if (!onePress(snapshot)) return [];
-  const inbox = snapshot.tab === "needs-you";
+  // An open conversation is Sessions, as `paneScreen` has it, whichever tab it was opened from.
+  const inbox = snapshot.tab === "needs-you" && !snapshot.chat;
   const entry = (name: string, screen: "sessions" | "inbox", lit: boolean): PaneSpan[] => {
     const cap = screenKeycap(snapshot, screen);
     return [span(name, lit ? "strong" : "meta"), ...(cap ? [span(` ${cap}`, "meta")] : [])];

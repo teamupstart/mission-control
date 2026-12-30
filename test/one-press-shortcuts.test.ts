@@ -157,6 +157,30 @@ test("with no daemon, a file holding both modes' commands keeps both as they are
   assert.equal((await checkKeys(down.deps)).status, "ok");
 });
 
+test("a longer chord bound in Global is reported as Global's", () => {
+  const { skipped } = mergeShortcuts({ bindings: [{ context: "Global", bindings: { "ctrl+f x": "command:their-own" } }] }, true);
+  assert.deepEqual(skipped, [{ context: "Global", chord: "ctrl+f x", action: "command:their-own" }]);
+});
+
+test("doctor finds a leftover combination however it is spelled", async () => {
+  const off = rig(false);
+  const installed = mergeShortcuts(null, false).next;
+  chat(installed)["Control+S"] = "command:mission-key-sessions";
+  off.write(installed);
+  const check = await checkKeys(off.deps);
+  assert.match(check.message, /one-press shortcuts are off, but ctrl\+s are still bound/);
+});
+
+test("doctor asks the daemon once, so a daemon that goes away mid-check hides nothing", async () => {
+  const off = rig(false);
+  off.write(mergeShortcuts(null, true).next);
+  let asked = 0;
+  const once: SetupDeps["fetch"] = (...args) => (asked++ === 0 ? off.deps.fetch(...args) : Promise.reject(new Error("connection refused")));
+  const check = await checkKeys({ ...off.deps, fetch: once });
+  assert.match(check.message, /still bound/);
+  assert.equal(asked, 1);
+});
+
 test("doctor warns when the preview is off and the combinations are still bound", async () => {
   const off = rig(false);
   off.write(mergeShortcuts(null, true).next);

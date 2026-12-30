@@ -18,7 +18,7 @@ const { workflowInboxRows } = await import("../src/shared/inbox/fold.ts");
 const { snoozableAsk, snoozeMeanwhileSince } = await import("../src/shared/review-snooze.ts");
 const { V2_RUN_SECTIONS } = await import("../src/web/workflows-v2/sections.ts");
 const { WorkflowBoundWait } = await import("../src/web/components/session-bits.tsx");
-const { memberStatus } = await import("../src/web/workflows-v2/StagesSection.tsx");
+const { memberStatus } = await import("../src/web/workflows-v2/ladder.ts");
 
 const fixture = createV2Fixture;
 after(async () => {
@@ -31,7 +31,7 @@ const details = (f: V2Fixture): WorkflowV2RunDetails => f.v2.run.details(f.run()
 
 /** The run page as text: every section, in order, without its tags. */
 function page(f: V2Fixture): string {
-  const props = { details: details(f), session: f.session(), busy: null, act: () => {}, onOpenSession: () => {} };
+  const props = { details: details(f), session: f.session(), busy: null, refused: null, act: async () => true, onOpenSession: () => {} };
   return V2_RUN_SECTIONS.map(({ Section }) => renderToStaticMarkup(createElement(Section, props))).join("\n")
     .replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 }
@@ -140,15 +140,16 @@ test("cleanup follows the workflow retention limits, and leaves open runs and th
   assert.equal(f.store.runs.get(first.id), null);
 });
 
-test("the dashboard drops a workflow it listed once that workflow is V2", async () => {
+test("the dashboard lists V2 workflows next to V1 ones", async () => {
   const f = await fixture();
   const summary = { id: "same", name: "Ship" } as Parameters<typeof f.registry.upsertWorkflow>[0];
-  const removed: string[] = [];
-  const stop = f.registry.subscribe((event) => { if (event.type === "workflow_remove") removed.push(event.id); });
-  f.registry.upsertWorkflow({ ...summary, engine: "v1" });
-  assert.ok(f.registry.snapshot().workflowSummaries.some((workflow) => workflow.id === "same"));
+  const sent: string[] = [];
+  const stop = f.registry.subscribe((event) => {
+    if (event.type === "workflow_upsert") sent.push(`${event.workflow.id}:${event.workflow.engine}`);
+    if (event.type === "workflow_remove") sent.push(`removed:${event.id}`);
+  });
   f.registry.upsertWorkflow({ ...summary, engine: "v2" });
-  assert.ok(!f.registry.snapshot().workflowSummaries.some((workflow) => workflow.id === "same"));
-  assert.deepEqual(removed, ["same"]);
+  assert.equal(f.registry.snapshot().workflowSummaries.find((workflow) => workflow.id === "same")?.engine, "v2");
+  assert.deepEqual(sent, ["same:v2"]);
   stop();
 });

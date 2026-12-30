@@ -1,8 +1,11 @@
+import { EvidenceSection } from "./EvidenceSection.tsx";
 import { FindingsSection } from "./FindingsSection.tsx";
 import { HappenedSection } from "./HappenedSection.tsx";
 import { MessagesSection } from "./MessagesSection.tsx";
 import { NotesSection } from "./NotesSection.tsx";
+import { RoundsSection } from "./RoundsSection.tsx";
 import type { V2SectionProps } from "./section.ts";
+import { SentSection } from "./SentSection.tsx";
 import { StagesSection } from "./StagesSection.tsx";
 import { StateSection } from "./StateSection.tsx";
 
@@ -16,5 +19,8 @@ export const V2_RUN_SECTIONS: ReadonlyArray<{
   { id: "findings", Section: FindingsSection },
   { id: "stages", Section: StagesSection },
   { id: "notes", Section: NotesSection },
+  { id: "rounds", Section: RoundsSection },
+  { id: "evidence", Section: EvidenceSection },
+  { id: "sent", Section: SentSection },
   { id: "happened", Section: HappenedSection },
 ];

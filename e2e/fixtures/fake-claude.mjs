@@ -2461,6 +2461,9 @@ const REPORT_BUG_MARKER = "The operator pressed Report bug on a Mission Control 
 
 /** The turn that hands work in for the first time, and the first line of the findings that follow. */
 const SUBMIT_WORK_TURN = "E2E_SUBMIT_WORK";
+/** With it, the first hand-in also attaches a picture of the page. */
+const SCREENSHOT_TURN = "E2E_WITH_SCREENSHOT";
+const SCREENSHOT = "iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAIAAACwpMoFAAAArElEQVR42u3RMQ0AIAwAwYqqHMShjakjEqqCgeaSV/AXubYGFxYAFmABFmABFmABBizAAizAAizAAgxYgPUh8KmrwQEGLMACLMACLMACDFiABViABViABRiwAAuwAAuwAAuwAAMWYAEWYAEWYAEGLMACLMACLMACDFiABViABViABViAAQuwAAuwAAuwAAMWYAEWYAEWYAEGbAFgARZgARZgARZgwAIswAKsxzWktRX5WOCPhwAAAABJRU5ErkJggg==";
 const V2_FINDINGS = /^\[Mission Control review \S+, round (\d+)\]/;
 /** Changes a file and ends its turn without a word about it, and ignores the reminder too. */
 const FORGET_TO_SUBMIT_TURN = "E2E_FORGETS_TO_SUBMIT";
@@ -2659,10 +2662,12 @@ async function runSubmitWork(prompt) {
   const round = V2_FINDINGS.exec(prompt)?.[1];
   const file = join(process.cwd(), "work.txt");
   writeFileSync(file, round ? `${REPAIRED_TEXT} after round ${round}\n` : "first try\n");
+  const picture = prompt.includes(SCREENSHOT_TURN) ? [{ path: "page.png", caption: "The page as it looks now" }] : [];
+  if (picture.length > 0) writeFileSync(join(process.cwd(), "page.png"), Buffer.from(SCREENSHOT, "base64"));
   return withMissionMcp(async (request) => {
     const called = await request("tools/call", { name: "submit_work", arguments: {
       summary: round ? `I made the changes round ${round} asked for.` : "I wrote work.txt.",
-      evidence: [{ command: "cat work.txt", exitCode: 0, output: readFileSync(file, "utf8"), caption: "What the file says now" }],
+      evidence: [{ command: "cat work.txt", exitCode: 0, output: readFileSync(file, "utf8"), caption: "What the file says now" }, ...picture],
     } });
     const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
     return `submit_work answered: ${text}`;

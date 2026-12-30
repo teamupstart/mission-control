@@ -143,6 +143,13 @@ summary, then `describe` with `{"operation": name}` for that operation's input s
 and the result shape. The schema is rendered from the same Zod schema the daemon validates with,
 so it cannot drift from what is enforced.
 
+Every workflow the tool returns names its `engine`, `v1` or `v2`. `create_workflow` and a `validate`
+candidate take `engine`, and leaving it out means `v1`. `v2` needs the
+[Workflows V2](workflows-v2.md) preview. A workflow never changes engine, so `update_workflow`
+accepts `engine` only when it is the one the workflow has. V2 has no `completionPolicy`,
+`resumptionPolicy` or `evidenceReadinessPolicy`: they are left out of its results, and a write that
+sets one is refused.
+
 | Operation | Input | Result |
 | --- | --- | --- |
 | `describe` | `operation?` | The operation index, or one operation's schema, example and result |

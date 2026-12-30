@@ -74,7 +74,7 @@ test("a preview run shows the message to pass on, and Submit now, Stop and Revie
   const message = run.getByRole("region", { name: "Message for the session" });
   await expect(message).toContainText("E2E requested change", { timeout: 60_000 });
   await expect(message).toContainText("Nothing is typed into this session.");
-  await expect(run.getByRole("status")).toContainText("The findings are ready below.");
+  await expect(run.getByRole("status")).toContainText("The findings are ready.");
   await expect(run.getByRole("region", { name: "Open findings" })).toContainText("Never satisfied, round 1");
   await capture(page, page, "preview");
   expect((await detailsOf(page, daemon)).messages.map((item) => item.state)).toEqual(["preview"]);
@@ -121,7 +121,7 @@ test("with the preview off nothing of V2 can be started, and its flag brings it 
   await expect.poll(async () => (await bind()).status).toBe(201);
 });
 
-test("what later phases open is refused in one sentence, and the dashboard doesn't offer V2 workflows", async ({ dashboard: page, daemon }) => {
+test("what later phases open is refused in one sentence", async ({ daemon }) => {
   await allowV2(daemon);
   const ask = async (path: string, method: string, body: unknown) => {
     const response = await fetch(`${daemon.baseURL}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -163,10 +163,4 @@ test("what later phases open is refused in one sentence, and the dashboard doesn
     expect(refused.status).toBe(409);
     expect(refused.text).toContain(V2_DOORS.taskLaunch);
   }
-
-  // The dashboard's own lists.
-  await api(daemon, "/api/workflows", { name: "An ordinary one" });
-  await page.goto(`${daemon.baseURL}/#/library/workflows`);
-  await expect(page.getByText("An ordinary one").first()).toBeVisible();
-  await expect(page.getByText("Judges only")).toHaveCount(0);
 });

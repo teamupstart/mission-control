@@ -3,6 +3,9 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon.tsx";
 import type { Session } from "@shared/types.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
+import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
@@ -14,7 +17,9 @@ import {
   type WorkflowSummary,
   type WorkflowConfig,
   WORKFLOW_LIMITS,
+  workflowEngineOf,
   workflowIdForVersion,
+  workflowRunIsOpen,
   workflowVersionLabel,
 } from "@shared/workflow.ts";
 import { OVERLAY_IDS, Overlay } from "../components/Overlay.tsx";
@@ -30,6 +35,8 @@ import {
   useUnstartedWorkflow,
   type UnstartedStallFacts,
 } from "../lib/workflow-unstarted.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { pickableWorkflows, workflowOptionLabel } from "./pickable.ts";
 import { WorkflowApiError, workflowRequest } from "./workflowApi.ts";
 import {
   WorkflowEvidenceComposer,
@@ -273,6 +280,14 @@ export function WorkflowCompletionStallNotice({
   );
 }
 
+/**
+ * Whether a binding owns its session. A V2 binding whose last run finished reads as paused, but it
+ * is still the session's workflow: it starts again on the next submission, and nothing reattaches it.
+ */
+function ownsSession(binding: WorkflowBinding): boolean {
+  return binding.state === "active" || (binding.state === "paused" && isWorkflowV2Id(binding.id));
+}
+
 export function workflowBindingSelection(
   bindings: WorkflowBinding[],
   session: Session | null,
@@ -290,9 +305,9 @@ export function workflowBindingSelection(
    */
   if (!versionId) return { existing: undefined, conflict: undefined };
   const compatible = bindings.filter((binding) =>
-    binding.state === "active" ? binding.sessionId === session.id
+    ownsSession(binding) ? binding.sessionId === session.id
       : binding.state !== "archived" && binding.reattachSessionIds?.includes(session.id));
-  const active = compatible.find((binding) => binding.state === "active");
+  const active = compatible.find(ownsSession);
   if (active) {
     return active.workflowVersionId === versionId
       ? { existing: active, conflict: undefined }
@@ -332,10 +347,6 @@ export function WorkflowBindingDialog({
       ),
     [sessions],
   );
-  const publishable = useMemo(
-    () => workflows.filter((workflow) => workflow.currentVersionId && workflow.archivedAt === null),
-    [workflows],
-  );
   /**
    * Empty until the caller pins a version or this conversation's own binding is known.
    *
@@ -348,6 +359,13 @@ export function WorkflowBindingDialog({
    * the only answer that is not a guess: what this session is actually bound to.
    */
   const [versionId, setVersionId] = useState(target.workflowVersionId ?? "");
+  const v2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
+  const publishable = useMemo(
+    () => pickableWorkflows(workflows, {
+      pick: "bind", v2On, chosenId: workflowIdForVersion(versionId, workflows),
+    }),
+    [v2On, versionId, workflows],
+  );
   /**
    * What the selected IMMUTABLE VERSION declares, or null while that is not yet known.
    *
@@ -456,7 +474,7 @@ export function WorkflowBindingDialog({
     if (hydratedForSession.current === sessionId) return;
     hydratedForSession.current = sessionId;
     const active = bindings.find(
-      (binding) => binding.state === "active" && binding.sessionId === sessionId,
+      (binding) => ownsSession(binding) && binding.sessionId === sessionId,
     );
     /*
      * Assigned unconditionally, empty included. Only setting it when a binding was FOUND left
@@ -504,6 +522,11 @@ export function WorkflowBindingDialog({
    * case. Naming and lookup have to recognise the same set of versions.
    */
   const selectedWorkflowId = workflowIdForVersion(versionId, publishable);
+  const selectedWorkflow = workflows.find((workflow) =>
+    workflow.id === (selectedWorkflowId ?? target.workflowId));
+  const v2 = existing
+    ? isWorkflowV2Id(existing.id)
+    : versionId !== "" && workflowEngineOf(selectedWorkflow) === "v2";
   useEffect(() => {
     /*
      * No version selected, no claim to make about one. Returning early instead left `defaults`
@@ -592,13 +615,13 @@ export function WorkflowBindingDialog({
     && maxRepairRounds >= WORKFLOW_LIMITS.repairRoundsMin
     && maxRepairRounds <= WORKFLOW_LIMITS.repairRoundsMax
     && (deliveryMode !== "live" || liveAllowed)
-    && (triggerMode !== "foreman_complete" || foremanAllowed),
+    && (v2 || triggerMode !== "foreman_complete" || foremanAllowed),
   );
 
   const create = async (): Promise<WorkflowBinding | null> => {
     let bound = existing ?? null;
     if (existing) {
-      if (existing.state !== "active") {
+      if (!ownsSession(existing)) {
         bound = await workflowRequest<WorkflowBinding>(`/api/workflow-bindings/${existing.id}/reattach`, {
           method: "POST",
           body: JSON.stringify({ sessionId }),
@@ -624,12 +647,18 @@ export function WorkflowBindingDialog({
       return bound;
     }
     if (!sessionId || !versionId) return null;
+    // An engine replaces only its own bindings, so a switch between V1 and V2 unbinds first.
+    const crossing = conflict !== undefined && isWorkflowV2Id(conflict.id) !== v2;
+    if (crossing) {
+      await workflowRequest(`/api/workflow-bindings/${conflict.id}`, { method: "DELETE", body: "{}" });
+      setBindings((current) => current.filter((binding) => binding.id !== conflict.id));
+    }
     const binding = await workflowRequest<WorkflowBinding>("/api/workflow-bindings", {
       method: "POST",
       body: JSON.stringify({
         workflowVersionId: versionId,
         sessionId,
-        ...(conflict ? { replaceBindingId: conflict.id } : {}),
+        ...(conflict && !crossing ? { replaceBindingId: conflict.id } : {}),
         triggerMode,
         deliveryMode,
         maxRepairRounds,
@@ -639,9 +668,31 @@ export function WorkflowBindingDialog({
     return binding;
   };
 
+  /** One id per intent, so an answer that got lost and is asked for again starts nothing twice. */
+  const requestId = (): string => {
+    const key = `${sessionId}:${versionId}:${triggerMode}:${deliveryMode}:${maxRepairRounds}`;
+    if (previewIntent.current?.key !== key) {
+      previewIntent.current = { key, requestId: crypto.randomUUID() };
+    }
+    return previewIntent.current.requestId;
+  };
+
+  /** V2 reviews the work as it is now: the next round of an open run, or a new run. */
+  const submitV2 = async (bindingId: string): Promise<string> => {
+    const open = workflowRunsBySession?.get(sessionId)?.find((run) =>
+      run.bindingId === bindingId && workflowRunIsOpen(run.status));
+    const details = await workflowRequest<WorkflowV2RunDetails>(
+      open
+        ? `/api/workflows-v2/runs/${encodeURIComponent(open.id)}/submit`
+        : `/api/workflows-v2/bindings/${encodeURIComponent(bindingId)}/start`,
+      { method: "POST", body: JSON.stringify({ requestId: requestId() }) },
+    );
+    return details.summary.id;
+  };
+
   const perform = async (preview: boolean): Promise<void> => {
     if (busy) return;
-    if (preview && !evidenceSubmission.ready) return;
+    if (preview && !v2 && !evidenceSubmission.ready) return;
     setBusy(true);
     setError(null);
     setBlockingCard(null);
@@ -657,18 +708,19 @@ export function WorkflowBindingDialog({
         onClose();
         return;
       }
+      if (v2) {
+        const runId = await submitV2(binding.id);
+        previewIntent.current = null;
+        onClose();
+        onRun(runId);
+        return;
+      }
       const result = await workflowRequest<{ run: { id: string } }>(
         `/api/workflow-bindings/${binding.id}/submit`,
         {
           method: "POST",
           body: JSON.stringify({
-            requestId: (() => {
-              const key = `${sessionId}:${versionId}:${triggerMode}:${deliveryMode}:${maxRepairRounds}`;
-              if (previewIntent.current?.key !== key) {
-                previewIntent.current = { key, requestId: crypto.randomUUID() };
-              }
-              return previewIntent.current.requestId;
-            })(),
+            requestId: requestId(),
             evidence: evidenceSubmission.locators,
           }),
         },
@@ -705,8 +757,9 @@ export function WorkflowBindingDialog({
         </Tooltip>
       </header>
       <p>
-        Preview reviews one immutable evidence snapshot without terminal writes. Live can send
-        one deterministic repair packet after a failed review.
+        {v2
+          ? "The judges review a copy of the session's work as it is when a round starts. Live sends what they find to the session. Preview types nothing, and you copy the findings yourself."
+          : "Preview reviews one immutable evidence snapshot without terminal writes. Live can send one deterministic repair packet after a failed review."}
       </p>
       <label>
         Session
@@ -753,7 +806,7 @@ export function WorkflowBindingDialog({
             )}
             {publishable.map((workflow) => (
               <option key={workflow.currentVersionId!} value={workflow.currentVersionId!}>
-                {workflow.name} · v{workflow.publishedVersion}
+                {workflowOptionLabel(workflow)}
               </option>
             ))}
           </select>
@@ -762,7 +815,9 @@ export function WorkflowBindingDialog({
       <div className="workflow-binding-modes">
         <label>
           Trigger
-          <Tooltip label="Choose whether runs start manually or when Foreman proves completion">
+          <Tooltip label={v2
+            ? "Choose whether a review starts when the session submits its work, or only when you start it"
+            : "Choose whether runs start manually or when Foreman proves completion"}>
             <select
               value={triggerMode}
               disabled={busy}
@@ -772,13 +827,17 @@ export function WorkflowBindingDialog({
               }}
             >
               <option value="manual">Manual</option>
-              <option value="foreman_complete" disabled={!foremanAllowed}>Foreman complete</option>
+              <option value="foreman_complete" disabled={!v2 && !foremanAllowed}>
+                {v2 ? "When the session submits its work" : "Foreman complete"}
+              </option>
             </select>
           </Tooltip>
         </label>
         <label>
           Delivery
-          <Tooltip label="Preview reports a verdict; Live can send a deterministic repair packet">
+          <Tooltip label={v2
+            ? "Live sends the findings to the session. Preview shows them to you, to copy yourself"
+            : "Preview reports a verdict; Live can send a deterministic repair packet"}>
             <select
               value={deliveryMode}
               disabled={busy}
@@ -809,7 +868,9 @@ export function WorkflowBindingDialog({
       </div>
       {defaults && (defaults.triggerMode !== "manual" || defaults.deliveryMode !== "preview") && (
         <p className="workflow-binding-existing">
-          This version defaults to {defaults.triggerMode.replaceAll("_", " ")} and {defaults.deliveryMode}.
+          {v2
+            ? `By default this version starts ${defaults.triggerMode === "manual" ? "manually" : "when the session submits its work"}, with ${defaults.deliveryMode} delivery.`
+            : `This version defaults to ${defaults.triggerMode.replaceAll("_", " ")} and ${defaults.deliveryMode}.`}
         </p>
       )}
       {deliveryMode === "live" && !liveAllowed && (
@@ -817,19 +878,19 @@ export function WorkflowBindingDialog({
           Live delivery requires Workflow Live mode and this session's repository in the Workflow allowlist.
         </p>
       )}
-      {triggerMode === "foreman_complete" && !foremanAllowed && (
+      {!v2 && triggerMode === "foreman_complete" && !foremanAllowed && (
         <p className="wf-error" role="alert">
           Foreman Complete requires Foreman and a session harness with measured work-queue support.
         </p>
       )}
-      {triggerMode === "foreman_complete" && session?.queue === null && !promptedWrapupEnabled && (
+      {!v2 && triggerMode === "foreman_complete" && session?.queue === null && !promptedWrapupEnabled && (
         <p className="workflow-binding-existing">
           Foreman's prompted trigger is off. Itemless first and later completions require Manual Submit.
         </p>
       )}
       {existing && (
         <p className="workflow-binding-existing">
-          {existing.state === "active" ? "Already bound" : `Ready to reattach (${existing.state})`}
+          {ownsSession(existing) ? "Already bound" : `Ready to reattach (${existing.state})`}
           {" "}to {workflowVersionLabel(existing.workflowVersionId, workflows)}.
           {existing.reattachRunId && " Reattach only opens the run. Submit fresh evidence there to restart checks and judges."}
         </p>
@@ -841,7 +902,7 @@ export function WorkflowBindingDialog({
           Switching archives that binding and cancels any active run.
         </p>
       )}
-      {session && stallReason && (
+      {session && !v2 && stallReason && (
         <WorkflowCompletionStallNotice
           // Keyed by session: switching the Session select between two stalled sessions on
           // the same version must not carry one session's error or in-flight accept to the other.
@@ -867,7 +928,7 @@ export function WorkflowBindingDialog({
           </div>
         </dl>
       )}
-      {!existing?.reattachRunId && <WorkflowEvidenceComposer
+      {!v2 && !existing?.reattachRunId && <WorkflowEvidenceComposer
         controller={evidenceDraft}
         scopes={evidenceScopeSet.options}
         disabled={busy}
@@ -894,20 +955,24 @@ export function WorkflowBindingDialog({
       <footer className="modal-foot">
         <Tooltip label="Attach the workflow to this session without starting a run">
           <button className="btn btn-ghost" disabled={busy || !canSubmit} onClick={() => void perform(false)}>
-            {conflict ? "Switch workflow" : existing?.state === "active" ? "Update binding" : existing ? "Reattach only" : "Bind only"}
+            {conflict ? "Switch workflow" : existing && ownsSession(existing) ? "Update binding" : existing ? "Reattach only" : "Bind only"}
           </button>
         </Tooltip>
-        {!existing?.reattachRunId && <Tooltip label="Attach the workflow and take an evidence snapshot to review now">
+        {!existing?.reattachRunId && <Tooltip label={v2
+          ? "Attach the workflow and have the judges review the work as it is now"
+          : "Attach the workflow and take an evidence snapshot to review now"}>
           <button
             data-dialog-default
             className="btn"
-            disabled={busy || !canSubmit || !evidenceSubmission.ready}
+            disabled={busy || !canSubmit || (!v2 && !evidenceSubmission.ready)}
             onClick={() => void perform(true)}
           >
           {busy
-            ? "Capturing…"
+            ? v2 ? "Submitting…" : "Capturing…"
             : conflict
               ? "Switch and submit"
+              : v2
+              ? "Submit now"
               : existing
               ? existing.state === "active" ? "Submit bound version" : "Reattach and submit"
               : "Bind and submit"}

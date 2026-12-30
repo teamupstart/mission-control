@@ -162,7 +162,7 @@ test("'this tile is showing the expanded ladder' is decided in exactly one place
   // assertion on either file alone would catch - so the invariant is that the conjunction
   // exists ONCE, in the host, and the panel is handed the answer.
   const tile = code("web/components/layouts/SessionTile.tsx");
-  const ladder = code("web/workflows/WorkflowLadder.tsx");
+  const disclosure = code("web/workflows/WorkflowTileDisclosure.tsx");
 
   assert.match(
     tile,
@@ -188,12 +188,12 @@ test("'this tile is showing the expanded ladder' is decided in exactly one place
   // it must not do is conjoin the item with the expansion again, in either order - that is the
   // second decision, and `{workflowDetails && (` for the row is not it.
   assert.ok(
-    ladder.includes("{workflowDetails && ("),
+    disclosure.includes("{workflowDetails && ("),
     "the disclosure row no longer gates itself on the display item",
   );
   assert.ok(
-    !/expanded\s*&&\s*workflowDetails|workflowDetails\s*&&\s*expanded/.test(ladder),
-    "WorkflowLadder re-derives the expansion from workflowDetails instead of being told it",
+    !/expanded\s*&&\s*workflowDetails|workflowDetails\s*&&\s*expanded/.test(disclosure),
+    "WorkflowTileDisclosure re-derives the expansion from workflowDetails instead of being told it",
   );
 });
 

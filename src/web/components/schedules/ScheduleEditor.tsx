@@ -16,9 +16,10 @@ import {
   portableEffortLevels,
   visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
+import { pickableWorkflows, workflowOptionLabel } from "../../workflows/pickable.ts";
 import type { KindWorkflowDefaults } from "@shared/task.ts";
 import {
   MAX_LABELS,
@@ -407,18 +408,10 @@ export function ScheduleEditor({
   // the next time anything else on the form changed.
   const strandedEffort =
     draft.effort && !effortLevels.includes(draft.effort) ? draft.effort : null;
-  // Published, unarchived, and holding an immutable version to bind. `publishedVersion` is
-  // null when `currentVersionId` names a version this build cannot resolve, which has
-  // nothing to bind and would otherwise be offered as "· vnull".
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
   const publishedWorkflows = useMemo(
-    () =>
-      workflowSummaries.filter(
-        (workflow) =>
-          workflow.archivedAt === null
-          && workflow.currentVersionId !== null
-          && workflow.publishedVersion !== null,
-      ),
-    [workflowSummaries],
+    () => pickableWorkflows(workflowSummaries, { pick: "task", v2On: workflowsV2On, chosenId: draft.workflowId }),
+    [draft.workflowId, workflowSummaries, workflowsV2On],
   );
   // Kept and shown for the reason `strandedEffort` above is: otherwise the select draws
   // None over it and saves the erasure. Named from the FULL catalog so an archived Workflow
@@ -810,7 +803,7 @@ export function ScheduleEditor({
                 <option value="">None - finish without a Workflow</option>
                 {publishedWorkflows.map((workflow) => (
                   <option key={workflow.id} value={workflow.id}>
-                    {workflow.name} · v{workflow.publishedVersion}
+                    {workflowOptionLabel(workflow)}
                   </option>
                 ))}
                 {strandedWorkflow && (

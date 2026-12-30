@@ -33,6 +33,7 @@ import {
   sessionActionSnapshotIsOutdated,
   workflowCommandName,
   workflowDuplicateInput,
+  workflowEngineOf,
 } from "@shared/workflow.ts";
 import type {
   Persona,
@@ -42,6 +43,7 @@ import type {
   WorkflowDefinition,
   WorkflowDiagnostic,
   WorkflowDraftGraph,
+  WorkflowEngine,
 } from "@shared/workflow.ts";
 import {
   staleSnapshotsOf,
@@ -49,6 +51,8 @@ import {
   workflowGraphWarnings,
   type WorkflowWarningInputs,
 } from "@shared/workflow-graph.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import { WORKFLOW_MCP_RESULT_MAX_BYTES } from "@shared/workflow-mcp.ts";
 import { WORKFLOW_AUTHORING_QUOTE_LIMITS, fitsOnCard, lineDiff } from "@shared/workflow-authoring-cards.ts";
 import { summarizeWorkflowChange, type WorkflowChangeSide } from "@shared/workflow-change-summary.ts";
@@ -58,6 +62,7 @@ import {
   WorkflowLibraryToolInputSchema,
   compactStages,
   pipelineViewOf,
+  v1OnlySetting,
   renderLibraryDescribe,
   resolveWorkflowDraftInput,
   splitDiagnostics,
@@ -193,11 +198,55 @@ function withWarnings(
   return [...diagnostics, ...workflowGraphWarnings(graph, inputs)];
 }
 
+/** V1's settings, for a read. A V2 workflow has none of them, so none are shown or taken back. */
+function policyFields(
+  workflow: Pick<WorkflowDefinition, "engine">,
+  policies: Pick<WorkflowDefinition, "completionPolicy" | "resumptionPolicy" | "evidenceReadinessPolicy">,
+) {
+  if (workflowEngineOf(workflow) === "v2") return {};
+  const { completionPolicy, resumptionPolicy, evidenceReadinessPolicy } = policies;
+  return { completionPolicy, resumptionPolicy, evidenceReadinessPolicy };
+}
+
+/** A setting V2 doesn't have, or an engine the workflow can't change to, as a refusal. */
+function engineRefusal(
+  engine: WorkflowEngine,
+  input: Record<string, unknown> & { engine?: WorkflowEngine },
+  path = "input",
+): Reply | null {
+  const refused = (field: string, message: string): Reply =>
+    refuse(400, workflowLibraryFailure("invalid_input", message, { issues: [{ path: `${path}.${field}`, message }] }));
+  if (input.engine !== undefined && input.engine !== engine) {
+    return refused("engine", `This is a ${engine.toUpperCase()} workflow for good. Make a new one with create_workflow and engine "${input.engine}".`);
+  }
+  const setting = engine === "v2" ? v1OnlySetting(input) : null;
+  return setting && refused(setting.field, setting.message);
+}
+
+/** V2's bindings. V1's are in its store, and these only in what the engine reports to the registry. */
+function v2Bindings(registry: Registry) {
+  return registry.snapshot().workflowBindingSummaries.filter((binding) => isWorkflowV2Id(binding.id) && binding.state !== "archived");
+}
+
+/** The version each active binding of a workflow holds. */
+function boundVersions(
+  registry: Registry,
+  library: WorkflowStore,
+  workflow: WorkflowDefinition,
+  versions: ReadonlyMap<string, number>,
+): number[] {
+  const bindings: ReadonlyArray<{ workflowVersionId: string }> = workflowEngineOf(workflow) === "v2"
+    ? v2Bindings(registry)
+    : library.listBindings(false);
+  return bindings.flatMap((binding) => versions.get(binding.workflowVersionId) ?? []);
+}
+
 /** The settings a workflow's draft carries beside its graph, for a read. */
 function workflowFields(workflow: WorkflowDefinition, publishedVersion: number | null) {
   return {
     id: workflow.id,
     name: workflow.name,
+    engine: workflowEngineOf(workflow),
     description: workflow.description,
     builtin: workflow.builtin,
     archived: workflow.archivedAt !== null,
@@ -205,9 +254,7 @@ function workflowFields(workflow: WorkflowDefinition, publishedVersion: number |
     draftRevision: workflow.draftRevision,
     currentVersionId: workflow.currentVersionId,
     publishedVersion,
-    completionPolicy: workflow.completionPolicy,
-    resumptionPolicy: workflow.resumptionPolicy,
-    evidenceReadinessPolicy: workflow.evidenceReadinessPolicy,
+    ...policyFields(workflow, workflow),
     bindingDefaults: workflow.bindingDefaults,
     ...(workflow.shippedMaxRepairRounds !== undefined ? { shippedMaxRepairRounds: workflow.shippedMaxRepairRounds } : {}),
     ...(workflow.shippedJudgeRepairPolicy !== undefined ? { shippedJudgeRepairPolicy: workflow.shippedJudgeRepairPolicy } : {}),
@@ -240,6 +287,7 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
           return {
             id: workflow.id,
             name: workflow.name,
+            engine: workflowEngineOf(workflow),
             description: workflow.description,
             builtin: workflow.builtin,
             archived: workflow.archivedAt !== null,
@@ -262,10 +310,9 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
       const names = catalogs(library);
       const versions = library.listWorkflowVersionMetadata(workflow.id);
       const versionNumbers = new Map(versions.map((version) => [version.id, version.version]));
-      const bindings = library.listBindings(false).filter((binding) => versionNumbers.has(binding.workflowVersionId));
+      const bindings = boundVersions(deps.registry, library, workflow, versionNumbers);
       const perVersion = new Map<number, number>();
-      for (const binding of bindings) {
-        const version = versionNumbers.get(binding.workflowVersionId)!;
+      for (const version of bindings) {
         perVersion.set(version, (perVersion.get(version) ?? 0) + 1);
       }
       const published = workflow.currentVersionId ? versionNumbers.get(workflow.currentVersionId) ?? null : null;
@@ -321,13 +368,12 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
           id: version.id,
           workflowId: version.workflowId,
           version: version.version,
+          engine: workflowEngineOf(workflow),
           current: version.id === workflow.currentVersionId,
           sourceDraftRevision: version.sourceDraftRevision,
           publishedAt: version.publishedAt,
           ...(version.publishedBy ? { publishedBy: version.publishedBy } : {}),
-          completionPolicy: version.completionPolicy,
-          resumptionPolicy: version.resumptionPolicy,
-          evidenceReadinessPolicy: version.evidenceReadinessPolicy,
+          ...policyFields(workflow, version),
           bindingDefaults: version.bindingDefaults,
         },
         changeSummary: {
@@ -388,14 +434,17 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
           stages: compactStages(stored.draft, names),
         });
       }
-      const { completionPolicy, ...draftInput } = input.candidate;
+      const { completionPolicy, engine: asked, ...draftInput } = input.candidate;
+      const engine = workflow ? workflowEngineOf(workflow) : asked ?? "v1";
+      const refused = engineRefusal(engine, input.candidate, "input.candidate");
+      if (refused) return refused;
       const resolved = resolveWorkflowDraftInput(draftInput, workflow?.draft ?? NEW_WORKFLOW_DRAFT, names);
       if (!resolved.ok) {
         return refuse(resolved.code === "graph_only_draft" ? 409 : 400, workflowLibraryFailure(resolved.code, resolved.message,
           resolved.blockers ? { blockers: resolved.blockers } : {}));
       }
       const policy: WorkflowCompletionPolicy = completionPolicy ?? workflow?.completionPolicy ?? { kind: "none" };
-      const result = library.validateDraft({ draft: resolved.graph, completionPolicy: policy }, names);
+      const result = library.validateDraft({ draft: resolved.graph, completionPolicy: policy, engine }, names);
       return ok({
         ...(workflow ? { workflowId: workflow.id, draftRevision: workflow.draftRevision } : {}),
         ...splitDiagnostics(
@@ -556,7 +605,7 @@ function conflictState(kind: WorkflowLibraryTargetKind, current: unknown): Recor
   if (!current || typeof current !== "object") return undefined;
   if (kind === "workflow") {
     const workflow = current as WorkflowDefinition;
-    return { id: workflow.id, name: workflow.name, draftRevision: workflow.draftRevision, archived: workflow.archivedAt !== null };
+    return { id: workflow.id, name: workflow.name, engine: workflowEngineOf(workflow), draftRevision: workflow.draftRevision, archived: workflow.archivedAt !== null };
   }
   if (kind === "persona") {
     const persona = current as Persona;
@@ -864,6 +913,8 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
     create_workflow: (input) => {
       const manager = deps.workflows();
       if (!manager) return audited(unavailable("workflow library"), workflowTarget(null, null));
+      const refused = engineRefusal(input.engine ?? "v1", input);
+      if (refused) return audited(refused, workflowTarget(null, null));
       let draft: WorkflowDraftGraph = NEW_WORKFLOW_DRAFT;
       if (input.stages || input.graph) {
         const resolved = resolveWorkflowDraftInput({ stages: input.stages, graph: input.graph }, NEW_WORKFLOW_DRAFT, catalogs(manager.store));
@@ -873,6 +924,7 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
       const body = managerInput(CreateWorkflowSchema, defined({
         name: input.name,
         description: input.description,
+        engine: input.engine,
         draft,
         completionPolicy: input.completionPolicy,
         resumptionPolicy: input.resumptionPolicy,
@@ -916,6 +968,8 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
       if (workflow.draftRevision !== input.expectedDraftRevision) {
         return audited(managerRefusal("workflow", workflow.id, { reason: "revision_conflict", current: workflow }), target);
       }
+      const refused = engineRefusal(workflowEngineOf(workflow), input);
+      if (refused) return audited(refused, target);
       let draft: WorkflowDraftGraph | undefined;
       if (input.stages || input.graph) {
         const resolved = resolveWorkflowDraftInput(
@@ -1034,10 +1088,17 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
       const names = catalogs(library);
       // The versions of this workflow, so a binding can be told apart from another workflow's.
       const versions = new Map(library.listWorkflowVersionMetadata(workflow.id).map((version) => [version.id, version.version]));
-      const bindings = library.listBindings(false).filter((binding) => versions.has(binding.workflowVersionId));
+      const bindings = boundVersions(deps.registry, library, workflow, versions);
       const noteKey = noteKeyFor(session);
       const mine = library.activeBindingForNote(noteKey);
       const mineHere = mine && versions.has(mine.workflowVersionId) ? mine : null;
+      const mineOnV2 = v2Bindings(deps.registry).some((binding) => binding.noteKey === noteKey
+        && binding.state !== "orphaned" && versions.has(binding.workflowVersionId));
+      if (input.rebindMyBinding && mineOnV2) {
+        return audited(refuse(400, workflowLibraryFailure("invalid_input", "A V2 binding can't be moved to the new version from here yet.", {
+          issues: [{ path: "input.rebindMyBinding", message: "Leave it out. Once the version is published, bind the session to it from the dashboard." }],
+        })), target);
+      }
       if (input.rebindMyBinding && !mineHere) {
         return audited(refuse(400, workflowLibraryFailure("invalid_input", "You have no active binding of this workflow to move.", {
           issues: [{ path: "input.rebindMyBinding", message: "Leave it out, or bind this session to a version of this workflow first." }],
@@ -1064,7 +1125,7 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
             payload: {
               workflowId: workflow.id,
               requesterName: session.name,
-              workflowName: workflow.name,
+              workflowName: workflowDisplayName(workflow),
               expectedDraftRevision: input.expectedDraftRevision,
               version: preview.version,
               fingerprint: preview.fingerprint,
@@ -1075,7 +1136,7 @@ function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
                 kindDefaults: kindsDefaultingToWorkflow(workflow.id, getWorkflowPolicy().kindWorkflowDefaults)
                   .map((kind) => TASK_KIND_INFO[kind].label),
                 olderBindings: bindings.length,
-                requesterBound: mineHere !== null,
+                requesterBound: mineHere !== null || mineOnV2,
               },
               rebind: input.rebindMyBinding && mineHere
                 ? { bindingId: mineHere.id, noteKey, fromVersion: versions.get(mineHere.workflowVersionId)! }

@@ -8,7 +8,9 @@ import {
 } from "../lib/settings-registry.ts";
 import {
   WORKFLOW_CHECK_SLOTS,
+  WORKFLOW_ENGINES,
   WORKFLOW_RUN_STATUSES,
+  type WorkflowEngine,
   type WorkflowRunStatus,
 } from "@shared/workflow.ts";
 import {
@@ -128,6 +130,8 @@ export interface WorkflowRunFilters {
   status?: WorkflowRunStatus;
   workflowId?: string;
   session?: string;
+  /** Only the runs of one workflow engine. */
+  engine?: WorkflowEngine;
 }
 
 /**
@@ -388,16 +392,18 @@ export function parseMissionRoute(hash: string): MissionRoute {
   // REDIRECTING, and it is not; carrying an arbitrary query through would mean parking an
   // opaque bag on every route and printing meaningless parameters in the address bar forever.
   //
-  // The three below are read unconditionally because `runs` has two spellings to reach; the
+  // The four below are read unconditionally because `runs` has two spellings to reach; the
   // scouts filters are read inside the scouts branch, where `status` means something else
   // entirely and must not be confused with a workflow run status.
   const rawStatus = params.get("status");
+  const rawEngine = params.get("engine");
   const filters: WorkflowRunFilters = {
     ...(rawStatus && (WORKFLOW_RUN_STATUSES as readonly string[]).includes(rawStatus)
       ? { status: rawStatus as WorkflowRunStatus }
       : {}),
     ...(params.get("workflowId") ? { workflowId: params.get("workflowId")! } : {}),
     ...(params.get("session") ? { session: params.get("session")! } : {}),
+    ...(rawEngine && (WORKFLOW_ENGINES as readonly string[]).includes(rawEngine) ? { engine: rawEngine as WorkflowEngine } : {}),
   };
   const withFilters = Object.keys(filters).length > 0 ? filters : undefined;
   // Read here beside the filters because `runs` has two spellings to reach, and DROPPED when
@@ -705,6 +711,7 @@ export function missionRouteHash(route: MissionRoute): string {
     if (route.filters?.status) params.set("status", route.filters.status);
     if (route.filters?.workflowId) params.set("workflowId", route.filters.workflowId);
     if (route.filters?.session) params.set("session", route.filters.session);
+    if (route.filters?.engine) params.set("engine", route.filters.engine);
     const query = params.toString();
     return query ? `${path}?${query}` : path;
   }

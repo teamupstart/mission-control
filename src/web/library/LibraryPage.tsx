@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Clock,
   Layers,
@@ -21,7 +22,11 @@ import type {
   WorkflowRunSummary,
   WorkflowSummary,
 } from "@shared/workflow.ts";
+import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { EngineFilterControl } from "../workflows/EngineFilter.tsx";
+import { ENGINE_LABELS, enginesShown, type EngineFilter } from "../workflows/pickable.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
   FOREMAN_PROFILE_DESCRIPTION,
@@ -120,6 +125,7 @@ function Shelf({
   openHint,
   newCard,
   empty,
+  tools,
 }: {
   id: Parameters<typeof libraryShelfCopy>[0];
   cards: LibraryCard[];
@@ -142,6 +148,8 @@ function Shelf({
   newCard: { label: string; hint: string; sub: string; onClick: () => void } | null;
   /** What to say when the shelf has no cards yet. */
   empty: string;
+  /** Controls for this shelf alone, beside its eyebrow. */
+  tools?: React.ReactNode;
 }): React.JSX.Element {
   const copy = libraryShelfCopy(id);
   const query = filter.trim().toLowerCase();
@@ -155,6 +163,7 @@ function Shelf({
     <section className="lib-shelf" aria-labelledby={`lib-shelf-${id}`}>
       <div className="lib-shelf-top">
         <span className="lib-shelf-eyebrow">{copy.eyebrow}</span>
+        {tools}
         {crossLink && (
           <Tooltip label={crossLinkHint}>
             <button
@@ -260,7 +269,10 @@ export function LibraryPage({
   onOpenMissions: () => void;
   onOpenTaskSources: () => void;
 }): React.JSX.Element {
-  const workflows = workflowCards(workflowSummaries);
+  const showEngines = enginesShown(useFeatureFlag(WORKFLOWS_V2_FLAG_ID), workflowSummaries);
+  const [chosenEngine, setEngine] = useState<EngineFilter>(null);
+  const engine = showEngines ? chosenEngine : null;
+  const workflows = workflowCards(workflowSummaries, { showEngine: showEngines, engine });
   const reviewers = [foremanProfileCard(foremanSummary), ...personaCards(personas, personaUpstream)];
   const actions = actionCards(sessionActions);
   const strategies = ensembleStrategyCards();
@@ -326,7 +338,8 @@ export function LibraryPage({
           hint: "Create a workflow draft and open it in the builder",
           onClick: () => onCreateAsset("workflows"),
         }}
-        empty="No workflows yet."
+        empty={engine ? `No ${ENGINE_LABELS[engine]} workflows yet.` : "No workflows yet."}
+        tools={showEngines && <EngineFilterControl value={engine} onChange={setEngine} />}
       />
 
       <Shelf

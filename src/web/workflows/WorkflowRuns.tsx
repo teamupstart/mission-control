@@ -1,11 +1,11 @@
 import { unreviewedPushNote } from "@shared/pull-request-writing.ts";
-import { WORKFLOW_CHECK_CONTROLS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_CHECK_CONTROLS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_STAGE_LEDGER_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { Icon } from "../components/Icon.tsx";
 import { stageExceptionReceipt, workflowCoverageNotice } from "@shared/workflow-stage-exceptions.ts";
 import { isRecordedCodeRabbitError, judgeRepairSkipped, queuedCheckFate } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
-import { wasWorkflowMemberDisabled, workflowCommandName } from "@shared/workflow.ts";
+import { wasWorkflowMemberDisabled, workflowCommandName, workflowEngineOf } from "@shared/workflow.ts";
 import {
   EDITABLE_INTENT_FLAG_ID,
   LOCAL_INSPECTOR_FLAG_ID,
@@ -18,7 +18,8 @@ import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQue
 import { workflowHasUnpublishedChanges, workflowPublicationRetained } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { useLibraryEscape } from "../library/useLibraryEscape.ts";
-import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { EngineFilterControl } from "./EngineFilter.tsx";
+import { ENGINE_LABELS, enginesShown } from "./pickable.ts";
 import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import { WorkflowV2RunPage } from "../workflows-v2/RunPage.tsx";
 import { featureAction } from "../lib/experience.ts";
@@ -5125,16 +5126,22 @@ export function WorkflowRuns({
   const filterStatus = filters?.status;
   const filterWorkflowId = filters?.workflowId;
   const filterSession = filters?.session;
+  const showEngines = enginesShown(useFeatureFlag(WORKFLOWS_V2_FLAG_ID), runs);
+  const filterEngine = showEngines ? filters?.engine ?? null : null;
   const matchesFilters = useCallback((run: WorkflowRunSummary): boolean =>
-    (!filterStatus || run.status === filterStatus)
+    (!filterEngine || workflowEngineOf(run) === filterEngine)
+    // A V2 run that needs you asks with a card, and in V1's states that is Blocked.
+    && (!filterStatus || run.status === filterStatus || (filterStatus === "waiting_for_session" && run.engine === "v2" && Boolean(run.attention)))
     && (!filterWorkflowId || run.workflowId === filterWorkflowId)
     && (!filterSession || run.sessionId === filterSession || run.noteKey === filterSession),
-  [filterSession, filterStatus, filterWorkflowId]);
+  [filterEngine, filterSession, filterStatus, filterWorkflowId]);
   // The history route pages through V1's runs. V2's all arrive live, the finished ones too.
   const ordered = useMemo(
-    () => [...history, ...runs.filter((run) => isWorkflowV2Id(run.id) && matchesFilters(run))]
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)),
-    [history, matchesFilters, runs],
+    () => [
+      ...(filterEngine === "v2" ? [] : history),
+      ...runs.filter((run) => isWorkflowV2Id(run.id) && matchesFilters(run)),
+    ].sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)),
+    [filterEngine, history, matchesFilters, runs],
   );
   const loadGeneration = useRef(0);
   const loadCommit = useRef(createWorkflowLoadCommitBarrier());
@@ -5634,6 +5641,15 @@ export function WorkflowRuns({
             </Tooltip>
           ))}
         </div>
+        {showEngines && (
+          <EngineFilterControl
+            value={filterEngine}
+            onChange={(engine) => {
+              const next = { ...filters, engine: engine ?? undefined };
+              onFilters(Object.values(next).some(Boolean) ? next : undefined);
+            }}
+          />
+        )}
         <form
           className="wf-run-filters"
           onSubmit={(event) => event.preventDefault()}
@@ -5701,7 +5717,9 @@ export function WorkflowRuns({
           </div>
         )}
         <div className="wf-run-list" role="list" aria-label="Workflow runs">
-          {ordered.map((run) => (
+          {ordered.map((run) => {
+            const engineTag = showEngines && <em className="wf-list-tag">{ENGINE_LABELS[workflowEngineOf(run)]}</em>;
+            return (
             <div role="listitem" key={run.id}>
               <Tooltip label={`Open ${run.sessionName ? `${run.sessionName} (${run.workflowName})` : `this ${run.workflowName}`} run - ${run.label ?? runTriageSentence(run)}`}>
                 <button
@@ -5716,9 +5734,10 @@ export function WorkflowRuns({
                   <span className="wf-run-row-head">
                     <strong>{run.sessionName || run.workflowName}</strong>
                     <span className="wf-run-version">v{run.workflowVersion}</span>
+                    {!run.sessionName && engineTag}
                   </span>
                   {run.sessionName && (
-                    <span className="wf-run-row-workflow">{workflowDisplayName({ name: run.workflowName, engine: run.engine })}</span>
+                    <span className="wf-run-row-workflow">{engineTag}{engineTag && " "}{run.workflowName}</span>
                   )}
                   <span className={`workflow-chip workflow-${workflowRunTone(run)}`}>
                     {run.label ?? runStatusLabel(run.status)}
@@ -5748,9 +5767,10 @@ export function WorkflowRuns({
                 </button>
               </Tooltip>
             </div>
-          ))}
+            );
+          })}
         </div>
-        {nextCursor && (
+        {nextCursor && filterEngine !== "v2" && (
           <Tooltip label="Load the next page of Workflow run history">
             <button
               className="btn btn-ghost wf-run-more"
@@ -5768,9 +5788,9 @@ export function WorkflowRuns({
         )}
         {selectedV2 && (
           <WorkflowV2RunPage
-            key={selected}
             runId={selected}
-            updatedAt={selectedSummary?.updatedAt ?? 0}
+            // From the live list, which a filter doesn't narrow, so an open run is always followed.
+            updatedAt={runs.find((run) => run.id === selected)?.updatedAt ?? 0}
             sessions={sessions}
             onOpenSession={onOpenSession}
             onSelectRun={onSelectRun}

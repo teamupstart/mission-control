@@ -65,6 +65,13 @@ Commands is the one surface whose ids are a closed set. `#/library/commands/test
 segment, or `new` typed out of habit from the other shelves - opens the surface on its default
 rather than on a blank pane.
 
+### V1 and V2 workflows
+
+With the [Workflows V2](workflows-v2.md) preview on, or once you have a V2 workflow, every workflow
+card says **V1** or **V2**, and **All / V1 / V2** filters the Workflows shelf and the builder's list.
+While the preview is on, **New workflow** asks which engine to use, because that can't be changed
+later. Some Commands never block in V2. When one of them is set to block, the builder says so. With the preview off and no V2 workflow, the Library shows none of this.
+
 ### Commands
 
 A workflow's Command node names a portable slot and never an argv, so the same workflow runs
@@ -118,7 +125,7 @@ surfaces as sibling tabs is retired:
 
 | Hash | Surface |
 | --- | --- |
-| `#/runs` | Every workflow run, its rail and reader. `?status=`, `?workflowId=` and `?session=` filter the list |
+| `#/runs` | Every workflow run, its rail and reader. `?status=`, `?workflowId=`, `?session=` and `?engine=` (`v1` or `v2`) filter the list |
 | `#/runs/:id` | That run's reader - verdicts, deliveries, timeline, exports |
 | `#/ensembles` | Every ensemble run |
 | `#/ensembles/:id` | That run's full dossier and its one-shot decision |
@@ -128,12 +135,11 @@ Every `#/workflows/*` spelling redirects permanently, and the address bar is rew
 new one so a kept bookmark stops being a legacy link: `#/workflows` → `#/library`,
 `#/workflows/personas` → `#/library/personas`, `#/workflows/actions` → `#/library/actions`,
 `#/workflows/runs[/:id]` → `#/runs[/:id]`, `#/workflows/ensembles[/:id]` →
-`#/ensembles[/:id]`. The runs page's three filters - `status`, `workflowId` and `session` -
+`#/ensembles[/:id]`. The runs page's four filters - `status`, `workflowId`, `session` and `engine` -
 survive the redirect, so a saved `#/workflows/runs?status=completed` lands on the same filtered
 list it always did.
 
-Those three are the only query parameters any route has ever had, and **anything else in a
-query string is dropped**. That is a property of the router rather than of redirecting: a route
+**Anything else in a query string is dropped** on these pages. That is a property of the router rather than of redirecting: a route
 is a typed value serialized back out of its own fields, so `#/runs?source=x` loses `source`
 exactly as `#/workflows/runs?source=x` does, and always has.
 

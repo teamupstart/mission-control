@@ -224,7 +224,7 @@ export class V2Tend {
     if (run && session && onlyShows) {
       const findings = this.store.messagesOf(run.id).filter((item) => item.kind === "findings" && item.round === run.round).at(-1);
       if (findings?.state === "preview") {
-        return wait("preview_delivery", "The findings are ready below. Nothing is typed into the session, so copy them to it yourself.");
+        return wait("preview_delivery", "The findings are ready. Nothing is typed into the session, so copy them from the run's page.");
       }
     }
     const verdict = quiet(this.facts(binding, run, session, own));

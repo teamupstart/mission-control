@@ -11,6 +11,7 @@ export function PersonaDirectiveEditor({
   round,
   personaName,
   directive,
+  maxChars = null,
   pendingFor,
   error,
   onSave,
@@ -21,7 +22,9 @@ export function PersonaDirectiveEditor({
   runId: string;
   round: number;
   personaName: string;
-  directive: WorkflowPersonaDirective | null;
+  directive: WorkflowPersonaDirective | { feedback: string } | null;
+  /** V2 counts characters. Without this the limit is V1's, in UTF-8 bytes. */
+  maxChars?: number | null;
   pendingFor: (saveIntent: string) => boolean;
   error: string | null;
   onSave: (feedback: string, intentKey: string) => void;
@@ -35,11 +38,12 @@ export function PersonaDirectiveEditor({
   const pending = pendingFor(saveIntent);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const persistedFeedback = feedback.trim();
-  const bytes = useMemo(
-    () => new TextEncoder().encode(persistedFeedback).byteLength,
-    [persistedFeedback],
+  const size = useMemo(
+    () => maxChars === null ? new TextEncoder().encode(persistedFeedback).byteLength : persistedFeedback.length,
+    [maxChars, persistedFeedback],
   );
-  const valid = persistedFeedback.length > 0 && bytes <= WORKFLOW_LIMITS.personaDirectiveBytes;
+  const limit = maxChars ?? WORKFLOW_LIMITS.personaDirectiveBytes;
+  const valid = persistedFeedback.length > 0 && size <= limit;
 
   useEffect(() => {
     textarea.current?.focus();
@@ -116,8 +120,8 @@ export function PersonaDirectiveEditor({
               }}
               placeholder="State the instruction this Persona must prioritize in every later round of this run."
             />
-            <small className={bytes > WORKFLOW_LIMITS.personaDirectiveBytes ? "is-over" : ""}>
-              {bytes.toLocaleString()} / {WORKFLOW_LIMITS.personaDirectiveBytes.toLocaleString()} UTF-8 bytes
+            <small className={size > limit ? "is-over" : ""}>
+              {size.toLocaleString()} / {limit.toLocaleString()} {maxChars === null ? "UTF-8 bytes" : "characters"}
             </small>
           </label>
 

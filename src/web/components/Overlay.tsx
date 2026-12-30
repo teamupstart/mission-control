@@ -60,6 +60,9 @@ export const OVERLAY_IDS = {
   filePicker: "file-picker",
   workflowBinding: "workflow-binding",
   workflowConfirm: "workflow-confirm",
+  // Asks which engine a new workflow runs on, before it is made.
+  workflowEngine: "workflow-engine",
+  workflowV2Rounds: "workflow-v2-rounds",
   palette: "palette",
   recurringMissions: "recurring-missions",
   personaDirective: "persona-directive",

@@ -25,6 +25,7 @@ import type {
   WorkflowCheckSlot,
   WorkflowCompletionPolicy,
   WorkflowDraftGraph,
+  WorkflowEngine,
   WorkflowNodeExecutionOverride,
 } from "@shared/workflow.ts";
 import {
@@ -57,6 +58,7 @@ import { nodeRoutingLabel, personaNodeRouting } from "./node-execution.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { personaRoutingLabel } from "../library/library-model.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
+import { v2NeverBlocksNote } from "./v2-command-note.ts";
 
 /**
  * Authoring a workflow as stages of Persona reviewers and deterministic Checks.
@@ -437,6 +439,7 @@ export function PipelineEditor({
   sessionActions = [],
   availableCompletions = EMPTY_COMPLETIONS,
   completionPolicy = NO_COMPLETION_POLICY,
+  engine = "v1",
   readOnly = false,
   onChange,
   onConfirm,
@@ -465,6 +468,8 @@ export function PipelineEditor({
    * Its switches live in the settings rail, which is exactly what the footer says.
    */
   completionPolicy?: WorkflowCompletionPolicy;
+  /** Which engine runs the workflow. V2 has no recovery from an execution error to configure. */
+  engine?: WorkflowEngine;
   readOnly?: boolean;
   onChange: (graph: WorkflowDraftGraph) => void;
   onConfirm: (request: WorkflowConfirmRequest) => void;
@@ -1099,6 +1104,9 @@ export function PipelineEditor({
                     // A check's row names the SLOT and says what an unconfigured one does,
                     // because that is the only thing about it an author can get wrong: the
                     // command itself is deliberately not part of the workflow.
+                    const neverBlocks = engine === "v2" && member.kind === "check"
+                      ? v2NeverBlocksNote(member.slot)
+                      : null;
                     const persona = member.kind === "persona"
                       ? personaById.get(member.personaId)
                       : undefined;
@@ -1140,6 +1148,7 @@ export function PipelineEditor({
                         kind={member.kind}
                         name={member.kind === "check" ? member.slot : label}
                         meta={meta}
+                        notice={neverBlocks && <span className="wf-v2-said">{neverBlocks}</span>}
                         state={memberState(key, ref)}
                         item={{
                           tabIndex: current === key ? 0 : -1,
@@ -1202,7 +1211,7 @@ export function PipelineEditor({
                           </>
                         )}
                         panel={<>
-                          {stageLedger && workflowCards && canAuthorStageException(member) && (
+                          {engine === "v1" && stageLedger && workflowCards && canAuthorStageException(member) && (
                             <div className="wf-node-review-policy">
                               <Tooltip label="Let an operator skip this member after an eligible execution error">
                                 <label>

@@ -9,6 +9,7 @@ import {
   sessionActionCompletionLabel,
   sessionActionSkillLabel,
   workflowCommandFact,
+  workflowEngineOf,
   workflowRunIsOpen,
   WORKFLOW_CHECK_SLOTS,
   WORKFLOW_COMMAND_PURPOSE,
@@ -21,6 +22,7 @@ import type {
   WorkflowRunSummary,
   WorkflowSummary,
 } from "@shared/workflow.ts";
+import { ENGINE_LABELS, type EngineFilter } from "../workflows/pickable.ts";
 import type { LibraryShelf } from "../workflows/useWorkflowRoute.ts";
 
 /**
@@ -120,14 +122,15 @@ export function libraryShelfCopy(id: LibraryShelf): LibraryShelfCopy {
 /**
  * A tag chip on a card: a durable fact about the asset, never a live one.
  *
- * Three tones, named for what they MEAN rather than for one asset's word for it: `builtin` is
+ * Four tones, named for what they MEAN rather than for one asset's word for it: `builtin` is
  * "this ships with the build and you cannot edit it", `attention` is "this exists but will not
  * do anything yet" - an unpublished workflow draft and a paused mission are the same fact -
  * and `system` marks an application-owned identity whose operator-owned document is editable.
+ * `engine` says which workflow engine runs a workflow, while there are two to tell apart.
  */
 export interface LibraryCardTag {
   label: string;
-  tone: "builtin" | "attention" | "system";
+  tone: "builtin" | "attention" | "system" | "engine";
 }
 
 export interface LibraryCard {
@@ -147,13 +150,18 @@ export interface LibraryCard {
   factTone?: "warn";
 }
 
-export function workflowCards(summaries: readonly WorkflowSummary[]): LibraryCard[] {
+export function workflowCards(
+  summaries: readonly WorkflowSummary[],
+  { showEngine = false, engine = null }: { showEngine?: boolean; engine?: EngineFilter } = {},
+): LibraryCard[] {
   return summaries
     .filter((workflow) => workflow.archivedAt === null)
+    .filter((workflow) => engine === null || workflowEngineOf(workflow) === engine)
     .slice()
     .sort((a, b) => a.name.localeCompare(b.name, "en-US"))
     .map((workflow) => {
       const tags: LibraryCardTag[] = [];
+      if (showEngine) tags.push({ label: ENGINE_LABELS[workflowEngineOf(workflow)], tone: "engine" });
       if (workflow.builtin) tags.push({ label: "built-in", tone: "builtin" });
       if (workflow.publishedVersion === null) tags.push({ label: "draft", tone: "attention" });
       const reviewers = `${workflow.personaCount} reviewer${workflow.personaCount === 1 ? "" : "s"}`;

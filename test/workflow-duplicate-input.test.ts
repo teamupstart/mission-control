@@ -63,3 +63,8 @@ test("every built-in duplicates to the body the builder sent, keeping its resump
     assert.equal(evidenceReadinessReset, definition.evidenceReadinessPolicy !== "off");
   }
 });
+
+test("a copy of a V2 workflow is asked for on V2, and a V1 one names no engine", () => {
+  assert.equal(workflowDuplicateInput({ ...custom, engine: "v2" }, "Copy").input.engine, "v2");
+  assert.equal("engine" in workflowDuplicateInput({ ...custom, engine: "v1" }, "Copy").input, false);
+});

@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { ensembleStageWord, type EnsembleStrategyId, type EnsembleSummary } from "@shared/ensemble.ts";
 import { creatableStrategies } from "@shared/ensemble-strategies.ts";
@@ -428,7 +429,7 @@ const workflowProvider: PaletteProvider = {
         return {
           id: `workflow:${workflow.id}`,
           kind: "workflow" as const,
-          title: workflow.name,
+          title: workflowDisplayName(workflow),
           detail: errors ?? `${version} · ${reviewers}`,
           ...(errors ? { attention: true } : {}),
           keywords: ["builder", "definition of done", "review", workflow.description],

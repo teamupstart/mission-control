@@ -34,8 +34,12 @@ import {
   type WorkflowGraphValidationInput,
   type WorkflowWarningInputs,
 } from "@shared/workflow-graph.ts";
-import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_MCP_AUTHORING_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { v2DraftDiagnostics } from "@shared/workflow-v2/doors.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { EngineFilterControl } from "./EngineFilter.tsx";
+import { NewWorkflowEngineModal } from "./NewWorkflowEngineModal.tsx";
+import { ENGINE_LABELS, enginesShown, type EngineFilter } from "./pickable.ts";
 import {
   nodeLabel,
   projectStages,
@@ -78,6 +82,8 @@ import { useLibraryEscape } from "../library/useLibraryEscape.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
 interface CreateResponse { summary: WorkflowSummary }
+
+const V2_OFF_HINT = "Workflows V2 is turned off. Turn it on in Settings > Feature flags first";
 
 export function nextWorkflowName(
   base: string,
@@ -166,10 +172,17 @@ function usePublishedVersion(metadata: WorkflowVersionMetadata | null): Workflow
  * workflow is never left unvalidated because its policy is not set.
  */
 export function workflowDraftValidation(
-  input: Omit<WorkflowGraphValidationInput, "graph"> & { graph: WorkflowGraphValidationInput["graph"] | undefined },
+  input: Omit<WorkflowGraphValidationInput, "graph"> & {
+    graph: WorkflowGraphValidationInput["graph"] | undefined;
+    engine?: WorkflowEngine;
+  },
 ): ReturnType<typeof validateWorkflowGraph> | null {
-  const { graph, ...rest } = input;
-  return graph ? validateWorkflowGraph({ ...rest, graph }) : null;
+  const { graph, engine, ...rest } = input;
+  if (!graph) return null;
+  const result = validateWorkflowGraph({ ...rest, graph });
+  // What V2 can't run yet, which the daemon refuses at Publish with the same words.
+  const unsupported = engine === "v2" ? v2DraftDiagnostics(graph) : [];
+  return unsupported.length === 0 ? result : { valid: false, diagnostics: [...result.diagnostics, ...unsupported] };
 }
 
 export function workflowLifecycleError(caught: unknown): string {
@@ -334,7 +347,13 @@ export function WorkflowLibrary({
   const ordered = useMemo(() => [...summaries].sort((a, b) => a.name.localeCompare(b.name)), [summaries]);
   const active = ordered.filter((workflow) => workflow.archivedAt === null);
   const [showArchived, setShowArchived] = useState(false);
-  const listed = showArchived ? ordered : active;
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
+  const showEngines = enginesShown(workflowsV2On, summaries);
+  const [chosenEngine, setEngineFilter] = useState<EngineFilter>(null);
+  const engineFilter = showEngines ? chosenEngine : null;
+  const listed = (showArchived ? ordered : active)
+    .filter((workflow) => engineFilter === null || workflowEngineOf(workflow) === engineFilter);
+  const [choosingEngine, setChoosingEngine] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [transitioning, setTransitioning] = useState(false);
   const transitionRef = useRef(false);
@@ -371,6 +390,9 @@ export function WorkflowLibrary({
   // or description edit does not re-walk the graph.
   const workflowGraph = workflow?.draft;
   const workflowCompletionPolicy = workflow?.completionPolicy;
+  const engine = workflowEngineOf(workflow);
+  // Turning the preview off stops new V2 workflows and new bindings. The daemon refuses both.
+  const v2Off = engine === "v2" && !workflowsV2On;
   const currentVersion = draft.versions.find(version => version.id === workflow?.currentVersionId);
   const visibleCommandSlots = useWorkflowCommandSlots();
   // The three non-blocking warnings are a preview (C8): their inputs are passed only while the
@@ -398,9 +420,10 @@ export function WorkflowLibrary({
       personas,
       sessionActions,
       completionPolicy: workflowCompletionPolicy,
+      engine,
       ...warningInputs,
     }),
-    [personas, sessionActions, warningInputs, workflowCompletionPolicy, workflowGraph],
+    [engine, personas, sessionActions, warningInputs, workflowCompletionPolicy, workflowGraph],
   );
   const frozenReadIds = new Set(currentVersion?.readPersonaIds);
   const accessChanged = workflow?.draft.nodes.some(node => node.kind === "persona"
@@ -631,7 +654,7 @@ export function WorkflowLibrary({
     await selectNow(id);
   };
 
-  const createNow = async (): Promise<void> => {
+  const createNow = async (newEngine: WorkflowEngine): Promise<void> => {
     await runTransition(async () => {
       if (selectedWorkflowRemoved) {
         if (draft.saving) await draft.saveNow();
@@ -640,16 +663,26 @@ export function WorkflowLibrary({
       }
       const response = await workflowRequest<CreateResponse>("/api/workflows", {
         method: "POST",
-        body: JSON.stringify({ name: nextWorkflowName("Untitled workflow", ordered) }),
+        body: JSON.stringify({
+          name: nextWorkflowName("Untitled workflow", ordered, "", newEngine),
+          ...(newEngine === "v2" ? { engine: newEngine } : {}),
+        }),
       });
+      // A filter that hides the new draft would make it look as if nothing happened.
+      setEngineFilter((shown) => shown === null || shown === newEngine ? shown : null);
       openWorkflow(response.summary.id);
     });
   };
 
-  const create = async (): Promise<void> => {
+  const create = (): void => {
     if (transitionRef.current) return;
-    if (requireTombstoneDiscard(() => void createNow())) return;
-    await createNow();
+    // Only while there is a choice. Otherwise a new workflow is V1, as it always was.
+    const proceed = (): void => {
+      if (workflowsV2On) setChoosingEngine(true);
+      else void createNow("v1");
+    };
+    if (requireTombstoneDiscard(proceed)) return;
+    proceed();
   };
 
   // The Library's "＋ New workflow" card, honoured here rather than by the card: a workflow
@@ -667,22 +700,25 @@ export function WorkflowLibrary({
   // `create` is rebuilt every render from live state, so it is read through an effect event
   // rather than tracked: the edge above is the whole control.
   const newDraftAsked = useRef(false);
-  const createAsked = useEffectEvent(() => { void create(); });
+  //
+  // It waits for the snapshot, because the feature flags arrive with it: before that, a page
+  // opened on `/new` can't tell whether to ask which engine.
+  const createAsked = useEffectEvent(create);
   useEffect(() => {
+    if (startNew && !hasSnapshot) return;
     const asked = startNew && !newDraftAsked.current;
     newDraftAsked.current = startNew;
     if (asked) createAsked();
-  }, [startNew]);
+  }, [hasSnapshot, startNew]);
 
   const duplicate = async (): Promise<void> => {
     await runTransition(async () => {
       if (!draft.conflict && !(await draft.saveNow())) return;
       const current = draft.current();
       if (!current) return;
-      // POST /api/workflows creates a V1 workflow; check copy-name collisions in V1 so the
-      // client name check matches the create route's per-engine uniqueness scope.
+      // A copy stays on its source's engine, and names are unique within one engine.
       const summary = await draft.duplicate(
-        nextWorkflowName(current.name, ordered, " copy", "v1"),
+        nextWorkflowName(current.name, ordered, " copy", workflowEngineOf(current)),
       );
       if (summary) openWorkflow(summary.id);
     });
@@ -943,9 +979,10 @@ export function WorkflowLibrary({
         ref={tourRailRef}
       >
         <LibraryBackRow onLeave={onLeave} />
-        <header><div><h3>Workflows</h3><p>Drafts and published versions</p></div><Tooltip label="Create a new workflow draft"><button className="btn" disabled={transitioning} onClick={() => void create()}>New</button></Tooltip></header>
+        <header><div><h3>Workflows</h3><p>Drafts and published versions</p></div><Tooltip label="Create a new workflow draft"><button className="btn" disabled={transitioning} onClick={create}>New</button></Tooltip></header>
+        {showEngines && <EngineFilterControl value={engineFilter} onChange={setEngineFilter} />}
         <div className="workflow-library-list">
-          {listed.length === 0 && <p>No workflow drafts yet.</p>}
+          {listed.length === 0 && <p>{engineFilter ? `No ${ENGINE_LABELS[engineFilter]} workflows yet.` : "No workflow drafts yet."}</p>}
           {listed.map((summary) => (
             <Tooltip
               key={summary.id}
@@ -954,7 +991,7 @@ export function WorkflowLibrary({
                 : `Open ${summary.name} in the builder`}
             >
               <button disabled={transitioning} className={selectedId === summary.id ? "active" : ""} onClick={() => void select(summary.id)}>
-                <strong>{summary.name}{summary.builtin && <em className="wf-list-tag">Built-in</em>}</strong>
+                <strong>{summary.name}{showEngines && <em className="wf-list-tag">{ENGINE_LABELS[workflowEngineOf(summary)]}</em>}{summary.builtin && <em className="wf-list-tag">Built-in</em>}</strong>
                 <span>{summary.archivedAt !== null ? "Archived" : summary.errorCount ? `${summary.errorCount} errors` : "Draft valid"}{summary.publishedVersion ? ` · v${summary.publishedVersion}` : ""}</span>
               </button>
             </Tooltip>
@@ -1033,7 +1070,7 @@ export function WorkflowLibrary({
 
       <div className="workflow-builder-main">
         {!selectedId && (
-          <section className="workflow-empty"><span className="workflow-empty-mark" aria-hidden="true"><Icon icon={Workflow} size="lg" /></span><h3>Build a review workflow</h3><p>Create a draft, then connect Session, Personas, joins, and End outcomes.</p><Tooltip label="Create a new workflow draft"><button className="btn btn-primary" disabled={transitioning} onClick={() => void create()}>New workflow</button></Tooltip></section>
+          <section className="workflow-empty"><span className="workflow-empty-mark" aria-hidden="true"><Icon icon={Workflow} size="lg" /></span><h3>Build a review workflow</h3><p>Create a draft, then connect Session, Personas, joins, and End outcomes.</p><Tooltip label="Create a new workflow draft"><button className="btn btn-primary" disabled={transitioning} onClick={create}>New workflow</button></Tooltip></section>
         )}
         {draft.loading && <section className="workflow-empty"><p>Loading workflow…</p></section>}
         <WorkflowLoadError error={draft.error} canRetry={Boolean(selectedId && !draft.loading && (!workflow || draft.versionsStale))} onRetry={() => void draft.reload()} />
@@ -1043,7 +1080,7 @@ export function WorkflowLibrary({
                 leaves the draft. Archive used to sit filled-red beside Publish, which is one
                 mis-click between "ship this" and "retire this". */}
             <header className="workflow-builder-toolbar">
-              <div><p className="workflow-eyebrow">{workflow.builtin ? "Built-in workflow" : `Draft revision ${workflow.draftRevision}`}</p><h3>{workflow.name}</h3></div>
+              <div><p className="workflow-eyebrow">{showEngines ? `${ENGINE_LABELS[engine]} · ` : ""}{workflow.builtin ? "Built-in workflow" : `Draft revision ${workflow.draftRevision}`}</p><h3>{workflow.name}</h3></div>
               <span className={draft.saving || transitioning ? "is-saving" : draft.dirty ? "is-dirty" : "is-saved"}>{transitioning ? "Working…" : draft.saving ? "Saving…" : draft.dirty ? "Unsaved changes" : "Saved"}</span>
               <div
                 className="wf-view-toggle"
@@ -1084,10 +1121,12 @@ export function WorkflowLibrary({
                     Redo
                   </button>
                 </Tooltip>
-                <Tooltip label={workflow.builtin
+                <Tooltip label={v2Off
+                  ? V2_OFF_HINT
+                  : workflow.builtin
                   ? "Start an editable copy of this built-in workflow - this is how you customize it"
                   : "Copy this workflow into a new draft"}>
-                  <button className="btn btn-ghost" disabled={transitioning} onClick={() => void duplicate()}>Duplicate</button>
+                  <button className="btn btn-ghost" disabled={transitioning || v2Off} onClick={() => void duplicate()}>Duplicate</button>
                 </Tooltip>
                 {mode === "graph" && (
                   <>
@@ -1333,7 +1372,8 @@ export function WorkflowLibrary({
                 providers={providers}
                 sessionActions={sessionActions}
                 availableCompletions={capabilities.available}
-                completionPolicy={workflow.completionPolicy}
+                completionPolicy={engine === "v2" ? undefined : workflow.completionPolicy}
+                engine={engine}
                 readOnly={transitioning || readOnly}
                 onChange={(graph) => draft.update({ draft: graph })}
                 onConfirm={setConfirm}
@@ -1394,7 +1434,7 @@ export function WorkflowLibrary({
             personas={personas}
             sessionActions={sessionActions}
             builtin={workflow.builtin}
-            onBindVersion={workflow.archivedAt === null ? onBindVersion : undefined}
+            onBindVersion={workflow.archivedAt === null && !v2Off ? onBindVersion : undefined}
           />
           {/* Archived is checked here as well as on the version-history binding above,
               because these are two independent doors into the same bind flow and the server
@@ -1413,8 +1453,8 @@ export function WorkflowLibrary({
             && workflow.archivedAt === null
             && workflow.currentVersionId !== null && (
             <section className="wf-pipeline-bind">
-              <Tooltip label={`Pick a session to run ${workflow.name} against`}>
-                <button className="btn" ref={tourBindRef} onClick={() => onBindWorkflow(workflow)}>
+              <Tooltip label={v2Off ? V2_OFF_HINT : `Pick a session to run ${workflow.name} against`}>
+                <button className="btn" disabled={v2Off} ref={tourBindRef} onClick={() => onBindWorkflow(workflow)}>
                   Bind to a session…
                 </button>
               </Tooltip>
@@ -1424,6 +1464,19 @@ export function WorkflowLibrary({
       )}
       {confirm && (
         <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />
+      )}
+      {choosingEngine && (
+        <NewWorkflowEngineModal
+          onChoose={(chosen) => {
+            setChoosingEngine(false);
+            void createNow(chosen);
+          }}
+          onClose={() => {
+            setChoosingEngine(false);
+            // Opened from the Library's New workflow card with nothing behind it: go back there.
+            if (selectedId === null && startNew) onLeave();
+          }}
+        />
       )}
     </section>
   );

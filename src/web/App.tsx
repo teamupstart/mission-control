@@ -63,7 +63,7 @@ import { voiceReviewEligible } from "@shared/voice-form-inbox.ts";
 import { useVoiceNavigation } from "./components/VoiceNavigation.tsx";
 import { useVoiceForms } from "./lib/voice-forms.ts";
 import { useConversationQuestions, useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
-import { VoiceHintsContext } from "./lib/agent-names.ts";
+import { VoiceHintsContext, WakeWordHintContext } from "./lib/agent-names.ts";
 import { NO_SPOKEN_NAMES, VoiceRosterContext } from "./lib/voice-roster.ts";
 import { sessionCallSign, withCurrentReferenceNames } from "@shared/display-name.ts";
 
@@ -6841,6 +6841,7 @@ export function App(): React.JSX.Element {
         onMuteFailureChange={setVoiceMuteFailure}
       >
       <VoiceAnswersContext.Provider value={voiceHints ? { conversation: voice?.conversation, questionFor, planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
+      <WakeWordHintContext.Provider value={spokenNames ? voice?.wakeWord?.word : undefined}>
       <VoiceRosterContext.Provider value={voiceRoster}>
       <InboxReplyBoxesContext.Provider value={inboxReplyBoxes}>
       <LaunchFailureProvider value={launchFailureControls}>
@@ -8134,6 +8135,7 @@ export function App(): React.JSX.Element {
       </LaunchFailureProvider>
       </InboxReplyBoxesContext.Provider>
       </VoiceRosterContext.Provider>
+      </WakeWordHintContext.Provider>
       </VoiceAnswersContext.Provider>
       </VoiceWindowProvider>
       </LiveSessionsContext.Provider>

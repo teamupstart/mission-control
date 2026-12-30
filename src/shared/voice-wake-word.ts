@@ -93,6 +93,22 @@ export function wakeWordChangeProblem(
   return null;
 }
 
+/**
+ * Why an agent cannot be given `name` while `wakeWord` is required, or null. The mirror of the check
+ * `wakeWordProblem` makes the other way round. Asked only when a name changes, so one saved before the
+ * word was required keeps working: the wake word is matched before any name.
+ */
+export function wakeWordNameRefusal(name: string, wakeWord: string | undefined, noun: "call sign" | "reference name"): string | null {
+  const trimmed = name.trim();
+  if (wakeWord === undefined || !(sameWord(trimmed, wakeWord) || sameWord(spokenWords(trimmed)[0]?.word ?? "", wakeWord))) return null;
+  return `“${trimmed}” sounds the same as the wake word “${wakeWord}”. Choose another ${noun}, or change the wake word in Settings > Voice > Listening.`;
+}
+
+/** An example of Always-on speech with the wake word in front, or as it is while none is needed. */
+export function withWakeWord(example: string, wakeWord: string | undefined): string {
+  return wakeWord === undefined ? example : `${wakeWord}, ${example}`;
+}
+
 const commonWordsByKey = new Map<string, string>();
 for (const word of VOICE_COMMON_WORDS) {
   const key = phoneticKey(word);

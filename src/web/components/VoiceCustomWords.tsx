@@ -15,6 +15,8 @@ import {
   type VoiceCustomWord,
   type VoiceCustomWordBoost,
 } from "@shared/voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "@shared/voice-wake-word.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -94,6 +96,8 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded
 }): React.JSX.Element {
   const list = state.config?.customWords ?? [];
   const separator = state.config?.separatorWord ?? null;
+  const wakeWordOn = useFeatureFlag(VOICE_WAKE_WORD_FLAG);
+  const wakeWord = wakeWordOn && state.config?.wakeWordRequired ? state.config.wakeWord : undefined;
   const [editor, setEditorState] = useState<Editor | null>(() => draftCache?.current.editor ?? null);
   const [problem, setProblemState] = useState<string | null>(() => draftCache?.current.problem ?? null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -212,7 +216,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded
   };
   const editorEntry = editor && { word: editor.word.trim(), heardAs: formsOf(editor.heardAs) };
   const editorWarnings = editorEntry?.word
-    ? customWordWarnings(editorEntry, { roster, separator, others: list.filter((_, index) => index !== editedIndex(editor, list)) }).map(customWordWarningText)
+    ? customWordWarnings(editorEntry, { roster, separator, wakeWord, others: list.filter((_, index) => index !== editedIndex(editor, list)) }).map(customWordWarningText)
     : [];
   const full = list.length >= VOICE_CUSTOM_WORDS_MAX;
 
@@ -265,7 +269,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded
                 <td className="voice-roster-say">{entry.word}</td>
                 <td>{entry.heardAs.length ? entry.heardAs.join(", ") : <span className="voice-roster-ok">Not set</span>}</td>
                 <td className="voice-roster-kind">{VOICE_CUSTOM_WORD_BOOST_LABEL[entry.boost]}</td>
-                <td><Warnings warnings={customWordWarnings(entry, { roster, separator, others: list.slice(0, index) })
+                <td><Warnings warnings={customWordWarnings(entry, { roster, separator, wakeWord, others: list.slice(0, index) })
                   .map(customWordWarningText)} /></td>
                 <td className="voice-custom-words-actions">
                   <Tooltip label={`Change ${entry.word}, its heard-as forms or its boost`}>

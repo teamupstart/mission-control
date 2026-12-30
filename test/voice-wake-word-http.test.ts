@@ -563,7 +563,10 @@ test("with a voice form open, the wake word still sends a message, and other wor
 test("with the flag or the switch off, the directive, the voice state and routing are what they were", async t => {
   dashboard(t);
   const plain = ({ revision: _revision, ...rest }: ReturnType<typeof voiceStateStore.directive>) => rest;
-  const on = { directive: plain(voiceStateStore.directive()), state: voiceStateStore.state() };
+  // The indicator's own field is the one thing the state adds while the word is required. Everything else is what it was.
+  const { wakeWord, ...state } = voiceStateStore.state();
+  assert.deepEqual(wakeWord, { word: "Houston", heard: false });
+  const on = { directive: plain(voiceStateStore.directive()), state };
   const off = async (context: string) => {
     assert.deepEqual(plain(voiceStateStore.directive()), on.directive, context);
     assert.deepEqual(voiceStateStore.state(), on.state, context);

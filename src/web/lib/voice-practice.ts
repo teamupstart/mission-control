@@ -1,5 +1,6 @@
 import { taskSpokenNameKey } from "@shared/voice-names.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
+import { withWakeWord } from "@shared/voice-wake-word.ts";
 import type { TourStopDetail } from "../tour/contracts.ts";
 import { VOICE_PRACTICE_STEPS, type VoicePracticeStepId } from "../tour/tours/voice-practice.ts";
 
@@ -107,6 +108,18 @@ export function practiceCopy(text: string, names: PracticeNames, hotkey: string 
     key === "hotkey" ? hotkey ?? PRACTICE_NO_HOTKEY : names[key]);
 }
 
+/**
+ * One line of a step's list, with its placeholders filled in and `wakeWord` in front when the copy marks
+ * it as needing one. Pass the word only while Always-on requires it. A line typed by hand into a message
+ * box (`wake: spoken`) never takes it.
+ */
+export function practiceLine(line: TourStopDetail, names: PracticeNames, { hotkey = null, wakeWord, typed = false }: {
+  hotkey?: string | null; wakeWord?: string; typed?: boolean;
+} = {}): string {
+  const needed = line.wake === "required" || (line.wake === "spoken" && !typed);
+  return withWakeWord(practiceCopy(line.description, names, hotkey), needed ? wakeWord : undefined);
+}
+
 /** The listening modes a step's list may be written for (`<!-- mode: … -->` in the tour copy). */
 export type PracticeListeningMode = "always-on" | "push-to-talk";
 export const PRACTICE_LISTENING_MODES: readonly PracticeListeningMode[] = ["always-on", "push-to-talk"];
@@ -212,7 +225,7 @@ function missed(step: VoicePracticeStepId, entry: HeardEntry, agentKey: string, 
  *
  * `heard` and `settings` never pass here: the operator passes them with I found it and Finish.
  */
-export function checkPracticeStep(step: VoicePracticeStepId, observation: PracticeObservation, input: "speech" | "typing" = "speech"): PracticeCheck {
+export function checkPracticeStep(step: VoicePracticeStepId, observation: PracticeObservation, input: "speech" | "typing" = "speech", wakeWord?: string): PracticeCheck {
   const agentKey = taskSpokenNameKey(observation.agentTaskId);
   const absentKey = taskSpokenNameKey(observation.absentTaskId);
   const entries = since(observation);
@@ -237,7 +250,7 @@ export function checkPracticeStep(step: VoicePracticeStepId, observation: Practi
     case "focus": {
       const focused = observation.focusedAt !== null && observation.focusedAt >= observation.since;
       if (focused && observation.draftSentAt !== null && observation.draftSentAt >= observation.focusedAt!) return { passed: true };
-      return short(focused ? `The box has the caret. ${input === "typing" ? "Type" : "Speak"} a short draft, then press Enter or choose Send.` : null);
+      return short(focused ? `The box has the caret. ${input === "typing" ? "Type" : wakeWord === undefined ? "Speak" : `Say “${wakeWord}” and`} a short draft, then press Enter or choose Send.` : null);
     }
     case "reply": {
       const asked = entries.find(delivered);

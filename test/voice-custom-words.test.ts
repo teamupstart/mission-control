@@ -263,3 +263,14 @@ test("import and export use one word per line, as Word: heard as, heard as", () 
   const full = importCustomWords(Array.from({ length: VOICE_CUSTOM_WORDS_MAX + 1 }, (_, index) => `w${index}`).join("\n"), []);
   assert.deepEqual(full.problems, [`The import makes ${VOICE_CUSTOM_WORDS_MAX + 1} words. Keep at most ${VOICE_CUSTOM_WORDS_MAX}.`]);
 });
+
+test("a heard-as form that is the required wake word is warned about, unless the word is the wake word itself", () => {
+  const text = (entry: Pick<VoiceCustomWord, "word" | "heardAs">, wakeWord?: string) =>
+    customWordWarnings(entry, { roster: [], separator: "bagel", wakeWord }).map(customWordWarningText);
+  const entry = { word: "Hudson", heardAs: ["hugh sten", "houston"] };
+  assert.deepEqual(text(entry, "Houston"),
+    ["“houston” is your wake word. Voice writes “Hudson” before it looks for the wake word, so saying it no longer wakes voice."]);
+  assert.deepEqual(text(entry), [], "nothing while no word is required");
+  assert.deepEqual(text({ word: "Houston", heardAs: ["hugh sten"] }, "Houston"), [], "teaching voice the wake word is fine");
+  assert.deepEqual(text({ word: "houston", heardAs: ["Houston"] }, "Houston"), []);
+});

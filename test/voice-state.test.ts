@@ -39,7 +39,9 @@ import {
   type VoiceShellReport,
   type VoiceState,
 } from "../src/shared/voice.ts";
+import { VOICE_WAKE_WORD_FLAG } from "../src/shared/voice-wake-word.ts";
 import { VoiceStateStore, type VoiceStateDeps } from "../src/server/voice/state.ts";
+import { WAKE_PHRASE_HEARD_MS } from "../src/server/voice/wake-phrases.ts";
 import { refusedHoldDetail } from "../src/server/voice/routes.ts";
 
 // Every refused push-to-talk message keeps its words in Recently heard, so every refusal points to the
@@ -3428,4 +3430,59 @@ test("queued spoken replies wait through the post-dictation grace and re-defer o
   h.store.setCancelWindowOpen(false);
   await flush();
   assert.equal(replyWithCancel.state, "ready", "after a Cancel window closes, queued reply hands off without an extra grace");
+});
+
+test("the wake word state is published on every change and goes out when a listener never finishes its phrase", t => {
+  const h = harness({ flags: new Set(["voice", VOICE_WAKE_WORD_FLAG]), config: { wakeWordRequired: true, showTranscript: false } });
+  t.after(() => h.store.reset());
+  h.store.acceptHello(listenerId, HELLO);
+  const shown = () => h.published.map(state => state.wakeWord?.heard).filter((heard, i, all) => heard !== all[i - 1]);
+  assert.deepEqual(h.store.state().wakeWord, { word: "Houston", heard: false });
+  h.published.length = 0;
+  const onset = h.hostNowUs();
+  const grant = h.store.directive().revision;
+  const say = (text: string) => h.store.reportTranscript(listenerId, grant, { phase: "words", onset, text });
+  say("Steve, check the build");
+  assert.equal(h.published.length, 0, "speech without the word publishes nothing");
+  say("Houston, Steve");
+  assert.deepEqual(shown(), [true]);
+  // Each report keeps it lit, and publishes nothing more.
+  const count = h.published.length;
+  h.advance(WAKE_PHRASE_HEARD_MS - 1000);
+  h.store.acceptHello(listenerId, HELLO);
+  say("Houston, Steve, check the build");
+  h.advance(WAKE_PHRASE_HEARD_MS - 1000);
+  h.store.acceptHello(listenerId, HELLO);
+  assert.equal(h.store.state().wakeWord?.heard, true);
+  assert.ok(h.published.slice(count).every(state => state.wakeWord?.heard));
+  h.advance(1000);
+  assert.deepEqual(shown(), [true, false], "a lost finish puts it out on its own");
+  // Only the light went out: the phrase is still open for routing.
+  assert.equal(h.store.hearWakeWord("Houston", listenerId, grant, onset), "Steve, check the build");
+  h.store.finishWakePhrase(listenerId, grant, onset);
+  assert.equal(h.store.hearWakeWord("Houston", listenerId, grant, onset), undefined);
+});
+
+test("the wake word field is absent unless listening needs the word, and a change to it is a new state", t => {
+  const h = harness({ flags: new Set(["voice", VOICE_WAKE_WORD_FLAG]), config: { wakeWordRequired: true } });
+  t.after(() => h.store.reset());
+  assert.equal(h.store.state().mode, "unavailable");
+  assert.equal("wakeWord" in h.store.state(), false, "no listener");
+  h.store.acceptHello(listenerId, HELLO);
+  const state = h.store.state();
+  assert.deepEqual(state.wakeWord, { word: "Houston", heard: false });
+  assert.notEqual(canonicalVoiceState(state), canonicalVoiceState({ ...state, wakeWord: { word: "Houston", heard: true } }));
+  assert.notEqual(canonicalVoiceState(state), canonicalVoiceState({ ...state, wakeWord: { word: "Jupiter", heard: false } }));
+  for (const [patch, context] of [[{ muted: true }, "muted"], [{ muted: false, wakeWordRequired: false }, "not required"],
+    [{ wakeWordRequired: true, listeningMode: "push-to-talk" }, "Push-to-talk"]] as const) {
+    h.setConfig(patch);
+    assert.equal("wakeWord" in h.store.state(), false, context);
+  }
+  h.setConfig({ listeningMode: "always-on" });
+  h.store.acceptShellReport({ ...REPORT, callActive: true });
+  assert.equal(h.store.state().mode, "auto-muted");
+  assert.equal("wakeWord" in h.store.state(), false, "on a call");
+  h.store.acceptShellReport(REPORT);
+  h.flags.delete(VOICE_WAKE_WORD_FLAG);
+  assert.equal("wakeWord" in h.store.state(), false, "the flag is off");
 });

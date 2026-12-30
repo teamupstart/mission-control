@@ -8,6 +8,7 @@ import {
   listenerMicrophoneBlocked, voiceCaptures, voiceCapable, VOICE_HOLD_BLOCK_TEXT, VOICE_INDICATOR_IDS, type VoiceHoldBlock, type VoiceIndicatorId,
   type ConversationMutation, type VoiceMode, type VoiceState,
 } from "@shared/voice.ts";
+import { withWakeWord } from "@shared/voice-wake-word.ts";
 import { api } from "../lib/api.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import { useUiConfig } from "../lib/uiConfig.ts";
@@ -168,30 +169,41 @@ const styles: Record<VoiceIndicatorId, string> = {
   edge: "Edge light", composer: "Composer microphone",
 };
 
-export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHoldHint, blocked }: {
+/** The label, hint and icon for a mode. Listening for the wake word says so until it is heard. */
+function indicatorText(mode: Exclude<VoiceMode, "off">, wakeWord: VoiceState["wakeWord"]): readonly [word: string, hint: string, path: string] {
+  const [word, hint, path] = modes[mode];
+  if (mode !== "listening" || !wakeWord) return [word, hint, path];
+  return wakeWord.heard ? [word, "", path] : [`Waiting for "${wakeWord.word}"`, `Say "${wakeWord.word}", a name, then your message.`, path];
+}
+
+export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHoldHint, blocked, wakeWord }: {
   id: VoiceIndicatorId; mode: Exclude<VoiceMode, "off">; chord?: string; onClick?: () => void; pending?: boolean; showHoldHint?: boolean;
   /** Why the daemon authorizes no capture for the hold the desktop reports down. */
   blocked?: VoiceHoldBlock;
+  /** The wake word while listening needs it, and whether the phrase being spoken has had it. */
+  wakeWord?: VoiceState["wakeWord"];
 }): React.JSX.Element {
-  const [word, hint, path] = modes[mode];
+  const [word, hint, path] = indicatorText(mode, wakeWord);
+  const wake = mode === "listening" && wakeWord ? (wakeWord.heard ? " vi-wake-heard" : " vi-wake-waiting") : "";
   const action = mode === "muted" ? "Unmute" : mode === "unavailable" ? "Open Setup" : "Mute";
   const clickAction = `Click to ${action.toLowerCase()}`;
   const holdAction = mode === "auto-muted" || mode === "push-to-talk" ? "to talk" : "to talk during call auto-mute";
   const shortcut = chord && <>Hold <Keycap chord={chord} /> {holdAction}</>;
   const actions = <>{clickAction}{shortcut && <span className="vi-shortcut"> · {shortcut}</span>}</>;
-  const name = `Voice: ${word.toLowerCase()}. ${action}`;
-  const tip = `${hint} ${clickAction}.`;
+  // Only the first letter: the wake word keeps the spelling it was given.
+  const name = `Voice: ${word[0]!.toLowerCase()}${word.slice(1)}. ${action}`;
+  const tip = `${hint && `${hint} `}${clickAction}.`;
   const inlineHoldHint = id === "floating" || id === "status-line";
   const holding = showHoldHint && mode === "push-to-talk";
   // The key is down but nothing is being captured: never claim to listen.
   const holdBlocked = holding && blocked ? VOICE_HOLD_BLOCK_TEXT[blocked].now : null;
-  const cls = `vi vi-${id} vi-${mode}${holdBlocked ? " vi-hold-blocked" : ""}${id === "topbar" ? " pulse-seg pulse-btn" : ""}`;
+  const cls = `vi vi-${id} vi-${mode}${wake}${holdBlocked ? " vi-hold-blocked" : ""}${id === "topbar" ? " pulse-seg pulse-btn" : ""}`;
   const stateLabel = holdBlocked ? "Not listening" : holding ? "Listening while held" : word;
   const holdingHint = holdBlocked ?? "Release to finish";
   const face = <>
     <svg width="14" height="14" aria-hidden="true" viewBox="0 0 16 16"><path d={path} /></svg>
     <span className={id === "topbar" ? "tb-label" : "vi-word"}>{stateLabel}</span>
-    {id === "status-line" && onClick && <><span className="vi-hint">{hint}</span><span className="vi-action">{actions}</span></>}
+    {id === "status-line" && onClick && <>{hint && <span className="vi-hint">{hint}</span>}<span className="vi-action">{actions}</span></>}
     {showHoldHint && inlineHoldHint && <span className={id === "floating" ? "vi-expanded" : "vi-action"}>{holding ? holdingHint : <>Hold {chord
       ? <><Keycap chord={chord} /><span className="sr-only">{formatChord(chord)}</span></>
       : "the hotkey"} to talk</>}</span>}
@@ -207,7 +219,7 @@ export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHo
         <span className={cls} role="status" aria-label={`Voice: ${stateLabel}${holdBlocked ? `. ${holdBlocked}` : ""}`}>{face}</span>
       </Tooltip>
       : <span className={cls} role={showHoldHint ? "status" : undefined}>{face}</span>;
-  return id === "edge" ? <div className={`vi-edge-line vi-${mode}${holdBlocked ? " vi-hold-blocked" : ""}`}>{button}</div> : button;
+  return id === "edge" ? <div className={`vi-edge-line vi-${mode}${wake}${holdBlocked ? " vi-hold-blocked" : ""}`}>{button}</div> : button;
 }
 
 // The daemon can stay in listening mode across a microphone permission change.
@@ -226,9 +238,10 @@ export function useVoiceComposerHint(sessionId: string): string | null {
   switch (voiceIndicatorMode(state)) {
     case "listening": {
       const entry = state.roster.find(entry => entry.sessionId === sessionId);
-      if (entry?.isReferenceName) return `Message to send… or say ${spokenNameLabel(entry)}, …`;
+      const say = (name: string) => withWakeWord(`${name}, …`, state.wakeWord?.word);
+      if (entry?.isReferenceName) return `Message to send… or say ${say(spokenNameLabel(entry))}`;
       const name = entry?.name;
-      return name ? `Message to send… or say "${name}, …"` : null;
+      return name ? `Message to send… or say "${say(name)}"` : null;
     }
     case "waiting-for-key": return "Hold the voice hotkey to talk";
     case "muted": return "Voice is muted";
@@ -297,7 +310,7 @@ export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Elem
     else void setMuted(mode !== "muted");
   };
   return <VoiceIndicatorButton id={id} mode={mode} chord={chord ?? undefined}
-    showHoldHint={hold} blocked={state.pushToTalkBlocked}
+    showHoldHint={hold} blocked={state.pushToTalkBlocked} wakeWord={state.wakeWord}
     onClick={hold ? undefined : activate}
     pending={voice.mutePending && mode !== "unavailable"} />;
 }

@@ -4,6 +4,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { WORKFLOWS_V2_FLAG_ID } from "../fixtures/feature-flag-registry.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
+import { expectKeepsFocus } from "../fixtures/modal-focus.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api } from "../fixtures/session-control.ts";
 import { allowV2, capturer, publishV2 } from "../fixtures/workflow-v2.ts";
@@ -71,8 +72,17 @@ test("make a V2 workflow by hand, without V1's settings, publish it, and find it
   await expect(shelf.getByRole("button", { name: /No-Mistakes Review/ })).toHaveCount(0);
   await capture(page, page, "library");
 
-  // A copy stays on its engine.
   await shelf.getByRole("button", { name: /Second engine/ }).click();
+
+  // The question keeps the keyboard until it is answered or closed.
+  const again = page.getByRole("button", { name: "New", exact: true });
+  await again.click();
+  await expectKeepsFocus(asked);
+  await page.keyboard.press("Escape");
+  await expect(asked).toBeHidden();
+  await expect(again).toBeFocused();
+
+  // A copy stays on its engine.
   await page.getByRole("button", { name: "Duplicate", exact: true }).click();
   await expect(settings(page).getByLabel("Name")).toHaveValue("Second engine copy");
   await expect(page.getByText(/^V2 · Draft revision/)).toBeVisible();

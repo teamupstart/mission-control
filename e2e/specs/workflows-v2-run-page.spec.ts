@@ -7,6 +7,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { displayItemsShowing } from "../fixtures/display-items.ts";
 import { WORKFLOWS_V2_FLAG_ID } from "../fixtures/feature-flag-registry.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
+import { expectKeepsFocus } from "../fixtures/modal-focus.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api } from "../fixtures/session-control.ts";
 import { V2_FAST, allowV2, askForWork, bindV2, capturer, detailsOf, openRun } from "../fixtures/workflow-v2.ts";
@@ -88,8 +89,15 @@ test("rounds, critical feedback and judges are changed from the page of an open 
   const run = await openRun(page, daemon, "Every button");
   await expect(run.getByRole("region", { name: "Message for the session" })).toContainText("E2E requested change", { timeout: 60_000 });
 
-  await run.getByRole("button", { name: "Give more rounds" }).click();
+  const more = run.getByRole("button", { name: "Give more rounds" });
+  await more.click();
   const rounds = page.getByRole("dialog", { name: "Give more rounds" });
+  await expect(rounds.getByLabel("More rounds")).toBeFocused();
+  await expectKeepsFocus(rounds);
+  await page.keyboard.press("Escape");
+  await expect(rounds).toBeHidden();
+  await expect(more).toBeFocused();
+  await more.click();
   await expect(rounds).toContainText("The judges may send this run's work back 3 times in all.");
   await expectContentClearsBorder(rounds);
   const give = rounds.getByRole("button", { name: "Give rounds" });

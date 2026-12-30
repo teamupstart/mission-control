@@ -68,12 +68,12 @@ function provisionsTheAddon(file: string, source: string): boolean {
   return imported && called;
 }
 
-// Recursive because `npm test` globs `test/**/*.test.ts`: a spec in a new subdirectory is run
+// Recursive because `npm test` globs `test/**/*.test.ts` and `.test.tsx`: a spec in a new subdirectory is run
 // by the suite, so it has to be scanned by this guard too.
 function testFiles(): string[] {
   return readdirSync(TEST_DIR, { recursive: true })
     .map((entry) => String(entry))
-    .filter((name) => name.endsWith(".test.ts"));
+    .filter((name) => /\.test\.tsx?$/.test(name));
 }
 
 // `src/server/index.ts` acquires state ownership through `dist/native/state-lock.node` before

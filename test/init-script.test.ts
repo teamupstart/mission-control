@@ -19,7 +19,7 @@ test("CI uses ephemeral GitHub-hosted runners at their bounded capacities", asyn
   );
   const testCommand = pkg.scripts.test ?? "";
   const unitShardOption = "${MISSION_TEST_SHARD:+--test-shard=$MISSION_TEST_SHARD}";
-  const unitTestPattern = "'test/**/*.test.ts'";
+  const unitTestPattern = "'test/**/*.test.ts' 'test/**/*.test.tsx'";
   const jobs = Object.fromEntries(
     [
       ...workflow.matchAll(

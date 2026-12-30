@@ -776,3 +776,18 @@ test("a request cancelled while a prerequisite comes up files nothing", async ()
     assert.equal(registry.listTasks().length, before);
   }
 });
+
+test("the daemon does not start a task that was previewed as a save", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const id = "previewed-save";
+  const saved = { ...real(), prompt: `${brief()} ${id}`, shelve: true };
+  const asked = "run this in Mission Control, but show me a preview first";
+  transcript(id, asked, ...dryRun("toolu_saved"));
+  const answered = await previewOf({ ...saved, toolUseId: "toolu_saved" });
+  assert.equal(answered.res.status, 200, answered.text);
+  transcript(id, asked, ...dryRun("toolu_saved"), said("Save it?"), "go ahead", toolCall("toolu_start"));
+  const call = { sessionId: id, toolUseId: "toolu_start" };
+  assert.match(await refusalOf({ ...saved, shelve: false, ...call }), /approved in a preview/);
+  await startedId({ ...saved, ...call });
+});

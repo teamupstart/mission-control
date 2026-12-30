@@ -83,11 +83,11 @@ function requestKey(request: RunTaskRequest, repo: string, asked: string | null)
   return createHash("sha256").update(JSON.stringify({ ...made, shelve: shelve === true, asked })).digest("hex");
 }
 
-/** The values a call resolves to, apart from when it starts: what a preview showed, and what a real call would do. */
-function previewedTask(planned: PlannedRun, prompt: string): PreviewedTask {
+/** The values a call resolves to: what a preview showed, and what a real call would do. */
+function previewedTask(planned: PlannedRun, request: RunTaskRequest): PreviewedTask {
   const { kind, repo, provider, model, effort, afterWork, priority, labels, callSign, attached, persona, workStream, dependsOn } = planned.plan;
-  const values = [prompt, repo.path, kind.value, provider.value, model.value, effort.value, afterWork.value, priority?.value, labels, callSign, attached?.map((other) => other.path), persona?.id, workStream?.value];
-  return { key: JSON.stringify(values), dependsOn: dependsOn?.map((task) => task.id) ?? [] };
+  const values = [request.prompt, repo.path, kind.value, provider.value, model.value, effort.value, afterWork.value, priority?.value, labels, callSign, attached?.map((other) => other.path), persona?.id, workStream?.value];
+  return { key: JSON.stringify(values), dependsOn: dependsOn?.map((task) => task.id) ?? [], shelve: request.shelve === true };
 }
 
 /**
@@ -280,7 +280,7 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
         return fail(refuse(error, checked.status === 400 ? 400 : 409, checked.status === 400 ? "invalid" : "refused"));
       }
     }
-    if (preview.ready && request.toolUseId) rememberPreview(request.toolUseId, previewedTask(planned, request.prompt));
+    if (preview.ready && request.toolUseId) rememberPreview(request.toolUseId, previewedTask(planned, request));
     return c.json(preview);
   }
 
@@ -302,7 +302,7 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   if (conversation?.spent) return fail(refuse(RUN_NOT_ASKED_LINE));
   if (conversation?.approved) {
     const covered = conversation.approved.flatMap((call) => previews.get(call) ?? []);
-    if (!matchesPreview(covered, previewedTask(planned, request.prompt))) return fail(refuse(RUN_UNPREVIEWED_LINE));
+    if (!matchesPreview(covered, previewedTask(planned, request))) return fail(refuse(RUN_UNPREVIEWED_LINE));
   }
   if (!trusted) {
     if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}. Nothing was created.`));

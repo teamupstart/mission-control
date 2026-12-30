@@ -845,3 +845,15 @@ test("a go-ahead that also says no releases nothing", () => {
     assert.notEqual(runGateTaskRefusal(START), null, reply);
   }
 });
+
+test("a task previewed as a save cannot start after the go-ahead, and a previewed start may be saved", () => {
+  const docs = { prompt: "Update the docs." };
+  say("Run the retro fix in Mission Control and add the docs task to Mission Control, but show me a preview first");
+  runGatePreviewShown(runGateTurn(), { ...START, dryRun: true });
+  runGatePreviewShown(runGateTurn(), { ...docs, shelve: true, dryRun: true });
+  runGateTurnComplete("Go ahead?", undefined);
+  runGatePrompt(typed("go ahead"));
+  assert.match(runGateTaskRefusal(docs)!, /approved in a preview/);
+  assert.equal(runGateTaskRefusal({ ...docs, shelve: true }), null);
+  assert.equal(runGateTaskRefusal(START), null);
+});

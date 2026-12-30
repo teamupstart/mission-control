@@ -712,3 +712,13 @@ test("a status question after a deferral releases nothing", async () => {
   transcript("status", previewFirst, ...dryRun("toolu_st"), said("Start it?"), "Yes, after CI passes", said("I will wait."), "How is CI looking?", toolCall("toolu_q"));
   assert.match(await refusalOf({ ...real(), sessionId: "status", toolUseId: "toolu_q" }), /asked for a preview first/);
 });
+
+test("a change asked for after a preview keeps the hold until the revised preview is answered", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const revised = [previewFirst, ...dryRun("toolu_r1"), said("Start it?"), "Yes, but use Opus", said("Noted."), "go ahead"];
+  transcript("revised", ...revised, toolCall("toolu_r"));
+  assert.match(await refusalOf({ ...real(), sessionId: "revised", toolUseId: "toolu_r" }), /asked for a preview first/);
+  transcript("reshown", ...revised, ...dryRun("toolu_r2"), said("Start it?"), "go ahead", toolCall("toolu_s2"));
+  await startedId({ ...real(), sessionId: "reshown", toolUseId: "toolu_s2" });
+});

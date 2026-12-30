@@ -1,4 +1,4 @@
-import { asksPreview, callsOff, followUpTiming, releasesStart, startTimingFor, type StartTiming } from "@shared/home-dispatch.ts";
+import { asksPreview, callsOff, followUpTiming, releasesStart, revisesPlan, startTimingFor, type StartTiming } from "@shared/home-dispatch.ts";
 import {
   DISPATCH_BACKLOG_LINE,
   RUN_BACKLOG_LINE,
@@ -69,7 +69,7 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Start
   // and only a clear go-ahead releases it: a deferral or a status question keeps it.
   const asked = asksPreview(prompt.text);
   const held = g.pending && g.previewFirst && (!g.previewShown || !releasesStart(prompt.text));
-  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst: asked || held, previewShown: !asked && held && g.previewShown, turn: g.turn + 1 };
+  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst: asked || held, previewShown: !asked && held && g.previewShown && !revisesPlan(prompt.text), turn: g.turn + 1 };
   // The hint says what the gate will allow, which a clarification can leave different from the reply's own words.
   return matched === null ? null : startMode;
 }

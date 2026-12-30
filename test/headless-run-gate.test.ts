@@ -693,11 +693,41 @@ test("after a preview only a clear go-ahead releases the hold", () => {
   say("Run this in Mission Control, but show me a preview first");
   runGatePreviewShown(runGateTurn());
   runGateTurnComplete("Start it?", undefined);
-  for (const reply of ["Yes, after CI passes", "How is CI looking?", "use opus", "what does the second one do"]) {
+  for (const reply of ["Yes, after CI passes", "How is CI looking?", "what does the second one do"]) {
     runGatePrompt(typed(reply));
     assert.notEqual(runGateTaskRefusal(START), null, reply);
     runGateTurnComplete("Noted.", undefined);
   }
   runGatePrompt(typed("CI passed, go ahead"));
+  assert.equal(runGateTaskRefusal(START), null);
+});
+
+test("a start the first request puts off is saved, and a brief's timing words are not a deferral", () => {
+  for (const words of [
+    "Run this in Mission Control after CI passes",
+    "Run this in Mission Control, but only once the freeze lifts",
+    "After CI passes, run this in Mission Control",
+    "Run this after the release in Mission Control",
+  ]) assert.equal(dispatchIntentFor(words), "backlog", words);
+  for (const words of [
+    "Run this in Mission Control: retry the upload after it fails",
+    "Run a task in Mission Control to fix the crash when the client reconnects",
+    "Run it in Mission Control after all",
+    "Run this in Mission Control once more",
+  ]) assert.equal(dispatchIntentFor(words), "now", words);
+});
+
+test("asking for a change after a preview needs a fresh preview before any go-ahead counts", () => {
+  say("Run this in Mission Control, but show me a preview first");
+  runGatePreviewShown(runGateTurn());
+  runGateTurnComplete("Start it?", undefined);
+  runGatePrompt(typed("Yes, but use Opus and show me the updated plan"));
+  assert.notEqual(runGateTaskRefusal(START), null);
+  runGateTurnComplete("Noted.", undefined);
+  runGatePrompt(typed("go ahead"));
+  assert.notEqual(runGateTaskRefusal(START), null, "the revised plan was never shown");
+  runGatePreviewShown(runGateTurn());
+  runGateTurnComplete("Start it?", undefined);
+  runGatePrompt(typed("go ahead"));
   assert.equal(runGateTaskRefusal(START), null);
 });

@@ -297,6 +297,12 @@ function onlyFiles(sentence: string, clause: string): boolean {
   return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(order) && !ORDERS_NOW.test(order) && !NEGATED_BACKLOG.test(sentence);
 }
 
+/** A condition on the start: right after the destination or the thing to run, or opening the sentence. */
+const WHEN = String.raw`(?:(?:but|and)\s+)?(?:only\s+)?(?:after(?!\s+all\b)|once(?!\s+(?:more|again)\b)|when|until)\b`;
+const DEFERRED_AFTER_NAME = new RegExp(String.raw`^\s*,?\s*${WHEN}`, "i");
+const DEFERRED_ORDER = new RegExp(String.raw`\b(?:run|start|launch|dispatch)\s+(?:it|this|that|these|those|them)\s+${WHEN}`, "i");
+const DEFERRED_OPENING = /^\W*(?:after|once|when)\b[^,:]*,/i;
+
 /** Whether a sentence asks to run or to save for later: the first name that is a destination decides, whatever its distance from the verb. */
 function sentenceIntent(sentence: string, ordersARun: boolean): DispatchIntent | null {
   for (const name of sentence.matchAll(NAMES_MISSION_CONTROL)) {
@@ -308,13 +314,15 @@ function sentenceIntent(sentence: string, ordersARun: boolean): DispatchIntent |
     if (INSTRUCTION_QUESTION.test(clause)) continue;
     // "but don't start it" sits in its own clause, so the whole sentence is read for it.
     if (asksBacklog(clause) || NOT_STARTED.test(sentence)) return "backlog";
+    // "after CI passes" puts the start off, so the task is saved.
+    const deferred = DEFERRED_AFTER_NAME.test(after) || DEFERRED_OPENING.test(sentence) || DEFERRED_ORDER.test(clause);
     const asks = WORK_VERB.test(clause) || FILES_THAT.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
     if (!ordersARun && onlyFiles(sentence, clause)) return "backlog";
     // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
     // instruction. Both are read in the clause that names Mission Control, so the task's own description
     // ("fix the error shown when the client reconnects later") cannot change when it starts.
-    return scheduledForLater(clause) || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now";
+    return deferred || scheduledForLater(clause) || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now";
   }
   return null;
 }
@@ -381,13 +389,20 @@ export function asksPreview(message: string): boolean {
   return PREVIEW_FIRST.test(withoutQuotedText(message));
 }
 
+/** A reply that changes what was previewed, so what was shown is no longer what would start. */
+const REVISION = /\b(?:instead|change|switch|swap|use|make (?:it|them|that)|without|except|rather|different|add(?! (?:it|this|them|these)\b)|remove|drop|updated|revised)\b/i;
+
+export function revisesPlan(reply: string): boolean {
+  return REVISION.test(withoutQuotedText(reply));
+}
+
 /** Where a reply can give a go-ahead: its start, or after punctuation or a joining word. */
 const GO_AHEAD = /(?:^\W*|[.!,;:]\s*|\b(?:and|so|then|now|please)\s+)(?:yes|yep|yeah|yup|sure|ok|okay|approved?|go|go ahead|go for it|do it|proceed|ship it|send it|start|run|launch|file|looks good|looks great|sounds good|lgtm|that works|perfect|confirmed?)\b/i;
 
 /** Whether a reply clearly lets a held start go: a go-ahead that is no question and puts nothing off. */
 export function releasesStart(reply: string): boolean {
   const own = withoutQuotedText(reply);
-  return !own.includes("?") && !defersStart(reply) && GO_AHEAD.test(own);
+  return !own.includes("?") && !defersStart(reply) && !REVISION.test(own) && GO_AHEAD.test(own);
 }
 
 /** Whether a reply puts the start off: "yes, after CI passes", "not yet". */

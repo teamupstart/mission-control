@@ -3656,6 +3656,8 @@ export const InspectorInspectionSchema = z.object({
   lastError: z.string().nullable(),
   failCount: z.number().int(),
   lastFailKind: z.enum(INSPECTOR_FAIL_KINDS).nullable(),
+  emptyReviewBytes: z.number().int().nonnegative().nullable().optional(),
+  emptyReviewCount: z.number().int().nonnegative().optional(),
   nextAttemptAt: z.number().nullable(),
   lastAttemptSha: z.string().nullable(),
   mergedAt: z.number().nullable(),
@@ -9064,6 +9066,12 @@ export const RecoverStaleInspectorGrantSchema = z.object({
   currentHeadSha: z.string().min(1).max(100),
 }).strict();
 export type RecoverStaleInspectorGrant = z.infer<typeof RecoverStaleInspectorGrantSchema>;
+export const WaiveWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
+  prKey: z.string().min(1).max(1000),
+  head: z.string().regex(/^[0-9a-f]{40,64}$/),
+  confirmed: z.literal(true),
+}).strict();
+
 export const RecheckWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
   recoverStaleGrant: RecoverStaleInspectorGrantSchema.optional(),
   retryHead: z.string().min(1).max(100).optional(),
@@ -9155,6 +9163,7 @@ export const WorkflowInspectorGateStateSchema = z.object({
     verifiedAt: z.number().int().nonnegative(),
     ciChecks: z.enum(["passing", "failing", "pending", "none"]),
   }).optional(),
+  waivedHeadSha: z.string().min(1).max(100).optional(),
 });
 
 /**

@@ -3747,6 +3747,7 @@ export function WorkflowRunView({
   onOpenSession = () => {},
   onOpenInspectorSettings = () => {},
   onRestartFull = async () => {},
+  onWaiveInspector,
   onRetryDelivery = async () => {},
   onResolveDelivery = async () => {},
   onRetryEvidenceReadiness = async () => {},
@@ -3830,6 +3831,7 @@ export function WorkflowRunView({
   onOpenSession?: () => void;
   onOpenInspectorSettings?: () => void;
   onRestartFull?: (confirmation?: string) => Promise<void>;
+  onWaiveInspector?: (key: string, head: string) => void;
   onRetryDelivery?: (deliveryId: string) => Promise<void>;
   onResolveDelivery?: (
     deliveryId: string,
@@ -4008,6 +4010,10 @@ export function WorkflowRunView({
    * Exactly one of the two is ever non-null - `runNoMoveReason` returns `null` whenever a move
    * exists - so the header cannot show a primary and an excuse for not having one at once.
    */
+  const gateState = detail.inspectorGate?.state;
+  const waiverHead = detail.run.currentPhase === "inspector_review_too_large" && detail.run.status === "blocked"
+    && gateState?.prKey && gateState.targetHeadSha && gateState.targetHeadSha === gateState.observedHeadSha
+    ? { key: gateState.prKey, head: gateState.targetHeadSha } : null;
   const nextMove = runNextMove(detail);
   const alternativeMove = captureAlternativeMove(detail);
   const noMoveReason = runNoMoveReason(detail);
@@ -4203,6 +4209,9 @@ export function WorkflowRunView({
               on. A run can legitimately want all three - it was just granted rounds, it is
               parked, the observer is withholding, and the header still offers a manual round.
               In that order, because it is the order the events happened in. */}
+          {detail.summary.gate === "waived" && <p className="wf-run-why">
+            Inspector waived for {shortSha(gateState?.waivedHeadSha)} by the operator. No clean review was recorded.
+          </p>}
           {grantNotice && <p className="wf-run-granted">{grantNotice}</p>}
           {refusedSentence && <p className="wf-run-refused">{refusedSentence}</p>}
           {/* Under the refusal: that one says what to fix, this one says the session has
@@ -4222,6 +4231,17 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
+          {waiverHead && onWaiveInspector && (
+            <button type="button" className="btn btn-ghost" disabled={isActionPending("waive-inspector")}
+              onClick={() => onConfirm({
+                title: "Waive GitHub Inspector?",
+                body: `Skip the missing review of ${waiverHead.key} at ${waiverHead.head} for this run only. Check the changes yourself first. Open findings and other gates still apply. This does not authorize automatic merge.`,
+                confirmLabel: "Waive review",
+                confirmHint: "Check the current head and finish without a clean Inspector review if all other gates pass",
+                danger: true,
+                onConfirm: () => onWaiveInspector(waiverHead.key, waiverHead.head),
+              })}>Waive Inspector for this head</button>
+          )}
           {judgeRepairBlock && !stageLedger && onToggleNodesDisabled && (
             <Tooltip label="Leave this judge out for the rest of the run and continue the review">
               <button type="button" className="btn btn-primary"
@@ -5850,6 +5870,10 @@ export function WorkflowRuns({
                 ...(intentClick ? { intentClick } : {}),
               });
             }}
+            onWaiveInspector={(prKey, head) => actionController.run("waive-inspector", requestId =>
+              workflowRequest(`/api/workflow-runs/${encodeURIComponent(detail.run.id)}/waive-inspector`, {
+                method: "POST", body: JSON.stringify({ requestId, prKey, head, confirmed: true }),
+              }))}
             onRestartFull={async (confirmation) => {
               await mutate(`/api/workflow-runs/${detail.run.id}/restart-full`, {
                 requestId: crypto.randomUUID(),

@@ -553,7 +553,7 @@ function serveAcp() {
     }
     transcriptLine(session, sessionId, { source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
     update(sessionId, { sessionUpdate: "usage_update", used: 17_000, size: 1_000_000 });
-    if (text.includes("AGY_QUOTA")) {
+    if (text.includes("AGY_QUOTA") || (state.quotaDuringSynthesis && text.includes("## Cross-file synthesis"))) {
       update(sessionId, {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 76h55m35s.\n" },
@@ -823,8 +823,11 @@ function serveAcp() {
     }
     // agy 1.6.5 can end a GitHub Inspector turn immediately after denial, with usage
     // but no message. Count requests across fresh processes in this fixture's record dir.
-    const inspector = recordDir && Number.isInteger(state.inspectorEmptyTurns) && text.startsWith("You are GitHub Inspector:");
-    if (inspector && readdirSync(join(recordDir, "agy-acp")).filter(name => name.startsWith("session_prompt-")).length > state.inspectorEmptyTurns) {
+    const sizeLimit = Number.isInteger(state.inspectorEmptyAboveBytes);
+    const inspector = recordDir && (sizeLimit || Number.isInteger(state.inspectorEmptyTurns)) && text.startsWith("You are GitHub Inspector:");
+    if (inspector && (sizeLimit
+      ? Buffer.byteLength(text) <= state.inspectorEmptyAboveBytes && !(state.failSynthesis && text.includes("## Cross-file synthesis"))
+      : readdirSync(join(recordDir, "agy-acp")).filter(name => name.startsWith("session_prompt-")).length > state.inspectorEmptyTurns)) {
       reply(sessionId, session, JSON.stringify({ summary: "No further findings.", findings: [], resolved: [] }));
       return { stopReason: "end_turn", usage: usage() };
     }

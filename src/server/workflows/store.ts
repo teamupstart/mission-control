@@ -649,7 +649,7 @@ function assertRunLifecycle(
 
 function compactGate(run: WorkflowRunMetadata, gate: WorkflowInspectorGateState | null): WorkflowGateSummary {
   if (!gate) return "none";
-  if (run.status === "completed") return "clean";
+  if (run.status === "completed") return gate.waivedHeadSha ? "waived" : "clean";
   if (run.status === "blocked") return "blocked";
   if (
     run.status === "waiting_for_pr"

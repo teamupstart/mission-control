@@ -26,7 +26,10 @@ export interface LookInput {
   task: Task | null;
   /** When the run started. One merged before that belongs to earlier work. */
   since: number;
-  /** Repositories that had something to publish when the step began, whatever they hold now. */
+  /**
+   * Repositories that had something to publish when the step began, whatever they hold now. Every
+   * other changed one is in the answer too, so one without GitHub is named again at the end.
+   */
   slots: readonly string[];
 }
 export type LookForPullRequests = (input: LookInput) => Promise<RepoLook[]>;

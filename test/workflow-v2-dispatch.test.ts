@@ -103,9 +103,40 @@ test("a workflow you unbound from a task stays unbound, and an ended task gets n
   f.registry.upsertTask({ ...taskFor(f), title: "changed" });
   assert.equal(f.v2.bindings().length, 0);
 
+  // Neither does the task's end bring it back.
+  f.registry.upsertTask(taskFor(f, { status: "done" }));
+  f.registry.upsertTask(taskFor(f));
+  assert.equal(f.v2.bindings().length, 0);
+
   const over = await fixture();
   over.registry.upsertTask(taskFor(over, { status: "done" }));
   assert.equal(over.v2.bindings().length, 0);
+});
+
+test("a task that goes on after it was done has its workflow again, with its runs, until you unbind it", async () => {
+  const f = await fixture({ stages: [["Ann"]] });
+  f.registry.upsertTask(taskFor(f));
+  const bound = f.v2.bindings()[0]!.id;
+  await f.submit("Done.");
+  f.judges.pass(...f.judges.open);
+  assert.equal(f.run().state, "finished");
+  for (let again = 0; again < 2; again += 1) {
+    f.registry.upsertTask(taskFor(f, { status: "done" }));
+    assert.equal(f.v2.bindings().length, 0);
+    f.registry.upsertTask(taskFor(f));
+    assert.deepEqual(f.v2.bindings().map((binding) => binding.id), [bound]);
+  }
+  // The finished run leaves the later work alone, and Review again works.
+  await f.pass(30 * MINUTE);
+  assert.equal(f.v2.run.store.allRuns().length, 1);
+  const again = f.v2.run.startRound(f.store.bindings.get(f.run().bindingId)!, "operator", "Look at it again.");
+  assert.equal(again.state, "judging");
+  await f.settled();
+  assert.equal(f.v2.run.store.allRuns().length, 2);
+
+  f.v2.unbind(bound);
+  f.registry.upsertTask({ ...taskFor(f), title: "changed" });
+  assert.equal(f.v2.bindings().length, 0);
 });
 
 test("a task launches with Foreman off and with the preview off, and not with Live delivery that isn't allowed", async () => {
@@ -181,4 +212,9 @@ test("the workflow's own prompts, sessions and skills are known to the rest of M
   assert.equal(f.v2.ownsLastPrompt(asked), true);
   assert.equal(f.v2.ownsLastPrompt({ ...asked, promptedAt: Date.now() + 10 * MINUTE }), false, "you wrote to it since");
   assert.equal(f.v2.ownsLastPrompt({ ...asked, runId: "another" }), false);
+  f.hook("UserPromptSubmit", f.typed.at(-1)!);
+  assert.equal(f.v2.ownsLastPrompt(asked), true, "the step's own words arrived");
+  f.later(30_000);
+  f.hook("UserPromptSubmit", "Rename it too.");
+  assert.equal(f.v2.ownsLastPrompt({ ...asked, promptedAt: Date.now() }), false, "you wrote to it half a minute later");
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { createV2Fixture } from "./helpers/workflow-v2.ts";
@@ -138,7 +138,31 @@ test("a repository without GitHub doesn't hold up one that has it", async () => 
   f.github.put(f.repo);
   await f.turn();
   assert.equal(f.run().state, "finished");
-  assert.ok(f.run().notes.includes("Open: lib has no GitHub repository, so it has no pull request."));
+  assert.deepEqual(f.run().notes.filter((note) => note.includes("no GitHub")), ["Open: lib has no GitHub repository, so it has no pull request."]);
+});
+
+test("a repository that can't be read isn't one with nothing to publish", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const away = async (): Promise<StepFixture> => {
+    const f = await stepsV2([["Ann"], [OPEN_PR]]);
+    await f.submit("Done.");
+    renameSync(f.repo, `${f.repo}-away`);
+    f.judges.pass("Ann");
+    await f.pass(11 * SECOND);
+    assert.deepEqual([f.run().state, f.typed.length], ["step", 1], "the session is asked anyway");
+    return f;
+  };
+  const back = await away();
+  renameSync(`${back.repo}-away`, back.repo);
+  back.github.put(back.repo);
+  await back.turn();
+  assert.deepEqual([back.run().state, back.run().prs.length], ["finished", 1]);
+
+  const gone = await away();
+  await gone.turn();
+  for (let count = 0; count < 20 && gone.run().state === "step"; count += 1) await gone.pass(20 * MINUTE);
+  assert.deepEqual(ended(gone), ["finished", "passed_with_notes"]);
+  assert.ok(gone.run().notes.includes("Open: Pull request not confirmed, because the repository couldn't be read."), gone.run().notes.join("\n"));
 });
 
 /** What Mission Control's own poller found for the bound session. */

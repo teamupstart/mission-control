@@ -423,8 +423,11 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   ownsLastPrompt({ runId, sessionId, promptedAt }: DeliveredPromptRef): boolean {
     const run = this.store.runs.get(runId);
     const last = run && this.run.messages.lastSent(run.bindingId);
-    return last !== null && last.runId === runId && last.sessionId === sessionId && last.nodeId !== null
-      && Math.abs((last.anchor?.deliveredAt ?? last.sentAt ?? 0) - promptedAt) <= PROMPT_SKEW_MS;
+    if (last === null || last.runId !== runId || last.sessionId !== sessionId || last.nodeId === null) return false;
+    const typedAt = last.anchor?.deliveredAt ?? last.sentAt ?? 0;
+    // The goal records what you write, and never what Mission Control typed.
+    const yours = this.registry.getGoal(sessionId)?.latestPromptAcceptedAt ?? 0;
+    return yours < typedAt && Math.abs(typedAt - promptedAt) <= PROMPT_SKEW_MS;
   }
 
   private resetBlocker(noteKey: string): string | null {

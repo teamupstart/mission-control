@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import { stepsBeforeJudges } from "@shared/workflow-v2/walk.ts";
 import type { Session, Task } from "@shared/types.ts";
 import type { SessionActionSnapshot, WorkflowVersion } from "@shared/workflow.ts";
 import { requiredSkillCommand, type RequiredSkillCommand } from "../../skills/invoke.ts";
 import { renderTaskPublicationInstruction, taskPublicationTarget } from "../../stacking/lineage.ts";
-import { checkoutsOf, repoRootOfSlot } from "../checkouts.ts";
+import { checkoutsOf, repoRootOfSlot, type Checkout } from "../checkouts.ts";
 import type { V2Engine } from "../engine.ts";
 import { stepMessage, stepReminder, type StepRepo } from "../instructions.ts";
 import { retryAt } from "../outage.ts";
@@ -128,9 +129,17 @@ export class V2Step implements StageMember {
     const action = actionOf(version, row.nodeId);
     if (!action) return round.settle(row, { is: "skipped", note: "This step isn't in the workflow." });
     const opens = action.completion.kind === "pull_request";
-    const checkouts = await checkoutsOf(session.cwd ?? binding.sessionCwd, task).catch(() => []);
+    const cwd = session.cwd ?? binding.sessionCwd;
+    let unread = false;
+    const checkouts = await checkoutsOf(cwd, task).catch((error: unknown): Checkout[] => {
+      console.error("workflows v2: a step's repositories could not be read", error);
+      unread = true;
+      return [{ slot: "repo-01", name: basename(task?.repoRoot || cwd), root: cwd }];
+    });
     const repos = await Promise.all(checkouts.map(async (checkout) => ({
-      ...checkout, branch: await branchOf(checkout.root), head: await headOf(checkout.root), changed: await hasChanges(checkout, task).catch(() => true),
+      ...checkout, branch: await branchOf(checkout.root), head: await headOf(checkout.root),
+      // What can't be read counts as changed, so nobody is told that there was nothing to publish.
+      changed: unread || await hasChanges(checkout, task).catch(() => true),
     })));
     const changed = repos.filter((repo) => repo.changed);
     if (opens && changed.length === 0) {
@@ -266,9 +275,9 @@ export class V2Step implements StageMember {
     if (paused > now) return round.settle(row, { is: "retry", at: paused, error: "GitHub's limit for this computer is used up" });
     const tries = progressOf(this.store.results.get(row.id)!).tries + 1;
     const at = retryAt(tries, now);
-    if (at === null) return round.settle(row, { is: "skipped", note: "Pull request not confirmed, because GitHub couldn't be reached." });
+    if (at === null) return round.settle(row, { is: "skipped", note: `Pull request not confirmed, because ${unknown.length > 0 ? "GitHub couldn't be reached" : "the repository couldn't be read"}.` });
     this.note(row.id, { tries });
-    round.settle(row, { is: "retry", at, error: unknown.length > 0 ? `it didn't answer for ${names(unknown)}` : "it didn't answer" });
+    round.settle(row, { is: "retry", at, error: unknown.length > 0 ? `it didn't answer for ${names(unknown)}` : "the repository couldn't be read" });
   }
 
   private async adopt(round: Pick<RoundContext, "binding" | "task">, found: ReadonlyArray<Extract<RepoLook, { is: "found" }>>): Promise<void> {

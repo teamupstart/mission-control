@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { awaitsOperator, settledIdle } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import type { Finding } from "@shared/workflow-v2/details.ts";
-import { v2RunIsOpen, type V2MessageKind, type V2ResultOutcome, type V2Wait } from "@shared/workflow-v2/lists.ts";
+import { askedAfterEnd, v2RunIsOpen, type V2MessageKind, type V2ResultOutcome, type V2Wait } from "@shared/workflow-v2/lists.ts";
 import { liveDeliveryLaunchBlock } from "@shared/workflow.ts";
 import type { injectPrompt } from "../actions.ts";
 import { workflowV2Ledger } from "../delivery-ledgers.ts";
@@ -13,7 +13,7 @@ import { noteKeyFor, type Registry } from "../registry.ts";
 import { tailOf } from "./command-rows.ts";
 import { REPEATED } from "./instructions.ts";
 import { getWorkflowPolicy } from "./library.ts";
-import type { BindingRow, MessageRow, RunRow, V2Store } from "./store.ts";
+import type { BindingRow, MessageRow, V2Store } from "./store.ts";
 import { V2_TIMES, backoff } from "./times.ts";
 
 // Everything V2 types into a session. A message is a row before it is typed: `waiting` until the
@@ -322,10 +322,6 @@ export class V2Messages {
       `A message may not have arrived: ${result.error ?? "the terminal didn't answer"}.`, this.now());
   }
 }
-
-/** You asked a finished run's session for its pull request again. The run stays finished. */
-const askedAfterEnd = (run: RunRow, message: MessageRow): boolean =>
-  message.kind === "step" && run.state === "finished" && run.endedAt !== null && message.createdAt >= run.endedAt;
 
 /** Whether the session's transcript is longer than when this was typed. */
 function grew(message: MessageRow): boolean {

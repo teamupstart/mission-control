@@ -144,6 +144,7 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
     summary: runSummary(run, binding, named, rows, store.askedAt(run)),
     state: run.state,
     result: run.result,
+    endedAt: run.endedAt,
     sentence: sentenceOf(run, now, waiting?.text ?? null, nameOf),
     waiting,
     stages,

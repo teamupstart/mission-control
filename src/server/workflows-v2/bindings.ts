@@ -87,7 +87,7 @@ export class V2Bindings {
     const policy = version.bindingDefaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
     const at = this.engine.now();
     const created = this.store.write(() => {
-      if (current) this.archive(current, "It was bound to another workflow.");
+      if (current) this.archive(current, "unbound", "It was bound to another workflow.");
       return this.store.bindings.insert({
         id: newV2Id(),
         workflowVersionId: version.id,
@@ -145,12 +145,14 @@ export class V2Bindings {
   remove(id: string): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.bindings.get(id);
     if (!binding) return refuse("not_found", "No such workflow binding");
-    if (binding.state !== "archived") this.archive(binding, "The workflow was unbound.");
+    if (binding.state !== "archived") this.archive(binding, "unbound", "The workflow was unbound.");
     return { ok: true, value: this.wire(this.store.bindings.get(id)!) };
   }
 
-  private archive(binding: BindingRow, reason: string): void {
+  /** `why` is kept, because a task that goes on takes back what its end archived, and never what you unbound. */
+  private archive(binding: BindingRow, why: "unbound" | "task_ended", reason: string): void {
     const run = this.store.openRunOf(binding.id);
+    this.store.event(binding.id, null, why, reason, this.engine.now());
     if (run) this.engine.stopRun(run.id, reason);
     this.store.messages.remove("binding_id = ? AND state = 'waiting'", binding.id);
     this.store.bindings.update(binding.id, { state: "archived", pendingSubmission: null, updatedAt: this.engine.now() });
@@ -171,8 +173,8 @@ export class V2Bindings {
     if (!session || session.state === "exited" || !session.agentSessionId) return;
     const noteKey = noteKeyFor(session);
     if (this.store.activeBindingForTask(task.id) || this.store.activeBindingFor(noteKey) || this.ownedElsewhere(noteKey)) return;
-    // You unbound it from this conversation, so it stays unbound.
-    if (this.store.bindings.first("task_id = ? AND note_key = ?", task.id, noteKey)) return;
+    const before = this.store.bindings.first("task_id = ? AND note_key = ? ORDER BY created_at DESC, rowid DESC", task.id, noteKey);
+    if (before) return this.goesOn(before, session);
     const workflow = workflows.getWorkflow(task.workflowId);
     if (!workflow?.currentVersionId || workflowEngineOf(workflow) !== "v2") return;
     if (transferForTask(task.id) || taskWorkflowTransferred(task)) return;
@@ -185,6 +187,17 @@ export class V2Bindings {
     }
     this.failed.delete(task.id);
     this.told(made.value.id, session);
+  }
+
+  /**
+   * The task was over and its conversation goes on. Its binding comes back with its runs, so a
+   * finished one still leaves later work alone. What you unbound stays unbound.
+   */
+  private goesOn(binding: BindingRow, session: Session): void {
+    const why = this.store.events.first("binding_id = ? AND kind IN ('unbound', 'task_ended') ORDER BY created_at DESC, rowid DESC", binding.id)?.kind;
+    if (why !== "task_ended") return;
+    this.store.bindings.update(binding.id, { state: "active", sessionId: session.id, sessionLeftAt: null, updatedAt: this.engine.now() });
+    this.changed(binding.id);
   }
 
   /** Remember that the launch prompt already said how to submit, so the reminder doesn't say it again. */
@@ -271,7 +284,7 @@ export class V2Bindings {
   taskEnded(task: Pick<Task, "id" | "status">): void {
     if (!isTerminalTask(task.status)) return;
     const binding = this.store.activeBindingForTask(task.id);
-    if (binding) this.archive(binding, "Its task ended.");
+    if (binding) this.archive(binding, "task_ended", "Its task ended.");
   }
 
   /** What happened while the daemon was down. */
@@ -281,7 +294,7 @@ export class V2Bindings {
     for (const task of registry.listTasks()) this.launched(task);
     for (const binding of this.store.activeBindings()) {
       const task = binding.taskId ? registry.getTask(binding.taskId) : undefined;
-      if (binding.taskId && (!task || isTerminalTask(task.status))) this.archive(binding, "Its task ended.");
+      if (binding.taskId && (!task || isTerminalTask(task.status))) this.archive(binding, "task_ended", "Its task ended.");
       else if (binding.sessionId && !registry.getSession(binding.sessionId)) this.left(binding.sessionId);
     }
   }

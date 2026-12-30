@@ -44,7 +44,8 @@ the workflow, not when the task starts.
   commit but not push. It doesn't mention `submit_workflow_evidence`, which V2 doesn't take.
 - **The workflow is bound to the session** as soon as its conversation is known, once for all of the
   task's repositories. If that fails, it is tried again whenever the task or the session changes. A
-  workflow you unbind from a task stays unbound for that conversation.
+  workflow you unbind from a task stays unbound for that conversation. A task that goes on after it
+  was done gets its workflow back, with its runs.
 - **It starts by itself**, even when the workflow is set to start by hand. That setting is for sessions
   you bind yourself.
 - **The task stays open** while its run does. Ending the task stops the run.

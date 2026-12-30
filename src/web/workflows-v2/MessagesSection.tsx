@@ -1,4 +1,5 @@
 import type { V2MessageView } from "@shared/workflow-v2/details.ts";
+import { askedAfterEnd } from "@shared/workflow-v2/lists.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useCopyFeedback } from "../lib/clipboard.ts";
 import type { V2SectionProps } from "./section.ts";
@@ -12,9 +13,8 @@ const WHY: Partial<Record<V2MessageView["state"], string>> = {
 export function MessagesSection({ details }: V2SectionProps): React.JSX.Element | null {
   const newest = details.messages.at(-1);
   if (!newest || !WHY[newest.state]) return null;
-  // After the end only a step you asked for again is still worth passing on. Rounds come newest first.
-  const askedAfter = details.state === "finished" && newest.createdAt > (details.rounds[0]?.finishedAt ?? Infinity);
-  if (details.state !== "working" && details.state !== "step" && !askedAfter) return null;
+  // After the end only a step you asked for again is still worth passing on.
+  if (details.state !== "working" && details.state !== "step" && !askedAfterEnd(details, newest)) return null;
   return <PassOn message={newest} />;
 }
 

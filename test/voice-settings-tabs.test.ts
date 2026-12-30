@@ -12,6 +12,7 @@ import { VOICE_CONVERSATION_FLAG, VOICE_CALL_POLL_RETRY, VOICE_CONFIG_DEFAULTS, 
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "../src/shared/voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "../src/shared/voice-wake-word.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 
 /** The status line sits above the tabs, so it is the one Voice anchor no tab holds. */
@@ -25,6 +26,7 @@ const VOICE_SOURCES = [
   "src/web/components/VoiceCardPlacement.tsx",
   "src/web/components/VoiceIndicators.tsx",
   "src/web/components/RecentlyHeard.tsx",
+  "src/web/components/VoiceWakeWordRow.tsx",
 ];
 
 test("every searchable Voice setting lives on exactly one tab", () => {
@@ -90,7 +92,7 @@ function renderAutoMute(config: VoiceConfig | null, detection?: VoiceCapability)
 
 /** Preview-gated controls render too, so a jump to any of them is checked against its panel. */
 const PREVIEWS_ON = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: true, [VOICE_INBOX_REPLIES_FLAG]: true, [VOICE_ANSWER_LENGTH_FLAG]: true,
-  [VOICE_CONVERSATION_FLAG]: true, [VOICE_CUSTOM_WORDS_FLAG]: true } };
+  [VOICE_CONVERSATION_FLAG]: true, [VOICE_CUSTOM_WORDS_FLAG]: true, [VOICE_WAKE_WORD_FLAG]: true } };
 
 test("the panel opens on Listening, with the status line above the tabs", () => {
   const html = render(null, null);

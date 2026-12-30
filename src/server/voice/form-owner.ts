@@ -10,8 +10,9 @@ import {
   voiceForms, type VoiceLookup, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormRequestChannel,
   type FormState, type FormSubmissionNotice, type VoiceFormAction,
 } from "@shared/voice-form-targets.ts";
-import { fillerOnlyCapture } from "@shared/voice-routing.ts";
-import type { FormCaptureUpdate, FormDeadlineResult } from "./form-capture.ts";
+import { fillerOnlyCapture, spokenWords } from "@shared/voice-routing.ts";
+import { VOICE_WAKE_WORD_WINDOW } from "@shared/voice-wake-word.ts";
+import type { FormCaptureUpdate, FormDeadlineResult, FormWake } from "./form-capture.ts";
 import type { VoiceFormConversation, VoiceFormReceipt } from "./form-conversation.ts";
 
 interface Ports {
@@ -22,7 +23,7 @@ interface Ports {
   reserveReview?(id: string): boolean;
   current(): OpenCardsReport | undefined;
   confirm(windowId: string): Promise<boolean>;
-  protected(text: string, openingForm?: string): boolean;
+  protected(text: string, openingForm?: string, wake?: FormWake): boolean;
   editorClaimed(): boolean;
   open(scope: { formId: string; generation: number }): VoiceFormConversation | null;
   request(windowId: string, reference: string, channel?: FormRequestChannel): void;
@@ -91,6 +92,15 @@ function retractSegments(speech: VoiceFormSpeech[], segments: number[]) {
   segments.length = 0;
 }
 
+/**
+ * Whether the words heard so far could still turn out to open with the wake word: the first decode of
+ * “Houston, Steve” can be “Hous”. Claiming the phrase now would make the whole of it form text.
+ */
+function couldStillWake(frame: FormCaptureUpdate) {
+  return frame.wake === "none" && frame.phase !== "final" && frame.speech === "speaking" &&
+    spokenWords(frame.text ?? "").length <= VOICE_WAKE_WORD_WINDOW;
+}
+
 /** One foreground dashboard, one bounded exchange at a time. Only opaque, single-use
  * references travel over SSE. Retired capture identities outlive the draft so a
  * delayed final cannot be typed into a later editor or sent as a message. */
@@ -149,14 +159,14 @@ export class VoiceFormOwner {
     if (this.claimed(id) && !s?.captures.has(id)) return true;
     if (!this.ports.enabled()) return false;
     if (s && voiceForms.navigation(s.formId) && !this.claimed(id) && match && match.target.id !== s.formId &&
-        this.ports.current()?.formTargets?.includes(match.target.id) && !this.ports.protected(text, match.target.id)) {
+        this.ports.current()?.formTargets?.includes(match.target.id) && !this.ports.protected(text, match.target.id, frame.wake)) {
       this.dispose();
       s = undefined;
     }
     if (!s) {
       const current = this.ports.current();
       if (!match || !current?.formTargets?.includes(match.target.id) || current.dictationTarget ||
-          this.ports.editorClaimed() || this.ports.protected(text, match.target.id)) return false;
+          this.ports.editorClaimed() || this.ports.protected(text, match.target.id, frame.wake)) return false;
       const formId = match.target.id;
       const conversation = this.ports.open({ formId, generation: ++this.generation });
       if (!conversation) return false;
@@ -181,7 +191,11 @@ export class VoiceFormOwner {
     const chooser = id === s.opening ? null : s.formId === "inbox" && !s.draft
       ? /^choose form (.+)$/i.exec(text) : lookup?.choose.exec(text);
     const local = id !== s.opening && voiceForms.command(s.formId, text, s.draft?.actions ?? []);
-    const external = !this.claimed(id) && (!text || (!local && !chooser && this.ports.protected(text)));
+    // A later decode can find the wake word in a phrase already taken as form text. The message then leaves the form.
+    const woken = id !== s.opening && frame.wake === "heard" && !!text && !local && !chooser &&
+      this.ports.protected(text, undefined, frame.wake);
+    const external = woken || (!this.claimed(id) && (!text || (!local && !chooser &&
+      (couldStillWake(frame) || this.ports.protected(text, undefined, frame.wake)))));
     if (!previous && s.captures.size >= 64) {
       this.finish(s, "manual");
       return !external;
@@ -194,7 +208,15 @@ export class VoiceFormOwner {
     // Keep the cancel context even if a correction or refused write clears the attempt before the final.
     if (s.attempt && s.attempt.phase !== "committing") capture.pendingSubmission = true;
     s.captures.set(id, capture);
+    const settling = s.attempt?.phase === "committing" ||
+      (!!s.pending && (s.pending.closeAfterRewind || ["restore", "manual", "close"].includes(s.pending.instruction.kind)));
     if (external) {
+      this.claims.delete(id);
+      if (capture.text && !settling) {
+        retractSegments(s.speech, capture.segments);
+        capture.text = "";
+        this.revised(s, id, capture, true);
+      }
       if (capture.invalidated && this.blocksAttempt(s, id)) this.disarm(s, "unavailable");
       else if (capture.ended) this.advance(s);
       return false;
@@ -202,8 +224,7 @@ export class VoiceFormOwner {
     // A terminal request can outlive a new preview. Keep its final out of
     // ordinary routing even after the dashboard takes the terminal request.
     this.reserve(id);
-    if (s.attempt?.phase === "committing") return true;
-    if (s.pending && (s.pending.closeAfterRewind || ["restore", "manual", "close"].includes(s.pending.instruction.kind))) return true;
+    if (settling) return true;
     if (phase === "invalidated" || (id === s.opening && match?.target.id !== s.formId)) {
       this.finish(s, "restore", previous?.index);
       return true;
@@ -245,7 +266,8 @@ export class VoiceFormOwner {
       this.advance(s);
       return true;
     }
-    if (!suffix && id !== s.opening) {
+    // The wake word with nothing after it yet is a hesitation, not words taken back.
+    if (!suffix && id !== s.opening && frame.wake !== "heard") {
       this.finish(s, "restore", capture.index);
       return true;
     }
@@ -271,6 +293,13 @@ export class VoiceFormOwner {
       this.finish(s, "manual");
       return true;
     }
+    this.revised(s, id, capture, corrected);
+    if (command && capture.ended) this.command(s, id, frame, command);
+    return true;
+  }
+
+  /** The words of capture `id` changed: extended, or `corrected`, which undoes what they filled. */
+  private revised(s: Session, id: string, capture: Capture, corrected: boolean) {
     s.dirty = s.speech.some(entry => entry.text && entry.text !== s.accepted[entry.sequence]);
     s.revision++;
     const attempt = s.attempt;
@@ -282,8 +311,6 @@ export class VoiceFormOwner {
     // snapshot for the next turn, even if the keyword is all that remains.
     if (s.draft && corrected) this.send(s, { kind: "rewind", capture: capture.index });
     else if (s.draft && s.pending?.instruction.kind !== "rewind") this.send(s, { kind: "read" });
-    if (command && capture.ended) this.command(s, id, frame, command);
-    return true;
   }
 
   private async activate(s: Session) {

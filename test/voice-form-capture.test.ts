@@ -22,6 +22,7 @@ import { playRecording } from "../src/voice-listener/playback.ts";
 import { recordingSegments, WINDOW } from "../src/voice-listener/segments.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
+import { VOICE_WAKE_WORD_FLAG } from "../src/shared/voice-wake-word.ts";
 import { app, applyFeatureFlagIntent, capture, home, listenerId, queued, token, utterancePath, voiceStateStore } from "./helpers/voice-http.ts";
 
 const headers = { host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId };
@@ -479,6 +480,32 @@ test("a late pre-deadline start reserves its capture before recognition and exac
   assert.equal(f.events.at(-1)?.id, f.events[0]?.id);
   assert.equal(f.events.at(-1)?.phase, "final");
 });
+
+for (const [text, wake, kept] of [["Houston, Steve, check the build", "heard", "Steve, check the build"], ["Steve, check the build", "none", "Steve, check the build"]] as const) {
+  test(`live form words still in flight when a reply starts keep their wake word state: ${wake}`, async t => {
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled: true });
+    t.after(async () => {
+      await config({ wakeWordRequired: false });
+      applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled: false });
+    });
+    await config({ backend: "fluidaudio", wakeWordRequired: true, wakeWord: "Houston" });
+    await hello();
+    const { events, now, move } = fixture(t);
+    const grant = await directive();
+    const stream = grant.formCapture!.stream;
+    move(20_000);
+    const onset = now();
+    assert.equal(await activity(grant.revision, sample(stream, onset, 1, "start")), true);
+    move(1_000);
+    const words = { stream, onsetUs: onset, atUs: now(), sequence: 2, phase: "words" as const, text };
+    // The reply took the speaker after these words were heard and before they arrived.
+    t.mock.method(voiceStateStore, "speechCapture", () => undefined);
+    t.mock.method(voiceStateStore as unknown as { repliedOverGrant(): object }, "repliedOverGrant",
+      () => ({ captureRevision: grant.captureRevision, issuedHostUs: onset - 1, withdrawnAtUs: now() + 1 }));
+    assert.equal(await activity(grant.revision, words), true);
+    assert.deepEqual([events.at(-1)?.wake, events.at(-1)?.text], [wake, kept]);
+  });
+}
 
 test("coverage admission stops at the host-clock acknowledgement deadline even before the timer fires", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

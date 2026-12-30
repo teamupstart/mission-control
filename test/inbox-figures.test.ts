@@ -827,3 +827,57 @@ test("ReportManager.markLegacyWorktreeCleanupNoticesRead marks unread legacy cle
     reports.stop();
   }
 });
+
+test("prompting one of two stuck sessions or stalled workflow runs removes only that session from daemon figures", () => {
+  const s1 = mkSession({ id: "s-stuck-1", name: "Stuck 1", state: "idle", lastActivity: 100 });
+  const s2 = mkSession({ id: "s-stuck-2", name: "Stuck 2", state: "idle", lastActivity: 100 });
+  const esc1: Stall = {
+    sessionId: s1.id, kind: "escalated", forMs: 10 * 60_000, since: 100,
+    reason: "escalated 10m ago", facts: { kind: "escalated", text: "Approve 1?" }, fingerprint: "esc-1",
+  };
+  const esc2: Stall = {
+    sessionId: s2.id, kind: "escalated", forMs: 10 * 60_000, since: 100,
+    reason: "escalated 10m ago", facts: { kind: "escalated", text: "Approve 2?" }, fingerprint: "esc-2",
+  };
+  const baseInputs = {
+    tasks: [],
+    reviews: [],
+    ensembles: [],
+    residentRuns: [],
+    pipelineRuns: [],
+    pipelineCommissions: [],
+    reports: [],
+    ui: UI_CONFIG_DEFAULTS,
+    readDismissals: () => [] as AttentionDismissal[],
+    readSnoozes: () => [] as AttentionSnooze[],
+    now: T,
+  };
+
+  // Two escalated Stuck sessions: moving s1 to working drops only s1, keeping s2 counted.
+  const stuckBefore = computeInboxFigures({ ...baseInputs, sessions: [s1, s2], workflowRuns: [], stalls: [esc1, esc2] });
+  assert.equal(stuckBefore.asks, 2);
+  assert.deepEqual([...sessionsHoldingAsks({ ...baseInputs, sessions: [s1, s2], workflowRuns: [], stalls: [esc1, esc2] })].sort(), [s1.id, s2.id]);
+
+  const s1Working = { ...s1, state: "working" as const, lastActivity: T };
+  const stuckAfter = computeInboxFigures({ ...baseInputs, sessions: [s1Working, s2], workflowRuns: [], stalls: [esc1, esc2] });
+  assert.equal(stuckAfter.asks, 1);
+  assert.deepEqual([...sessionsHoldingAsks({ ...baseInputs, sessions: [s1Working, s2], workflowRuns: [], stalls: [esc1, esc2] })], [s2.id]);
+
+  // Two stalled workflow runs: moving s1 to working withdraws only s1's run card, keeping s2's run counted.
+  const runFor = (id: string, sessionId: string): WorkflowRunSummary => ({
+    id, bindingId: `b-${id}`, workflowId: "wf-1", workflowName: "Review", workflowVersion: 1,
+    sessionId, noteKey: sessionId, status: "running", phase: "persona_review", round: 1,
+    maxRepairRounds: 3, activePersonaNames: [], failedPersonaCount: 0, bypassedPersonaReview: false,
+    gate: "none", gatePrNumber: null, gateHeadShort: null, reviewPosture: null,
+    uncertainDeliveryCount: 0, refusedDeliveryCount: 0, updatedAt: 100, bindingState: "active",
+    attention: { need: "stall", stopKey: `${id}:stall`, since: 100, cause: "waiting for review" },
+  });
+  const runs = [runFor("run-1", s1.id), runFor("run-2", s2.id)];
+  const wfBefore = computeInboxFigures({ ...baseInputs, sessions: [s1, s2], workflowRuns: runs, stalls: [] });
+  assert.equal(wfBefore.asks, 2);
+  assert.deepEqual([...sessionsHoldingAsks({ ...baseInputs, sessions: [s1, s2], workflowRuns: runs, stalls: [] })].sort(), [s1.id, s2.id]);
+
+  const wfAfter = computeInboxFigures({ ...baseInputs, sessions: [s1Working, s2], workflowRuns: runs, stalls: [] });
+  assert.equal(wfAfter.asks, 1);
+  assert.deepEqual([...sessionsHoldingAsks({ ...baseInputs, sessions: [s1Working, s2], workflowRuns: runs, stalls: [] })], [s2.id]);
+});

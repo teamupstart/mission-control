@@ -51,8 +51,8 @@ const defaultStackMergeWatch = new StackMergeWatch();
 /** Branches that never carry a PR, so we never spend a `gh` call on them. */
 const DEFAULT_BRANCHES = new Set(["main", "master"]);
 
-type PrCandidate = Omit<PrMatch, "branch" | "agentSessionId" | "episodeId">;
-type PrLookup = "error" | null | PrCandidate | PrCandidate[];
+export type PrCandidate = Omit<PrMatch, "branch" | "agentSessionId" | "episodeId">;
+export type PrLookup = "error" | null | PrCandidate | PrCandidate[];
 type EpisodeSearch = { from: number; until: number | null; headSha: string | null };
 type PrStateMatch = {
   state: PrState;

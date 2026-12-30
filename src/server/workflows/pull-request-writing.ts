@@ -6,7 +6,7 @@ import {
 } from "@shared/pull-request-writing.ts";
 import type { PrState, Session } from "@shared/types.ts";
 import type { PullRequestEditTarget } from "@shared/pr-command.mjs";
-import { OpeningChangesSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
+import { OpeningChangesSchema, SessionActionCompletedOutputSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import {
   workflowInspectorGate,
 } from "@shared/workflow-lifecycle.ts";
@@ -24,7 +24,7 @@ import { checkoutGitHubOrigin } from "../github/repository.ts";
 import { queryUniqueOpenPrUrl } from "../pr.ts";
 import { getInspectorPrForTarget } from "../db.ts";
 import { fetchPr, parsePrUrl } from "../inspector/github.ts";
-import { adoptVerifiedPr } from "../inspector/worker.ts";
+import { adoptVerifiedPr, publicationObservationConflict } from "../inspector/worker.ts";
 import { renderTaskPublicationInstruction, taskPublicationTarget, type PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { scoutRepoSlots } from "../scouts/repos.ts";
 import { relative, sep } from "node:path";
@@ -57,6 +57,8 @@ export type ReviewedPullRequest =
   | { kind: "unchanged" }
   | { kind: "reviewed"; scope: PullRequestPublicationScope };
 
+type PublicationContinuation = Pick<WorkflowSubmission, "id" | "runId" | "parentSubmissionId" | "continuationNodeAttemptId">;
+
 interface PublicationHandoff {
   scope: PullRequestPublicationScope;
   run: WorkflowRun;
@@ -66,6 +68,7 @@ interface PublicationHandoff {
   finalPublication: boolean;
   inspector: InspectorFindingsPolicy | null;
   deliveredAt: number;
+  completedOpening?: { headSha: string; openingChanges?: OpeningChanges };
 }
 
 type KnownPublicationTarget =
@@ -176,6 +179,32 @@ export class WorkflowPullRequestWriting {
     return null;
   }
 
+  completedPullRequestAction(submission: PublicationContinuation) {
+    const action = submission.continuationNodeAttemptId
+      ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
+    if (action?.state !== "completed" || action.sessionAction?.completion.kind !== "pull_request"
+      || action.submissionId !== submission.parentSubmissionId) return null;
+    const completed = SessionActionCompletedOutputSchema.safeParse(action.output);
+    return completed.success && completed.data.continuationSubmissionId === submission.id
+      ? completed.data.expectation : null;
+  }
+
+  /** Only a receipt for this delivery and PR proves a final action's original tree.
+   * Old gated receipts recorded a base alone, sometimes after an attributed repair. */
+  verifiedPublication(submission: PublicationContinuation, prKey: string) {
+    const publication = this.completedPullRequestAction(submission);
+    if (publication?.kind !== "pull_request" || publication.pullRequestKey !== prKey
+      || !publication.expectedHeadOid || !publication.acceptedContentTreeOid
+      || !submission.continuationNodeAttemptId) return null;
+    const delivery = this.store.listDeliveriesForAttempt(submission.continuationNodeAttemptId)
+      .find(item => item.state === "delivered" && item.deliveredAt !== null);
+    if (!delivery || delivery.deliveredAt === null) return null;
+    const receipt = this.verifiedAdoption(submission.runId, delivery.id, prKey, true);
+    if (receipt?.headSha !== publication.expectedHeadOid) return null;
+    return { publication, delivery, deliveredAt: delivery.deliveredAt,
+      opening: { headSha: receipt.headSha, openingChanges: receipt.openingChanges } };
+  }
+
   recordAdoption(runId: string, deliveryId: string, prKey: string, baseSha: string | null, headSha?: string, changes?: OpeningChanges) {
     this.store.appendEvent(runId, "pull_request_adoption_verified", {
       deliveryId, prKey, baseSha, ...(headSha ? { headSha } : {}), ...(changes && { openingChanges: changes }),
@@ -272,6 +301,51 @@ export class WorkflowPullRequestWriting {
     return submission ? { scope, run, binding, submission, deliveryId: delivery.id,
       deliveredAt: delivery.deliveredAt ?? submission.createdAt, finalPublication,
       inspector: version?.completionPolicy.kind === "inspector" ? version.completionPolicy.onFindings : null } : null;
+  }
+
+  /** Only a URL-scoped read can use a completed action. Never grant creation or edit exemptions here. */
+  private publicationReadHandoff(session: Session, context: ReturnType<typeof this.context>, url?: string): PublicationHandoff {
+    const waiting = this.handoffForContext(session, context);
+    if (waiting) return waiting;
+    const { binding, scope } = context;
+    const missing = (detail: string) => new PullRequestPublicationError(
+      `No current reviewed pull request handoff. ${detail}`);
+    if (!binding) throw missing(`No active workflow binding for this session and ${scope.repoSlot}. Check the issued repository slot.`);
+    const run = this.store.latestRunForBinding(binding.id);
+    if (!run || (context.run && context.run.id !== run.id)) {
+      throw missing(`No matching latest run for ${scope.repoSlot}. Check the session's workflow binding.`);
+    }
+    const gate = workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+    const inspecting = gate?.prKey && (run.status === "waiting_for_inspector" || run.status === "waiting_for_new_head"
+      || run.status === "waiting_for_session");
+    if (run.status !== "completed" && !inspecting) {
+      throw missing(`The latest run for ${scope.repoSlot} is ${run.status}. Check its Pull Request action and delivery.`);
+    }
+    if (!url) throw missing("The action has ended. Supply pullRequestUrl to read the note for its verified PR.");
+    const target = parsePrUrl(url);
+    if (!target || !Number.isSafeInteger(target.number)) throw missing("Check the GitHub pull request URL.");
+    const latest = this.store.latestSubmissionMetadata(run.id);
+    const version = this.store.getWorkflowVersionById(run.workflowVersionId);
+    if (run.evidencePrunedAt != null || !latest?.continuationNodeId || !latest.parentSubmissionId
+      || latest.round < this.store.reviewStartRound(run.id) || !version || !publicationEndsWorkflow(version, latest.continuationNodeId)) {
+      throw missing("The latest run has no retained final publication. Check the review round or submit a fresh review.");
+    }
+    const action = this.completedPullRequestAction(latest);
+    if (action?.kind !== "pull_request") throw missing("The latest action did not publish a pull request.");
+    if (action.pullRequestKey.toLowerCase() !== target.key.toLowerCase()) {
+      throw missing("The latest action verified a different pull request. Check the repository and PR number.");
+    }
+    const verified = this.verifiedPublication(latest, action.pullRequestKey);
+    if (!verified) throw missing("The delivery has no matching verified opening commit. Submit a fresh review.");
+    const { delivery, deliveredAt, opening } = verified;
+    const submission = this.store.getSubmission(latest.parentSubmissionId);
+    if (!submission || submission.runId !== run.id || delivery.runId !== run.id || delivery.submissionId !== submission.id
+      || delivery.sessionId !== session.id || !this.reviewScope(binding, submission)) {
+      throw missing("The saved delivery does not match the current session, run or repository scope. Submit a fresh review.");
+    }
+    return { scope, binding, run, submission, deliveryId: delivery.id, deliveredAt,
+      finalPublication: true, completedOpening: opening,
+      inspector: version.completionPolicy.kind === "inspector" ? version.completionPolicy.onFindings : null };
   }
 
   /** Resolve the latest delivered writing contract for this issued repository only. */
@@ -554,25 +628,28 @@ export class WorkflowPullRequestWriting {
   /** An externally opened PR can join the adoption ledger only after the handoff proves its target. */
   private async verifyExistingPullRequest(session: Session, handoff: PublicationHandoff,
     policy: PublicationAdoptionPolicy): Promise<PublicationHandoff & { adoptedPullRequestKey: string; verifiedBaseSha: string | null; reviewNote?: string }> {
-    const refuse = () => new PullRequestPublicationError("The existing pull request could not be verified on this handoff's reviewed repository, head, and intended base.");
+    const refuse = (detail: string) => new PullRequestPublicationError(detail);
+    const conflict = (target: KnownPublicationTarget | null) => refuse(target?.kind === "gate"
+      ? "The Inspector gate is bound to a different PR. Check the run and PR URL."
+      : "The branch observation points to a different or non-open PR. Recheck the PR for this branch.");
     const { run, binding, submission, scope } = handoff;
     const repoSlot = scope.repoSlot;
-    if (this.reviewed(run, binding, submission).kind === "unchanged") throw refuse();
+    if (this.reviewed(run, binding, submission).kind === "unchanged") throw refuse("The reviewed checkout had no changes to publish.");
     const context = WorkflowContextSnapshotSchema.safeParse(submission.context);
-    if (!context.success) throw refuse();
+    if (!context.success) throw refuse("The saved review context is invalid. Submit a fresh review.");
 
     // Only a lookup needs a branch, and it is the one the work sits on now. The agent can create
     // or rename it after the review, so the branch the review recorded is not evidence here.
     const checkoutHead = await readWorkflowRepositoryHead(scope.checkout);
-    if (!checkoutHead?.headOid) throw refuse();
+    if (!checkoutHead?.headOid) throw refuse("Cannot read HEAD in the issued checkout. Check the repository slot and checkout.");
     const { branch } = checkoutHead;
     const lookupStartedAt = Date.now();
     const initialTarget = this.knownPublicationTarget(session, handoff, branch);
     const reviewedBase = snapshotBase(submission);
     const intendedBase = this.publicationForScope(binding, scope, reviewedBase).target.base;
-    if (intendedBase.kind === "unknown") throw refuse();
+    if (intendedBase.kind === "unknown") throw refuse("Confirm the intended base branch before publishing.");
     const repository = await checkoutGitHubOrigin(scope.checkout);
-    if (!repository) throw refuse();
+    if (!repository) throw refuse("Cannot determine the GitHub repository from the issued checkout's origin. Check its remote URL.");
     // Both adoption paths use origin. The general poller may be following a different remote.
     const scopedTarget = (target: KnownPublicationTarget | null) =>
       target?.kind === "poll" && target.repository !== repository ? null : target;
@@ -581,21 +658,26 @@ export class WorkflowPullRequestWriting {
       : branch && await queryUniqueOpenPrUrl(scope.checkout, branch, repository, intendedBase.kind === "branch" ? intendedBase.name : undefined);
     const target = url ? parsePrUrl(url) : null;
     if (!target || !Number.isSafeInteger(target.number)
-      || `${target.owner}/${target.repo}`.toLowerCase() !== repository) throw refuse();
+      || `${target.owner}/${target.repo}`.toLowerCase() !== repository) throw refuse("The PR URL does not identify a pull request in the issued checkout's origin repository.");
     const targetKey = `${repository}#${target.number}`;
     const prUrl = `https://github.com/${repository}/pull/${target.number}`;
-    if (!permitsAdoption(known, targetKey, policy, known)) throw refuse();
+    if (!permitsAdoption(known, targetKey, policy, known)) throw conflict(known);
 
     const observationStartedAt = Date.now();
     const match = await fetchPr(scope.checkout, target.owner, target.repo, target.number);
     const pr = match.value;
-    if (!match.ok || !pr || pr.state !== "OPEN"
-      || !publicationRepositoryMatches(repository, pr)
-      || !publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) throw refuse();
+    if (!match.ok || !pr) throw refuse("GitHub could not read this PR. Check the URL and access, then retry.");
+    if (pr.state !== "OPEN") throw refuse(`The PR is ${pr.state.toLowerCase()}. Publication requires an open PR.`);
+    if (!publicationRepositoryMatches(repository, pr)) throw refuse("The PR head repository is missing or differs from origin. Check the source repository.");
+    if (!FULL_SHA.test(pr.headSha)) throw refuse("GitHub did not return a full PR head commit. Retry verification.");
+    if (!publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) {
+      throw refuse("The PR target branch could not be confirmed against the intended base. Check the base branch on GitHub.");
+    }
     const reviewedTreeOid = workflowPublicationTree(context.data.evidence);
-    const reviewedHead = handoff.finalPublication && handoff.inspector === "inspector_only"
+    const receipt = handoff.completedOpening ?? (handoff.finalPublication
+      && this.verifiedAdoption(run.id, handoff.deliveryId, target.key, !!handoff.inspector));
+    const reviewedHead = !receipt && handoff.finalPublication && handoff.inspector === "inspector_only"
       ? await resolveReviewedHead(scope.checkout, context.data.evidence) : undefined;
-    const receipt = handoff.finalPublication && this.verifiedAdoption(run.id, handoff.deliveryId, target.key, !!handoff.inspector);
     const checkoutAtPrHead = pr.headSha === checkoutHead.headOid;
     let publishedHead = pr.headSha;
     let changes = receipt ? receipt.openingChanges : undefined;
@@ -639,38 +721,58 @@ export class WorkflowPullRequestWriting {
         verifiedBaseSha ??= repair.baseSha;
       }
     }
-    if (!verified) throw refuse();
+    if (!verified) throw refuse("The PR head could not be traced to the reviewed content. Check the opening commit and pushed history or submit a fresh review.");
 
     const [latestHead, latestOrigin] = await Promise.all([
       readWorkflowRepositoryHead(scope.checkout), checkoutGitHubOrigin(scope.checkout),
     ]);
     const liveSession = this.registry.getSession(session.id);
-    const current = liveSession && this.currentPublicationHandoff(liveSession, repoSlot);
-    if (latestHead?.headOid !== checkoutHead.headOid || latestHead.branch !== branch
-      || latestOrigin !== repository || !liveSession || current?.deliveryId !== handoff.deliveryId || current.scope.episode !== scope.episode
-      || current.scope.checkout !== scope.checkout) throw refuse();
+    if (!liveSession) throw refuse("The publishing session ended. Check the workflow binding.");
+    const current = policy.kind === "session_request"
+      ? this.publicationReadHandoff(liveSession, this.context(liveSession, repoSlot), policy.url)
+      : this.currentPublicationHandoff(liveSession, repoSlot);
+    if (current?.deliveryId !== handoff.deliveryId || current.run.id !== run.id || current.submission.id !== submission.id
+      || (handoff.completedOpening && !current.completedOpening)) {
+      throw refuse("The workflow run or delivery changed during verification. Read the current handoff again.");
+    }
+    this.requireScope(scope, current.scope);
+    if (latestHead?.headOid !== checkoutHead.headOid || latestHead.branch !== branch) {
+      throw refuse("The checkout branch or HEAD changed during verification. Retry from the publishing checkout.");
+    }
+    if (latestOrigin !== repository) throw refuse("The checkout origin repository changed during verification. Check the remote.");
     const publication = this.publicationForScope(current.binding, current.scope, reviewedBase);
-    if (!isDeepStrictEqual(publication.target.base, intendedBase)) throw refuse();
+    if (!isDeepStrictEqual(publication.target.base, intendedBase)) throw new ReviewedPullRequestBaseChanged();
     const latestTarget = scopedTarget(this.knownPublicationTarget(liveSession, current, branch));
-    if (!permitsAdoption(latestTarget, targetKey, policy, known)) throw refuse();
+    if (!permitsAdoption(latestTarget, targetKey, policy, known)) throw conflict(latestTarget);
     // A poll read while the lookup was in flight can invalidate the verified head.
     if (latestTarget?.kind === "poll" && latestTarget.key === targetKey && latestTarget.observedAt >= lookupStartedAt
-      && latestTarget.headSha && latestTarget.headSha !== pr.headSha) throw refuse();
+      && latestTarget.headSha && latestTarget.headSha !== pr.headSha) throw refuse("A newer branch observation has a different PR head. Retry verification.");
 
     const task = this.registry.taskForSession(liveSession.id, liveSession.cwd);
     const lineage = task?.stackPrUrl && publication.target.stackParentTaskId
       ? { task, episodeId: scope.episode } : null;
-    if (policy.kind === "branch_lookup" && !policy.stillWaiting()) throw refuse();
-    if (!adoptVerifiedPr(prUrl, {
-      sessionId: session.id, noteKey: binding.noteKey,
-      cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
-    }, pr, observationStartedAt, lineage)) throw refuse();
-    if (!receipt && (handoff.finalPublication || verifiedBaseSha)) {
-      this.recordAdoption(run.id, handoff.deliveryId, target.key, verifiedBaseSha,
-        handoff.finalPublication ? publishedHead : undefined, changes);
+    if (policy.kind === "branch_lookup" && !policy.stillWaiting()) throw refuse("The action is no longer waiting for PR discovery.");
+    const adopted = getInspectorPrForTarget(repository, target.number);
+    const problem = adopted && publicationObservationConflict(adopted, pr, observationStartedAt, lineage);
+    if (problem) throw refuse(problem);
+    // Completion can race this GitHub read. Use the durable opening in that case too,
+    // without writing a new observation, adopting another PR or reopening the action.
+    if (current.completedOpening) {
+      if (!adopted) throw refuse("The verified PR is missing from the adoption ledger. Check the run binding.");
+    } else {
+      if (!adoptVerifiedPr(prUrl, {
+        sessionId: session.id, noteKey: binding.noteKey,
+        cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
+      }, pr, observationStartedAt, lineage)) throw refuse("Inspector could not record this PR adoption. Check the task lineage and retry.");
+      if (!receipt && (handoff.finalPublication || verifiedBaseSha)) {
+        this.recordAdoption(run.id, handoff.deliveryId, target.key, verifiedBaseSha,
+          handoff.finalPublication ? publishedHead : undefined, changes);
+      }
     }
-    const opening = receipt ? receipt.headSha : publishedHead;
-    const reviewNote = handoff.finalPublication && opening && (changes || opening !== pr.headSha)
+    const proof = current.completedOpening ?? receipt;
+    const opening = proof ? proof.headSha : publishedHead;
+    if (proof) changes = proof.openingChanges;
+    const reviewNote = handoff.finalPublication && opening
       ? unreviewedPushNote(opening, pr.headSha, changes) : undefined;
     return { ...current, adoptedPullRequestKey: target.key, verifiedBaseSha, reviewNote };
   }
@@ -701,8 +803,7 @@ export class WorkflowPullRequestWriting {
       repoSlot: scope.repoSlot, workflow, writing,
     });
     if (input.operation === "publish") {
-      let handoff = this.handoffForContext(session, context);
-      if (!handoff) throw new PullRequestPublicationError("No current reviewed pull request handoff was delivered for this repository.");
+      let handoff = this.publicationReadHandoff(session, context, input.pullRequestUrl);
       const baseProblem = this.publicationBaseProblem(handoff);
       if (baseProblem) throw new PullRequestPublicationError(baseProblem);
       let reviewNote: string | undefined;

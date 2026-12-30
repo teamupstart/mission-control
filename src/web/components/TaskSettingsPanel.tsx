@@ -19,7 +19,7 @@ import { InfoTip } from "./InfoTip.tsx";
 import { GRILL_FIRST_TIP } from "../lib/grill-first.ts";
 import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { pickableWorkflows, workflowOptionLabel } from "../workflows/pickable.ts";
+import { pickableWorkflows, workflowNeedsForeman, workflowOptionLabel } from "../workflows/pickable.ts";
 
 /** Select values for an After work row that follows its built-in, or is explicitly None. */
 const BUILTIN_OPTION = "__builtin";
@@ -157,7 +157,7 @@ export function TaskSettingsPanel({
       )}
       {config
         && HARNESS_LAUNCHED_TASK_KINDS.some(
-          (kind) => taskDefaultWorkflowId(kind, config.kindWorkflowDefaults) !== null,
+          (kind) => workflowNeedsForeman(workflows, taskDefaultWorkflowId(kind, config.kindWorkflowDefaults)),
         )
         && !foremanEnabled && (
         <p className="settings-warn wf-default-warning">

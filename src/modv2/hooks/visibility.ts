@@ -18,6 +18,12 @@ export const COMPONENTS = {
     description: "Show or hide the Mission Control inbox pane beside the chat",
     shownByDefault: false,
   },
+  /** Drawn only under one-press shortcuts, whose keys it lists (`hint-line.ts`). */
+  hints: {
+    command: "mission-control-hints",
+    description: "Show or hide Mission Control's line of screen keys above the prompt",
+    shownByDefault: true,
+  },
 } as const;
 
 export type Component = keyof typeof COMPONENTS;

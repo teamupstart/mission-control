@@ -1732,7 +1732,7 @@ test("serial Local Inspector automatic recovery on Gemini SDK: MAX_TOKENS split,
     setLlmConfig({ geminiTransport: "sdk" });
     setInspectorConfig({ enabled: true, localReview: true, runner: "gemini", model: "gemini-2.5-pro" });
 
-    const runScenario = async (mode: "max_tokens_split" | "invalid_verdict_correct" | "transient_503" | "hard_quota") => {
+    const runScenario = async (mode: "max_tokens_split" | "invalid_verdict_correct" | "unsafe_verdict" | "transient_503" | "hard_quota") => {
       const repo = tempDir(`mission-gemini-sdk-rec-${mode}-`);
       t.after(() => rmSync(repo, { recursive: true, force: true }));
       const git = (...args: string[]) =>
@@ -1874,6 +1874,15 @@ test("serial Local Inspector automatic recovery on Gemini SDK: MAX_TOKENS split,
                       }
                       return { responseId: `m-${currentLaunch}-2`, text: "Ready.", usageMetadata: { promptTokenCount: 160, candidatesTokenCount: 10 } };
                     }
+                    if (currentLaunch === 1 && mode === "unsafe_verdict") {
+                      return {
+                        responseId: "malformed-with-finding",
+                        text: JSON.stringify({ result: { kind: "inspector_unit_v1", verdict: {
+                          findings: [{ path: "a.ts", title: "A reported issue" }],
+                        } } }),
+                        usageMetadata: { promptTokenCount: 170, candidatesTokenCount: 10 },
+                      };
+                    }
                     if (currentLaunch === 1 && mode === "invalid_verdict_correct") {
                       return {
                         responseId: "corrupt-verdict",
@@ -1962,6 +1971,11 @@ test("serial Local Inspector automatic recovery on Gemini SDK: MAX_TOKENS split,
     const corrected = await runScenario("invalid_verdict_correct");
     assert.equal(corrected.outcome.kind, "accepted", JSON.stringify(corrected));
     assert.equal(corrected.launches, 2);
+
+    const unsafe = await runScenario("unsafe_verdict");
+    assert.equal(unsafe.outcome.kind, "incomplete");
+    assert.equal(unsafe.outcome.reason, "invalid_verdict");
+    assert.equal(unsafe.launches, 1);
 
     // 3. Transient 503 -> persists transportWake backoff (`inspector_wait_persisted`)!
     const transient = await runScenario("transient_503");

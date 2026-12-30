@@ -158,7 +158,7 @@ sets one is refused.
 | `get_version` | `workflowId`, `version`, `detail?` | The frozen version's stages and its Persona and Session Action snapshots, each marked outdated when its source has changed since |
 | `validate` | `workflowId` and `expectedDraftRevision`, or a `candidate` | `valid`, `errors`, `warnings`, `pipelineView {available, blockers}` and the stage list. Nothing is saved |
 | `list_personas`, `get_persona` | filters, or `personaId` and `includeGuidance?` | Identity, revision, routing, repository access and `inUse`; `get_persona` adds the residents and open tasks that use it, and the guidance on request |
-| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, and the instruction on request |
+| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, `workflowEngine` when only one engine can run it, and the instruction on request |
 | `list_commands` | none | Each Command slot: interpreter, whether this build offers it, the default command, override repository roots and limits |
 | `get_proposal` | `reviewId` | One of your own approval requests: `pending`, or its outcome once answered. Another session's request reads as `not_found` |
 
@@ -1235,6 +1235,19 @@ The Inspector details retain the opening notice as review advances. The publishi
 reads the requirements with the PR URL, puts the same review boundary in the PR note,
 updates the latest commit after a push and verifies the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
 are unreviewed by Personas.” That distinction remains visible after Inspector clears the PR.
+
+The publishing session can refresh the note after the final Pull Request action finishes,
+including during Inspector review and after a restart. Call `get_pull_request_writing` with
+`operation: publish`, the issued `repoSlot` and the same open PR's `pullRequestUrl`. This works
+for both draft and ready PRs. Mission Control checks the latest run's saved opening commit
+and reads the current head from GitHub. It keeps the original review attached to the work
+the Personas saw. Reading the note does not reopen the action or authorize a new PR.
+
+If the read returns HTTP 409, check the reason in the tool response. A session or repository
+binding mismatch requires the original session and checkout for that review. Check the PR URL,
+source repository and target branch for a GitHub mismatch. Retry a temporary read failure
+once GitHub is available. A superseded review or a missing opening commit requires fresh
+review. Restarting the app cannot restore missing proof.
 
 | What follows Pull Request | How later pushes affect the run |
 |---|---|
@@ -4770,6 +4783,42 @@ where available. A reviewer who cannot verify a fix leaves the finding open.
 If a reviewer cites invalid proof to close a finding, Inspector retries just
 that reviewer once with fresh evidence. A second rejection keeps the merge
 on hold. Only Inspector can provide the required audit from its own review call.
+
+If a reply is malformed, mismatches its assignment or contradicts a finding
+by claiming it was resolved, Inspector can ask that unit once for a correction.
+The extra call spends the existing work and retry allowance. A clean replacement
+cannot erase a finding on a changed path or a question tied to an assigned item.
+Resubmit also preserves findings and assigned questions from a failed correction.
+Inspector stops for operator action if it cannot safely preserve a reported
+issue or obligation, or if the correction fails. The merge stays on hold.
+
+If the daemon restarts during a call, Inspector confirms that the old worker
+has stopped and checks the frozen review inputs and sealed receipts. It keeps
+the verified work, runs the interrupted unit again with a new call ID and
+continues with any remaining units. A reply without a sealed receipt still
+counts toward spend and cannot decide the review. The replacement uses the
+existing call and retry allowances and leaves the deadline in place.
+
+Inspector can automatically restart a unit once per snapshot. A second
+interruption or a failed safety check keeps the merge on hold. Runs names the
+failed check. For an unchanged review with a verified checkpoint, use
+**Resubmit** to continue. A restart never waives the required review.
+
+After a stop, **Resubmit** on the same snapshot can continue at the first
+unfinished unit. Inspector rechecks the earlier receipts and their original
+audits, including the instructions for any correction already spent. Resubmitting
+does not grant another automatic correction for that unit. A change to the head,
+publication tree, base, repository snapshot, review plan, prompt, supplied
+evidence, prior findings or reviewer settings requires a full review. Only a
+complete verified review can pass. Older checkpoints created before this
+capability remain local to the original attempt.
+
+For diagnosis, look for `event=inspector_unit` in `daemon.log`. The entry
+identifies the unit role, decision, reason, reused and retried counts, and
+which assignment check failed with counts. A restart reports
+`workload_interrupted` or `unsealed_return`. Reused counts include reviewed
+units and syntheses, excluding inventory pages. The log omits prompt and reply text,
+repository paths and tool arguments.
 
 An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { after, test } from "node:test";
-import { V2_DOORS } from "../src/shared/workflow-v2/doors.ts";
 import { importedName, nextFreeName } from "../src/shared/workflow-names.ts";
 import type { ShareWarningCode, WorkflowShare, WorkflowSharePreview } from "../src/shared/workflow-v2/share.ts";
 import { WORKFLOW_LIMITS } from "../src/shared/workflow.ts";
@@ -20,14 +19,6 @@ const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts"
 let last: ShareHome | null = null;
 const home = async (): Promise<ShareHome> => (last = await emptyHome());
 
-/** Session Actions can't be published in V2 yet. The format has them already. */
-const doors = V2_DOORS as { publishStep: string | null };
-const closedStep = doors.publishStep;
-const withSteps = async (body: () => Promise<void>): Promise<void> => {
-  doors.publishStep = null;
-  try { await body(); } finally { doors.publishStep = closedStep; }
-};
-
 after(async () => {
   await last?.stop();
   closeDb();
@@ -43,7 +34,7 @@ async function oneJudge(over: Parameters<ShareHome["persona"]>[1] = {}, name = "
   return from.share(from.workflow("One judge", [[{ persona: from.persona(name, over).id }]]).id);
 }
 
-test("a workflow goes from one home to an empty one with the same graph, settings, texts and hashes", () => withSteps(async () => {
+test("a workflow goes from one home to an empty one with the same graph, settings, texts and hashes", async () => {
   const from = await home();
   const ann = from.persona("Ann", { runner: "claude", model: "claude-opus-5-6", effort: "high", repositoryAccess: "read" });
   const bob = from.persona("Bob");
@@ -94,9 +85,9 @@ test("a workflow goes from one home to an empty one with the same graph, setting
   assert.deepEqual(again.personas.map((item) => item.sha256), file.personas.map((item) => item.sha256));
   assert.deepEqual(again.sessionActions, file.sessionActions);
   assert.deepEqual((await to.share(workflow.id, 1)).workflow, file.workflow);
-}));
+});
 
-test("a second import adds only the workflow", () => withSteps(async () => {
+test("a second import adds only the workflow", async () => {
   const from = await home();
   const file = await from.share(from.workflow("Both", [[{ persona: from.persona("Ann").id }], [{ action: from.action("Tidy up").id }]]).id);
   const to = await home();
@@ -106,7 +97,7 @@ test("a second import adds only the workflow", () => withSteps(async () => {
   const second = await to.import(file);
   assert.deepEqual(second.created, { personas: 0, sessionActions: 0 });
   assert.deepEqual(to.counts(), { personas: 1, sessionActions: 1, workflows: 2 });
-}));
+});
 
 test("a second import adds no Persona when the first cleared its model", async () => {
   const file = await oneJudge({ runner: "claude", model: "claude-opus-9", effort: "high" });
@@ -175,7 +166,7 @@ test("of several with the same content, the same built-in is reused, then the sa
   assert.equal(await reused({ builtinId: null, name: "Nobody" }), older.id);
 });
 
-test("a taken name becomes “Name (imported)”, then “Name (imported) 2”", () => withSteps(async () => {
+test("a taken name becomes “Name (imported)”, then “Name (imported) 2”", async () => {
   const from = await home();
   const file = await from.share(from.workflow("Shared", [[{ persona: from.persona("Ann").id }], [{ action: from.action("Tidy up").id }]]).id);
 
@@ -193,7 +184,7 @@ test("a taken name becomes “Name (imported)”, then “Name (imported) 2”",
   await to.import(file);
   assert.equal(to.personas.get(mine.id)!.guidanceMarkdown, "Mine.");
   assert.equal((await to.import(file)).summary.name, "Shared (imported) 2");
-}));
+});
 
 test("naming rules", () => {
   const taken = new Set(["ann", "ann (imported)"]);
@@ -318,13 +309,13 @@ test("warning: a built-in whose text is different here", async () => {
   assert.deepEqual([preview.personas[0]!.decision.kind, preview.personas[0]!.name], ["create", `${builtin.name} (imported)`]);
 });
 
-test("warning: a skill that isn't here", () => withSteps(async () => {
+test("warning: a skill that isn't here", async () => {
   const from = await home();
   const file = await from.share(from.workflow("Skilled", [[{ persona: from.persona("Ann").id }], [{ action: from.action("Ship", { requiredSkillId: "no-such-skill" }).id }]]).id);
   const preview = await (await home()).preview(file);
   assert.deepEqual(codes(preview), ["skill_missing"]);
   assert.match(messages(preview), /“Ship” needs the skill “no-such-skill”, which isn't here\./);
-}));
+});
 
 test("warning: a slot with no command", async () => {
   const from = await home();
@@ -404,11 +395,8 @@ test("the largest workflow that can be published can be imported, and one more l
 
 test("stops: whatever publishing refuses", async () => {
   const from = await home();
-  const file = await from.share(from.workflow("Stepped", [[{ persona: from.persona("Ann").id }], [{ action: from.action("Tidy up").id }]]).id);
-  const to = await home();
-  await blocked(to, file, /V2 workflows can't run Session Actions yet/);
-  const loose = { ...file, sessionActions: [], workflow: { ...file.workflow, graph: { nodes: file.workflow.graph.nodes.filter((node) => node.kind !== "session_action"), edges: [] } } };
-  await blocked(to, loose, /./);
+  const file = await from.share(from.workflow("Loose", [[{ persona: from.persona("Ann").id }]]).id);
+  await blocked(await home(), { ...file, workflow: { ...file.workflow, graph: { ...file.workflow.graph, edges: [] } } }, /./);
 });
 
 // ---- One test for each refusal ----

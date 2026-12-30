@@ -333,11 +333,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Copilot daemon environment adds POST /mcp/copilot/environment, which answers 401 without the MCP token.
   // Workflows V2 adds POST /mcp/submit-work, which answers 401 without the MCP token, GET
   // /api/workflows-v2/runs/:id and /runs/:id/files/:key, which answer 503 without its engine, and POST
-  // /api/workflows-v2/bindings/:id/start and /runs/:id/{submit,stop,rounds,members,feedback}, which
+  // /api/workflows-v2/bindings/:id/start and /runs/:id/{submit,stop,skip-step,rounds,members,feedback}, which
   // validate their bodies.
   // Sharing V2 workflows adds GET /api/workflows/:id/share, which answers 503 without its managers, and
   // POST /api/workflows/import and /import/preview, which validate their bodies.
-  assert.equal(others.length, 676);
+  assert.equal(others.length, 679);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -415,8 +415,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Promoting eleven preview flags to default-on enables GET/DELETE /api/tasks/:id/source-close,
   // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
   // adds `brief` to GET /api/reports/guidance in the default build.
+  // The headless shortcuts add GET and PUT /api/headless/keybindings, which answer 404 with headless mode off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "66416a3c6651cfd5b2d4d0e041d8da1a1c4bfb9eddcc085c34bdfe9cf196e636");
+    "544d1ff504f2a48acf6c4ca9c3bfd062ee9821a962d58afa8dca3ea78f606fad");
 });
 
 function sourceFiles(dir: string): string[] {

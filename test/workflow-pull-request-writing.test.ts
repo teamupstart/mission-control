@@ -462,9 +462,7 @@ test("a managed workflow edit requires the reviewed PR repository and head, not 
     h.store.orphanBinding(h.store.getRun(runId)!.bindingId, "session_disappeared");
     const missingHandoff = await readWriting("repo-01");
     assert.equal(missingHandoff.isError, true);
-    assert.deepEqual(missingHandoff.content, [{ type: "text", text:
-      'Could not read pull request writing (409): {"error":"No current reviewed pull request handoff was delivered for this repository."}',
-    }]);
+    assert.match(JSON.stringify(missingHandoff.content), /409.*no active workflow binding.*repo-01/i);
   });
 });
 
@@ -847,6 +845,20 @@ for (const [index, [scenario, name]] of ([
       state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: publishedHead, acceptedContentTreeOid: reviewedTree } },
     });
     assert.equal(h.store.latestSubmission(runId)?.parentSubmissionId, original.id);
+    if (scenario === "matching") await t.test("the first read after discovery rejects a new work episode or review round", async () => {
+      const session = h.registry.getSession(h.sessionId)!;
+      const read = () => h.manager.pullRequestWriting.read(session, {
+        version: 1, repoSlot: "repo-01", operation: "publish", pullRequestUrl: url,
+      });
+      const note = await read();
+      assert.ok(note.publicationRequirements?.join(" ").includes(publishedHead.slice(0, 12)));
+      const episode = h.registry.workEpisodeForSession(session.id)!;
+      const changed = t.mock.method(h.registry, "workEpisodeForSession", () => ({ ...episode, episodeId: "new-work" }));
+      await assert.rejects(read(), /different work episode/);
+      changed.mock.restore();
+      h.store.beginFreshReview(runId, original.round + 1);
+      await assert.rejects(read(), /review round/);
+    });
   });
 }
 
@@ -924,7 +936,9 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     }
     for (const wrong of [{ headRefOid: "f".repeat(40) }, { headRepository: { nameWithOwner: "fork/repo" } }]) {
       readback.write({ ...target, ...wrong });
-      assert.equal((await verify()).isError, true);
+      const refused = await verify();
+      assert.equal(refused.isError, true);
+      assert.match(JSON.stringify(refused.content), "headRefOid" in wrong ? /PR head.*reviewed content/ : /head repository/);
       assert.equal(getInspectorPr(`owner/repo#${correctNumber}`), null);
     }
     // The agent may publish from a branch it named after the review, so the name is not compared.
@@ -1049,7 +1063,7 @@ test("signed publication adopts a remote-only PR head with the reviewed tree des
     const calls = github.calls();
     const refused = await verify();
     assert.equal(refused.isError, true);
-    assert.match((refused.content as { text: string }[])[0]!.text, /could not be verified on this handoff/);
+    assert.match((refused.content as { text: string }[])[0]!.text, /Inspector gate|branch observation/);
     assert.deepEqual(github.calls(), calls);
     assert.equal(getInspectorPr(key), null);
   };
@@ -1169,8 +1183,8 @@ for (const { name, number, legacy, replacement, gated, changedOpening, abbreviat
   const publish = (pullRequestUrl = url) => client.callTool({ name: "get_pull_request_writing", arguments: {
     ...scope, operation: "publish", pullRequestUrl,
   } });
-  const write = (sha: string, baseRefName = "main") => github.write({
-    state: "OPEN", title: "Fix cleanup", body: "", headRefName: "feature", headRefOid: sha,
+  const write = (sha: string, baseRefName = "main", state = "OPEN") => github.write({
+    state, isDraft: !!gated, title: "Fix cleanup", body: "", headRefName: "feature", headRefOid: sha,
     headRepository: { nameWithOwner: "owner/repo" }, baseRefName, baseRefOid: baseSha,
     repository: { defaultBranchRef: { name: "main" } },
     commits: { nodes: [{ commit: { oid: sha, tree: { oid: h.contentTree.oid }, statusCheckRollup: { state: "SUCCESS" } } }] },
@@ -1239,10 +1253,26 @@ for (const { name, number, legacy, replacement, gated, changedOpening, abbreviat
   assert.ok(h.registry.reportBlocker(h.sessionId, { kind: "dependency", reason: "Cannot verify review repair",
     waitingOn: "Mission Control", resumeWhen: "Proof restored", referenceUrl: null, details: null }).ok);
   if (legacy || changedOpening) await h.restartWorkflowManager();
-  h.reportIdle();
-  github.fail();
-  await h.manager.sweepSessionActions(SETTLED());
-  await h.settle();
+  if (replacement) {
+    await t.test("a signed read in flight when the action completes uses the final PR receipt", async () => {
+      const release = github.holdResponse();
+      const calls = github.calls().length;
+      const pending = publish();
+      try {
+        await waitFor(() => github.calls().length > calls, "GitHub verification did not start");
+        h.reportIdle();
+        await h.manager.sweepSessionActions(SETTLED());
+        await h.settle();
+        assert.equal(h.store.getRun(runId)?.status, "completed");
+      } finally { release(); }
+      assert.deepEqual((await pending).content, updated.content);
+    });
+  } else {
+    h.reportIdle();
+    github.fail();
+    await h.manager.sweepSessionActions(SETTLED());
+    await h.settle();
+  }
   if (gated) {
     assert.ok(h.store.listEvents(runId).some(e => e.kind === "inspector_gate_entered"));
     assert.notEqual(h.store.getRun(runId)?.status, "completed");
@@ -1256,6 +1286,61 @@ for (const { name, number, legacy, replacement, gated, changedOpening, abbreviat
         mainMerge: { changedFiles: 1, conflicts: 1 } } } : {}),
       ...(!legacy ? { unreviewedHeadOid: pushed } : {}) }, warnings: [],
   } });
+
+  // The action can settle before the session asks for the PR note, or between pushes.
+  const session = h.registry.getSession(h.sessionId)!;
+  const writing = () => h.manager.pullRequestWriting;
+  assert.equal(writing().currentPublicationHandoff(session, scope.repoSlot), null);
+  const missingUrl = await client.callTool({ name: "get_pull_request_writing", arguments: { ...scope, operation: "publish" } });
+  assert.match(JSON.stringify(missingUrl.content), /409.*pullRequestUrl/);
+  write(pushed);
+  if (legacy) {
+    assert.match(JSON.stringify((await publish()).content), /409.*opening commit/);
+    return;
+  }
+  await t.test(`signed ${gated ? "draft PR during Inspector" : "ready PR after workflow completion"} read returns the note without changing adoption`, async () => {
+    const before = h.store.listEvents(runId).filter(e => e.kind === "pull_request_adoption_verified");
+    const ledger = getInspectorPr(`owner/repo#${number}`);
+    const recovered = await publish();
+    assert.notEqual(recovered.isError, true, JSON.stringify(recovered));
+    assert.deepEqual(recovered.content, updated.content);
+    assert.deepEqual(getInspectorPr(`owner/repo#${number}`), ledger);
+    assert.deepEqual(h.store.listEvents(runId).filter(e => e.kind === "pull_request_adoption_verified"), before);
+    assert.match(JSON.stringify((await publish("https://github.com/owner/repo/pull/2692")).content), /409.*different pull request/);
+    assert.match(JSON.stringify((await publish(url.replace("owner", "other"))).content), /409.*repository/);
+    if (replacement) {
+      assert.match(JSON.stringify((await publish("https://github.com/owner/repo/pull/2694")).content), /409.*different pull request/);
+    }
+  });
+  if (abbreviated || replacement) return;
+  await t.test("the completed read rechecks the live base and open state and explains GitHub failures", async () => {
+    write(pushed, "other");
+    assert.match(JSON.stringify((await publish()).content), /409.*intended base/);
+    write(pushed, "main", "CLOSED");
+    assert.match(JSON.stringify((await publish()).content), /409.*closed/i);
+    github.fail();
+    assert.match(JSON.stringify((await publish()).content), /409.*GitHub.*retry/i);
+  });
+  await t.test("restart preserves the opening, refreshes the latest push and rejects a lost binding during verification", async () => {
+    await h.restartWorkflowManager();
+    const later = commit("Another push after completion");
+    write(later);
+    const readNote = () => writing().read(session, { ...scope, operation: "publish", pullRequestUrl: url });
+    const restarted = await readNote();
+    const requirements = restarted.publicationRequirements?.join(" ") ?? "";
+    assert.ok(requirements.includes(later.slice(0, 12)));
+    assert.ok(requirements.includes(opening.slice(0, 12)));
+    if (changedOpening) assert.ok(requirements.includes(openingNote));
+    assert.equal(writing().currentPublicationHandoff(session, scope.repoSlot), null);
+    const release = github.holdResponse();
+    const calls = github.calls().length;
+    const pending = readNote();
+    try {
+      await waitFor(() => github.calls().length > calls, "GitHub verification did not start");
+      h.store.orphanBinding(binding.id, "session_disappeared");
+    } finally { release(); }
+    await assert.rejects(pending, /binding/i);
+  });
 });
 
 test("a delivered workflow action keeps its reviewed base until a fresh submission", async t => {

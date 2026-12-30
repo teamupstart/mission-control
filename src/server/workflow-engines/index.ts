@@ -1,5 +1,6 @@
 export {
   WorkflowEngineRouter,
+  workflowEngineOfId,
   type ExternalHandoffTarget,
   type LocalPlanStoreTarget,
   type WorkflowEngineRouterOptions,

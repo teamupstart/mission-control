@@ -344,7 +344,9 @@ test("under one-press shortcuts the banner draws no Answer button, whatever is w
   await clock.settle();
   const ui = await $.ui.mount(BAND);
   // The banner is drawn, so the missing button is not a missing band.
-  expect(await ui.find({ type: "Button", key: "inbox-toggle" })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Health/ })).toBeDefined();
+  // In the terminal the line of screen keys stands in for every banner button.
+  expect(await ui.find({ type: "Button", key: "inbox-toggle" })).toBeUndefined();
   expect(await ui.find({ key: "answer" })).toBeUndefined();
   expect((await ui.findAll({ type: "Button" })).some((button) => /Answer/.test(String(button.props.label)))).toBe(false);
   await ui.unmount();

@@ -6,7 +6,7 @@ import { WORKFLOWS_V2_FLAG_ID } from "../fixtures/feature-flag-registry.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
-import { V2_FAST, allowV2, askForWork, capturer, publishV2 } from "../fixtures/workflow-v2.ts";
+import { V2_FAST, allowV2, askForWork, capturer, openRun, publishV2 } from "../fixtures/workflow-v2.ts";
 import { v2DoorClosed, type V2Door } from "../../src/shared/workflow-v2/doors.ts";
 
 /**
@@ -81,6 +81,34 @@ for (const on of [true, false]) {
     await offers(bind.getByRole("combobox", { name: "Published workflow" }));
   });
 }
+
+test("give a new task a V2 workflow in the Dispatch form, with Foreman off", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await allowV2(daemon);
+  await api(daemon, "/api/foreman/config", { enabled: false }, "PUT");
+  await publishV2(daemon, { name: "Second opinion", stages: [[{ name: "Easy judge", marker: "E2E_PASS_VERDICT" }]] });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.reload();
+  await page.getByRole("button", { name: "Dispatch" }).click();
+  const form = page.getByRole("dialog", { name: "Dispatch an agent" });
+  const afterWork = form.getByRole("combobox", { name: "After work", exact: true });
+  await expect(afterWork.getByRole("option", { name: V2 })).toHaveCount(1);
+
+  // V1 waits for Foreman to say the work is complete. A V2 session submits by itself.
+  await afterWork.selectOption({ label: (await afterWork.getByRole("option", { name: V1 }).textContent())! });
+  await expect(form.getByText(/turn on Foreman before dispatching/)).toBeVisible();
+  await afterWork.selectOption({ label: "Second opinion (V2) · v1" });
+  await expect(form.getByText(/turn on Foreman before dispatching/)).toHaveCount(0);
+  await expect(form.getByText("Submits its work")).toBeVisible();
+  await capture(page, form, "dispatch");
+
+  await form.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+  await form.getByPlaceholder("What should this agent do?").fill("Write work.txt. E2E_SUBMIT_WORK");
+  await form.getByRole("button", { name: "Dispatch now" }).click();
+  await expect(form).toBeHidden({ timeout: 30_000 });
+  const run = await openRun(page, daemon, "Second opinion");
+  await expect(run.getByRole("status")).toHaveText("Every judge passed the work in round 1.", { timeout: 60_000 });
+});
 
 test("bind a V2 workflow by hand, follow it to the end, then switch the session to V1", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);

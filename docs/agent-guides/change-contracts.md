@@ -551,9 +551,12 @@ running on another.
 The opt-in serial Local Inspector adds an attempt-local operation under the same
 submission. Its versioned digest binds repository, run, round, segment, node, attempt,
 comparison and publication tree, active artifact, Phase 1 inventory, policy, goal,
-prior issues, severity, prompt, execution and time allowance. Never reuse a unit
-across these boundaries. Each child has its own call and workload ID. All children
-share the attempt's Command claim. See [Checkpoints](../repository-review-workloads.md#checkpoints)
+prior issues, severity, prompt, execution and time allowance. Version 2 separates
+the stable unit inputs from attempt ownership. Only an unchanged resubmission
+of the same run and node may replay an incomplete operation's sealed prefix.
+Verify original calls, audits, receipt and instruction digests and the current
+authority. Never copy a Command verdict or graph receipt. New children have
+their own call and workload IDs and share the new attempt's Command claim. See [Checkpoints](../repository-review-workloads.md#checkpoints)
 for the serial Local Inspector publication rules.
 
 Criterion coverage follows the same evidence identity. One current mutable registration is keyed
@@ -1063,6 +1066,11 @@ A SessionAction is a durable side effect, not an evaluator:
   the opening. Require the reviewed tree or proof of its original publication in that case.
   Inspector verifies the current head and base independently. The base tip may advance on
   the intended branch. Further workflow stages still require proof for the head they consume.
+- A URL-scoped `publish` read can recover the note after the final action completes. Follow
+  the latest run's continuation back to its completed attempt, delivered packet and reviewed
+  parent. Require a matching full opening receipt, active session binding, issued checkout
+  and work episode. Recheck the binding and delivery after GitHub responds. A recovered read
+  cannot adopt a PR, update Inspector observations, or grant a creation or edit exemption.
 - The adapter itself never talks to a provider. The GitHub Inspector poller records observations, and
   `inspector_prs.observed_head_sha` / `observed_state` / `head_ref_name` are the durable form
   of what it saw. A second poll loop would double the API cost of every open pull request to

@@ -39,6 +39,7 @@ import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { NamesAndRouting } from "./NamesAndRouting.tsx";
 import { SpokenReplies } from "./SpokenReplies.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
+import { VoiceWakeWordRow } from "./VoiceWakeWordRow.tsx";
 import {
   namesAndRoutingSectionForAnchor,
   spokenRepliesSectionForAnchor,
@@ -53,6 +54,7 @@ import type { CustomWordDraft } from "./VoiceCustomWords.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VOICE_KEY_PROVIDER_LABEL } from "@shared/voice-decide.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "@shared/voice-wake-word.ts";
 
 export {
   VOICE_KEY_SOURCE_TEXT,
@@ -389,6 +391,7 @@ export function VoiceSettingsPanel({
     }));
   }, [jumpRequestId, jumpTab, jumpRoutingSection, jumpSection, selection.seen]);
   const customWords = useFeatureFlag(VOICE_CUSTOM_WORDS_FLAG);
+  const wakeWord = useFeatureFlag(VOICE_WAKE_WORD_FLAG);
   // Fix a word in Recently heard opens a new custom word, prefilled, on Names & routing > Custom words.
   // The group clears the draft once it has opened it, so returning to the tab does not open it
   // again; the request count lives here because the group remounts with its tab.
@@ -481,6 +484,9 @@ export function VoiceSettingsPanel({
         </div>
       </div>
     </div>
+
+    {wakeWord && <VoiceWakeWordRow state={state} dedicated={dedicated} roster={voice?.roster}
+      onCustomWords={customWords ? () => setSelection((current) => ({ ...current, tab: "routing", routingSection: "custom-words" })) : undefined} />}
 
     <div className="settings-group" role="group" aria-labelledby="voice-ending-heading">
       <p className="settings-group-label" id="voice-ending-heading">Ending a message</p>

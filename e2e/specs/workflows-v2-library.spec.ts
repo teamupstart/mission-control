@@ -119,6 +119,31 @@ test("a Command V2 never blocks on says so, in both views", async ({ dashboard: 
   }
 });
 
+test("a step only V2 can run is offered to a V2 workflow and to no other", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, true);
+  const builder = async (engine: string): Promise<Locator> => {
+    const { workflow } = await api(daemon, "/api/workflows", { name: `Steps on ${engine}`, engine }) as { workflow: { id: string } };
+    await page.goto(`${daemon.baseURL}/#/library/workflows/${workflow.id}`);
+    await page.reload();
+    await expect(settings(page).getByLabel("Name")).toHaveValue(`Steps on ${engine}`);
+    const add = page.getByRole("combobox", { name: "Add the first stage" });
+    await expect(add.getByRole("option", { name: "Pull Request" })).toHaveCount(1);
+    return add;
+  };
+  await expect((await builder("v1")).getByRole("option", { name: "Gather Evidence" })).toHaveCount(0);
+  const add = await builder("v2");
+  await add.selectOption({ label: "Gather Evidence" });
+  await expect(page.getByText("Gather Evidence").first()).toBeVisible();
+  await expect(page.getByText(/^V2 · Draft revision [2-9]/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("Only a V2 workflow can run this session action.")).toHaveCount(0);
+
+  // Without the preview the workflow you made still names its step.
+  await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, false);
+  await page.reload();
+  await expect(settings(page).getByLabel("Name")).toHaveValue("Steps on v2");
+  await expect(page.getByText("Gather Evidence").first()).toBeVisible();
+});
+
 test("with the preview off the Library is V1's, and a V2 workflow you made stays listed", async ({ dashboard: page, daemon }) => {
   await openLibrary(page, daemon);
   const shelf = page.getByRole("region", { name: "What counts as done?" });

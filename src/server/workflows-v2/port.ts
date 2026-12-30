@@ -2,10 +2,10 @@ import { sessionIntentMatches } from "@shared/goal.ts";
 import { samePlanPublicationContext, type PlanPublicationContext } from "@shared/plan-publication.ts";
 import type { WorkflowGateStanding } from "@shared/shipping.ts";
 import type { Session } from "@shared/types.ts";
-import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import {
-  workflowEngineOf, type WorkflowCompletionClaim, type WorkflowCompletionClaimResult, type WorkflowRunSummary,
+  liveDeliveryLaunchBlock, workflowEngineOf, workflowHasPendingPullRequestAction, type WorkflowCompletionClaim, type WorkflowCompletionClaimResult, type WorkflowLaunchBlock,
+  type WorkflowRunSummary,
 } from "@shared/workflow.ts";
 import { getInspectorPr } from "../db.ts";
 import { parsePrUrl } from "../inspector/github.ts";
@@ -13,7 +13,7 @@ import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
 import {
-  IntentProposalOpenError, type PinnedBinding, type WorkflowEnginePort, type WorkflowFacts, type WorkflowMovePort,
+  IntentProposalOpenError, type DeliveredPromptRef, type PinnedBinding, type WorkflowEnginePort, type WorkflowFacts, type WorkflowLaunchTarget, type WorkflowMovePort,
   type WorkflowOwnership, type WorkflowPullRequestPort, type WorkflowRuntimeMutation,
 } from "../workflow-engines/port.ts";
 import { V2Bindings } from "./bindings.ts";
@@ -23,13 +23,18 @@ import { createCopies } from "./copy.ts";
 import { V2Engine, type EngineDeps } from "./engine.ts";
 import { V2Evidence } from "./evidence.ts";
 import { V2Files } from "./files.ts";
-import { WorkflowImageEvidenceError, type CheckScheduler, type WorkflowCommandManager, type WorkflowLibrary } from "./library.ts";
+import { createAdoption } from "./adopt.ts";
+import { launchInstructions } from "./instructions.ts";
+import { WorkflowImageEvidenceError, getWorkflowPolicy, type CheckScheduler, type WorkflowCommandManager, type WorkflowLibrary } from "./library.ts";
 import { createCodeRabbit, type CodeRabbitDeps } from "./members/coderabbit.ts";
 import { createCommand } from "./members/command.ts";
 import { createJudge } from "./members/judge.ts";
 import { createLocalInspector, type LocalInspectorDeps } from "./members/local-inspector.ts";
+import { V2Step, type StepParts } from "./members/step.ts";
 import type { Inject } from "./messages.ts";
 import { V2Processes } from "./processes.ts";
+import { createPullRequestWriting } from "./pull-request-writing.ts";
+import { createPullRequestLook } from "./pull-requests.ts";
 import { createRequestReader } from "./request.ts";
 import { ReviewCheckouts } from "./review-checkouts.ts";
 import { V2Store, type BindingRow, type RunRow } from "./store.ts";
@@ -50,11 +55,13 @@ export interface WorkflowsV2Options {
   commands: Pick<WorkflowCommandManager, "get">;
   inject: Inject;
   canBindSession?: (sessionId: string) => string | null | undefined;
-  /** Answers about pull request text as for a session without a workflow, until V2 writes its own. */
-  pullRequests: WorkflowPullRequestPort;
+  /** Runs the skills chosen for after the work, once there is work. */
+  afterWorkSkills?: { prompt(sessionId: string): unknown };
+  /** The **Track CI failures** setting. */
+  followCi?: () => boolean;
   /** Tests put their own judge, copies, clock or store here. */
-  parts?: Partial<Pick<EngineDeps, "store" | "files" | "takeCopy" | "readRequest" | "members" | "now" | "skipPassedJudges" | "tend">>
-    & { checkouts?: ReviewCheckouts; codeRabbit?: Partial<CodeRabbitDeps>; inspector?: Partial<LocalInspectorDeps> };
+  parts?: Partial<Pick<EngineDeps, "store" | "files" | "takeCopy" | "readRequest" | "members" | "now" | "skipPassedJudges" | "tend" | "leftovers">>
+    & { checkouts?: ReviewCheckouts; codeRabbit?: Partial<CodeRabbitDeps>; inspector?: Partial<LocalInspectorDeps>; steps?: Partial<StepParts> };
 }
 
 export class WorkflowsV2 implements WorkflowEnginePort {
@@ -95,10 +102,17 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       now: parts.now,
       skipPassedJudges: parts.skipPassedJudges,
       tend: parts.tend,
+      leftovers: parts.leftovers,
+      workSubmitted: (sessionId) => { options.afterWorkSkills?.prompt(sessionId); },
     });
+    const steps = new V2Step(this.run, {
+      look: createPullRequestLook(), followCi: options.followCi, adopt: createAdoption(registry), ...parts.steps,
+    });
+    this.run.deps.steps = steps;
+    this.run.deps.members.step ??= steps;
     this.bound = new V2Bindings({ engine: this.run, canBindSession: options.canBindSession });
     this.run.publishBinding = (bindingId) => this.bound.publish(bindingId);
-    this.pullRequests = options.pullRequests;
+    this.pullRequests = createPullRequestWriting(this.run);
     this.move = {
       pinned: (noteKey): PinnedBinding[] => {
         const binding = this.store.activeBindingFor(noteKey);
@@ -147,11 +161,20 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     registry.registerWorkflowReset("v2", (noteKey) => this.bound.reset(noteKey), (noteKey) => this.resetBlocker(noteKey));
     this.stopWatching.push(registry.subscribe((event) => {
       switch (event.type) {
-        case "session_upsert": return this.bound.follow(event.session);
+        case "session_upsert": {
+          this.bound.follow(event.session);
+          const task = registry.taskForSession(event.session.id, event.session.cwd);
+          return task && this.bound.launched(task);
+        }
         case "session_remove": return this.bound.left(event.id);
         case "task_upsert":
           this.bound.taskEnded(event.task);
-          return this.bound.taskMoved(event.task);
+          this.bound.taskMoved(event.task);
+          return this.bound.launched(event.task);
+        // A move that ended leaves the task's workflow free to be bound again.
+        case "session_transfers":
+          if (event.changed) for (const task of registry.listTasks()) this.bound.launched(task);
+          return;
         case "task_remove": return this.bound.taskEnded({ id: event.id, status: "cancelled" });
         default:
       }
@@ -255,15 +278,24 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       archived: workflow.archivedAt !== null,
       // Evidence comes with `submit_work`, so the tool V1's evidence needs isn't offered.
       acceptsEvidence: false,
-      opensPullRequest: false,
+      opensPullRequest: version !== null && workflowHasPendingPullRequestAction(version.graph),
       needsLiveDelivery: version?.bindingDefaults.deliveryMode === "live",
     };
   }
 
-  launchBlock(workflowId: string) {
-    const closed = v2DoorClosed("taskLaunch");
-    if (closed) return { message: closed };
-    return this.facts(workflowId)?.versionId ? null : { message: "Choose a workflow with a published version" };
+  /** The session submits by itself, so unlike V1 a launch needs neither Foreman nor its Complete signal. */
+  launchBlock(workflowId: string, launch?: WorkflowLaunchTarget): WorkflowLaunchBlock | null {
+    const facts = this.facts(workflowId);
+    if (!facts?.versionId) return { message: "Choose a workflow with a published version" };
+    if (facts.archived) return { message: "The selected workflow is archived" };
+    return launch?.repoRoot && facts.needsLiveDelivery ? liveDeliveryLaunchBlock(getWorkflowPolicy(), launch.repoRoot, launch.repoRoot) : null;
+  }
+
+  launchInstructions(workflowId: string): string | null {
+    const versionId = this.facts(workflowId)?.versionId;
+    if (!versionId) return null;
+    const { version, name } = this.run.named(versionId);
+    return launchInstructions(name, version);
   }
 
   // ---- by binding ----
@@ -291,15 +323,17 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   ownership(noteKey: string): WorkflowOwnership | null {
     const binding = this.store.activeBindingFor(noteKey);
     if (!binding) return null;
+    const { version } = this.run.named(binding.workflowVersionId);
     return {
       engine: "v2",
       bindingId: binding.id,
-      workflowId: this.run.named(binding.workflowVersionId).version?.workflowId ?? binding.workflowVersionId,
+      workflowId: version?.workflowId ?? binding.workflowVersionId,
       workflowVersionId: binding.workflowVersionId,
       triggerMode: binding.triggerMode,
       state: this.stateOf(binding),
       acceptsEvidence: false,
-      ownSkillIds: [],
+      ownSkillIds: (version?.graph.nodes ?? []).flatMap((node) =>
+        node.kind === "session_action" && node.action.requiredSkillId ? [node.action.requiredSkillId] : []),
     };
   }
 
@@ -385,8 +419,16 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     return session ? { generation: 0, images: [], artifacts: [], registrationEligible: false } : null;
   }
 
-  /** V2 gives no instructions of its own yet, so no prompt is one of its steps. */
-  ownsLastPrompt(): boolean { return false; }
+  /** Whether the last thing the session was told is one of the run's steps, and not a word from you. */
+  ownsLastPrompt({ runId, sessionId, promptedAt }: DeliveredPromptRef): boolean {
+    const run = this.store.runs.get(runId);
+    const last = run && this.run.messages.lastSent(run.bindingId);
+    if (last === null || last.runId !== runId || last.sessionId !== sessionId || last.nodeId === null) return false;
+    const typedAt = last.anchor?.deliveredAt ?? last.sentAt ?? 0;
+    // The goal records what you write, and never what Mission Control typed.
+    const yours = this.registry.getGoal(sessionId)?.latestPromptAcceptedAt ?? 0;
+    return yours < typedAt && Math.abs(typedAt - promptedAt) <= PROMPT_SKEW_MS;
+  }
 
   private resetBlocker(noteKey: string): string | null {
     return this.move.messageInFlight(noteKey) ? "Mission Control is typing a message into this session. Try again in a moment." : null;
@@ -417,7 +459,12 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       || (filter.sessionId !== undefined && run.sessionId === filter.sessionId));
   }
 
-  submittedSessions() { return []; }
+  submittedSessions() {
+    return this.store.openRuns().flatMap((run) => {
+      const sessionId = this.store.bindings.get(run.bindingId)?.sessionId;
+      return sessionId ? [{ sessionId, submittedAt: run.createdAt }] : [];
+    });
+  }
   repeatOffenders() { return []; }
 
   cancel(runId: string): WorkflowRuntimeMutation<WorkflowRunSummary> {
@@ -450,6 +497,9 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     return adopted !== null && (adopted.noteKey === binding.noteKey || (binding.sessionId !== null && adopted.sessionId === binding.sessionId));
   }
 }
+
+/** Between the first key of a message and the hook that says it arrived. */
+const PROMPT_SKEW_MS = 60_000;
 
 function gateOf(binding: BindingRow, latest: RunRow | null): WorkflowGateStanding {
   if (!latest) return binding.triggerMode === "manual" ? "none" : "pending";

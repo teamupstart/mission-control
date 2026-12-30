@@ -57,7 +57,11 @@ test("export from one Mission Control, import into an empty one, bind it and run
   await allowV2(daemon);
   await publishV2(daemon, {
     name: "Travelling review",
-    stages: [[{ name: "First judge", marker: "E2E_PASS_VERDICT" }, { name: "Second judge", marker: "E2E_PASS_VERDICT" }], [{ slot: "typecheck" }]],
+    stages: [
+      [{ name: "First judge", marker: "E2E_PASS_VERDICT" }, { name: "Second judge", marker: "E2E_PASS_VERDICT" }],
+      [{ slot: "typecheck" }],
+      [{ name: "Gather Evidence", action: "builtin:gather-evidence" }],
+    ],
   });
   await openLibrary(page, daemon);
   await shelf(page).getByRole("button", { name: /Travelling review/ }).click();
@@ -90,6 +94,8 @@ test("export from one Mission Control, import into an empty one, bind it and run
     expect(title.y).toBeLessThan((await preview.getByText(/^Exported by Mission Control/).boundingBox())!.y);
     await expect(preview.getByRole("region", { name: "What it does" }).getByRole("listitem").first()).toHaveText("First judge, Second judge");
     await expect(preview.getByRole("article", { name: "First judge" })).toContainText("E2E_PASS_VERDICT");
+    // Every Mission Control has this one, so it isn't added.
+    await expect(preview.getByRole("article", { name: "Gather Evidence" })).toContainText("Yours is used");
     await expect(preview.getByRole("region", { name: "Good to know" })).toContainText("No typecheck Command is configured");
     await expectContentClearsBorder(preview);
     await capture(page, preview, "import");
@@ -109,6 +115,7 @@ test("export from one Mission Control, import into an empty one, bind it and run
     const run = await openRun(page, other, "Travelling review");
     await expect(run.getByRole("status")).toHaveText(/^Passed with notes after round 1/, { timeout: 60_000 });
     await expect(run.getByRole("region", { name: "Stages" }).getByRole("listitem").filter({ hasText: "First judge" })).toContainText("Passed");
+    await expect(run.getByRole("region", { name: "Stages" }).getByRole("listitem").filter({ hasText: "Gather Evidence" }).first()).toBeVisible();
     await capture(page, page, "imported-run");
 
     // Again, from the builder this time: another workflow, and no second judge of either name.
@@ -116,7 +123,7 @@ test("export from one Mission Control, import into an empty one, bind it and run
     await shelf(page).getByRole("button", { name: /Travelling review/ }).click();
     const again = await choose(page, page.getByRole("complementary", { name: "Workflow library and node palette" }), file);
     await expect(again.getByRole("heading", { name: "Travelling review (imported)" })).toBeVisible();
-    await expect(again.getByText("Yours is used")).toHaveCount(2);
+    await expect(again.getByText("Yours is used")).toHaveCount(3);
     await capture(page, again, "import-again");
     await add(page, again, "Travelling review (imported)");
     expect((await personas(other)).map((persona) => persona.name).sort()).toEqual(["First judge", "Second judge"]);

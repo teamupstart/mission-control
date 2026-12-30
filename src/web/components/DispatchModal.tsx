@@ -213,7 +213,7 @@ import type {
   WorkflowSummary,
 } from "@shared/workflow.ts";
 import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
-import { pickableWorkflows, workflowOptionLabel } from "../workflows/pickable.ts";
+import { pickableWorkflows, workflowNeedsForeman, workflowOptionLabel } from "../workflows/pickable.ts";
 import { workflowRequest } from "../workflows/workflowApi.ts";
 import {
   EnsembleDispatch,
@@ -703,6 +703,7 @@ const KIND_FIELD_TIP =
   "What this task is asked to produce - a kind with no diff also clears the after-work Workflow";
 const AFTER_WORK_FIELD_TIP =
   "Run a published Workflow when Foreman confirms this agent's work is complete";
+const V2_AFTER_WORK_TIP = "Have this Workflow review the work when the agent submits it";
 
 /**
  * What a harness would launch with, as one line - the model and effort the pass deliberately
@@ -2107,8 +2108,9 @@ function DispatchModal({
       kind === draft.kind ||
       (availableTaskKinds.includes(kind) && kindAvailable(kind)),
   );
+  const needsForeman = workflowNeedsForeman(workflowSummaries, selectedWorkflowId);
   const selectedWorkflowBlocked = usesHarness && Boolean(
-    selectedWorkflowId
+    needsForeman
     && (!foremanEnabled || !capabilitiesFor(draft.agent).workQueue),
   );
   // Whether this harness can hold write access outside its cwd. Read through
@@ -4611,7 +4613,7 @@ function DispatchModal({
           </span>
           <label className="dispatch-workflow-control">
             <span className="field-label">After work</span>
-            <Tooltip label={AFTER_WORK_FIELD_TIP}>
+            <Tooltip label={selectedWorkflowId && !needsForeman ? V2_AFTER_WORK_TIP : AFTER_WORK_FIELD_TIP}>
               <select
                 className="field-input"
                 disabled={!usesHarness || afterWorkLocked}
@@ -4668,7 +4670,7 @@ function DispatchModal({
           </label>
           <span className="dispatch-workflow-state">
             <Icon icon={ArrowRight} size="sm" />
-            {selectedWorkflowId ? "Foreman complete" : "No handoff"}
+            {needsForeman ? "Foreman complete" : selectedWorkflowId ? "Submits its work" : "No handoff"}
           </span>
           {/* The one question that says something the others do not have to: the row it
               opens on was moved by the answer before it, and a preselection nobody

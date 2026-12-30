@@ -127,7 +127,7 @@ function Result({ result, open }: { result: V2ResultView; open: boolean }): Reac
     <li className={`wf-run-card${tone}`}>
       <div className="wf-run-card-head">
         <strong>{result.name}</strong>
-        <PipelineStatusChip status={memberStatus({ off: false, result }, open)} />
+        <PipelineStatusChip status={memberStatus({ kind: result.kind, off: false, result }, open)} />
         <span>{[result.runner, result.model].filter(Boolean).join(" · ")}</span>
         {result.tries > 1 && <span>{result.tries} tries</span>}
       </div>

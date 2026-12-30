@@ -37,7 +37,6 @@ export interface WorkflowEnginePortFixture {
 
 /** What an engine can't do yet. It has to say so in a sentence. */
 export interface NotYet {
-  launching?: boolean;
   moving?: boolean;
 }
 
@@ -72,8 +71,7 @@ export function defineWorkflowEnginePortTests(
         agent: f.session.agent,
         repoRoot: f.session.repoRoot,
       });
-      if (notYet.launching) assert.match(okLaunch?.message ?? "", /\.$/);
-      else assert.equal(okLaunch, null);
+      assert.equal(okLaunch, null);
 
       const missingLaunch = f.port.launchBlock("workflow-does-not-exist", {
         agent: f.session.agent,

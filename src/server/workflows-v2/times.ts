@@ -39,6 +39,10 @@ export const V2_TIMES = {
   stale: scaled(60 * MINUTE),
   /** Between two tries to find out whether there is anything to review. */
   workRetry: scaled(MINUTE),
+  /** While a session's turns can't be seen, how often GitHub is asked for its pull request. */
+  prLook: scaled(MINUTE),
+  /** The same once a run has finished without one. */
+  prWatch: scaled(10 * MINUTE),
   /** After a failed turn, doubling up to `continueMax`. */
   continueAfter: scaled(10 * MINUTE),
   continueMax: scaled(6 * 60 * MINUTE),

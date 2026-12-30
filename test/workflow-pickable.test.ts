@@ -4,7 +4,7 @@ import type { WorkflowBinding, WorkflowEngine } from "../src/shared/workflow.ts"
 import type { Session } from "../src/shared/types.ts";
 import { v2DoorClosed } from "../src/shared/workflow-v2/doors.ts";
 import {
-  enginesShown, pickableWorkflows, v2CanRun, workflowOptionLabel, type WorkflowPick,
+  enginesShown, pickableWorkflows, v2CanRun, workflowNeedsForeman, workflowOptionLabel, type WorkflowPick,
 } from "../src/web/workflows/pickable.ts";
 import { workflowBindingSelection } from "../src/web/workflows/WorkflowBindingDialog.tsx";
 
@@ -35,6 +35,13 @@ test("a V2 workflow that is already chosen stays, whatever the flag and the door
     assert.deepEqual(ids(pick, false, "two"), ["one", "two"], pick);
     assert.deepEqual(ids(pick, false, "one"), ["one"], pick);
   }
+});
+
+test("only a V1 workflow needs Foreman to launch a task", () => {
+  assert.equal(workflowNeedsForeman(all, "one"), true);
+  assert.equal(workflowNeedsForeman(all, "two"), false);
+  assert.equal(workflowNeedsForeman(all, null), false);
+  assert.equal(workflowNeedsForeman(all, "gone"), true, "one that can't be found is treated as it always was");
 });
 
 test("archived and unpublished workflows are never offered, not even when chosen", () => {

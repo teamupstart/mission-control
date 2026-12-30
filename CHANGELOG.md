@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.10.0](https://github.com/teamupstart/mission-control/compare/v2.9.0...v2.10.0) (2026-12-30)
+
+
+### Features
+
+* **copilot:** add safe read-only daemon environment tool ([#2774](https://github.com/teamupstart/mission-control/issues/2774)) ([765952d](https://github.com/teamupstart/mission-control/commit/765952d17b0e70331fe44284414590ab4453d3b7))
+* **mod:** add one-press shortcuts and the Sessions / Inbox rename ([#2770](https://github.com/teamupstart/mission-control/issues/2770)) ([0f404b9](https://github.com/teamupstart/mission-control/commit/0f404b904131874aa2abbb87e703126da45c06ac))
+* promote eleven preview feature flags to default-on ([#2761](https://github.com/teamupstart/mission-control/issues/2761)) ([70598ab](https://github.com/teamupstart/mission-control/commit/70598ab23d1b9c055733901806f57dcbe0a6a91d))
+* **security:** share secretlint-backed credential redaction across harnesses ([#2778](https://github.com/teamupstart/mission-control/issues/2778)) ([9eb7759](https://github.com/teamupstart/mission-control/commit/9eb77591d435b6ced85e6cf0615701f6dbd17501))
+* **web:** change headless mode shortcuts in Settings &gt; Keyboard ([#2772](https://github.com/teamupstart/mission-control/issues/2772)) ([8ca429b](https://github.com/teamupstart/mission-control/commit/8ca429bdfa2c16e20d52f5620f7f8a3c3157db36))
+* **workflows:** add shared workflow engine router and port boundary ([#2775](https://github.com/teamupstart/mission-control/issues/2775)) ([5c691c1](https://github.com/teamupstart/mission-control/commit/5c691c1ce351c7cb2da1855048b7a573821c2eb5))
+* **workflows:** keep a Workflows V2 run going by itself ([#2777](https://github.com/teamupstart/mission-control/issues/2777)) ([340e3d2](https://github.com/teamupstart/mission-control/commit/340e3d25e29bf5a263bd7292f842c59dfc81f606))
+* **workflows:** run Commands, CodeRabbit and Local Inspector in Workflows V2 ([#2779](https://github.com/teamupstart/mission-control/issues/2779)) ([3ff17b8](https://github.com/teamupstart/mission-control/commit/3ff17b8e90105ed10e04236f2443c7b21ae72d05))
+* **workflows:** run one Workflows V2 loop end to end behind a preview flag ([#2776](https://github.com/teamupstart/mission-control/issues/2776)) ([4185b3a](https://github.com/teamupstart/mission-control/commit/4185b3abeaea9f50b6f89e455cc1386f04eb9913))
+
+
+### Bug Fixes
+
+* **inbox:** keep stalledDrawn independent of work-stream filter ([#2786](https://github.com/teamupstart/mission-control/issues/2786)) ([f03041a](https://github.com/teamupstart/mission-control/commit/f03041a700bc97dde7c2ade764d19ca69e59c2fc))
+* **inspector:** recover large Gemini reviews after repeated empty replies ([#2781](https://github.com/teamupstart/mission-control/issues/2781)) ([47a0da7](https://github.com/teamupstart/mission-control/commit/47a0da70dbc62bdadc0f1bda2931fe46857de16c))
+* **setup:** offer source folders for individual AGENTS.md guidance ([#2784](https://github.com/teamupstart/mission-control/issues/2784)) ([67e2e9a](https://github.com/teamupstart/mission-control/commit/67e2e9a1314408bc27188377eb7ab8bf0abbc193))
+* **workflows:** retry failed Local Inspector units and reuse verified reviews ([#2787](https://github.com/teamupstart/mission-control/issues/2787)) ([f2bf301](https://github.com/teamupstart/mission-control/commit/f2bf30145699155b6758891c7e804afe0225000c))
+
 ## [2.9.0](https://github.com/teamupstart/mission-control/compare/v2.8.0...v2.9.0) (2026-12-30)
 
 

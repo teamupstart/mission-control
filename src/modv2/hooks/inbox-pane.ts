@@ -3,9 +3,10 @@ import { SCOPED_STAGE_FIX_CONTRACT, type HomeSessionRegistrationAnswer } from "@
 import { SCREEN_COMMANDS, keycap, type Screen } from "@shared/headless-shortcuts.ts";
 import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
-import { createInboxController, type InboxController, type InboxControllerDeps, type JumpOutcome } from "./inbox-controller.ts";
+import { createInboxController, POLL, type InboxController, type InboxControllerDeps, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
 import { composerKey, inboxNodes, landingKey, type FollowTarget, type InboxActions } from "./inbox-view.ts";
+import { RETRO_READER_PANE } from "./retro-reader-draw.ts";
 import { readBoundChords } from "./shortcuts.ts";
 
 /**
@@ -28,6 +29,7 @@ const DOCK_COLUMNS = 48;
 
 /** The session's wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let controller: InboxController | null = null;
+let chordWatch: { cancel: () => void } | null = null;
 
 export interface InboxSession {
   fetcher: DaemonFetcher;
@@ -65,10 +67,15 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
-    modeChanged: session.modeChanged,
+    modeChanged: () => {
+      session.modeChanged();
+      if (controller?.following()) seat($, true).catch(logFailure($, "updating what Esc does"));
+    },
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   void refreshInboxChords($);
+  chordWatch?.cancel();
+  chordWatch = $.clock.every(POLL.listMs, () => void refreshDockedChords($).catch(logFailure($, "reading the shortcuts")));
 }
 
 /** Reads the person's keybindings again, so the keycaps and the sheet show the chords bound now. */
@@ -77,12 +84,23 @@ export async function refreshInboxChords($: EngineInterface): Promise<void> {
   controller?.setChords(chords);
 }
 
+/**
+ * A pane holding the keyboard matches keys against the chords read last, and a save in Settings or a
+ * hand edit raises no event here. So they are read again while such a pane is up.
+ */
+async function refreshDockedChords($: EngineInterface): Promise<void> {
+  const panes = await $.ui.panes();
+  if (panes.some((pane) => pane.isShown && (pane.id === INBOX_PANE_ID || pane.id === RETRO_READER_PANE))) await refreshInboxChords($);
+}
+
 /** Reads the inbox list now, as after a pane action; nothing when the pane is not polling. */
 export function refreshInbox(): void {
   controller?.refresh();
 }
 
 export function stopInbox(): void {
+  chordWatch?.cancel();
+  chordWatch = null;
   controller?.stop();
   controller = null;
 }
@@ -128,9 +146,10 @@ export async function focusInbox($: EngineInterface): Promise<void> {
 
 /**
  * A keyboard shortcut's jump: follow `target` full width with the keyboard in its composer, so what
- * the person types next goes to that session and never to the prompt. Opened without
- * `closeOnEscape`, so Esc hands the keys back to the prompt and the pane returns to its dock still
- * showing that conversation, where a card pressed in the list goes back to the list on Esc.
+ * the person types next goes to that session and never to the prompt. Under one-press shortcuts it
+ * opens with `closeOnEscape`, so Esc goes back to the list as from a card pressed there. Without them
+ * it does not: Esc hands the keys back to the prompt and the pane returns to its dock still showing
+ * that conversation.
  * The pane must already be shown (`register.ts` shows it first), or showing it would go back.
  *
  * While the composer holds the keyboard Claude Code runs no chord (see `SHORTCUT_CONTEXT`): Esc, or
@@ -140,7 +159,7 @@ export async function followInboxFocused($: EngineInterface, target: FollowTarge
   const ctl = controller;
   if (!ctl) return;
   ctl.follow(target);
-  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: paneTitle(), columns: DOCK_COLUMNS, placement: "full", focus: true });
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: paneTitle(), columns: DOCK_COLUMNS, placement: "full", focus: true, ...(onePressOn() ? { closeOnEscape: true as const } : {}) });
   if (!opened.isPlaced) {
     $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
     return;
@@ -168,6 +187,19 @@ export async function inboxToList($: EngineInterface): Promise<boolean> {
   return true;
 }
 
+/**
+ * Esc under one-press shortcuts: back one level, with the draft kept; a conversation left goes back to
+ * its dock. False on the list, which the caller then closes.
+ */
+export function inboxStepBack($: EngineInterface): boolean {
+  const ctl = controller;
+  if (!ctl) return false;
+  const following = ctl.following();
+  if (!ctl.stepBack()) return false;
+  if (following && !ctl.following()) seat($, false).catch(logFailure($, "going back to the list"));
+  return true;
+}
+
 /** The session or resident a shortcut opens, from the controller (`slot`, `step`). */
 export async function inboxJump(target: { kind: "session" | "resident"; slot: number } | { kind: "step"; delta: 1 | -1 }): Promise<JumpOutcome | null> {
   const ctl = controller;
@@ -188,6 +220,11 @@ export function setInboxShortcuts(on: boolean, onePress = false): void {
 /** Whether the one-press preview is on: the controller's answer, and false before the mod is wired. */
 export function onePressOn(): boolean {
   return controller?.onePress() ?? false;
+}
+
+/** Every bound chord by command, while the shortcuts are on; empty before they are known. */
+export function boundScreenChords(): ReadonlyMap<string, string> {
+  return controller?.snapshot().shortcuts?.chords ?? new Map();
 }
 
 /** A screen's bound one-press combination as a keycap, for its header; undefined while the preview is off. */
@@ -304,11 +341,14 @@ export function renderInbox($: EngineInterface, ui: InboxElements, bodyColumns: 
 }
 
 /**
- * The pane is closing. A person's Esc while following goes back to the list and keeps the pane
- * (`"back"`, answered without `next`); any other close stands (`"closed"`), and the poll stops.
+ * The pane is closing. A person's Esc while following goes back a level (under one-press shortcuts,
+ * one level at a time) and keeps the pane (`"back"`, answered without `next`); any other close
+ * stands (`"closed"`), and the poll stops. A full-width conversation raises no `ui.key`, so this is
+ * the only way Esc reaches the mod there.
  */
 export function closeInbox($: EngineInterface, by: "plugin" | "person" | "unload"): "back" | "closed" {
-  if (by === "person" && controller?.following()) {
+  if (by === "person" && onePressOn() && controller?.following() && inboxStepBack($)) return "back";
+  if (by === "person" && !onePressOn() && controller?.following()) {
     controller.back();
     seat($, false).catch(logFailure($, "going back to the list"));
     return "back";

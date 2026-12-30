@@ -657,7 +657,7 @@ test("Recently heard marks the name after the dropped words and shows what was d
   // A push-to-talk picker offered rows for the whole capture: nothing in it is marked.
   const hold = row({ ...base, text: "Check the build.", prefix: undefined, rule: "unaddressed-hold", matchedName: null, outcome: "unsure", suggested: ["Steve"] });
   assert.match(hold, /<td>Check the build\.<\/td>/);
-  assert.match(hold, /push-to-talk without a clear recipient/);
+  assert.match(hold, /no clear recipient/);
   assert.doesNotMatch(hold, /dropped:/);
   // A recovered Cancel matched no name, so nothing is marked, but its filler is shown as dropped.
   const cancel = row({ ...base, text: "Uh, cancel.", rule: "cancel", matchedName: null, outcome: "control", prefix: "Uh, " });

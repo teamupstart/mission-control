@@ -6,20 +6,20 @@ import {
 } from "../workflows/WorkflowLadderPeek.tsx";
 
 /** What a member's row says in the newest round. */
-export function memberStatus(member: Pick<V2MemberView, "off" | "result">, open: boolean): PipelineStatus {
+export function memberStatus(member: Pick<V2MemberView, "kind" | "off" | "result">, open: boolean): PipelineStatus {
   const { result } = member;
-  const command = result?.kind === "command";
+  const command = member.kind === "command";
   if (member.off) return { tone: "stopped", label: "Switched off" };
   if (!result) return open ? { tone: "waiting", label: "Not yet" } : { tone: "stopped", label: "Didn't run" };
   switch (result.state) {
-    case "running": return { tone: "running", label: command ? "Running" : "Reviewing" };
+    case "running": return { tone: "running", label: command ? "Running" : member.kind === "step" ? "In progress" : "Reviewing" };
     case "retry": return { tone: "waiting", label: "Trying again" };
     case "asking": return { tone: "waiting", label: "Asking you" };
     case "done": break;
   }
   if (result.outcome === "failed") return { tone: "failed", label: command ? "Failed" : "Changes asked" };
   if (result.outcome === "skipped") return { tone: "stopped", label: "Skipped" };
-  return { tone: "passed", label: result.reusedRound ? `Passed in round ${result.reusedRound}` : "Passed" };
+  return { tone: "passed", label: result.reusedRound ? `Passed in round ${result.reusedRound}` : member.kind === "step" ? "Done" : "Passed" };
 }
 
 /** What a member said in one line: why it couldn't run, what was done about it, or its verdict. */

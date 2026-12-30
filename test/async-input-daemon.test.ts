@@ -588,7 +588,7 @@ test("withdrawal during an active runtime transfer returns 409 and leaves the qu
   });
   const transfer = reserveSessionTransfer({ sourceSessionId: d.syntheticId, noteKey, taskId: null,
     facts: { agent: "claude", nativeId: d.syntheticId, sourceName: "Transfer", sourceRuntime: "sdk", sourceEpisodeId: null,
-      cwd: d.cwd!, repoRoot: null, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: "/unused",
+      cwd: d.cwd!, repoRoot: null, taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: "/unused",
       leaseId: "unused", backend: null, home: null, sourceStopped: false, stopStarted: false, sourceProcess: null,
       launchAt: null, launchOutcome: "not_started", canEnd: false } });
   t.after(() => updateSessionTransfer(transfer, { state: "aborted" }));

@@ -2,6 +2,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { recoveryRoutes, type RecoveryAction } from "@shared/workflow-actions.ts";
 import type { RecoveryMoveName } from "@shared/workflow-recovery-moves.ts";
 import { WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { WorkflowJson } from "@shared/workflow.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { Registry } from "../registry.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -36,8 +37,12 @@ function recoveryOrigin(c: Context): RecoveryOrigin {
     : surface === "inbox" || surface === "headless" ? surface : "runs" };
 }
 
+export type RecoveryMoveRecorder =
+  | Pick<WorkflowStore, "appendEvent">
+  | { recordRecoveryMove(runId: string, move: WorkflowJson): void };
+
 type RecoveryResponse = {
-  store: WorkflowStore;
+  store: RecoveryMoveRecorder;
   result: { ok: boolean; idempotent?: boolean };
   response: Response;
 };
@@ -74,6 +79,15 @@ export function postRecovery<A extends RecoveryAction>(
   else app.post(route.path, handler);
 }
 
-export function recordRecoveryMove(store: WorkflowStore, runId: string, move: RecoveryOrigin & { move: RecoveryMoveName }): void {
-  if (featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) store.appendEvent(runId, "recovery_move", move);
+export function recordRecoveryMove(
+  store: RecoveryMoveRecorder,
+  runId: string,
+  move: RecoveryOrigin & { move: RecoveryMoveName },
+): void {
+  if (!featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID)) return;
+  if ("recordRecoveryMove" in store) {
+    store.recordRecoveryMove(runId, move);
+  } else {
+    store.appendEvent(runId, "recovery_move", move);
+  }
 }

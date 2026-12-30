@@ -243,7 +243,7 @@ test("startup leaves a sessionless task reserved by a durable handoff running", 
   reserveSessionTransfer({ sourceSessionId: "transfer-source", noteKey: "transfer-note", taskId: "null-transfer",
     facts: { agent: "codex", nativeId: "conversation", sourceName: "Continue work", sourceRuntime: "sdk",
       sourceEpisodeId: null, cwd: "/checkout", repoRoot: "/repo", taskIdentity: null, taskEpisodeId: null,
-      bindings: [], leaseRoot: "/private/managed-resumes", leaseId: "lease", backend: null, home: null,
+      pinnedBindings: [], leaseRoot: "/private/managed-resumes", leaseId: "lease", backend: null, home: null,
       sourceStopped: false, stopStarted: false, sourceProcess: null, launchAt: null,
       launchOutcome: "not_started", canEnd: false } });
   new TaskManager(r);

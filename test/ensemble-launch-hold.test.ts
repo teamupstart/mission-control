@@ -441,7 +441,8 @@ test("the finalizer's replacement dispatch claims no pause override", async () =
     },
   };
   const fakeRegistry = { getTask: () => ({ id: "r1", status: "backlog" }) };
-  const deps = createFinalizeDeps({ registry: fakeRegistry as never, tasks: fakeTasks as never, workflows: {} as never });
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+  const deps = createFinalizeDeps({ registry: fakeRegistry as never, tasks: fakeTasks as never, workflows: createTestWorkflowRouter() });
   const result = await deps.materializeReplacement({
     taskId: "r1",
     workUnitFrom: [],

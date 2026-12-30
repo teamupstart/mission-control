@@ -337,6 +337,15 @@ export interface WorkflowStagedEvidenceCoverageClaim extends WorkflowEvidenceCov
   updatedAt: number;
 }
 
+export const WORKFLOW_ENGINES = ["v1", "v2"] as const;
+export type WorkflowEngine = (typeof WORKFLOW_ENGINES)[number];
+
+export function workflowEngineOf(
+  workflow: { engine?: WorkflowEngine | null } | null | undefined,
+): WorkflowEngine {
+  return workflow?.engine === "v2" ? "v2" : "v1";
+}
+
 export const WORKFLOW_EVIDENCE_READINESS_POLICIES = ["off", "criterion_mapped_v1"] as const;
 export type WorkflowEvidenceReadinessPolicy =
   (typeof WORKFLOW_EVIDENCE_READINESS_POLICIES)[number];
@@ -1201,15 +1210,18 @@ export const normalizeWorkflowName = normalizePersonaName;
  * Only a LIVE row shadows, so the archived listing stays a superset of the active one.
  */
 export function workflowsForDisplay<
-  T extends Pick<WorkflowDefinition, "archivedAt" | "builtin" | "normalizedName">,
+  T extends Pick<WorkflowDefinition, "archivedAt" | "builtin" | "normalizedName"> & {
+    engine?: WorkflowEngine;
+  },
 >(workflows: readonly T[]): T[] {
+  const keyOf = (workflow: T): string => `${workflowEngineOf(workflow)}\0${workflow.normalizedName}`;
   const liveOperatorNames = new Set(
     workflows
       .filter((workflow) => !workflow.builtin && workflow.archivedAt === null)
-      .map((workflow) => workflow.normalizedName),
+      .map(keyOf),
   );
   return workflows.filter(
-    (workflow) => !workflow.builtin || !liveOperatorNames.has(workflow.normalizedName),
+    (workflow) => !workflow.builtin || !liveOperatorNames.has(keyOf(workflow)),
   );
 }
 
@@ -4347,6 +4359,10 @@ export interface WorkflowDefinition {
   name: string;
   normalizedName: string;
   description: string;
+  /** Which workflow engine runs this workflow. Optional on the wire; missing means `v1`. */
+  engine?: WorkflowEngine;
+  /** The source workflow id when created via Copy to V2. */
+  copiedFrom?: WorkflowId | null;
   draft: WorkflowDraftGraph;
   completionPolicy: WorkflowCompletionPolicy;
   /** Frozen into every version this draft publishes. See `WORKFLOW_RESUMPTION_POLICIES`. */
@@ -4493,6 +4509,8 @@ export interface WorkflowSummary {
   id: WorkflowId;
   name: string;
   description: string;
+  /** Which workflow engine runs this workflow. Optional on the wire; missing means `v1`. */
+  engine?: WorkflowEngine;
   draftRevision: number;
   currentVersionId: WorkflowVersionId | null;
   publishedVersion: number | null;

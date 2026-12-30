@@ -8,7 +8,7 @@ import { transferForSource } from "./session-transfers/store.ts";
 import { launchManagedAgentTerminal, type TerminalLauncher } from "./terminal/targets.ts";
 import type { TaskManager } from "./tasks.ts";
 import type { Registry } from "./registry.ts";
-import type { WorkflowManager } from "./workflows/manager.ts";
+import type { WorkflowEngineRouter } from "./workflow-engines/index.ts";
 import type { EnsembleManager } from "./ensembles/manager.ts";
 import type { SdkSupervisor } from "./sdk/supervisor.ts";
 
@@ -16,13 +16,13 @@ interface ResumeDependencies {
   tasks: TaskManager;
   registry: Registry;
   terminalLauncher: TerminalLauncher;
-  workflows?: WorkflowManager;
+  workflowRouter?: Pick<WorkflowEngineRouter, "resumeNeedsEvidence">;
   ensembles?: EnsembleManager;
   sdkSessions?: SdkSupervisor;
 }
 
 export async function resumeManagedEpisode(id: string, input: LaunchSessionTerminal,
-  {registry, tasks, terminalLauncher, workflows, ensembles, sdkSessions}: ResumeDependencies) {
+  {registry, tasks, terminalLauncher, workflowRouter, ensembles, sdkSessions}: ResumeDependencies) {
   const e = managedEpisode(id);
   if (!e || e.refusal) return {ok: false as const, missing: true, error: "Unknown managed episode"};
   const unavailable = () => !registry.sessionsObserved() || registry.sessionList().some(s =>
@@ -35,7 +35,8 @@ export async function resumeManagedEpisode(id: string, input: LaunchSessionTermi
     const blocker = unavailable() ? reason : await tasks.managedRuntimeDepartureBlocker(e, reason);
     if (blocker) throw new Error(blocker);
     const task = e.taskId ? getTask(e.taskId) ?? null : null;
-    const context = resumeContext(e.source, task, workflows?.resumeNeedsEvidence(e.source) ?? false,
+    const needsEvidence = workflowRouter?.resumeNeedsEvidence(e.source) ?? false;
+    const context = resumeContext(e.source, task, needsEvidence,
       !!(task && ensembles?.store.memberForTask(task.id)), true);
     context.directoryGrants = e.grants;
     context.extraDirs = e.grants.filter(grant => grant.path !== e.source.cwd).map(grant => grant.path);

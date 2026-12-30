@@ -1,7 +1,8 @@
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO, taskDefaultWorkflowId, type HarnessLaunchedTaskKind, type KindWorkflowDefaults } from "@shared/task.ts";
 import type { PipelineLaunchRuntime } from "@shared/pipeline.ts";
+import type { WorkflowSummary } from "@shared/workflow.ts";
 import { getWorkflowPolicy } from "./workflows/config.ts";
-import type { WorkflowManager } from "./workflows/manager.ts";
+import type { WorkflowFacts } from "./workflow-engines/index.ts";
 import { conductorIntegrationEnabled } from "./pipelines/availability.ts";
 import { getPipelinesConfig } from "./pipelines/config.ts";
 import { createHash } from "node:crypto";
@@ -327,8 +328,13 @@ function effectiveWorkflowDefault(kind: HarnessLaunchedTaskKind, defaults: KindW
   return taskDefaultWorkflowId(kind, defaults, kind === "plan" ? getSkillsDeliveryConfig().planStorage : undefined);
 }
 
+export interface WorkflowDefaultSettingsCatalog {
+  list(): WorkflowSummary[];
+  facts?(workflowId: string): WorkflowFacts | null;
+}
+
 export function workflowDefaultSettings(
-  workflowManager: () => Pick<WorkflowManager, "list"> | null,
+  workflowCatalog: () => WorkflowDefaultSettingsCatalog | null,
   apply: (patch: WorkflowPolicyPatch) => ReturnType<typeof getWorkflowPolicy>,
   changed: (key: string) => void,
 ): SettingDescriptor[] {
@@ -336,18 +342,25 @@ export function workflowDefaultSettings(
     `workflows.kindWorkflowDefaults.${kind}`, "task-kind-workflow-defaults", z.string().min(1).max(500).nullable(),
     {
       label: `${TASK_KIND_INFO[kind].label} after-work workflow`,
-      available: () => workflowManager() !== null,
+      available: () => workflowCatalog() !== null,
       read: () => effectiveWorkflowDefault(kind, getWorkflowPolicy().kindWorkflowDefaults),
       readStored: () => {
         const stored = getWorkflowPolicy().kindWorkflowDefaults[kind];
         return stored === undefined ? "$inherit" : stored;
       },
-      choices: () => [
-        { value: "$inherit", label: "Use the built-in default" },
-        { value: null, label: "None" },
-        ...workflowManager()!.list().filter(workflow => workflow.currentVersionId !== null)
-          .map(workflow => ({ value: workflow.id, label: workflow.name })),
-      ],
+      choices: () => {
+        const catalog = workflowCatalog()!;
+        return [
+          { value: "$inherit", label: "Use the built-in default" },
+          { value: null, label: "None" },
+          ...catalog.list()
+            .filter((workflow) => {
+              const facts = catalog.facts?.(workflow.id);
+              return facts ? !facts.archived && facts.versionId !== null : workflow.currentVersionId !== null;
+            })
+            .map((workflow) => ({ value: workflow.id, label: workflow.name })),
+        ];
+      },
       apply(value) {
         const kindWorkflowDefaults = { ...getWorkflowPolicy().kindWorkflowDefaults };
         if (value === "$inherit") delete kindWorkflowDefaults[kind];

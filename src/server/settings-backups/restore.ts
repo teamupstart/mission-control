@@ -10,7 +10,7 @@ import {
   type SettingsBackupEnvelopeV1,
   type SettingsRestorePreview,
 } from "@shared/settings-backups.ts";
-import { WORKFLOW_CHECK_SLOTS } from "@shared/workflow.ts";
+import { workflowEngineOf, WORKFLOW_CHECK_SLOTS } from "@shared/workflow.ts";
 import type {
   Persona,
   SessionAction,
@@ -306,23 +306,26 @@ function identityBlockers<T extends { id: string; normalizedName: string }>(
   staged: readonly T[],
   currentOperators: readonly T[],
   builtins: readonly T[],
+  nameKey: (row: T) => string = (row) => row.normalizedName,
 ): string[] {
   const out = [
     ...keyedDuplicates(staged, (row) => row.id, `${kind} id`),
-    ...keyedDuplicates(staged, (row) => row.normalizedName, `${kind} normalized name`),
+    ...keyedDuplicates(staged, nameKey, `${kind} normalized name`),
   ];
   const currentById = new Map(currentOperators.map((row) => [row.id, row]));
-  const currentByName = new Map(currentOperators.map((row) => [row.normalizedName, row]));
+  const currentByName = new Map(currentOperators.map((row) => [nameKey(row), row]));
   const builtinById = new Map(builtins.map((row) => [row.id, row]));
-  const builtinByName = new Map(builtins.map((row) => [row.normalizedName, row]));
+  const builtinByName = new Map(builtins.map((row) => [nameKey(row), row]));
   for (const row of staged) {
     if (builtinById.has(row.id)) out.push(`${kind} id ${row.id} belongs to a built-in`);
-    const currentNamed = currentByName.get(row.normalizedName);
+    const key = nameKey(row);
+    const currentNamed = currentByName.get(key);
     if (currentNamed && currentNamed.id !== row.id) {
       out.push(`${kind} name ${row.normalizedName} belongs to current id ${currentNamed.id}`);
     }
-    const builtinNamed = builtinByName.get(row.normalizedName);
-    const sameLegacyIdentity = currentById.get(row.id)?.normalizedName === row.normalizedName;
+    const builtinNamed = builtinByName.get(key);
+    const currentSameId = currentById.get(row.id);
+    const sameLegacyIdentity = currentSameId !== undefined && nameKey(currentSameId) === key;
     if (builtinNamed && !sameLegacyIdentity) {
       out.push(`${kind} name ${row.normalizedName} belongs to a built-in`);
     }
@@ -379,6 +382,7 @@ export function preflightSettingsRestore(
     staged.workflows,
     operatorWorkflows as SettingsBackupWorkflowDefinition[],
     builtinWorkflows as SettingsBackupWorkflowDefinition[],
+    (row) => `${workflowEngineOf(row)}\0${row.normalizedName}`,
   ));
 
   blockers.push(...keyedDuplicates(staged.workflowCommands, (row) => row.slot, "Command slot"));

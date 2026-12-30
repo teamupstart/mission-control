@@ -4,7 +4,6 @@ import { rmSync } from "node:fs";
 import { REPOSITORY_CLONE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
-import type { WorkflowManager } from "../src/server/workflows/manager.ts";
 import type { Task } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -43,15 +42,15 @@ const HEADERS = { host: "127.0.0.1:7317", "content-type": "application/json" };
  * The bulk route asks whether a workflow may be chosen. `published` is the only selectable
  * one, as if every other id were a draft. No local publication service is needed here.
  */
-const workflowStub = {
-  localPlanPublication: () => null,
-  workflowSelectionBlock: (workflowId: string) =>
-    workflowId === "published" ? null : { message: "Choose a workflow with a published version" },
-} as unknown as WorkflowManager;
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+const workflowStub = createTestWorkflowRouter({
+  launchBlock: (workflowId: string) =>
+    workflowId === "published" ? null : { reason: "not_published", message: "Choose a workflow with a published version" },
+});
 
 function setup(
   seed: Array<Partial<Task> & { id: string }>,
-  { workflows }: { workflows?: WorkflowManager } = {},
+  { workflows }: { workflows?: typeof workflowStub } = {},
 ) {
   openDb().prepare(`DELETE FROM tasks`).run();
   const registry = new Registry();
@@ -64,7 +63,7 @@ function setup(
     reviews: {} as unknown as ReviewManager,
     tasks,
     queues: {} as unknown as QueueManager,
-    ...(workflows ? { workflows } : {}),
+    ...(workflows ? { workflowRouter: workflows } : {}),
   });
   const post = (path: string, body: unknown) =>
     app.request(path, { method: "POST", headers: HEADERS, body: JSON.stringify(body) });

@@ -65,7 +65,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { canRenameTerminal } from "./terminal/registry.ts";
-import { WORKFLOW_STEERING_LIMITS, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_STEERING_LIMITS, type WorkflowEngine, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { PERMISSION_MODES, SESSION_AWAITING_LIMITS } from "@shared/types.ts";
 import { currentShaping, type TaskShaping } from "@shared/shaping.ts";
 import { sessionShapingForReads, taskShapingForReads } from "./shaping/reads.ts";
@@ -1442,6 +1442,8 @@ export class Registry extends EventEmitter {
   private workflowSummaries = new Map<string, WorkflowSummary>();
   /** Compact execution projections only. Graphs, evidence, and timelines stay on HTTP. */
   private workflowRuns = new Map<string, WorkflowRunSummary>();
+  /** Which workflow engine owns each run in `workflowRuns`, so per-engine initializes stay isolated. */
+  private workflowRunEngines = new Map<string, WorkflowEngine>();
   /**
    * What each conversation is ARMED with, as distinct from what is running on it.
    *
@@ -1450,6 +1452,8 @@ export class Registry extends EventEmitter {
    * run by the whole length of the session's work. Archived bindings never enter.
    */
   private workflowBindings = new Map<string, WorkflowBindingSummary>();
+  /** Which workflow engine owns each binding in `workflowBindings`. */
+  private workflowBindingEngines = new Map<string, WorkflowEngine>();
   /** Compact ensemble projections only. Members, artifacts and evaluations stay on HTTP. */
   private ensembles = new Map<string, EnsembleSummary>();
   /**
@@ -1524,8 +1528,10 @@ export class Registry extends EventEmitter {
    * is constructed, which is also every build and test that has no ensembles at all.
    */
   private ensembleProjection: ((taskId: string) => TaskEnsembleLink | null) | null = null;
-  private workflowReset: ((noteKey: string) => void) | null = null;
-  private checkWorkflowReset: ((noteKey: string) => string | null) | null = null;
+  private workflowResets = new Map<
+    WorkflowEngine,
+    { cleanup: (noteKey: string) => void; check: (noteKey: string) => string | null }
+  >();
   /** Explicit grants, bounded by live sessions and never persisted. */
   private sessionControlGrants = new Map<string, { identity: string; scope: SessionGrantScope; grantId: string }>();
   /**
@@ -3584,8 +3590,17 @@ export class Registry extends EventEmitter {
     if (this.workflowSummaries.delete(id)) this.emitEvent({ type: "workflow_remove", id });
   }
 
-  initializeWorkflowRuns(runs: WorkflowRunSummary[]): void {
-    this.workflowRuns = new Map(runs.map((run) => [run.id, run]));
+  initializeWorkflowRuns(engine: WorkflowEngine, runs: WorkflowRunSummary[]): void {
+    for (const [id, owner] of this.workflowRunEngines) {
+      if (owner === engine) {
+        this.workflowRuns.delete(id);
+        this.workflowRunEngines.delete(id);
+      }
+    }
+    for (const run of runs) {
+      this.workflowRuns.set(run.id, run);
+      this.workflowRunEngines.set(run.id, engine);
+    }
   }
 
   /** Live workflow ownership without computing the full dashboard snapshot. */
@@ -3593,25 +3608,40 @@ export class Registry extends EventEmitter {
     return [...this.workflowRuns.values()];
   }
 
-  upsertWorkflowRun(run: WorkflowRunSummary): void {
+  upsertWorkflowRun(run: WorkflowRunSummary, engine?: WorkflowEngine): void {
     const firstPublication = !this.workflowRuns.has(run.id);
     this.workflowRuns.set(run.id, run);
+    this.workflowRunEngines.set(run.id, engine ?? this.workflowRunEngines.get(run.id) ?? "v1");
     // The first run freezes the binding's Goal before the manager publishes it.
     if (firstPublication) this.syncSessionsForGoal(run.noteKey);
     this.emitEvent({ type: "workflow_run_upsert", run });
   }
 
   removeWorkflowRun(id: string): void {
+    this.workflowRunEngines.delete(id);
     if (this.workflowRuns.delete(id)) this.emitEvent({ type: "workflow_run_remove", id });
   }
 
-  initializeWorkflowBindings(bindings: WorkflowBindingSummary[]): void {
-    this.workflowBindings = new Map(bindings.map((binding) => [binding.id, binding]));
+  initializeWorkflowBindings(engine: WorkflowEngine, bindings: WorkflowBindingSummary[]): void {
+    for (const [id, owner] of this.workflowBindingEngines) {
+      if (owner === engine) {
+        this.workflowBindings.delete(id);
+        this.workflowBindingEngines.delete(id);
+      }
+    }
+    for (const binding of bindings) {
+      this.workflowBindings.set(binding.id, binding);
+      this.workflowBindingEngines.set(binding.id, engine);
+    }
   }
 
-  upsertWorkflowBinding(binding: WorkflowBindingSummary): void {
+  upsertWorkflowBinding(binding: WorkflowBindingSummary, engine?: WorkflowEngine): void {
     const previous = this.workflowBindings.get(binding.id);
     this.workflowBindings.set(binding.id, binding);
+    this.workflowBindingEngines.set(
+      binding.id,
+      engine ?? this.workflowBindingEngines.get(binding.id) ?? "v1",
+    );
     const oldActiveKey = previous?.state === "active" ? previous.noteKey : null;
     const activeKey = binding.state === "active" ? binding.noteKey : null;
     if (activeKey !== oldActiveKey) {
@@ -3625,6 +3655,7 @@ export class Registry extends EventEmitter {
     const previous = this.workflowBindings.get(id);
     if (!previous) return;
     this.workflowBindings.delete(id);
+    this.workflowBindingEngines.delete(id);
     if (previous.state === "active") this.syncSessionsForGoal(previous.noteKey);
     this.emitEvent({ type: "workflow_binding_remove", id });
   }
@@ -3969,17 +4000,26 @@ export class Registry extends EventEmitter {
     }
   }
 
-  registerWorkflowReset(cleanup: (noteKey: string) => void, check: (noteKey: string) => string | null): void {
-    this.workflowReset = cleanup;
-    this.checkWorkflowReset = check;
+  registerWorkflowReset(
+    engine: WorkflowEngine,
+    cleanup: (noteKey: string) => void,
+    check: (noteKey: string) => string | null,
+  ): void {
+    this.workflowResets.set(engine, { cleanup, check });
   }
 
   workflowResetBlocker(noteKey: string): string | null {
-    return this.checkWorkflowReset?.(noteKey) ?? null;
+    for (const hook of this.workflowResets.values()) {
+      const blocker = hook.check(noteKey);
+      if (blocker !== null) return blocker;
+    }
+    return null;
   }
 
   clearWorkflowState(noteKey: string): void {
-    this.workflowReset?.(noteKey);
+    for (const hook of this.workflowResets.values()) {
+      hook.cleanup(noteKey);
+    }
   }
 
   // ---- passive discovery ----

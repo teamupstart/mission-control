@@ -803,3 +803,13 @@ test("an order to trust covers only the repository it names, not the one the nex
   assert.equal(approvesTrust(words, null, "backend", ["frontend"]), true);
   assert.equal(approvesTrust("trust it and run the frontend task", null, "frontend", ["backend"]), true);
 });
+
+test("two tasks joined by and keep their own timing, each read from the action that names Mission Control", () => {
+  for (const words of [
+    "Run the login fix in Mission Control and file a task in Mission Control for the docs update",
+    "Run it in Mission Control, then add a task in MC for the docs",
+    "File a task in Mission Control for the docs and run the login fix in Mission Control",
+  ]) assert.equal(startTimingFor(words), "each", words);
+  assert.equal(startTimingFor("Add this to Mission Control and run it"), "now");
+  assert.equal(startTimingFor("File a task in Mission Control for the docs and file a task in MC for the tests"), "backlog");
+});

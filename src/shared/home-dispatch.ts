@@ -290,18 +290,34 @@ function clauseOf(sentence: string, start: number, end: number): string {
   return sentence.slice(from, to);
 }
 
+/** Where one action in a sentence can give way to the next: "and file ...", ", then run ...". */
+const NEXT_ACTION = /\s*(?:,\s*)?\b(?:and\s+then|and|then)\s+(?=(?:(?:also|please)\s+)*(?:create|add|file|open|make|raise|log|put|set\s+up|run|start|launch|dispatch|send|queue)\b)/gi;
+
 /**
- * Whether the clause's first request is to file work ("add this", "create a task") with no words that
+ * The action that names Mission Control at `at`: its own words and any that follow without naming it
+ * again ("add this to Mission Control and run it" is one; "... and file a task in Mission Control" is two).
+ */
+function actionAt(sentence: string, at: number): { text: string; from: number } {
+  const names = new RegExp(NAMES_MISSION_CONTROL.source, "i");
+  const starts = [0, ...[...sentence.matchAll(NEXT_ACTION)].map((match) => match.index + match[0].length)];
+  // An action begins at the first words, at one that names Mission Control, and after words that did not.
+  const opens = starts.filter((from, i) => i === 0 || names.test(sentence.slice(from, starts[i + 1])) || !names.test(sentence.slice(0, from)));
+  const from = opens.findLast((open) => open <= at) ?? 0;
+  return { text: sentence.slice(from, opens.find((open) => open > at)), from };
+}
+
+/**
+ * Whether the action's first request is to file work ("add this", "create a task") with no words that
  * say to run it. That could mean start or save, so the task is saved.
  */
-function onlyFiles(sentence: string, aimed: string): boolean {
-  // "Run the tests locally and add a task to Mission Control": only the part that names it says what it is to do.
-  const clause = aimed.split(/\s+and\s+(?=(?:create|add|file|open|make|raise|log|put|set\s+up)\b)/i)
-    .find((part) => new RegExp(NAMES_MISSION_CONTROL.source, "i").test(part)) ?? aimed;
+function onlyFiles(sentence: string, start: number, end: number): boolean {
+  // "Run the tests locally and add a task to Mission Control": only the action that names it says what it is to do.
+  const action = actionAt(sentence, start);
+  const clause = clauseOf(action.text, start - action.from, end - action.from);
   const at = (pattern: RegExp) => pattern.exec(clause)?.index ?? Infinity;
   const filing = Math.min(at(FILES_THAT), TASK_NOUN.test(clause) ? at(CREATE_VERB) : Infinity);
   // What follows a colon is the task's brief: its words are the worker's instructions, not the operator's order.
-  const order = sentence.split(/:(?=\s|$)/).find((part) => new RegExp(NAMES_MISSION_CONTROL.source, "i").test(part)) ?? sentence;
+  const order = action.text.split(/:(?=\s|$)/).find((part) => new RegExp(NAMES_MISSION_CONTROL.source, "i").test(part)) ?? action.text;
   return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(order) && !ORDERS_NOW.test(order) && !NEGATED_BACKLOG.test(sentence);
 }
 
@@ -338,7 +354,7 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
     const asks = WORK_VERB.test(clause) || FILES_THAT.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
     read = end;
-    if (!ordersARun && onlyFiles(sentence, clause)) {
+    if (!ordersARun && onlyFiles(sentence, start, end)) {
       found.add("backlog");
       continue;
     }

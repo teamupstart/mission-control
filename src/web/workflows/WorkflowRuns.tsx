@@ -18,6 +18,9 @@ import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQue
 import { workflowHasUnpublishedChanges, workflowPublicationRetained } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { useLibraryEscape } from "../library/useLibraryEscape.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
+import { WorkflowV2RunPage } from "../workflows-v2/RunPage.tsx";
 import { featureAction } from "../lib/experience.ts";
 import { Fragment, createContext, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
@@ -5119,9 +5122,19 @@ export function WorkflowRuns({
   const [roundId, setRoundId] = useState<string | null>(null);
   const [committedLoadGeneration, setCommittedLoadGeneration] = useState(0);
   const filterKey = JSON.stringify(filters ?? {});
+  const filterStatus = filters?.status;
+  const filterWorkflowId = filters?.workflowId;
+  const filterSession = filters?.session;
+  const matchesFilters = useCallback((run: WorkflowRunSummary): boolean =>
+    (!filterStatus || run.status === filterStatus)
+    && (!filterWorkflowId || run.workflowId === filterWorkflowId)
+    && (!filterSession || run.sessionId === filterSession || run.noteKey === filterSession),
+  [filterSession, filterStatus, filterWorkflowId]);
+  // The history route pages through V1's runs. V2's all arrive live, the finished ones too.
   const ordered = useMemo(
-    () => [...history].sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)),
-    [history],
+    () => [...history, ...runs.filter((run) => isWorkflowV2Id(run.id) && matchesFilters(run))]
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)),
+    [history, matchesFilters, runs],
   );
   const loadGeneration = useRef(0);
   const loadCommit = useRef(createWorkflowLoadCommitBarrier());
@@ -5135,17 +5148,23 @@ export function WorkflowRuns({
   const tourFilterAllRef = useTourTargetRef<HTMLButtonElement>("workflows:run-filter-all");
   const pendingKeyboardFocus = useRef<string | null>(null);
   const selected = selectedRunId ?? ordered[0]?.id ?? null;
+  const selectedSummary = ordered.find((run) => run.id === selected) ?? null;
+  const selectedV2 = selected !== null && isWorkflowV2Id(selected);
   const evidenceSession = sessions.find((session) => session.id === detail?.binding.sessionId) ?? null;
   useLibraryEscape({
     isOverlayOpen,
     onLeave: () => {
+      if (selectedV2) {
+        const live = sessions.find((session) => session.id === selectedSummary?.sessionId);
+        if (live) onOpenSession(live.id);
+        return;
+      }
       // Refuse stale detail and bindings whose session has left the live list.
       if (detail?.run.id === selected && evidenceSession) {
         onOpenSession(evidenceSession.id);
       }
     },
   });
-  const selectedSummary = ordered.find((run) => run.id === selected) ?? null;
   const evidenceScopeSet = useMemo(
     () => workflowEvidenceScopes(evidenceSession, detail?.summary.repoRoot),
     [evidenceSession, detail?.summary.repoRoot],
@@ -5188,9 +5207,6 @@ export function WorkflowRuns({
     listFirstPage();
     return retireListPages;
   }, [filterKey, retireListPages]);
-  const filterStatus = filters?.status;
-  const filterWorkflowId = filters?.workflowId;
-  const filterSession = filters?.session;
 
   useEffect(() => {
     const live = new Map(runs.map((run) => [run.id, run]));
@@ -5199,18 +5215,15 @@ export function WorkflowRuns({
         .filter((run) => live.has(run.id))
         .map((run) => live.get(run.id) ?? run);
       for (const run of runs) {
-        if (reconciled.some((item) => item.id === run.id)) continue;
-        const matches = (!filterStatus || run.status === filterStatus)
-          && (!filterWorkflowId || run.workflowId === filterWorkflowId)
-          && (!filterSession || run.sessionId === filterSession || run.noteKey === filterSession);
+        if (isWorkflowV2Id(run.id) || reconciled.some((item) => item.id === run.id)) continue;
         if (
-          matches
+          matchesFilters(run)
           && !["completed", "cancelled", "failed"].includes(run.status)
         ) reconciled.unshift(run);
       }
       return reconciled;
     });
-  }, [runs, filterKey, filterSession, filterStatus, filterWorkflowId]);
+  }, [runs, filterKey, matchesFilters]);
   useEffect(() => {
     const index = selectedRunId
       ? ordered.findIndex((run) => run.id === selectedRunId)
@@ -5328,7 +5341,8 @@ export function WorkflowRuns({
     // replacement detail has actually committed.
     const committed = loadCommit.current.waitFor(generation);
     if (clear) setDetail(null);
-    if (!selected) {
+    // A V2 run's page reads its own details.
+    if (!selected || selectedV2) {
       setDetail(null);
       setCommittedLoadGeneration(generation);
       return committed;
@@ -5689,7 +5703,7 @@ export function WorkflowRuns({
         <div className="wf-run-list" role="list" aria-label="Workflow runs">
           {ordered.map((run) => (
             <div role="listitem" key={run.id}>
-              <Tooltip label={`Open ${run.sessionName ? `${run.sessionName} (${run.workflowName})` : `this ${run.workflowName}`} run - ${runTriageSentence(run)}`}>
+              <Tooltip label={`Open ${run.sessionName ? `${run.sessionName} (${run.workflowName})` : `this ${run.workflowName}`} run - ${run.label ?? runTriageSentence(run)}`}>
                 <button
                   ref={(node) => {
                     if (node) runRows.current.set(run.id, node);
@@ -5704,10 +5718,10 @@ export function WorkflowRuns({
                     <span className="wf-run-version">v{run.workflowVersion}</span>
                   </span>
                   {run.sessionName && (
-                    <span className="wf-run-row-workflow">{run.workflowName}</span>
+                    <span className="wf-run-row-workflow">{workflowDisplayName({ name: run.workflowName, engine: run.engine })}</span>
                   )}
                   <span className={`workflow-chip workflow-${workflowRunTone(run)}`}>
-                    {runStatusLabel(run.status)}
+                    {run.label ?? runStatusLabel(run.status)}
                   </span>
                   {/* WHY it stopped, beside the chip that says THAT it stopped.
                       The chip has always been able to say "Blocked", which is true of every
@@ -5716,7 +5730,7 @@ export function WorkflowRuns({
                       find out which was theirs. `runIsParked` rather than `status ===
                       "blocked"`, and `blockedPhaseClause` rather than a second lookup, so
                       this row and the Review drawer's cannot disagree about one field. */}
-                  {runIsParked(run) && (
+                  {!run.label && runIsParked(run) && (
                     <span className="wf-run-row-why">{run.recovery?.retryRefusal ?? run.captureRestartRefusal ?? blockedPhaseClause(run.phase)}</span>
                   )}
                   <span className="wf-run-row-session">{run.noteKey}</span>
@@ -5752,7 +5766,17 @@ export function WorkflowRuns({
         {(error || actionController.error) && (
           <p className="wf-run-error" role="alert">{error ?? actionController.error}</p>
         )}
-        {!detail && !error && !actionController.error && selected
+        {selectedV2 && (
+          <WorkflowV2RunPage
+            key={selected}
+            runId={selected}
+            updatedAt={selectedSummary?.updatedAt ?? 0}
+            sessions={sessions}
+            onOpenSession={onOpenSession}
+            onSelectRun={onSelectRun}
+          />
+        )}
+        {selectedV2 ? null : !detail && !error && !actionController.error && selected
           ? <p>Loading run…</p>
           : !detail && !error && !actionController.error
             ? <p>Select a workflow run to inspect its audit history.</p>

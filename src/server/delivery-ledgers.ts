@@ -136,6 +136,36 @@ export const workflowDeliveryLedger = new DeliveryLedger<WorkflowDeliveryTurn>({
   sender: () => "workflow",
 });
 
+/** Every message Workflows V2 typed. Its row exists before it is typed, so a reservation only fills in `anchor_json`. */
+export const workflowV2Ledger = new DeliveryLedger<BindableDelivery & { transcriptPath: string | null }>({
+  label: "a Workflows V2 message",
+  acceptsTranscript: (row, transcript) => row.transcriptPath === null || row.transcriptPath === transcript.path,
+  requireExactFingerprint: true,
+  maxCachedConversations: 200,
+  load: (noteKey) => (openDb().prepare(
+    `SELECT m.id, m.fingerprint, m.anchor_json AS anchor FROM workflow2_messages m
+       JOIN workflow2_bindings b ON b.id = m.binding_id
+      WHERE b.note_key = ? AND m.anchor_json IS NOT NULL AND m.state IN ('sending', 'sent', 'unsure')
+      ORDER BY m.rowid DESC LIMIT ?`,
+  ).all(noteKey, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT) as Array<{ id: string; fingerprint: string; anchor: string }>)
+    .reverse().map((row) => ({ ...JSON.parse(row.anchor), id: row.id, fingerprint: row.fingerprint, noteKey })),
+  insert: ({ id, noteKey: _noteKey, fingerprint: _fingerprint, ...anchor }) => {
+    openDb().prepare("UPDATE workflow2_messages SET anchor_json = ? WHERE id = ?").run(JSON.stringify(anchor), id);
+  },
+  remove: (id) => { openDb().prepare("UPDATE workflow2_messages SET anchor_json = NULL WHERE id = ?").run(id); },
+  contest: (id, contested) => {
+    openDb().prepare(
+      `UPDATE workflow2_messages SET anchor_json = json_set(anchor_json, '$.contested', json(?))
+        WHERE id = ? AND anchor_json IS NOT NULL AND json_extract(anchor_json, '$.messageId') IS NULL`,
+    ).run(String(contested), id);
+  },
+  bind: (row, messageId, messageTs) => Boolean(openDb().prepare(
+    `UPDATE workflow2_messages SET anchor_json = json_set(anchor_json, '$.messageId', ?, '$.messageTs', ?)
+      WHERE id = ? AND anchor_json IS NOT NULL AND json_extract(anchor_json, '$.messageId') IS NULL`,
+  ).run(messageId, messageTs, row.id).changes),
+  sender: () => "workflow",
+});
+
 let checkDiscardedWorkflowReceipts = true;
 let receiptCleanupScheduled = false;
 
@@ -533,7 +563,7 @@ export async function pruneExpiredSpokenTurns(now: number, transcriptsFor: (key:
   return removed;
 }
 
-registerDeliveryLedgers([delegatedLedger, reviewLedger, spokenLedger, workflowDeliveryLedger], () => {
+registerDeliveryLedgers([delegatedLedger, reviewLedger, spokenLedger, workflowDeliveryLedger, workflowV2Ledger], () => {
   cleanDiscardedWorkflowReceipts();
   try {
     processSpokenReleases(rows => {

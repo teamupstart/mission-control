@@ -13,6 +13,7 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
 /** Preview for the Scouts reader's prompt divider and full reader view. */
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
+export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
 
 /** Default-on flag for the fenced code block Copy button. */
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
@@ -954,6 +955,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["scouts", "scout", "report", "reader", "prompt", "divider", "resize", "collapse", "full screen"],
+  },
+  {
+    id: WORKFLOWS_V2_FLAG_ID,
+    label: "Workflows V2",
+    description: "Create and bind workflows that run on the new, simpler engine.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Operator only: it changes who reviews a session's work.",
+    keywords: ["workflow", "workflows", "v2", "engine", "judges", "review", "submit work", "preview"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

@@ -1,3 +1,4 @@
+import { isWorkflowRunCard } from "@shared/workflow-v2/cards.ts";
 import { blockedSessionItemId, type SnoozedReminder } from "@shared/inbox/fold.ts";
 import { repoLeaf } from "./format.ts";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
@@ -82,6 +83,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
 export function inboxItemLabel(item: AttentionItem): string {
   return item.kind === "session_dialog" && item.policy === "permission"
     ? "Permission request"
+    : item.kind === "authoring_card" && isWorkflowRunCard(item.review) ? INBOX_SPLIT_KIND_LABELS.session_reviews
     : INBOX_SPLIT_KIND_LABELS[item.kind];
 }
 

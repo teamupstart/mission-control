@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44946 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44944 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1499,6 +1499,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-mcp-authoring\`|Workflow authoring through MCP|default-on|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
+|\`workflows-v2\`|Workflows V2|opt-in preview|Create and bind workflows that run on the new, simpler engine.|
 |\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.|
 |\`worktree-evidence-cleanup\`|Worktree evidence cleanup|preview|Clean up removed worktrees' ignored files.|
 |\`worktrees-split-view\`|Simpler Worktrees settings|default-on|Tabs, search and plain-language actions in Settings > Worktrees.|
@@ -1586,7 +1587,7 @@ Source: docs/dispatch-and-backlog.md#dispatch-an-agent
 1. From a built checkout, run \`node dist/cli/mctl.mjs setup\`, or choose **Run full setup** under Headless mode in **Settings > Feature flags**.
 2. Check the result with \`node dist/cli/mctl.mjs doctor\`.
 3. Open a new Claude Code session.
-4. When Claude starts a task for you, a line under its row, \`Added by Mission Control\`, names what Mission Control added to the worker at launch, a skipped or partial item first in amber. Press **Show what was added** to read each item's text. If the row shows no such line, nothing was read for it and the task is unaffected.
+4. When Claude starts a task for you, the line \`Added by Mission Control\` under its row names what was added to the worker at launch. Press **Show what was added** to read it.
 
 Source: docs/headless-mode.md#claude-session-control-preview
 
@@ -1909,9 +1910,10 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/work-streams.md\`: Work streams
 - \`docs/work-units.md\`: Work units
 - \`docs/workflow-system.md\`: Workflows, personas, actions, and ensembles
+- \`docs/workflows-v2.md\`: Workflows V2
 - \`docs/workflows.md\`: Workflows, Personas, and session actions
 - \`docs/worktrees-and-checks.md\`: Worktrees and checks
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "716a0b92109fa3a28e797d1e9aeafeeb85e61198e64c4804be8eb26a85184279";
+export const COPILOT_DIGEST_HASH = "ecac1712c36a6376ce4455acb622b355daa40a759c7ffa3b1674b8fdb1759db2";

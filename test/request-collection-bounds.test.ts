@@ -109,6 +109,7 @@ const ROUTE_FILES = [
   "src/server/shaping/sign-in/routes.ts",
   "src/server/workflows/mcp.ts",
   "src/server/workflows/library-mcp.ts",
+  "src/server/workflows-v2/routes.ts",
   "src/server/telemetry/primary-actions.ts",
   "src/server/telemetry/workflow-actions.ts",
 ];

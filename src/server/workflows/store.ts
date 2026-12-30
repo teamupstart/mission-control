@@ -257,6 +257,7 @@ import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
 import { BUILTIN_SESSION_ACTIONS } from "./builtin-session-actions.ts";
 import { BUILTIN_WORKFLOWS, type BuiltinWorkflow } from "./builtin-workflows.ts";
 import { validateWorkflowGraph } from "@shared/workflow-graph.ts";
+import { v2DraftDiagnostics } from "@shared/workflow-v2/doors.ts";
 import { TERMINAL_ITEM_STATES } from "@shared/queue.ts";
 import { WorkflowImageEvidenceError, textAggregateError } from "./evidence-error.ts";
 import { priorFindingFingerprintAudit } from "./finding-audit.ts";
@@ -3659,16 +3660,21 @@ export class WorkflowStore {
    * transaction; every other caller reads them here.
    */
   validateDraft(
-    workflow: Pick<WorkflowDefinition, "draft" | "completionPolicy">,
+    workflow: Pick<WorkflowDefinition, "draft" | "completionPolicy" | "engine">,
     catalogs?: { personas: readonly Persona[]; sessionActions: readonly SessionAction[] },
   ): WorkflowValidationResult {
-    return validateWorkflowGraph({
+    const result = validateWorkflowGraph({
       graph: workflow.draft,
       personas: catalogs?.personas ?? this.personaCatalog(),
       sessionActions: catalogs?.sessionActions ?? this.sessionActionCatalog(),
       completionPolicy: workflow.completionPolicy,
       sessionActionCompletionCapabilities: this.sessionActionCompletions,
     });
+    if (workflowEngineOf(workflow) !== "v2") return result;
+    const unsupported = v2DraftDiagnostics(workflow.draft);
+    return unsupported.length === 0
+      ? result
+      : { valid: false, diagnostics: [...result.diagnostics, ...unsupported] };
   }
 
   /**

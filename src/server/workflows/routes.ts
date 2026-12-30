@@ -151,6 +151,12 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
     if (result.reason === "not_found") {
       return c.json({ error: "no such workflow", code: "workflow_not_found" }, 404);
     }
+    if (result.reason === "engine_off") {
+      return c.json({
+        error: "Turn on Workflows V2 in Settings > Feature flags to create a V2 workflow.",
+        code: "workflow_engine_off",
+      }, 403);
+    }
     const current = result.current;
     const manager = workflowManager();
     const currentSummary = current && manager ? manager.store.summary(current) : null;

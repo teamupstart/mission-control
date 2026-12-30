@@ -615,7 +615,11 @@ function managerRefusal(kind: WorkflowLibraryTargetKind, id: string | null, resu
     }
     case "flag_disabled":
       return refuse(403, workflowLibraryFailure("flag_disabled", "Persona repository access is turned off.", {
-        hint: "Only the operator can turn on the Persona repository access preview, in Settings > Advanced.",
+        hint: "Only the operator can turn on the Persona repository access preview, in Settings > Feature flags.",
+      }));
+    case "engine_off":
+      return refuse(403, workflowLibraryFailure("flag_disabled", "Workflows V2 is turned off.", {
+        hint: "Only the operator can turn on the Workflows V2 preview, in Settings > Feature flags.",
       }));
     case "unsupported_effort":
       return refuse(400, workflowLibraryFailure("unsupported_effort", "This provider and model do not offer that reasoning effort.", {

@@ -28,7 +28,7 @@ import {
   withdrawnByItsAgent,
 } from "@shared/async-input.ts";
 import { isStandingFollowUp } from "./plans/publication.ts";
-import { isWorkflowAuthoringCard } from "@shared/workflow-authoring-cards.ts";
+import { isDaemonWorkflowCard, isWorkflowRunCard } from "@shared/workflow-v2/cards.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import {
   snoozableAsk,
@@ -540,11 +540,11 @@ export class ReviewManager {
       ...(options.snoozable === true && kind === "input" ? { snoozable: true } : {}),
       ...(kind === "input" ? { workflowDecisionEligible } : {}),
       ...(owningTaskId ? { taskId: owningTaskId } : {}),
-      // A workflow authoring card is the daemon's, filed for a carded request: its call returned a
-      // receipt, so it is message mode without being a snoozable question. With Remote Control on
+      // A workflow authoring card and a V2 run's card are the daemon's, and no call waits for
+      // either, so they are message mode without being a snoozable question. With Remote Control on
       // (`remote`), any kind a receipt-capable child files waits as a message too.
       ...(options.waitMode === "message" && ((options.snoozable === true && kind === "input") || kind === "plan-decisions"
-        || isWorkflowAuthoringCard({ kind, decisions }) || options.remote === true)
+        || isDaemonWorkflowCard({ kind, decisions }) || options.remote === true)
         ? { waitMode: "message" as const } : {}),
       // Only a filed question keeps it: a question its agent waits on inside the call must not
       // tell the operator the agent is carrying on.
@@ -851,7 +851,8 @@ export class ReviewManager {
       until: now + delayMs,
       mode: meanwhile.mode,
       optionId: meanwhile.mode === "option" ? meanwhile.optionId : null,
-      listening: (this.waiters.get(id)?.size ?? 0) > 0,
+      // A V2 run's card was never the agent's question, so there is nothing to tell it.
+      listening: (this.waiters.get(id)?.size ?? 0) > 0 || isWorkflowRunCard(cur),
     });
     if (!snoozed) throw new ReviewResolutionError("This question is no longer open");
     const updated = snoozed.review;
@@ -1240,8 +1241,8 @@ export class ReviewManager {
     if (transferForSource(sessionId)) return;
     for (const r of this.registry.outstandingReviews(sessionId)) {
       // A workflow authoring card outlives its requester: an approved write still applies, and
-      // the Inbox lists the card on its own once the session has gone.
-      if (isWorkflowAuthoringCard(r)) continue;
+      // the Inbox lists the card on its own once the session has gone. So does a V2 run's card.
+      if (isDaemonWorkflowCard(r)) continue;
       this.settle(r, "orphaned", null);
     }
   }
@@ -1333,7 +1334,7 @@ export class ReviewManager {
     for (const r of this.registry.outstandingReviews()) {
       if (this.registry.getSession(r.sessionId) || transferForSource(r.sessionId)) continue;
       // Exempt as in `orphanReviewsFor`: the card stays answerable after its requester has gone.
-      if (isWorkflowAuthoringCard(r)) continue;
+      if (isDaemonWorkflowCard(r)) continue;
       const taskId = recoveryTask?.(r.sessionId);
       if (taskId) {
         this.awaitingStartupRecovery.set(r.sessionId, taskId);

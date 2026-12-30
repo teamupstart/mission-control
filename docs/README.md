@@ -27,6 +27,7 @@ Mission Control's product reference is organized by feature below.
 - [Outcome ledger](outcome-ledger.md): one recorded learning outcome per finished task, its read-only routes and the contract headless mode reads, behind the `outcome-ledger` preview.
 - [The Library and the Line](library-and-line.md)
 - [Workflows, Personas, and session actions](workflows.md)
+- [Workflows V2](workflows-v2.md): the new, simpler workflow engine, behind the opt-in `workflows-v2` preview.
 - [Models, and per task kind dispatch defaults](models.md)
 - [Foreman](foreman.md)
 - [Work queues and backlog autopilot](work-queues.md)

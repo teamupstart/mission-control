@@ -358,6 +358,9 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   (`WORKFLOW_RUN_STATUSES`, `WORKFLOW_NODE_ATTEMPT_STATES`, `WORKFLOW_DELIVERY_KINDS`) -
   these are `workflow_runs.status`, `workflow_node_attempts.state` and
   `workflow_deliveries.kind` on operators' machines
+- Every list in `src/shared/workflow-v2/lists.ts` and the card choices in `cards.ts` beside it -
+  these are V2's run states, results, cards, messages, waits and evidence kinds in the
+  `workflow2_*` tables
 - SessionAction wait reasons and block codes (`SESSION_ACTION_WAIT_REASONS`,
   `SESSION_ACTION_BLOCK_CODES`) - these reach a waiting attempt's `output_json`. Each one is a
   `Record` key in `src/web/workflows/run-model.ts`, so adding one fails typecheck until

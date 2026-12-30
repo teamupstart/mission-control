@@ -329,7 +329,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
   // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
   // Copilot daemon environment adds POST /mcp/copilot/environment, which answers 401 without the MCP token.
-  assert.equal(others.length, 664);
+  // Workflows V2 adds POST /mcp/submit-work, which answers 401 without the MCP token, GET
+  // /api/workflows-v2/runs/:id and /runs/:id/files/:key, which answer 503 without its engine, and POST
+  // /api/workflows-v2/bindings/:id/start and /runs/:id/{submit,stop,rounds,members,feedback}, which
+  // validate their bodies.
+  assert.equal(others.length, 673);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -408,7 +412,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
   // adds `brief` to GET /api/reports/guidance in the default build.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "91dedf2f39dc6fb2d6047c7a640cad2274dc677a738d76dddf6ccb0068ccfed2");
+    "77d0d43d7195ba88e9eb1691c098ba90d0d4859367c187afe1bb8914ba7d5f12");
 });
 
 function sourceFiles(dir: string): string[] {

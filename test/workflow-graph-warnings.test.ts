@@ -44,12 +44,13 @@ const codes = (graph: WorkflowDraftGraph, inputs: Parameters<typeof workflowGrap
   workflowGraphWarnings(graph, inputs).map((item) => [item.code, item.severity, item.nodeId ?? null]);
 
 test("the three codes are appended to the diagnostic list, after every earlier code", () => {
-  assert.deepEqual(WORKFLOW_DIAGNOSTIC_CODES.slice(-3), [
+  assert.deepEqual(WORKFLOW_DIAGNOSTIC_CODES.slice(-5), [
+    "session_action_not_a_stage",
     "check_command_unconfigured",
     "check_slot_not_offered",
     "published_snapshot_outdated",
+    "engine_unsupported_node",
   ]);
-  assert.equal(WORKFLOW_DIAGNOSTIC_CODES.indexOf("session_action_not_a_stage"), WORKFLOW_DIAGNOSTIC_CODES.length - 4);
 });
 
 test("no input, no warning: a caller that passes none validates exactly as before", () => {

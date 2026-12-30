@@ -250,7 +250,7 @@ text the card left out. Its buttons apply or decline it, for example **Publish v
   draft whose frozen Persona or Action has changed since is a new snapshot, so it asks for the
   next version: that is how you refresh a version's snapshots.
 - **After the session ends.** A card outlives the session that asked. The Inbox lists it on its
-  own under **Workflow library approvals**, still answerable, and an approval still applies; a
+  own under **Workflow cards**, still answerable, and an approval still applies; a
   rebind it asked for is skipped. This listing does not depend on the preview flag.
 
 A version published through a card records who asked: while the preview is on, the Library's

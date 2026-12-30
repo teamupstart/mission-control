@@ -14,8 +14,9 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Remote Control](sessions.md#remote-control) (`remote-control`),
 [Cost dashboard](sessions.md#cost-dashboard-preview) (`cost-dashboard`),
 [System alerts](attention-and-alerts.md#system-alerts-preview) (`system-notifications`),
-[Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`) and
-[Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`) as previews.
+[Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`),
+[Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`) and
+[Workflows V2](workflows-v2.md) (`workflows-v2`, opt-in) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -825,6 +826,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `work-streams` | default-on | Cross-repository work streams across `/api/work-streams`, SSE snapshots, Fleet rail and filters, Dispatch, Backlog, Schedules, Task sources, MCP tools and CLI. Off, memberships stay in SQLite and the fleet returns to undivided | [Work streams](work-streams.md) |
 | `backlog-delete-close-source` | default-on | Optional upstream close/resolve choice when deleting a source-linked backlog task, and its close-on-delete routes. Off, backlog deletion stays local-only | [Close a source item when deleting a backlog task](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) |
 | `resident-standing-instructions` | default-on | The **Every Resident** standing instructions editor in Settings > Standing instructions, its routes, and delivery to new resident launches. Off, the editor is hidden and resident launches skip it | [Standing instructions](skills-and-settings.md#standing-instructions) |
+| `workflows-v2` | preview, opt-in | Creating workflows that run on the V2 engine, binding them to sessions, and the `submit_work` tool on new sessions. Off, both are refused, and runs that are already open go on to their end. V1 workflows are the same either way | [Workflows V2](workflows-v2.md) |
 
 Before making the stage ledger default-on, compare the same command timeout and judge provider
 error across the dashboard, registered pane and session tool. Inspect the redacted receipts,

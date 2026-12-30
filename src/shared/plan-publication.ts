@@ -11,6 +11,8 @@ export const PlanPublicationContextSchema = z.discriminatedUnion("owner", [
     bindingId: z.string().min(1),
     workflowVersionId: z.string().min(1),
     triggerMode: z.enum(WORKFLOW_TRIGGER_MODES),
+    /** Set for a V2 workflow, whose session submits its own work. Missing means V1. */
+    engine: z.literal("v2").optional(),
   }).strict(),
   z.object({ owner: z.literal("skill") }).strict(),
   z.object({ owner: z.literal("unavailable"), reason: z.string().min(1) }).strict(),
@@ -22,7 +24,7 @@ export type PlanPublicationContext = z.infer<typeof PlanPublicationContextSchema
  * True when Foreman's completion claim is the only thing that will start this plan's review.
  *
  * That is a repository-stored plan task whose publication a `foreman_complete` workflow owns.
- * A Manual binding waits for the operator's submit, and an unbound plan's skill opens its own
+ * A V2 workflow's session submits its own work. A Manual binding waits for the operator's submit, and an unbound plan's skill opens its own
  * pull request, so neither depends on Foreman to move. Local-storage plans are left out because
  * their prompted completion never records a hold: it waits for the daemon's publication receipt.
  */
@@ -33,6 +35,7 @@ export function planStartsWorkflowOnCompletion(
   return task?.kind === "plan"
     && task.planPolicy?.storage !== "local"
     && publication?.owner === "workflow"
+    && publication.engine !== "v2"
     && publication.triggerMode === "foreman_complete";
 }
 
@@ -55,5 +58,6 @@ export function samePlanPublicationContext(a: PlanPublicationContext, b: PlanPub
   return a.owner === "skill" || (b.owner === "workflow"
     && a.bindingId === b.bindingId
     && a.workflowVersionId === b.workflowVersionId
-    && a.triggerMode === b.triggerMode);
+    && a.triggerMode === b.triggerMode
+    && a.engine === b.engine);
 }

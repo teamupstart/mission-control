@@ -2,6 +2,7 @@ import { isIntentProposalReview } from "@shared/intent.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
 import { inputReviewFullBody } from "@shared/request-input.ts";
 import { activePaneDialog, dialogMarker } from "@shared/session.ts";
+import { isWorkflowRunCard } from "@shared/workflow-v2/cards.ts";
 import { canMessage } from "@shared/pane.ts";
 
 // Kept as a re-export because answer routes and tests historically import the marker from
@@ -131,7 +132,8 @@ export function withOfferedOptions(review: ReviewItem): string {
 export function classifyPending(s: Session, reviews: ReviewItem[]): Pending {
   // An intent card is the operator's to answer, never Foreman's, and its session keeps working
   // (docs/plans/editable-intent): it is not a question this session is stopped on.
-  const pend = reviews.filter((r) => r.sessionId === s.id && r.status === "pending" && !isIntentProposalReview(r));
+  // A V2 run's card is the operator's too, and the session isn't the one asking.
+  const pend = reviews.filter((r) => r.sessionId === s.id && r.status === "pending" && !isIntentProposalReview(r) && !isWorkflowRunCard(r));
   const inputReview = pend.find((r) => r.kind === "input");
   if (inputReview) {
     return {

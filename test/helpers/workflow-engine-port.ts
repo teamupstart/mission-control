@@ -30,7 +30,15 @@ export interface WorkflowEnginePortFixture {
   inTransaction<T>(fn: () => T): T;
   /** Optional: seed a pending or spent merge gate on the given PR key. */
   seedGatedPr?(prKey: string): Promise<void> | void;
+  /** How this engine lets go of a session while keeping the binding. By default, by pausing it. */
+  pause?(bindingId: string): void;
   cleanup(): Promise<void> | void;
+}
+
+/** What an engine can't do yet. It has to say so in a sentence. */
+export interface NotYet {
+  launching?: boolean;
+  moving?: boolean;
 }
 
 /**
@@ -42,6 +50,7 @@ export interface WorkflowEnginePortFixture {
 export function defineWorkflowEnginePortTests(
   label: string,
   createFixture: () => Promise<WorkflowEnginePortFixture> | WorkflowEnginePortFixture,
+  notYet: NotYet = {},
 ): void {
   test(`${label}: facts and launchBlock report workflow metadata and reject unknown ids`, async () => {
     const f = await createFixture();
@@ -63,7 +72,8 @@ export function defineWorkflowEnginePortTests(
         agent: f.session.agent,
         repoRoot: f.session.repoRoot,
       });
-      assert.equal(okLaunch, null);
+      if (notYet.launching) assert.match(okLaunch?.message ?? "", /\.$/);
+      else assert.equal(okLaunch, null);
 
       const missingLaunch = f.port.launchBlock("workflow-does-not-exist", {
         agent: f.session.agent,
@@ -105,8 +115,8 @@ export function defineWorkflowEnginePortTests(
         "active binding blocks assigning a different workflow",
       );
 
-      const updated = f.port.updateBinding(binding.id, { state: "paused" });
-      assert.equal(updated.ok, true);
+      if (f.pause) f.pause(binding.id);
+      else assert.equal(f.port.updateBinding(binding.id, { state: "paused" }).ok, true);
       assert.equal(f.port.ownership(f.noteKey)?.state, "paused");
 
       const unbound = f.port.unbind(binding.id);
@@ -188,7 +198,7 @@ export function defineWorkflowEnginePortTests(
     }
   });
 
-  test(`${label}: move port pins, validates, transfers, wakes and abandons bindings`, async () => {
+  if (!notYet.moving) test(`${label}: move port pins, validates, transfers, wakes and abandons bindings`, async () => {
     const f = await createFixture();
     try {
       const created = f.port.bind(f.bindingInput());

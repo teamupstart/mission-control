@@ -297,8 +297,8 @@ function onlyFiles(sentence: string, clause: string): boolean {
   return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(order) && !ORDERS_NOW.test(order) && !NEGATED_BACKLOG.test(sentence);
 }
 
-/** A condition on the start: right after the destination or the thing to run, or opening the sentence. */
-const WHEN = String.raw`(?:(?:but|and)\s+)?(?:only\s+)?(?:after(?!\s+all\b)|once(?!\s+(?:more|again)\b)|when|until)\b`;
+/** A condition on the start: right after the destination or the thing to run, or opening the sentence. A bare "until" says when to stop. */
+const WHEN = String.raw`(?:(?:but|and)\s+)?(?:only\s+)?(?:after(?!\s+all\b)|once(?!\s+(?:more|again)\b)|when|not\s+until)\b`;
 const DEFERRED_AFTER_NAME = new RegExp(String.raw`^\s*,?\s*${WHEN}`, "i");
 const DEFERRED_ORDER = new RegExp(String.raw`\b(?:run|start|launch|dispatch)\s+(?:it|this|that|these|those|them)\s+${WHEN}`, "i");
 const DEFERRED_OPENING = /^\W*(?:after|once|when)\b[^,:]*,/i;

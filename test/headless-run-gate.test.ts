@@ -708,11 +708,14 @@ test("a start the first request puts off is saved, and a brief's timing words ar
     "Run this in Mission Control, but only once the freeze lifts",
     "After CI passes, run this in Mission Control",
     "Run this after the release in Mission Control",
+    "Run this in Mission Control, but not until Friday",
   ]) assert.equal(dispatchIntentFor(words), "backlog", words);
   for (const words of [
     "Run this in Mission Control: retry the upload after it fails",
     "Run a task in Mission Control to fix the crash when the client reconnects",
     "Run it in Mission Control after all",
+    "Run this in Mission Control until the tests pass",
+    "Run this in Mission Control and retry until green",
     "Run this in Mission Control once more",
   ]) assert.equal(dispatchIntentFor(words), "now", words);
 });

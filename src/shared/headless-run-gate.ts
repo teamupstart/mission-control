@@ -87,8 +87,9 @@ function executableText(command: string): string {
     }
     kept.push(line);
     for (const match of line.matchAll(HEREDOC)) {
-      // `<<EOF` inside a quoted argument opens nothing.
-      if (/['"]/.test(line.slice(0, match.index).replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, ""))) continue;
+      // `<<EOF` inside a quoted argument or a comment opens nothing.
+      const before = line.slice(0, match.index).replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, "_");
+      if (/['"]|(?:^|[\s;&|()])#/.test(before)) continue;
       pending.push({ tag: match[2]!, runs: SHELL_WORD.test(line), expands: match[1] === "" });
     }
   }
@@ -134,14 +135,19 @@ const CONDITIONAL = /\b(?:if|when|once|after|until|unless|before|later|provided|
 /**
  * Whether a typed message is an explicit yes to trusting `repoName`: an order to trust with no condition
  * on it, or an agreement that answers `asked`, the question Claude put just before it, when that question
- * was about trusting that repository. Quoted and pasted words are not the operator's.
+ * was about trusting that repository. `otherRepos` are the other names it could have meant. Quoted and
+ * pasted words are not the operator's.
  */
-export function approvesTrust(message: string, asked: string | null = null, repoName = ""): boolean {
+export function approvesTrust(message: string, asked: string | null = null, repoName = "", otherRepos: readonly string[] = []): boolean {
   const text = withoutQuotedText(message).trim();
   if (text === "" || text.includes("?") || HOLDS_BACK.test(text) || /\b(?:never|not|no)\b[^.!?]*\btrust/i.test(text)) return false;
   // The sentence that asks must be the one about trust: "It is not trusted. Should I use Codex?" asks something else.
-  const question = asked !== null && endsWithQuestion(asked) && /\btrust/i.test(asked.trim().split(/(?<=[.!?])\s+|\n+/).at(-1)!);
-  const named = question && repoName !== "" && new RegExp(String.raw`(?<![\w-])${repoName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\w-])`, "i").test(asked);
+  const asking = asked?.trim().split(/(?<=[.!?])\s+|\n+/).at(-1) ?? "";
+  const question = asked !== null && endsWithQuestion(asked) && /\btrust/i.test(asking);
+  const names = (text: string, name: string) =>
+    name !== "" && new RegExp(String.raw`(?<![\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\w-])`, "i").test(text);
+  // The question names the repository, or says "it" where this is the only one mentioned.
+  const named = question && (names(asking, repoName) || (names(asked!, repoName) && !otherRepos.some((other) => names(asked!, other))));
   // A trust question about another repository is what this reply answers.
   if (question && !named) return false;
   if (TRUST_ORDER.test(text)) return !text.split(/(?<=[.!])\s+|\n+/).some((sentence) => /\btrust/i.test(sentence) && CONDITIONAL.test(sentence));

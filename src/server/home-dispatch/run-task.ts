@@ -17,7 +17,7 @@ import {
   type RunTaskRequest,
 } from "@shared/home-dispatch-run-task.ts";
 import { RUN_BACKLOG_LINE, RUN_NOT_ASKED_LINE, RUN_PREVIEW_LINE, approvesTrust } from "@shared/headless-run-gate.ts";
-import { asksPreview, standingRequest, startTimingFor } from "@shared/home-dispatch.ts";
+import { standingRequest, startTimingFor } from "@shared/home-dispatch.ts";
 import { naturalKey } from "@shared/natural-names.ts";
 import { parseBody } from "../http-body.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
@@ -260,9 +260,9 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   if (worker) return c.json({ error: `${worker.reason}, so nothing was created. Use create_task to save it to the backlog.`, code: "refused" } satisfies RunRefusal, 403);
   if (root === null) return fail(refuse("Repo is not set, so nothing was created. Name a repository.", 400, "invalid"));
   if (conversation !== null) {
-    const timing = standingRequest(conversation.typed.slice(-REQUEST_MESSAGES));
+    const timing = standingRequest(conversation.typed.slice(Math.max(conversation.retired, conversation.typed.length - REQUEST_MESSAGES)));
     if (timing === null) return fail(refuse(RUN_NOT_ASKED_LINE));
-    if (asksPreview(conversation.typed.at(-1) ?? "")) return fail(refuse(RUN_PREVIEW_LINE));
+    if (conversation.previewOwed) return fail(refuse(RUN_PREVIEW_LINE));
     if (timing === "backlog" && request.shelve !== true) return fail(refuse(RUN_BACKLOG_LINE));
   }
   const retryKey = key!;
@@ -280,10 +280,11 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
       return fail(refuse(`${preview.repo.name} is not trusted, so nothing was created. Ask the operator, and after they say yes call again with trustRepo: true, which trusts it for workflows.`));
     }
     // Another checkout with the same name makes the name ambiguous, so the exact path has to have been named.
-    const shared = (await listRepos()).some((other) => other !== root && basename(other) === basename(root!));
+    const others = (await listRepos()).filter((other) => other !== root);
+    const shared = others.some((other) => basename(other) === basename(root!));
     const last = conversation?.tied ? conversation.typed.at(-1) : undefined;
     const exact = shared && !`${conversation?.asked ?? ""} ${last ?? ""}`.includes(root);
-    if (last === undefined || exact || !approvesTrust(last, conversation!.asked, shared ? root : (preview.repo.name ?? ""))) {
+    if (last === undefined || exact || !approvesTrust(last, conversation!.asked, shared ? root : (preview.repo.name ?? ""), others.map((other) => repoNameOf(other) ?? basename(other)))) {
       const what = shared ? root : preview.repo.name;
       return fail(refuse(`${what} is not trusted and no typed yes to trusting it was found, so nothing was created. Ask the operator "Should I trust ${what}?" and call again after they say yes, or have them trust it in Settings > Workflows.`));
     }

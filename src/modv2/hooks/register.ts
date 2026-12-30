@@ -25,7 +25,7 @@ import {
   type InboxSession,
 } from "./inbox-pane.ts";
 import { DISPATCH_TASK_TOOL, RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
-import { resetRunGate, runGateBashRefusal, runGateDispatchRefusal, runGateFiled, runGatePreviewFirst, runGatePrompt, runGateTaskRefusal, runGateTurn, runGateTurnComplete } from "./run-gate.ts";
+import { resetRunGate, runGateBashRefusal, runGateDispatchRefusal, runGateFiled, runGatePreviewFirst, runGatePreviewShown, runGatePrompt, runGateTaskRefusal, runGateTurn, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
@@ -624,7 +624,7 @@ export function register(on: On, options: PluginOptions): void {
     if (refusal !== null) return { deny: refusal };
     const turn = runGateTurn();
     const outcome = await next(e);
-    if (call.dryRun !== true && outcome.deny === undefined && !outcome.isError) runGateFiled(turn);
+    if (outcome.deny === undefined && !outcome.isError) (call.dryRun === true ? runGatePreviewShown : runGateFiled)(turn);
     return outcome;
   });
 

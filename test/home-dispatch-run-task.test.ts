@@ -627,3 +627,24 @@ test("a preview request starts nothing, and trust needs a transcript that holds 
   assert.match(await refusalOf({ ...real(), trustRepo: true, sessionId: "stale", toolUseId: "toolu_elsewhere" }), /no typed yes to trusting it/);
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
 });
+
+test("a completed request stays closed across unrelated replies", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  transcript("done", "run this in Mission Control", ...filedBy("toolu_done", "Started Nova."), "thanks, now tidy the README", toolCall("toolu_next"));
+  assert.equal(await refusalOf({ ...real(), sessionId: "done", toolUseId: "toolu_next" }), RUN_NOT_ASKED_LINE);
+  transcript("anew", "run this in Mission Control", ...filedBy("toolu_old", "Started Nova."), "run the next one in Mission Control", toolCall("toolu_new"));
+  await startedId({ ...real(), sessionId: "anew", toolUseId: "toolu_new" });
+});
+
+test("a preview requirement outlasts a clarifying reply until a preview was shown", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const first = "run this in Mission Control, but show me a preview first";
+  transcript("unshown", first, said("Which repository?"), "backend", toolCall("toolu_u"));
+  assert.match(await refusalOf({ ...real(), sessionId: "unshown", toolUseId: "toolu_u" }), /asked for a preview first/);
+  const preview = { type: "assistant", uuid: "p", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_dry", name: "mcp__mission-control__run_task", input: { dryRun: true } }] } };
+  const shown = { type: "user", uuid: "pr", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_dry", content: "Preview." }] } };
+  transcript("shown", first, preview, shown, said("Start it?"), "yes", toolCall("toolu_s"));
+  await startedId({ ...real(), sessionId: "shown", toolUseId: "toolu_s" });
+});

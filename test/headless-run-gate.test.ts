@@ -20,6 +20,7 @@ import {
   runGateBashRefusal,
   runGateDispatchRefusal,
   runGateFiled,
+  runGatePreviewShown,
   runGatePrompt,
   runGateTaskRefusal,
   runGateTurn,
@@ -561,6 +562,7 @@ test("a preview request holds every real call until the operator replies", () =>
   assert.equal(runGateTaskRefusal({ ...START, dryRun: true }), null);
   assert.match(runGateDispatchRefusal()!, /preview first/);
   assert.match(runHint("now", true), /dryRun true/);
+  runGatePreviewShown(runGateTurn());
   runGateTurnComplete("Here is the preview.", undefined);
   runGatePrompt(typed("go ahead"));
   assert.equal(runGateTaskRefusal(START), null);
@@ -592,4 +594,26 @@ test("trust needs a question that asks about trust and a reply that does not hol
 
 test("heredoc-like text inside a quoted argument hides nothing", () => {
   assert.ok(namesMctlRun("echo '<<EOF'\nmctl run x\nEOF"));
+});
+
+test("a bare yes answers the repository the trust question names", () => {
+  const two = "backend and frontend are untrusted. Should I trust frontend?";
+  assert.equal(approvesTrust("yes", two, "backend", ["frontend"]), false);
+  assert.equal(approvesTrust("yes", two, "frontend", ["backend"]), true);
+  assert.equal(approvesTrust("yes", "backend and frontend are untrusted. Should I trust it?", "backend", ["frontend"]), false, "it could be either");
+  assert.equal(approvesTrust("yes", TRUST_QUESTION, "backend", ["frontend"]), true);
+});
+
+test("a preview requirement outlasts a clarification, and heredoc text in a comment hides nothing", () => {
+  say("Run this in Mission Control, but show me a preview first");
+  runGateTurnComplete("Which repository?", undefined);
+  runGatePrompt(typed("backend"));
+  assert.match(runGateTaskRefusal(START)!, /dryRun true/);
+  runGatePreviewShown(runGateTurn());
+  assert.match(runGateTaskRefusal(START)!, /dryRun true/, "still the same turn");
+  runGateTurnComplete("Start it?", undefined);
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(START), null);
+  assert.ok(namesMctlRun("# <<EOF\nmctl run x\nEOF"));
+  assert.ok(namesMctlRun("echo ok # see <<EOF\nmctl run x\nEOF"));
 });

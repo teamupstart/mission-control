@@ -264,10 +264,18 @@ function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
  * The words a person typed (at the terminal or through Remote Control) in this record, or null for
  * everything else: tool results, injected and meta records, notifications, peer messages and summaries.
  */
-export function assistantTurnOf(o: unknown): { text: string | null; ended: boolean; calls: string[] } | null {
+export function assistantTurnOf(o: unknown): { text: string | null; ended: boolean; calls: string[]; previews: string[] } | null {
   const record = decodeClaudeRecord(o);
   if (record?.role !== "assistant") return null;
-  return { text: record.text || null, ended: record.final === true, calls: record.tools.flatMap((tool) => (tool.id && TASK_FILING_TOOL.test(tool.name) ? [tool.id] : [])) };
+  return { text: record.text || null, ended: record.final === true, calls: record.tools.flatMap((tool) => (tool.id && TASK_FILING_TOOL.test(tool.name) ? [tool.id] : [])), previews: dryRunsOf(o) };
+}
+
+/** The ids of the calls in a record that only preview. */
+function dryRunsOf(o: unknown): string[] {
+  const content = (o as { message?: { content?: unknown } } | null)?.message?.content;
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block: { type?: unknown; id?: unknown; input?: { dryRun?: unknown } } | null) =>
+    block?.type === "tool_use" && block.input?.dryRun === true && typeof block.id === "string" ? [block.id] : []);
 }
 
 const TASK_FILING_TOOL = /^mcp__mission-control__(?:run_task|dispatch_task)$/;

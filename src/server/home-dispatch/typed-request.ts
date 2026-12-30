@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 
 import { join } from "node:path";
 import { claudeProjectDir, CLAUDE_PROJECTS_DIR } from "../harness/claude/project-dir.ts";
 import { asksToFinish } from "@shared/headless-run-gate.ts";
+import { asksPreview } from "@shared/home-dispatch.ts";
 import { assistantTurnOf, succeededCallsOf, typedPromptOf } from "../harness/claude/transcript.ts";
 
 // What the person typed in the Claude Code session that is calling `run_task`, read from that
@@ -78,6 +79,10 @@ export interface TypedConversation {
   asked: string | null;
   /** A turn since the newest message filed work and ended with nothing left to ask. */
   spent: boolean;
+  /** How many of the messages belong to requests already completed: they authorize nothing more. */
+  retired: number;
+  /** A preview was asked for and none has been shown and answered since. */
+  previewOwed: boolean;
   /** The transcript holds this very call. */
   tied: boolean;
 }
@@ -93,6 +98,10 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
   let asked: string | null = null;
   let filed = false;
   let spent = false;
+  let retired = 0;
+  let previewOwed = false;
+  let previewShown = false;
+  const dryRuns = new Set<string>();
   for (const line of found.text.split("\n")) {
     if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('"queued_command"')) continue;
     let record: unknown;
@@ -103,6 +112,9 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
     }
     const prompt = typedPromptOf(record);
     if (prompt !== null) {
+      if (spent) retired = typed.length;
+      if (previewShown) previewOwed = previewShown = false;
+      previewOwed ||= asksPreview(prompt);
       typed.push(prompt);
       ids.push(String((record as { uuid?: unknown }).uuid ?? typed.length));
       asked = said;
@@ -113,15 +125,19 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
     }
     const turn = assistantTurnOf(record);
     if (turn === null) {
-      if (succeededCallsOf(record).some((id) => calls.has(id))) filed = true;
+      for (const id of succeededCallsOf(record)) {
+        if (dryRuns.has(id)) previewShown = true;
+        else if (calls.has(id)) filed = true;
+      }
       continue;
     }
     for (const id of turn.calls) calls.add(id);
+    for (const id of turn.previews) dryRuns.add(id);
     said = turn.text ?? said;
     if (turn.ended && filed) {
       spent ||= !asksToFinish(turn.text ?? "", true);
       filed = false;
     }
   }
-  return { typed, ids, asked, spent, tied: found.tied };
+  return { typed, ids, asked, spent, retired, previewOwed, tied: found.tied };
 }

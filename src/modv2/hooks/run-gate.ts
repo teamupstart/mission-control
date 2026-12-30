@@ -33,11 +33,13 @@ interface GateState {
   filed: boolean;
   /** The operator asked to see a preview before anything starts. */
   previewFirst: boolean;
+  /** A preview was shown under the open gate. */
+  previewShown: boolean;
   /** Counts typed prompts, so a late tool result cannot mark a newer request. */
   turn: number;
 }
 
-const INITIAL: Readonly<GateState> = { open: false, pending: false, startMode: "now", filed: false, previewFirst: false, turn: 0 };
+const INITIAL: Readonly<GateState> = { open: false, pending: false, startMode: "now", filed: false, previewFirst: false, previewShown: false, turn: 0 };
 
 let g: GateState = { ...INITIAL };
 
@@ -63,7 +65,9 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Start
   }
   const matched = startTimingFor(prompt.text);
   const startMode = g.pending ? followUpTiming(g.startMode, prompt.text) : (matched ?? "now");
-  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst: asksPreview(prompt.text), turn: g.turn + 1 };
+  // Asked for, a preview is still owed through any clarification until one has been shown and answered.
+  const previewFirst = asksPreview(prompt.text) || (g.pending && g.previewFirst && !g.previewShown);
+  g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst, previewShown: false, turn: g.turn + 1 };
   return matched;
 }
 
@@ -72,6 +76,11 @@ export const runGateTurn = (): number => g.turn;
 
 /** Whether the standing request asked for a preview first. */
 export const runGatePreviewFirst = (): boolean => g.previewFirst;
+
+/** A dry run let through under `turn` showed its preview. */
+export function runGatePreviewShown(turn: number): void {
+  if (g.open && g.turn === turn) g = { ...g, previewShown: true };
+}
 
 /** A call let through under `turn` filed or started a task. */
 export function runGateFiled(turn: number): void {

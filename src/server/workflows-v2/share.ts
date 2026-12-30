@@ -176,9 +176,12 @@ function fitExecution({ runner, model, effort }: Execution, models: ProviderMode
     return { runner: null, model: null, effort: null, cleared: [{ code: "provider_cleared", what: `the provider “${runner}”` }] };
   }
   const cleared: Fitted["cleared"] = [];
-  const known = models?.[runner ?? llmRunnerChoice().id];
-  const here = model === null || !known || isClaudeModelFamily(model)
-    || known.some((id) => coreModelId(id).toLowerCase() === coreModelId(model).toLowerCase());
+  const provider = runner ?? llmRunnerChoice().id;
+  const known = models?.[provider];
+  // "sonnet" and the like are in no list. Claude always has them, and no other provider ever does.
+  const here = model === null || (isClaudeModelFamily(model)
+    ? provider === "claude"
+    : !known || known.some((id) => coreModelId(id).toLowerCase() === coreModelId(model).toLowerCase()));
   if (!here) cleared.push({ code: "model_cleared", what: `the model “${model}”` });
   const kept = here ? model : null;
   const level = personaEffortLevels(runner, kept).find((item) => item === effort) ?? null;

@@ -14,6 +14,7 @@ import { tempDir } from "./temp-root.mjs";
 const dir = tempDir("mission-workflow-v2-share-");
 process.env.MISSION_HOME = dir;
 const { closeDb } = await import("../src/server/db.ts");
+const { setLlmConfig } = await import("../src/server/llm/config.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 
 let last: ShareHome | null = null;
@@ -262,6 +263,34 @@ test("warning: an effort that isn't here", async () => {
   const preview = await to.preview({ ...file, personas: [{ ...file.personas[0]!, effort: "extreme" }] });
   assert.match(messages(preview), /“Ann” uses the effort “extreme”, which isn't here/);
   assert.deepEqual([preview.personas[0]!.runner, preview.personas[0]!.effort], ["claude", null]);
+});
+
+test("warning: a Claude family name for a judge that runs on another provider", async (t) => {
+  t.after(() => setLlmConfig({ runner: "" }));
+  const byDefault = await oneJudge({ model: "sonnet" });
+  const onClaude = await oneJudge({ runner: "claude", model: "opus" });
+  const from = await home();
+  const overridden = await from.share(from.workflow("Overridden", [[{ persona: from.persona("Ann").id, override: { runner: "codex", model: "haiku" } }]]).id);
+  const to = await home();
+  assert.deepEqual(codes(await to.preview(byDefault)), []);
+
+  setLlmConfig({ runner: "codex" });
+  // Whether or not Codex says which models it has.
+  for (const models of [{ codex: ["gpt-5.5"] }, undefined]) {
+    to.known.models = models;
+    const preview = await to.preview(byDefault);
+    assert.deepEqual(codes(preview), ["model_cleared"]);
+    assert.match(messages(preview), /“Ann” uses the model “sonnet”, which isn't here\. It will use the default\./);
+    assert.equal(preview.personas[0]!.model, null);
+    assert.deepEqual(codes(await to.preview({ ...byDefault, personas: [{ ...byDefault.personas[0]!, runner: "codex" }] })), ["edited", "edited", "model_cleared"]);
+    const own = await to.preview(overridden);
+    assert.deepEqual(codes(own), ["model_cleared"]);
+    assert.equal(own.stages[0]![0]!.override, undefined);
+    const kept = await to.preview(onClaude);
+    assert.deepEqual([codes(kept), kept.personas[0]!.model], [[], "opus"]);
+  }
+  assert.equal((await to.import(byDefault)).created.personas, 1);
+  assert.equal((await to.import(byDefault)).created.personas, 0);
 });
 
 test("warning: a workflow's own choice for a judge that isn't here", async () => {

@@ -85,13 +85,16 @@ test("an untouched install has the Inbox mark, i and Settings > Inbox, lists the
   await page.keyboard.press("i");
   await expect(inbox).toHaveCount(0);
 
-  // Settings > Inbox is in the rail.
+  // Settings > Inbox is in the rail and opens on the default-on Inbox settings hub overview.
   await page.goto(`${daemon.baseURL}/#/settings/inbox`);
-  await expect(page.getByRole("region", { name: "Inbox", exact: true }).getByRole("checkbox", { name: "Reports" })).toBeChecked();
-  // Focused Inbox is on: the page says what appears now and offers Written detail, Concise first.
-  await expect(page.getByRole("region", { name: "Effective Inbox rules" })).toBeVisible();
+  const hub = page.getByRole("region", { name: "Inbox sections" });
+  await expect(hub).toBeVisible();
+  await hub.getByRole("button", { name: "Replies & reports", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "Reports", exact: true })).toBeChecked();
+  // Focused Inbox is on: Previews & summaries offers Written detail, Concise first.
+  await page.getByRole("tablist", { name: "Inbox sections" }).getByRole("tab", { name: "Previews & summaries", exact: true }).click();
   await expect(page.getByRole("radio", { name: "Concise" })).toBeChecked();
-  await capture(page.getByRole("region", { name: "Inbox", exact: true }), "01c-focused-inbox-settings", page);
+  await capture(page.locator(".settings-pane"), "01c-focused-inbox-settings", page);
 
   // Settings > Feature flags: the five are on by default, under Advanced, with nothing turned off.
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
@@ -141,8 +144,10 @@ test("an upgraded install that had turned reports out of the inbox keeps them ou
     return [config.inboxCategoriesSeeded, config.inbox.categories.reports];
   }).toEqual([true, false]);
   await page.goto(`${daemon.baseURL}/#/settings/inbox`);
-  const reports = page.getByRole("region", { name: "Inbox", exact: true }).getByRole("checkbox", { name: "Reports" });
+  await page.getByRole("region", { name: "Inbox sections" }).getByRole("button", { name: "Replies & reports", exact: true }).click();
+  const reports = page.getByRole("checkbox", { name: "Reports", exact: true });
   await expect(reports).not.toBeChecked();
-  await expect(page.getByRole("region", { name: "Inbox", exact: true }).getByRole("checkbox", { name: "Session control requests" })).toBeChecked();
-  await capture(page.getByRole("region", { name: "Inbox", exact: true }), "04-upgrade-reports-kept-out", page);
+  await page.getByRole("tablist", { name: "Inbox sections" }).getByRole("tab", { name: "Rows to answer", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "Session control requests" })).toBeChecked();
+  await capture(page.locator(".settings-pane"), "04-upgrade-reports-kept-out", page);
 });

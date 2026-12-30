@@ -56,10 +56,10 @@ test("the preview redraws as items are toggled, and never navigates", async ({
   await expect(card).toBeVisible();
 
   // Every registry item has a reachable checkbox, and the LAST one is reachable too.
-  // Twenty-three in Board cards: twenty-one card items (including both compact progress meters,
-  // the jump shortcut, the workflow-details switch, the resident marker and the five blocker
-  // items) plus the two resident name styles.
-  await expect(panel.getByRole("checkbox")).toHaveCount(23);
+  // Twenty-four in Board cards: twenty-two card items (including Work stream, both compact
+  // progress meters, the jump shortcut, the workflow-details switch, the resident marker and
+  // the five blocker items) plus the two resident name styles.
+  await expect(panel.getByRole("checkbox")).toHaveCount(24);
   await expect(panel.getByRole("group", { name: "Board card: Resident name with call sign" })
     .getByRole("checkbox")).toHaveCount(2);
   await expect(panel.getByRole("heading", { name: "Board card" })).toBeVisible();

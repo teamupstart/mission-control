@@ -97,13 +97,15 @@ test("the cards say what is in effect", () => {
 });
 
 test("the hub is drawn only while its flag and Focused Inbox are on", () => {
-  assert.equal(inboxSettingsHubDrawn({ enableAll: false, overrides: {} }), false, "a preview is off on an untouched install");
+  assert.equal(inboxSettingsHubDrawn({ enableAll: false, overrides: {} }), true, "on by default on an untouched install");
   assert.equal(inboxSettingsHubDrawn(flags()), true);
+  assert.equal(inboxSettingsHubDrawn(flags({ "inbox-settings-hub": false })), false);
   assert.equal(inboxSettingsHubDrawn(flags({ "focused-inbox": false })), false);
 
-  const untouched = render({ enableAll: false, overrides: {} });
-  assert.match(untouched, /What appears right now/);
-  assert.doesNotMatch(untouched, /display-hub/);
+  const hubOff = render({ enableAll: false, overrides: { "inbox-settings-hub": false } });
+  assert.match(hubOff, /What appears right now/);
+  assert.doesNotMatch(hubOff, /display-hub/);
+  assert.match(render({ enableAll: false, overrides: {} }), /display-hub/);
   assert.match(render(flags({ "focused-inbox": false })), /Inbox categories/);
 });
 

@@ -727,7 +727,7 @@ by default, and each is searchable from the palette. A category that is off leav
 its tabs and its counts without resolving anything. Its Reports checkbox starts from the alert
 popover's old **Agent reports are listed in the inbox** switch. The categories are part of the
 `ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories). The
-`inbox-settings-hub` preview splits this page into
+`inbox-settings-hub` flag (on by default) splits this page into
 [an overview and pages](attention-and-alerts.md#focused-inbox).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
@@ -837,7 +837,8 @@ takes the place of its monorepo entry while still keeping the default. Clearing 
 entry keeps only the default; removing it can reveal the monorepo's addition again.
 Subdirectories are legitimate keys.
 
-With the **Resident standing instructions** preview enabled, the **Every Resident** editor
+With **Resident standing instructions** (`resident-standing-instructions`, on by default under
+**Settings > Feature flags > Advanced**), the **Every Resident** editor
 sits between **Every repository** and **Repositories**. It accepts up to 8,000 characters
 of Markdown and applies to new resident sessions, including residents without repositories.
 Mission Control sends repository instructions first, then this shared text, then the resident's

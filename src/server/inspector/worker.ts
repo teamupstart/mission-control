@@ -1,4 +1,5 @@
-import { resolveMaxDiffBytes, runInspectorReview, INSPECTOR_VERDICT_JSON_SCHEMA } from "./review-core.ts";
+import { agyReviewBytes, chunkedReview } from "./chunked-review.ts";
+import { prepareInspectorReview, resolveMaxDiffBytes, runInspectorReview, INSPECTOR_VERDICT_JSON_SCHEMA } from "./review-core.ts";
 import { INSPECTOR_DENY_PATHS } from "@shared/repository-policy.ts";
 import { codeRabbitEnabled } from "../shipping/config.ts";
 import { observeCodeRabbit } from "./code-rabbit.ts";
@@ -22,6 +23,7 @@ import {
   upsertInspectorComment,
 } from "../db.ts";
 import { AgyEmptyResponseError } from "../llm/gemini-agy.ts";
+import { providerFailureKind } from "../llm/provider-failure.ts";
 import { createLimiter, runStructured, parseModelReply } from "../llm/structured.ts";
 import { llmRunner } from "../llm/index.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
@@ -42,11 +44,11 @@ import type {
 } from "@shared/types.ts";
 import type { PipelineRun } from "@shared/pipeline.ts";
 import type { InspectorConfig } from "@shared/protocol.ts";
-import { getInspectorConfig, inspectorCheckout, liveInspectorExecution } from "./config.ts";
+import { getInspectorConfig, inspectorCheckout, inspectorRunner, liveInspectorExecution } from "./config.ts";
 import { inspectorRecoveryConsent, inspectorReviewBudget, inspectorReviewLimitError } from "./review-allowance.ts";
 import { readBrief } from "./brief.ts";
 import { changedPaths, commentableLines } from "./diff-lines.ts";
-import { buildReplyPrompt, promptedOpenRows } from "./prompt.ts";
+import { buildReviewPrompt, buildReplyPrompt, promptedOpenRows } from "./prompt.ts";
 import {
   CLEAN_REVIEW_FINGERPRINT,
   formatMarker,
@@ -280,12 +282,15 @@ async function inspectorCall(
   let failureKind: "persistent" | "empty-response" = "persistent";
   return {
     repositoryReads: !!options.grant,
+    runnerId: execution.runner.id,
     get failureKind() { return failureKind; },
-    async run(prompt: string): Promise<string> {
+    async run(prompt: string, deadline?: number): Promise<string> {
       let firstEmpty: AgyEmptyResponseError | undefined;
       for (;;) {
         try {
-          const text = await runner.run(prompt, options);
+          const remaining = deadline === undefined ? timeoutMs : deadline - Date.now();
+          if (remaining <= 0) throw new Error("Inspector review time budget exhausted");
+          const text = await runner.run(prompt, { ...options, timeoutMs: remaining });
           if (firstEmpty) console.info(`[inspector] ${role} recovered on fresh session: ${firstEmpty.message}`);
           return text;
         } catch (error) {
@@ -375,7 +380,7 @@ function emptyResponse(pr: FailureState): boolean {
  */
 export function pushEndsTheWait(pr: FailureState): boolean {
   if (pr.lastFailKind === "transient") return false;
-  if (pr.lastFailKind === "push-fixable" || emptyResponse(pr)) return true;
+  if (pr.lastFailKind === "push-fixable" || pr.lastFailKind === "too-large" || emptyResponse(pr)) return true;
   return pr.failCount < PUSH_UNPARK_MAX_FAILURES;
 }
 
@@ -491,13 +496,13 @@ function noteFailure(
   // review resets it before a pending resolution or clean publication fails.
   const kind = typeof failure === "string" ? failure : "transient";
   const failCount = (getInspectorPr(pr.key)?.failCount ?? pr.failCount) + (kind === "transient" ? 0 : 1);
-  const nextAttemptAt = typeof failure !== "string"
+  const nextAttemptAt = failure === "too-large" ? null : typeof failure !== "string"
     ? Math.min(now + 90_000, transientRetryAt(failure, now))
     : failure === "push-fixable" ? now + BACKOFF_CEILING_MS
     : failure === "empty-response" ? now + Math.min(backoffMs(failCount), 15 * 60_000)
     : now + backoffMs(failCount);
   reason = scrubSecrets(reason.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim().slice(0, 500);
-  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${new Date(nextAttemptAt).toISOString()} ${reason}`);
+  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${nextAttemptAt === null ? "blocked" : new Date(nextAttemptAt).toISOString()} ${reason}`);
   updateInspectorPr(
     pr.key,
     { lastError: reason, failCount, lastFailKind: kind, nextAttemptAt },
@@ -838,7 +843,7 @@ async function processPr(
   const tick: TickState = { failed: false };
   const sweepRealStart = Date.now();
   const clock = (): number => now + Math.max(0, Date.now() - sweepRealStart);
-  const backedOff = pr.nextAttemptAt !== null && now < pr.nextAttemptAt;
+  const backedOff = pr.lastFailKind === "too-large" || (pr.nextAttemptAt !== null && now < pr.nextAttemptAt);
 
   if (backedOff && pr.lastFailKind === "transient") return false;
   const dir = inspectorCheckout(pr);
@@ -941,8 +946,9 @@ async function processPr(
   if (s.headSha && s.headSha !== pr.lastAttemptSha) {
     updateInspectorPr(pr.key, {
       lastAttemptSha: s.headSha,
+      emptyReviewBytes: null, emptyReviewCount: 0,
       ...(unpark ? { nextAttemptAt: null } : {}),
-      ...(unpark && emptyResponse(pr) ? { lastError: null, lastFailKind: null, failCount: 0 } : {}),
+      ...(unpark && (emptyResponse(pr) || pr.lastFailKind === "too-large") ? { lastError: null, lastFailKind: null, failCount: 0 } : {}),
     }, now);
   }
   if (!unpark && backedOff) return false;
@@ -1444,7 +1450,14 @@ async function reviewRound(
   const threads = ourThreads(s, login);
   reconcilePosting(rows, threads, now);
 
+  const block = () => noteFailure(pr,
+    "This change is too large for the Inspector. A complete review was not possible. Push a smaller change or confirm a waiver for this head in Runs.",
+    tick, "too-large");
   const diffRes = await readDiff();
+  if ((diffRes.tooLarge || diffRes.value?.truncated) && inspectorRunner(cfg).id === "gemini") {
+    console.info(`[inspector] ${pr.key} incomplete diff, no prompt sent promptBytes=0 chunks=0`);
+    return block();
+  }
   if (!diffRes.ok || !diffRes.value) {
     // A diff too large to buffer is not a transient failure - the same request returns
     // the same bytes forever - so it goes straight to the backoff ceiling instead of
@@ -1496,28 +1509,56 @@ async function reviewRound(
     if (error instanceof LiveRunDraining) return false;
     return noteFailure(pr, `The inspector failed: ${String(error)}`, tick);
   }
-  const result = await runInspectorReview({
+  const input = prepareInspectorReview({
     repoRoot: pr.repoRoot, prTitle: s.title, prBody: s.body,
     diff, diffTruncated: truncated, changedPaths: paths, open, round: pr.round + 1,
-  }, call.run, call.repositoryReads).catch((error: unknown) => {
-    if (error instanceof LiveRunDraining) return null;
-    throw error;
   });
-  if (!result) return false;
-  if (result.kind !== "ok") {
-    // A transient failure must NEVER advance the head sha: doing so would record this
-    // push as reviewed and the PR would never be looked at again.
-    return noteFailure(pr, result.reason, tick, call.failureKind);
+  const prompt = buildReviewPrompt(input, call.repositoryReads);
+  const promptBytes = agyReviewBytes(prompt);
+  const previous = call.runnerId === "gemini" && pr.lastAttemptSha === s.headSha && pr.emptyReviewBytes === promptBytes
+    ? pr.emptyReviewCount ?? 0 : 0;
+  let verdict: InspectorVerdict | null = null;
+  let serial = false;
+  try {
+    if (previous < 3) {
+      const result = await runInspectorReview(prompt, call.run);
+      if (result.kind === "ok") verdict = result.value;
+      const count = call.failureKind === "empty-response" ? previous + 1 : 0;
+      if (count || pr.emptyReviewCount) {
+        updateInspectorPr(pr.key, { emptyReviewBytes: count ? promptBytes : null, emptyReviewCount: count }, clock());
+      }
+      if (result.kind !== "ok" && count < 3) return noteFailure(pr, result.reason, tick, call.failureKind);
+    }
+    if (!verdict) {
+      serial = true;
+      verdict = await chunkedReview(input, call.run, pr.key, promptBytes, TIMEOUT_MS);
+      if (!verdict) return block();
+    }
+  } catch (error) {
+    if (error instanceof LiveRunDraining) return false;
+    if (serial) {
+      // Keep the three-empty streak so the next attempt goes straight to
+      // serial review. Never log a provider's raw error or reuse the original
+      // whole-prompt failure kind for a different request.
+      const kind = providerFailureKind(error);
+      const reason = kind === "authentication" ? "Gemini account access refused"
+        : kind === "token_exhausted" ? "Gemini quota or token limit reached"
+        : kind === "turn_limit" ? "Gemini turn limit reached"
+        : error instanceof Error && /timed out|time budget exhausted/i.test(error.message) ? "request timed out"
+        : "runner or connection failure";
+      return noteFailure(pr, `Inspector serial review interrupted: ${reason}.`, tick);
+    }
+    throw error;
   }
 
-  // A recovery slot is for current content. A push, retarget, or closure during the
-  // model call leaves the slot unspent and the next sweep observes the new state.
-  if (recovering) {
+  // A push, retarget or closure during a serial or allowance recovery review
+  // leaves the slot unspent. Only apply findings to the original comparison.
+  if (recovering || serial) {
     const fresh = await fetchPrRefs(dir, pr.owner, pr.repo, pr.number);
     if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the recovery review's current head and base", tick, fresh.transient);
     if (fresh.value.state !== "OPEN" || fresh.value.headSha !== s.headSha ||
       fresh.value.baseSha !== s.baseSha || fresh.value.baseRefName !== s.baseRefName ||
-      !inspectorRecoveryConsent(pr)) return false;
+      (recovering && !inspectorRecoveryConsent(pr))) return false;
   }
 
   const round = pr.round + 1;
@@ -1527,7 +1568,7 @@ async function reviewRound(
     prompted: new Set(promptedOpenRows(open).map((c) => c.fingerprint)),
     maxComments: cfg.maxCommentsPerRound,
     round,
-    verdict: result.value as InspectorVerdict,
+    verdict,
     lines: commentableLines(diff),
     existing: rows,
     threads,
@@ -1668,6 +1709,7 @@ async function reviewRound(
       reviewedBaseSha: s.baseSha || null,
       reviewPosture: inspectorPosture(cfg, pr.cwd, pr.repoRoot),
       round,
+      emptyReviewBytes: null, emptyReviewCount: 0,
       reviewComplete: plan.droppedOffDiff === 0 && plan.droppedOverCap === 0,
       cleanReviewHeadSha: null,
       lastReviewedAt: now,

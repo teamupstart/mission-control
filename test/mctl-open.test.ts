@@ -142,7 +142,7 @@ test("the daemon lists each item once: a task with a session is the session, a r
   const { targets } = openTargets(registry(FIXTURE));
   assert.ok(OpenTargetListSchema.safeParse({ targets }).success);
   assert.deepEqual(targets.map((t) => `${t.kind}:${t.name}`), [
-    "session:Granite", "session:Doc Gardener", "task:Tidy the backlog", "profile:Release Watcher", "profile:Sidekick",
+    "session:Granite", "session:Doc Gardener", "task:Tidy the backlog", "profile:Release Watcher", "profile:Sidekick", "stream:Default",
   ]);
   assert.equal(targets[0]!.needsYou, true);
   assert.deepEqual(targets[0]!.aliases, ["sdk-a", "Add the ls command"]);
@@ -263,6 +263,7 @@ test("no target: a terminal gets the picker, anything else exits 2 naming the ar
     "Tidy the backlog | task, backlog task",
     "Release Watcher | profile, resident profile",
     "Sidekick | profile, built-in resident profile",
+    "Default | stream, work stream",
   ]);
   assert.match(choose.errText(), /Opened Tidy the backlog/);
 
@@ -366,6 +367,7 @@ test("a resident run's task is its profile, and a backlog task's call sign is an
 
 test("an empty list, an unreadable answer and a task id shared by sessions each exit as documented", async () => {
   const empty = harness({ sessions: [], tasks: [], profiles: [] }, {
+    fetch: async () => Response.json({ targets: [] }),
     stdinIsTty: true, stdoutIsTty: true, pick: async () => assert.fail("the picker must not open on an empty list"),
   });
   assert.equal(await runCli(["open"], empty.io), 1);

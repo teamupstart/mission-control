@@ -11030,9 +11030,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
     const operatorRequest = sessionControlCallerRefusal(c) === null;
-    if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
-    }
     if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
       return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
     }
@@ -11047,7 +11044,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
     }
     if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign a work stream during dispatch." }, 403);
+      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
     }
     const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.

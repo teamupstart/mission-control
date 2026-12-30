@@ -153,7 +153,7 @@ function laterRoundBar(round: number): string[] {
   ];
 }
 
-export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = false): string {
+export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = false, assignment?: string): string {
   const lines: string[] = [POLICY, ""];
 
   lines.push("## The brief");
@@ -269,9 +269,9 @@ export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = fa
   lines.push(...laterRoundBar(input.round));
 
   lines.push(
-    input.diffTruncated
+    assignment ?? (input.diffTruncated
       ? "## The diff (TRUNCATED for length - do not conclude anything from its absence)"
-      : "## The diff",
+      : "## The diff"),
   );
   lines.push(...fence("diff", input.diff));
 

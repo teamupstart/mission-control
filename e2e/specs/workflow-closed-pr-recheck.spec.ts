@@ -46,12 +46,14 @@ const PR_URL = `https://github.com/owner/repo/pull/${PR_NUMBER}`;
 const FAILED_HEAD = "f".repeat(40);
 const FINDING = "Repair the edge before the gate can pass";
 
-async function shoot(page: Page, target: Page | Locator, name: string): Promise<void> {
+async function shoot(page: Page, target: Page | Locator, name: string, keepTooltip = false): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
   // Off every control first: a focused button keeps its tooltip bubble open over the header.
-  await page.mouse.move(0, 0);
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  if (!keepTooltip) {
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  }
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
   console.log(`CAPTURED e2e/.artifacts/workflow-closed-pr-recheck/${name}.png`);
 }
@@ -836,6 +838,10 @@ test.describe("Inspector waiver", () => {
     })).status, { endpoint, data })).toBe(400);
     const waive = header.getByRole("button", { name: "Waive Inspector for this head" });
     await shoot(dashboard, header, "large-block");
+    await waive.hover();
+    await expect(dashboard.locator(".tooltip")).toContainText("this commit and run only. Other checks still apply.");
+    await expect(dashboard.locator(".tooltip")).toBeVisible();
+    await shoot(dashboard, dashboard, "large-waiver-tooltip", true);
     await waive.click();
     const modal = dashboard.getByRole("dialog", { name: "Waive GitHub Inspector?" });
     await expectContentClearsBorder(modal);

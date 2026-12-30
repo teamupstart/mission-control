@@ -4232,15 +4232,17 @@ export function WorkflowRunView({
 
         <div className="wf-run-actions">
           {waiverHead && onWaiveInspector && (
-            <button type="button" className="btn btn-ghost" disabled={isActionPending("waive-inspector")}
-              onClick={() => onConfirm({
-                title: "Waive GitHub Inspector?",
-                body: `Skip the missing review of ${waiverHead.key} at ${waiverHead.head} for this run only. Check the changes yourself first. Open findings and other gates still apply. This does not authorize automatic merge.`,
-                confirmLabel: "Waive review",
-                confirmHint: "Check the current head and finish without a clean Inspector review if all other gates pass",
-                danger: true,
-                onConfirm: () => onWaiveInspector(waiverHead.key, waiverHead.head),
-              })}>Waive Inspector for this head</button>
+            <Tooltip label="Confirm a waiver for this commit and run only. Other checks still apply.">
+              <button type="button" className="btn btn-ghost" disabled={isActionPending("waive-inspector")}
+                onClick={() => onConfirm({
+                  title: "Waive GitHub Inspector?",
+                  body: `Skip the missing review of ${waiverHead.key} at ${waiverHead.head} for this run only. Check the changes yourself first. Open findings and other gates still apply. This does not authorize automatic merge.`,
+                  confirmLabel: "Waive review",
+                  confirmHint: "Check the current head and finish without a clean Inspector review if all other gates pass",
+                  danger: true,
+                  onConfirm: () => onWaiveInspector(waiverHead.key, waiverHead.head),
+                })}>Waive Inspector for this head</button>
+            </Tooltip>
           )}
           {judgeRepairBlock && !stageLedger && onToggleNodesDisabled && (
             <Tooltip label="Leave this judge out for the rest of the run and continue the review">

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SetupChecksSnapshot } from "../../src/shared/setup-catalog.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectRowStatus, setupRow } from "../fixtures/setup-panel.ts";
 
@@ -70,6 +71,7 @@ for (const enabled of [false, true]) {
     const snapshot = await checks.json() as SetupChecksSnapshot;
     expect(snapshot.rows.some(({ rowId }) => rowId.source === "dependency" && rowId.id === "factory-droid-cli"))
       .toBe(enabled);
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: "Dispatch" }).click();
     const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
     const agent = dialog.getByRole("combobox", { name: "Agent", exact: true });

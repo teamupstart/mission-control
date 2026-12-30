@@ -495,6 +495,44 @@ test("UiConfigPatchSchema does not let external callers reset lineHiddenDefaultA
     UiConfigPatchSchema.parse({ lineHidden: false, lineHiddenDefaultApplied: false }),
     { lineHidden: false },
   );
+  assert.equal(UiConfigPatchSchema.safeParse({ workflowStallDefaultApplied: false }).success, false);
+  assert.deepEqual(
+    UiConfigPatchSchema.parse({ inbox: { workflowRuns: { stallMinutes: 15 } }, workflowStallDefaultApplied: false }),
+    { inbox: { workflowRuns: { stallMinutes: 15 } } },
+  );
+});
+
+test("a saved 15-minute workflow stall threshold upgrades to 30 once, keeps other values, and preserves a later explicit 15", () => {
+  // Pre-upgrade profile with saved prior default 15 and no marker upgrades to 30 once.
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "board",
+    inbox: { workflowRuns: { stallMinutes: 15, alerts: "hard" } },
+  });
+  const upgraded = getUiConfig();
+  assert.equal(upgraded.inbox.workflowRuns.stallMinutes, 30);
+  assert.equal(upgraded.inbox.workflowRuns.alerts, "hard", "sibling workflowRuns fields survive migration");
+  assert.equal(upgraded.workflowStallDefaultApplied, true);
+
+  const stored = getAppConfig(APP_CONFIG_ENTRIES.ui) as Record<string, unknown>;
+  assert.equal(stored.workflowStallDefaultApplied, true);
+  assert.equal((stored.inbox as { workflowRuns: { stallMinutes: number } }).workflowRuns.stallMinutes, 30);
+
+  // Explicitly setting 15 after the upgrade sticks across restarts.
+  setUiConfig({ inbox: { workflowRuns: { stallMinutes: 15 } } });
+  closeDb();
+  const explicit15 = getUiConfig();
+  assert.equal(explicit15.inbox.workflowRuns.stallMinutes, 15);
+  assert.equal(explicit15.workflowStallDefaultApplied, true);
+
+  // A pre-upgrade profile with any other chosen value keeps that value untouched.
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "board",
+    inbox: { workflowRuns: { stallMinutes: 20, alerts: "all" } },
+  });
+  const kept = getUiConfig();
+  assert.equal(kept.inbox.workflowRuns.stallMinutes, 20);
+  assert.equal(kept.inbox.workflowRuns.alerts, "all");
+  assert.equal(kept.workflowStallDefaultApplied, true);
 });
 
 test("a Disabled Line stored as lineDensity \"hidden\" by #1399 is moved to lineHidden, not refused", () => {

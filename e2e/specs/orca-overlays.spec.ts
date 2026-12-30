@@ -5,7 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { expectDashboardReady, waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { holdToTalk, runningAgent } from "../fixtures/voice-cards.ts";
@@ -179,6 +179,7 @@ function daemonToken(daemon: DaemonHandle): string {
 }
 
 async function dispatchFakeSession(page: Page, daemon: DaemonHandle, goal: string): Promise<string> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
@@ -832,6 +833,7 @@ async function verifyCoreOverlaysForSkin(
   await expect(inbox).toBeHidden();
 
   // ---- 2. Dispatch Modal & Guided Dispatch ----
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dispatch = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dispatch).toBeVisible();

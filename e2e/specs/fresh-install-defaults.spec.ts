@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 
 import type { Page } from "@playwright/test";
 
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
@@ -79,6 +80,7 @@ test("a new installation opens the dashboard on the Board layout", async ({ page
 
 test("a new installation runs Foreman in Live mode", async ({ dashboard, daemon }) => {
   await dashboard.goto(daemon.baseURL);
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: /Foreman - the auto-responder/ }).click();
   const popover = dashboard.getByRole("dialog", { name: "Foreman settings" });
   await expect(popover).toBeVisible();

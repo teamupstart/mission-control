@@ -880,7 +880,7 @@ export function workflowInboxRows(
     const { sessionId } = run;
     const session = sessionId && reviewSessionById.get(sessionId);
     if (!session || claimedRuns.has(run.id)) continue;
-    const attention = liveWorkflowAttention(run, session);
+    const attention = liveWorkflowAttention(run, session, input.now);
     if (!attention) continue;
     // A hidden or deferred stop must not resurface as a parked stall or session backstop.
     claimedRuns.add(run.id);

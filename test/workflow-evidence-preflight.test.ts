@@ -2234,13 +2234,13 @@ test("unchanged, busy and stalled capture repairs keep multi-MB submissions unop
   session.state = "idle";
   await assertPreparationSkipsPayload(t, () => h.manager.sweepResumptions(idleAt));
   await h.manager.stop(); h.manager.start();
-  await h.manager.sweepResumptions(idleAt + 15 * 60_000 - 1);
+  await h.manager.sweepResumptions(idleAt + 30 * 60_000 - 1);
   assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"pending"/);
-  await h.manager.sweepResumptions(idleAt + 15 * 60_000);
+  await h.manager.sweepResumptions(idleAt + 30 * 60_000);
   assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"stalled"/);
   await assertPreparationSkipsPayload(t, async () => {
-    await h.manager.sweepResumptions(idleAt + 16 * 60_000);
-    await h.manager.sweepResumptions(idleAt + 17 * 60_000);
+    await h.manager.sweepResumptions(idleAt + 31 * 60_000);
+    await h.manager.sweepResumptions(idleAt + 32 * 60_000);
   });
   assert.equal(h.store.listSubmissions(h.run.id).length, 1);
   assert.equal(h.injected.length, 1);
@@ -2272,15 +2272,58 @@ for (const heldBy of ["working", "permission"] as const) {
     await h.manager.sweepResumptions(started + 50 * 60_000);
     settle();
     await h.manager.sweepResumptions(started + 51 * 60_000);
-    await h.manager.sweepResumptions(started + 66 * 60_000 - 1);
+    await h.manager.sweepResumptions(started + 81 * 60_000 - 1);
     assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"pending"/,
       "a busy or permission interval must reset the idle allowance, including across restart");
-    await h.manager.sweepResumptions(started + 66 * 60_000);
+    await h.manager.sweepResumptions(started + 81 * 60_000);
     assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"stalled"/);
     assert.equal(h.store.listSubmissions(h.run.id).length, 1);
     assert.equal(h.injected.length, 1);
   });
 }
+
+test("capture repair idle allowance holds during an active declared wait and resumes once expectedBy passes", async (t) => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  setUiConfig({ inbox: { workflowRuns: { stallMinutes: 5 } } });
+  const id = "capture-idle-awaiting";
+  const h = await captureFailureHarness(t, id);
+  await waitFor(() => h.store.listDeliveries(h.run.id).some((d) => d.state === "delivered"), "no delivery");
+  const session = h.registry.getSession(id)!;
+  const started = Date.now() + 60_000;
+  // First observe plain idle so idleSince is recorded, then declare a wait that must reset it.
+  session.state = "idle";
+  await h.manager.sweepResumptions(started);
+  assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), new RegExp(`"idleSince":${started}`));
+
+  const expectedBy = started + 45 * 60_000;
+  session.awaiting = {
+    id: "wait-capture",
+    what: "Long verification run",
+    wakeSource: "command",
+    startedAt: started + 60_000,
+    updatedAt: started + 60_000,
+    expectedBy,
+    referenceUrl: null,
+    details: null,
+  };
+
+  // Even past the 30-minute idle limit, an active wait keeps the repair pending and resets idleSince.
+  await h.manager.sweepResumptions(started + 60_000);
+  await h.manager.sweepResumptions(expectedBy - 1);
+  assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"pending"/);
+  assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"idleSince":null/);
+
+  // Once expectedBy passes, the wait stops holding and the fixed 30-minute idle limit applies
+  // (unaffected by the 5-minute inbox.workflowRuns.stallMinutes UI setting).
+  await h.manager.sweepResumptions(expectedBy);
+  assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"pending"/);
+  await h.manager.sweepResumptions(expectedBy + 30 * 60_000 - 1);
+  assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"pending"/);
+  await h.manager.sweepResumptions(expectedBy + 30 * 60_000);
+  assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"stalled"/);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  assert.equal(h.injected.length, 1);
+});
 
 test("capture repair observes intervening activity even when the session settles between sweeps", async (t) => {
   const id = "capture-idle-intervening-activity";
@@ -2293,7 +2336,7 @@ test("capture repair observes intervening activity even when the session settles
   session.lastActivity = idleAt + 10 * 60_000;
   await h.manager.sweepResumptions(idleAt + 20 * 60_000);
   assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"pending"/);
-  await h.manager.sweepResumptions(idleAt + 35 * 60_000);
+  await h.manager.sweepResumptions(idleAt + 50 * 60_000);
   assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"stalled"/);
 });
 
@@ -2329,7 +2372,7 @@ for (const replace of [false, true]) test(`unrelated evidence preserves capture 
     assert.equal(h.store.listSubmissions(h.run.id).length, 2);
     assert.equal(h.store.latestSubmission(h.run.id)?.segment, 1);
   } else {
-    await h.manager.sweepResumptions(idleAt + 15 * 60_000);
+    await h.manager.sweepResumptions(idleAt + 30 * 60_000);
     assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"stalled"/);
   }
   assert.equal(h.injected.length, 1);

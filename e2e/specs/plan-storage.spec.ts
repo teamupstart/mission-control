@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -267,6 +268,7 @@ test("local plans preserve preferences, require final human approval and release
   const enable = await fetch(`${daemon.baseURL}/api/skills/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true, skills: { "html-plans": true, "phased-plan": true } }) });
   expect(enable.ok).toBe(true);
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo); await dashboard.keyboard.press("Escape");

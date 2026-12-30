@@ -1739,6 +1739,14 @@ export function sessionActionWaitsOnOperator(
   return reason != null && SESSION_ACTION_OPERATOR_WAIT_REASONS.includes(reason);
 }
 
+/**
+ * Shipped idle threshold (in minutes) before a quiet workflow run counts as stalled.
+ * Shared by the Inbox stall-threshold default (`inbox.workflowRuns.stallMinutes`) and the
+ * fixed evidence capture repair idle allowance (`WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS`),
+ * while leaving the repair allowance independent of any saved operator UI override.
+ */
+export const WORKFLOW_STALL_DEFAULT_MINUTES = 30;
+
 type AttentionRun = Partial<Pick<WorkflowRunSummary, "phase">> & Pick<WorkflowRunSummary,
   "status" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "attention" | "infrastructureFailure">;
 
@@ -4577,6 +4585,8 @@ export interface WorkflowDetail {
 }
 
 export interface WorkflowBinding {
+  /** Commands omitted by default on subsequent runs of this binding. */
+  defaultDisabledNodeIds?: string[];
   /** Durable attribution survives session removal and pool reuse. */
   ownerTaskId?: string;
   ownerWorkUnitId?: string;
@@ -4884,7 +4894,7 @@ export type WorkflowRecoveryOperation =
   | "prepare-pr" | "recheck-inspector" | "restart-full" | "cancel" | "run-again";
 
 export interface WorkflowRunRecovery {
-  operations: WorkflowRecoveryOperation[];
+  operations: (WorkflowRecoveryOperation | "set-nodes-disabled")[];
   primary: Exclude<WorkflowRecoveryOperation, "cancel" | "restart-full"> | null;
   triage: "resubmit" | "retry" | "restart-full" | "cancel" | null;
   phaseKnown: boolean;

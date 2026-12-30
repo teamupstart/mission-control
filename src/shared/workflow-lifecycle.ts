@@ -3,6 +3,7 @@ import type { WorkflowCompletionPolicy, WorkflowInspectorGateState, WorkflowRun 
 import {
   WORKFLOW_RUN_SPENT_PHASES,
   WORKFLOW_RUN_TERMINAL_STATUSES,
+  WORKFLOW_STALL_DEFAULT_MINUTES,
   type WorkflowGateWaitReason,
   type WorkflowJson,
   type WorkflowRunStatus,
@@ -727,7 +728,7 @@ export interface WorkflowCaptureFailure {
 
 export const WORKFLOW_CAPTURE_REPAIR_LIMIT = 3;
 export const WORKFLOW_MAPPING_RECOVERY_DELAYS = [30_000, 120_000] as const;
-export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = 15 * 60_000;
+export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = WORKFLOW_STALL_DEFAULT_MINUTES * 60_000;
 export const REVIEWED_BASE_CHANGED_CODE = "reviewed_base_changed" as const;
 export const PULL_REQUEST_DRAFT_MISSING_CODE = "pull_request_draft_missing" as const;
 export const PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE = "pull_request_draft_stale_checkout" as const;

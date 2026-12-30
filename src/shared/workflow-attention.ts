@@ -6,6 +6,7 @@ import {
   WORKFLOW_INSPECTOR_ENTRY_PHASE, blockedPhaseClause, workflowCheckCleanupBlock, workflowResumption,
 } from "./workflow-lifecycle.ts";
 import { recoveryKey } from "./workflow-recovery-moves.ts";
+import { isAwaiting } from "./session.ts";
 import type { Session } from "./types.ts";
 
 export interface WorkflowAttention {
@@ -30,7 +31,7 @@ export interface WorkflowRunWork {
 interface AttentionContext {
   now: number;
   thresholdMs: number;
-  session: (Pick<Session, "id" | "state" | "lastActivity"> & { noteKey: string }) | null;
+  session: (Pick<Session, "id" | "state" | "lastActivity"> & Partial<Pick<Session, "awaiting">> & { noteKey: string }) | null;
   gateState?: WorkflowJson | null;
   offerKey?: string;
   /** Read only when a running run would otherwise stall. */
@@ -55,11 +56,13 @@ export function workflowOwnerWorking(state: Session["state"] | undefined): boole
 /** Apply the session side of a published verdict while its matching run update is in flight. */
 export function liveWorkflowAttention(
   run: WorkflowRunSummary,
-  session: Pick<Session, "id" | "state"> | null | undefined,
+  session: (Pick<Session, "id" | "state"> & Partial<Pick<Session, "awaiting">>) | null | undefined,
+  now = Date.now(),
 ): WorkflowAttention | null {
   if (!session || session.id !== run.sessionId || session.state === "exited") return null;
   const attention = run.attention;
-  if (attention && (attention.need === "stall" || attention.deferWhileWorking) && workflowOwnerWorking(session.state)) return null;
+  if (attention && (attention.need === "stall" || attention.deferWhileWorking)
+      && (workflowOwnerWorking(session.state) || isAwaiting(session, now))) return null;
   return attention ?? null;
 }
 
@@ -72,8 +75,10 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
 
   const { id, status, phase, round, updatedAt } = run;
   const working = workflowOwnerWorking(session.state);
+  const awaiting = isAwaiting(session, ctx.now);
+  const ownerBusy = working || awaiting;
   const since = Math.max(updatedAt, session.lastActivity ?? 0, run.wakeAt ?? 0);
-  const stillProgressing = working || ctx.now - since <= ctx.thresholdMs;
+  const stillProgressing = ownerBusy || ctx.now - since <= ctx.thresholdMs;
   if (status === "blocked") {
     if (run.infrastructureFailure?.retryAt != null) return null;
     const record = { status, phase, gateState: ctx.gateState ?? null };
@@ -95,7 +100,7 @@ export function workflowRunAttention(run: WorkflowRunSummary, ctx: AttentionCont
   if (!workflowRunIsOpen(status)) return null;
   if (workflowRunOwesAction(run)) {
     const manual = status === "waiting_for_session" && !sessionActionWaitsOnOperator(run.actionWait);
-    if (manual && working) return null;
+    if (manual && ownerBusy) return null;
     const cause = manual ? "waiting for resubmission"
       : run.actionWait === "pull_request_wrong_branch" ? "pull request on the wrong branch"
       : run.actionWait === "pull_request_wrong_repository" ? "pull request in the wrong repository"

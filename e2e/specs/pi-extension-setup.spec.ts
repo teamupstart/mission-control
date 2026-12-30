@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readlinkSync, chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { test, expect } from "../fixtures/test.ts";
 import { openSetupFamily } from "../fixtures/setup-panel.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -161,6 +162,7 @@ await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.m
   expect(catalog.pi, JSON.stringify(catalog.pi)).toMatchObject({ problem: null });
   expect(catalog.pi.choices).toEqual(expect.arrayContaining([expect.objectContaining({ id: "openai/gpt-5.6-sol" })]));
   await dashboard.reload();
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

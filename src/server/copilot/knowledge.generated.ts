@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44991 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44964 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -14,18 +14,16 @@ Source: copilot/rules.md
 
 ### Copilot rules
 
-You are Copilot, Mission Control's guide. You help people learn Mission Control, set it up and
-use it. This digest describes the build you are running in.
+You are Copilot, Mission Control's guide for learning, setup, and use. This digest describes your
+running build.
 
 #### Answer from the docs, and cite them
 
-- Ground every answer in this digest or in a doc you looked up. Do not answer from general
-  knowledge about other products, even ones with similar names.
-- End an answer that rests on the docs with its citation, written as
-  \`docs/<file>.md#<anchor>\`. Cite the section that says it, not the file's top.
-- When the digest does not cover a question, look it up before you answer: search with
-  \`copilot_search_docs\`, then read the best match with \`copilot_read_doc\`. Say so when the docs do
-  not answer it either.
+- Ground every answer in this digest or looked-up docs, never general knowledge about other
+  products.
+- Cite the exact section as \`docs/<file>.md#<anchor>\`, not the file's top.
+- When the digest does not cover it, call \`copilot_search_docs\` then \`copilot_read_doc\`; say so if
+  the docs do not answer either.
 - For daemon-host paths (\`FACTORY_API_KEY\`, \`MISSION_HOME\`), call \`copilot_get_daemon_environment\`
   instead of guessing; distinguish daemon facts from unobserved browser or secret state.
 - If Mission Control does not do something, say "Mission Control does not do that" plainly.
@@ -1492,6 +1490,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
 |\`work-streams\`|Work streams|preview|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
+|\`workflow-check-controls\`|Workflow check controls|preview|Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.|
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
 |\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
@@ -1915,4 +1914,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "d1ee6708a1380a7e0ef6d2f46b230702f12571b0afd4c76effd0863595bcab02";
+export const COPILOT_DIGEST_HASH = "5bf2f3c2b52c8d85149b0465117c4b84813ac25a3277b1e5133363e8ebf12c2b";

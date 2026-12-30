@@ -12,7 +12,7 @@ import type { EnsembleRunDetailResponse } from "../../src/web/ensembles/types.ts
 import { addLocalDays, startOfLocalDay } from "../../src/web/lib/ship-log.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { expectDashboardReady, waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
@@ -102,6 +102,7 @@ interface SessionRow {
 }
 
 async function dispatchFakeSession(page: Page, daemon: DaemonHandle, goal: string): Promise<SessionRow> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

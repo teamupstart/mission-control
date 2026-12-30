@@ -1,3 +1,4 @@
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import {
@@ -32,6 +33,7 @@ test("Dispatch paired Repository | Work stream row, filter seeding, inline creat
   await page.reload();
 
   // Open Dispatch while filtered to Payments v2 -> preselected from fleet filter (View 07 Option A).
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expectContentClearsBorder(dialog);

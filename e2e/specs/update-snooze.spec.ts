@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createDefaultUpdaterPort, UpdateController } from "../../src/main/updater.ts";
 import { binaryOffer, binaryReceipt, binaryStaged } from "../../test/helpers/binary-update.ts";
 import { connectUpdateController } from "../fixtures/update-controller.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 test("Later keeps the same update quiet across checks and restart for 48 hours", async ({ dashboard, daemon, context }) => {
@@ -82,6 +83,7 @@ test("Later keeps the same update quiet across checks and restart for 48 hours",
     await banner().getByRole("button", { name: "Later" }).click();
     await expect(banner()).toHaveCount(0);
 
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("tab", { name: "Setup" }).click();
     await page.getByRole("region", { name: "Application updates" }).getByRole("button", { name: "Check for updates" }).click();

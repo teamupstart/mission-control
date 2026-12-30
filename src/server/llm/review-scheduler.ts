@@ -17,10 +17,16 @@
 
 export type ReviewPriority = "normal" | "capture";
 
+export interface ReviewScheduleOptions {
+  /** Withdraws an unstarted wait from the queue without claiming a slot. */
+  signal?: AbortSignal;
+}
+
 /** Runs `fn` once the shared review budget has a slot. */
 export type ReviewScheduler = <T>(
   fn: () => Promise<T>,
   priority?: ReviewPriority,
+  options?: ReviewScheduleOptions,
 ) => Promise<T>;
 
 /**
@@ -43,22 +49,49 @@ export function createReviewScheduler(
     capture: [],
     normal: [],
   };
+  const admit = (): void => {
+    while (active < concurrency) {
+      const wake = waiting.capture.shift() ?? waiting.normal.shift();
+      if (!wake) break;
+      active++;
+      wake();
+    }
+  };
+  const take = (priority: ReviewPriority, signal?: AbortSignal): Promise<void> | null => {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Review wait aborted"));
+    if (active < concurrency && waiting.capture.length === 0 && waiting.normal.length === 0) {
+      active++;
+      return null;
+    }
+    return new Promise<void>((resolve, reject) => {
+      const queue = waiting[priority];
+      const onAbort = (): void => {
+        const index = queue.indexOf(wake);
+        if (index === -1) return;
+        queue.splice(index, 1);
+        reject(signal?.reason ?? new Error("Review wait aborted"));
+      };
+      const wake = (): void => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      queue.push(wake);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      admit();
+    });
+  };
   const release = (): void => {
     active--;
-    (waiting.capture.shift() ?? waiting.normal.shift())?.();
+    admit();
   };
 
   return async function schedule<T>(
     fn: () => Promise<T>,
     priority: ReviewPriority = "normal",
+    options?: ReviewScheduleOptions,
   ): Promise<T> {
-    // Re-check after waking. A newly submitted task can observe the released slot before
-    // this continuation resumes, and treating a wake-up as a reservation would then exceed
-    // the daemon-wide ceiling.
-    while (active >= concurrency) {
-      await new Promise<void>((resolve) => waiting[priority].push(resolve));
-    }
-    active++;
+    const wait = take(priority, options?.signal);
+    if (wait) await wait;
     try {
       return await fn();
     } finally {

@@ -4265,30 +4265,26 @@ export function App(): React.JSX.Element {
   voiceFocusFleet.current = visible;
   // The sessions Idle's Stalled section draws, which are the only stalls the inbox leaves out
   // (`inboxStalls`). Read off the ordering itself rather than re-derived from the stall kinds, so
-  // a stalled session the fleet does not hold - a resident in the residents drawer, or a session
-  // outside the active work-stream filter - keeps its Stuck row in fleet-wide attention instead of
-  // disappearing. Ordered over the stream-scoped fleet WITHOUT the text search filter so search
-  // behavior stays unchanged.
+  // a stalled session the fleet does not hold - a resident in the residents drawer - keeps its
+  // Stuck row instead of being shown nowhere. Ordered over the placed fleet WITHOUT either the
+  // text search filter or the work-stream filter, matching `src/server/inbox-figures.ts`: a card
+  // hidden by a filter is still in Idle, so filtering or clearing a filter to open a session
+  // never moves sibling stalls into or out of the inbox.
   const stalledDrawn = useMemo(() => {
     if (stalledById.size === 0) return NO_STALLED_DRAWN;
     const drawnStalls = (groups: typeof fleet.groups) => {
       const drawn = stalledInOrder(groups);
       return workflowInboxLinks.size ? new Set([...drawn].filter(id => stalledById.has(id))) : drawn;
     };
-    if (!fleetQuery) return drawnStalls(fleet.groups);
+    if (!fleetQuery && activeWorkStreamFilter === "all") return drawnStalls(fleet.groups);
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
       : sessions;
-    const streamScoped = activeWorkStreamFilter === "all"
-      ? placed
-      : placed.filter((s) =>
-          sessionMatchesWorkStreamFilter(s, tasksById, activeWorkStreamFilter, residentBySession.has(s.id)),
-        );
     return drawnStalls(orderSessions(
-      streamScoped, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
+      placed, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
       awaitingIds, stalledById, workflowInboxLinks,
     ).groups);
-  }, [stalledById, workflowInboxLinks, fleetQuery, activeWorkStreamFilter, tasksById, residentBySession, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
+  }, [stalledById, workflowInboxLinks, fleetQuery, activeWorkStreamFilter, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
     pipelineRunByKey, pinnedResidents, blockedPlacement, awaitingIds]);
   /**
    * The session whose detail is open: the fleet list first, then - in Drawer placement - the

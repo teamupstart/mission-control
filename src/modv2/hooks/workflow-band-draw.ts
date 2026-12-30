@@ -46,6 +46,8 @@ export interface WorkflowBandFrame {
   maxRows: number;
   /** Whether the ring is on one of the band's rows, so its own keys (`r`, Esc) answer. */
   isFocused: boolean;
+  /** The band's one-press combination as a keycap, shown in its title; absent while the preview is off. */
+  chord?: string;
 }
 
 /** What one drawing shows: the band for the chosen run, every run with a tab, and how the last poll went. */
@@ -96,6 +98,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     flexDirection: "column",
     children: [
       t("rule", "─".repeat(Math.max(1, frame.columns)), { color: "suggestion" }),
+      ...(frame.chord ? [t("title", ` Workflows ${frame.chord}`, { bold: true })] : []),
       ui.Box({ key: `${KEY}:body`, flexDirection: "column", paddingX: 1,
         children: [...body, ...(footerGap ? [t("gap:hint", " ")] : []), ...footer] }),
     ],

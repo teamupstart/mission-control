@@ -8,6 +8,9 @@
  * a slash command (`"ctrl+x 1": "command:mission-session-1"`), but pass it no arguments, so every
  * slot is its own command.
  *
+ * With the `one-press-shortcuts` preview on, each screen also has one combination of its own, and the
+ * two chords those replace go (`shortcutsFor`). See `docs/headless-mode.md#one-press-shortcuts-preview`.
+ *
  * Browser safe: no `node:` imports.
  */
 
@@ -37,6 +40,9 @@ export function keybindingsDir(configDir: string | undefined | null, home: strin
 /** The prefix of a keybinding action that runs a slash command. */
 export const COMMAND_ACTION_PREFIX = "command:";
 
+/** A screen of the mod with a combination of its own. Sessions and Inbox are one pane, entered two ways. */
+export type Screen = "sessions" | "inbox" | "launcher" | "workflows" | "retro";
+
 /** The choices a launcher chip lets a chord cycle from the prompt. */
 export type ChipSlot = "agent" | "model" | "afterWork";
 
@@ -48,7 +54,8 @@ export type ShortcutTarget =
   | { kind: "session"; slot: number }
   | { kind: "resident"; slot: number }
   | { kind: "step"; delta: 1 | -1 }
-  | { kind: "sheet" };
+  | { kind: "sheet" }
+  | { kind: "screen"; screen: Screen };
 
 export interface HeadlessShortcut {
   /** The default chord, in Claude Code's keybinding syntax. */
@@ -93,6 +100,67 @@ export const HEADLESS_SHORTCUTS: readonly HeadlessShortcut[] = [
   { chord: "ctrl+x /", command: "mission-keys", description: "Show or hide these shortcuts", target: { kind: "sheet" } },
 ];
 
+/** The command each screen's combination runs: hidden and immediate, as every shortcut command is. */
+export const SCREEN_COMMANDS: Readonly<Record<Screen, string>> = {
+  sessions: "mission-key-sessions",
+  inbox: "mission-key-waiting",
+  launcher: "mission-key-launcher",
+  workflows: "mission-key-workflows",
+  retro: "mission-key-retro",
+};
+
+const screen = (chord: string, name: Screen, description: string): HeadlessShortcut => ({
+  chord,
+  command: SCREEN_COMMANDS[name],
+  description,
+  target: { kind: "screen", screen: name },
+});
+
+/** One press per screen. Each replaces what Claude Code does with that key (`docs/headless-mode.md`). */
+export const SCREEN_SHORTCUTS: readonly HeadlessShortcut[] = [
+  screen("ctrl+s", "sessions", "Open or close Sessions"),
+  screen("ctrl+q", "inbox", "Open or close the Inbox"),
+  screen("ctrl+l", "launcher", "Open or close the launcher"),
+  screen("ctrl+f", "workflows", "Open or close Workflows"),
+  screen("ctrl+g", "retro", "Open or close Retro"),
+];
+
+/** The chords the screen combinations replace: `ctrl+x i` (the pane) and `ctrl+x d` (the launcher). */
+export const REPLACED_SHORTCUTS: readonly HeadlessShortcut[] = HEADLESS_SHORTCUTS.filter(
+  (shortcut) => shortcut.target.kind === "pane" || shortcut.target.kind === "dispatch",
+);
+
+const ONE_PRESS_SHORTCUTS: readonly HeadlessShortcut[] = [
+  ...SCREEN_SHORTCUTS,
+  ...HEADLESS_SHORTCUTS.filter((shortcut) => !REPLACED_SHORTCUTS.includes(shortcut)),
+];
+
+/** The shortcuts `mctl setup` binds and the help sheet lists, with the one-press preview off or on. */
+export function shortcutsFor(onePress: boolean): readonly HeadlessShortcut[] {
+  return onePress ? ONE_PRESS_SHORTCUTS : HEADLESS_SHORTCUTS;
+}
+
+/** Every shortcut of either mode: what the mod registers a command for, and what counts as the mod's in a file. */
+export const ALL_SHORTCUTS: readonly HeadlessShortcut[] = [...SCREEN_SHORTCUTS, ...HEADLESS_SHORTCUTS];
+
+/**
+ * A chord as Claude Code matches it: modifier spellings folded (`control` is `ctrl`, `opt` and `option`
+ * are `alt`, `command` and `super` are `cmd`), modifiers in one order, key names lower case. Two
+ * spellings of the same keystrokes compare equal, while a file keeps the person's own spelling.
+ */
+export function normalizeChord(chord: string): string {
+  const alias: Record<string, string> = { control: "ctrl", ctl: "ctrl", opt: "alt", option: "alt", command: "cmd", super: "cmd" };
+  return chord
+    .trim()
+    .split(/\s+/)
+    .map((stroke) => {
+      const parts = stroke.toLowerCase().split("+");
+      const key = parts.pop() ?? "";
+      return [...new Set(parts.map((mod) => alias[mod] ?? mod))].sort().concat(key).join("+");
+    })
+    .join(" ");
+}
+
 /** The keybinding action that runs `command`. */
 export function commandAction(command: string): string {
   return `${COMMAND_ACTION_PREFIX}${command}`;
@@ -100,7 +168,7 @@ export function commandAction(command: string): string {
 
 /** The shortcut whose command is `command`, or undefined. */
 export function shortcutForCommand(command: string): HeadlessShortcut | undefined {
-  return HEADLESS_SHORTCUTS.find((shortcut) => shortcut.command === command);
+  return ALL_SHORTCUTS.find((shortcut) => shortcut.command === command);
 }
 
 /** The command that opens session (or resident) `slot`, from 1. */
@@ -132,7 +200,7 @@ export function keybindingBlocks(file: unknown): KeybindingBlock[] {
 
 /** The actions of the shortcut commands, which a keybindings entry is the mod's by. */
 export function shortcutActions(): Set<string> {
-  return new Set(HEADLESS_SHORTCUTS.map((shortcut) => commandAction(shortcut.command)));
+  return new Set(ALL_SHORTCUTS.map((shortcut) => commandAction(shortcut.command)));
 }
 
 /**

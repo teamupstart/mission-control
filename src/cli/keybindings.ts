@@ -2,13 +2,16 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
-  HEADLESS_SHORTCUTS,
   PANE_SHORTCUT_COMMAND,
+  REPLACED_SHORTCUTS,
+  SCREEN_SHORTCUTS,
   SHORTCUT_CONTEXT,
   commandAction,
   keybindingBlocks,
   keybindingsDir,
+  normalizeChord,
   shortcutActions,
+  shortcutsFor,
   type KeybindingBlock,
 } from "../shared/headless-shortcuts.ts";
 
@@ -17,6 +20,8 @@ import {
  * person's own: a chord they bound is never replaced, anything this does not understand is kept as
  * written, and `--off` takes away only the entries whose action is one of the mod's commands.
  */
+
+export { normalizeChord };
 
 /** The contexts an earlier build wrote its entries in. Its typed-command entry is the mod's only there. */
 const EARLIER_CONTEXTS: ReadonlySet<string> = new Set(["Global", "Pane"]);
@@ -53,6 +58,8 @@ export interface MergeResult {
   /** The mod's chords taken out of another context and bound in `Chat` on the chord they had. */
   moved: string[];
   skipped: SkippedChord[];
+  /** The chords taken away because the other mode binds them and this one does not. */
+  removed: string[];
 }
 
 export interface RemoveResult {
@@ -85,24 +92,6 @@ function blocksFor(list: unknown[], context: string): KeybindingBlock[] {
   const made: KeybindingBlock = { context, bindings: {} };
   list.push(made);
   return [made];
-}
-
-/**
- * A chord as Claude Code matches it: modifier spellings folded (`control` is `ctrl`, `opt` and `option`
- * are `alt`, `command` and `super` are `cmd`), modifiers in one order, key names lower case. Two
- * spellings of the same keystrokes compare equal, while the file keeps the person's own spelling.
- */
-export function normalizeChord(chord: string): string {
-  const alias: Record<string, string> = { control: "ctrl", ctl: "ctrl", opt: "alt", option: "alt", command: "cmd", super: "cmd" };
-  return chord
-    .trim()
-    .split(/\s+/)
-    .map((stroke) => {
-      const parts = stroke.toLowerCase().split("+");
-      const key = parts.pop() ?? "";
-      return [...new Set(parts.map((mod) => alias[mod] ?? mod))].sort().concat(key).join("+");
-    })
-    .join(" ");
 }
 
 /** What an entry of the mod's runs now, or null when the entry is not the mod's. */
@@ -138,6 +127,31 @@ function takeModEntries(list: unknown[], keepRight: boolean): { chord: string; a
   return taken;
 }
 
+/**
+ * Takes out the entries only the other mode binds, on their default chords: with the one-press preview
+ * on, `ctrl+x i` and `ctrl+x d`; with it off, the screen combinations, so their keys go back to Claude
+ * Code. An entry on a chord the person chose is theirs and stays. Returns the chords taken.
+ */
+function takeOtherMode(list: unknown[], onePress: boolean): string[] {
+  const others = new Map((onePress ? REPLACED_SHORTCUTS : SCREEN_SHORTCUTS).map((s) => [normalizeChord(s.chord), commandAction(s.command)]));
+  const ours = shortcutActions();
+  const taken: string[] = [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const read = keybindingBlocks({ bindings: [list[i]] })[0];
+    if (!read) continue;
+    const bindings = (list[i] as KeybindingBlock).bindings;
+    const before = Object.keys(bindings).length;
+    for (const [chord, action] of Object.entries(bindings)) {
+      const now = modAction(read.context, chord, action, ours);
+      if (now === null || others.get(normalizeChord(chord)) !== now) continue;
+      delete bindings[chord];
+      taken.push(chord);
+    }
+    if (before > 0 && Object.keys(bindings).length === 0) list.splice(i, 1);
+  }
+  return taken;
+}
+
 /** What `chord` runs in `blocks`, first block first; `undefined` when none binds it. */
 function boundIn(blocks: readonly KeybindingBlock[], chord: string): string | null | undefined {
   const wanted = normalizeChord(chord);
@@ -160,6 +174,21 @@ function prefixBinding(blocks: readonly KeybindingBlock[], chord: string): strin
 }
 
 /**
+ * The first binding that starts with the single key `chord` (`ctrl+s x`): binding the key alone would
+ * take the person's longer chord away. Undefined for a chord of two strokes or more, or when none does.
+ */
+function chordUnder(blocks: readonly KeybindingBlock[], chord: string): { chord: string; action: string } | undefined {
+  const wanted = normalizeChord(chord);
+  if (wanted.includes(" ")) return undefined;
+  for (const block of blocks) {
+    for (const [bound, action] of Object.entries(block.bindings)) {
+      if (typeof action === "string" && normalizeChord(bound).startsWith(`${wanted} `)) return { chord: bound, action };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Binds every shortcut in the `Chat` context, where Claude Code runs a command binding.
  *
  * - The mod's entries in any other context (an earlier build's `Global` and `Pane`) move to `Chat` on
@@ -168,10 +197,12 @@ function prefixBinding(blocks: readonly KeybindingBlock[], chord: string): strin
  *   person's, and its default chord is not added back beside it.
  * - A default chord bound to something else in `Chat` or `Global` (or unbound with `null`) is left as
  *   it is and reported. A file may hold two blocks for one context; a new chord goes in the first.
+ * - `onePress` picks the set (`shortcutsFor`): the other set's default chords are taken away first.
  */
-export function mergeShortcuts(file: unknown): MergeResult {
+export function mergeShortcuts(file: unknown, onePress = false): MergeResult {
   const out = asFile(file);
   const list = copiedBindings(out);
+  const removed = takeOtherMode(list, onePress);
   const misplaced = takeModEntries(list, true);
   const chat = blocksFor(list, SHORTCUT_CONTEXT);
   const global = keybindingBlocks({ bindings: list }).filter((block) => block.context === "Global");
@@ -196,22 +227,25 @@ export function mergeShortcuts(file: unknown): MergeResult {
   }
 
   const added: string[] = [];
-  for (const shortcut of HEADLESS_SHORTCUTS) {
+  for (const shortcut of shortcutsFor(onePress)) {
     const wanted = commandAction(shortcut.command);
     if (chatActions().has(wanted)) continue;
     const inChat = boundIn(chat, shortcut.chord);
     const inGlobal = boundIn(global, shortcut.chord);
     if (inChat !== undefined) skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord, action: inChat });
     else if (inGlobal !== undefined) skipped.push({ context: "Global", chord: shortcut.chord, action: inGlobal });
-    else if (prefixBinding(applicable, shortcut.chord) !== undefined) {
+    else if (chordUnder(applicable, shortcut.chord) !== undefined) {
+      const under = chordUnder(applicable, shortcut.chord)!;
+      skipped.push({ context: SHORTCUT_CONTEXT, chord: under.chord, action: under.action });
+    } else if (prefixBinding(applicable, shortcut.chord) !== undefined) {
       skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord.split(/\s+/)[0]!, action: prefixBinding(applicable, shortcut.chord)! });
     } else {
       chat[0]!.bindings[shortcut.chord] = wanted;
       added.push(shortcut.chord);
     }
   }
-  const changed = added.length > 0 || misplaced.length > 0;
-  return { next: changed ? { ...out, bindings: list } : null, added, moved, skipped };
+  const changed = added.length > 0 || misplaced.length > 0 || removed.length > 0;
+  return { next: changed ? { ...out, bindings: list } : null, added, moved, removed, skipped };
 }
 
 /**

@@ -9,6 +9,11 @@ import {
   INBOX_PANE_ID,
   answerClient,
   closeInbox,
+  enterPaneScreen,
+  inboxChord,
+  onePressOn,
+  paneScreen,
+  screenCap,
   focusInbox,
   followInboxFocused,
   inboxAvailable,
@@ -26,7 +31,8 @@ import {
 } from "./inbox-pane.ts";
 import { RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
 import { resetRunGate, runGateBashRefusal, runGatePrompt, runGateTaskRefusal, runGateTaskResult, runGateTurnComplete } from "./run-gate.ts";
-import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
+import { ALL_SHORTCUTS, SCREEN_COMMANDS, type Screen, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
+import { screenForKey, screenMove } from "./screens.ts";
 import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
@@ -41,6 +47,8 @@ import {
   launcherOpen,
   launcherMenuUp,
   launcherSessionId,
+  launcherUp,
+  closeLauncher,
   workerLaunchSections,
   renderLauncherBand,
   startLauncher,
@@ -60,6 +68,7 @@ import {
   retroBandCount,
   retroBandFocus,
   retroBandKey,
+  retroBandOpen,
   retroBandPromptKey,
   retroBandRead,
   retroBandRegistered,
@@ -87,6 +96,7 @@ import {
   workflowBandFocus,
   workflowBandAvailable,
   workflowBandKey,
+  workflowBandOpen,
   workflowBandPromptKey,
   workflowBandRegistered,
 } from "./workflow-band.ts";
@@ -146,6 +156,11 @@ let poller: Poller | null = null;
 let bannerShown = false;
 /** Whether the last registration was answered with Headless mode on: the launcher and Answer buttons show only then. */
 let headlessOn = false;
+/** The commands registered only once the preview's state is known, so each is offered once. */
+let answerOffered = false;
+let sessionsOffered = false;
+/** One screen press at a time, so two quick ones never open over each other. */
+let screenTurn: Promise<unknown> = Promise.resolve();
 /**
  * Counts the wirings `stopWiring` ended, so a registration a replaced wiring sent, answered after a
  * `/clear`, a resume or a restart, writes nothing into the wiring that replaced it.
@@ -259,10 +274,15 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     inFlight ??= registerOnce().then(async (answer) => {
       // Answered for a wiring that is gone: what it says belongs to that one, not to this session's new one.
       if (wiredAs !== wiring) return answer;
-      if (answer.kind === "ok" || answer.kind === "off") headlessOn = answer.kind === "ok";
+      if (answer.kind === "ok" || answer.kind === "off") {
+        headlessOn = answer.kind === "ok";
+        // Before anything below reads it, and `off` clears it with the rest.
+        setInboxShortcuts(answer.kind === "ok" && answer.value.keyboardShortcuts === true, answer.kind === "ok" && answer.value.onePressShortcuts === true);
+      }
+      await offerCommands($);
       if (answer.kind === "ok") answerDialogRegistered(answer.value);
       if (answer.kind === "ok") announceTrust($, answer.value);
-      if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
+      if (onePressOn()) await announceSessionsRename($);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
       if (answer.kind === "ok") await repoSetupRegistered($, answer.value);
       if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
@@ -275,13 +295,14 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     return inFlight;
   };
   registerNow = register;
+  // First: it holds what each registration says about the shortcuts, and the launcher registers at once.
+  startInbox($, { fetcher, sessionId, cwd, register });
   startRepoSetup({ fetcher, sessionId });
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startWorkflowBand({ fetcher, sessionId, register });
   startRetroBand({ fetcher, sessionId, register, answer: answerClient({ fetcher, sessionId, cwd }) });
-  startInbox($, { fetcher, sessionId, cwd, register });
   startAnswerDialog($, {
     inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
     answer: answerClient({ fetcher, sessionId, cwd }),
@@ -318,6 +339,104 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   void register();
 }
 
+/** `/mission-control-sessions`: registered only while the one-press preview is on. */
+const SESSIONS_COMMAND = { name: "mission-control-sessions", description: "Show or hide the Mission Control Sessions pane", isTerminalOnly: true, immediate: true } as const;
+
+/**
+ * The commands that depend on the preview, once a registration says where it stands:
+ * `/mission-control-sessions` with it on, `/mission-control-answer` with it off, where the Inbox has
+ * not replaced it. A daemon that does not answer offers what it always did.
+ */
+async function offerCommands($: EngineInterface): Promise<void> {
+  if (onePressOn() && !sessionsOffered) {
+    sessionsOffered = true;
+    await $.command.register(SESSIONS_COMMAND);
+  } else if (!onePressOn() && !answerOffered) {
+    answerOffered = true;
+    await $.command.register(ANSWER_COMMAND);
+  }
+}
+
+/** The `$.store` key that records the rename notice was shown, so it is shown once. */
+const SESSIONS_NOTICE_KEY = "sessions-rename-notice";
+export const SESSIONS_NOTICE = "Mission Control's right pane is now /mission-control-sessions. /mission-control-inbox opens its Inbox tab.";
+
+async function announceSessionsRename($: EngineInterface): Promise<void> {
+  if ((await $.store.get(SESSIONS_NOTICE_KEY).catch(() => true)) !== undefined) return;
+  await $.store.set(SESSIONS_NOTICE_KEY, true).catch(() => undefined);
+  $.ui.toast(SESSIONS_NOTICE, { timeoutMs: VERSION_TOAST_MS });
+}
+
+/** The flag is off, and a combination is still bound: say how to give the key back. */
+const ONE_PRESS_OFF = "Mission Control one-press shortcuts are turned off. Turn them on under Settings > Feature flags. `mctl setup` gives this key back to Claude Code.";
+
+/** The screens showing now. */
+async function openScreens($: EngineInterface): Promise<Set<Screen>> {
+  const [pane, workflows, retro] = await Promise.all([paneScreen($), workflowBandOpen($), retroBandOpen($)]);
+  const open = new Set<Screen>();
+  if (pane) open.add(pane);
+  if (launcherUp()) open.add("launcher");
+  if (workflows) open.add("workflows");
+  if (retro) open.add("retro");
+  return open;
+}
+
+async function closeScreen($: EngineInterface, screen: Screen): Promise<void> {
+  switch (screen) {
+    case "sessions":
+    case "inbox":
+      await applyOverrides($, { ...(await readOverrides($)), inbox: false }, true);
+      return;
+    case "launcher":
+      return closeLauncher($);
+    case "workflows":
+      return closeWorkflowBand($);
+    case "retro":
+      return closeRetroBand($);
+  }
+}
+
+/** Opens `screen`, and answers the line that says why it could not, or null. */
+async function openScreen($: EngineInterface, screen: Screen): Promise<string | null> {
+  switch (screen) {
+    case "sessions":
+    case "inbox":
+      await showInbox($);
+      await enterPaneScreen($, screen);
+      return null;
+    case "launcher":
+      // As `/mission-control-dispatch` does: it rides on Headless mode, not on the launcher's own flag.
+      return summonLauncher($, {}, { requireLauncherFlag: false });
+    case "workflows": {
+      const { text, exitCode } = await toggleWorkflowBand($, "", () => closeRetroBand($));
+      return exitCode ? text : null;
+    }
+    case "retro": {
+      const { text, exitCode } = await openRetroBand($, () => closeWorkflowBand($));
+      return exitCode ? text : null;
+    }
+  }
+}
+
+/** A screen's combination, from its command or from a key in the mod's own pane (`screens.ts`). */
+function pressScreen($: EngineInterface, screen: Screen): Promise<Record<string, never>> {
+  const run = screenTurn.then(() => pressScreenNow($, screen));
+  screenTurn = run.catch((error: unknown) => $.ui.log(`mission-controller shortcuts: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" }));
+  return run;
+}
+
+async function pressScreenNow($: EngineInterface, screen: Screen): Promise<Record<string, never>> {
+  const register = registerNow;
+  if (!register || !inboxAvailable()) return toastRefusal($, SHORTCUTS_UNAVAILABLE);
+  const answer = await register();
+  if (answer.kind !== "ok") return toastRefusal($, registrationFailedLine(answer));
+  if (answer.value.onePressShortcuts !== true) return toastRefusal($, ONE_PRESS_OFF);
+  const move = screenMove(await openScreens($), screen);
+  for (const other of move.close) await closeScreen($, other);
+  const refused = move.open ? await openScreen($, move.open) : null;
+  return refused === null ? {} : toastRefusal($, refused);
+}
+
 /** Shows the inbox pane, remembering it shown, and puts the keyboard on it. */
 async function openInboxFocused($: EngineInterface): Promise<void> {
   if (!(await currentVisibility($)).inbox) {
@@ -341,7 +460,7 @@ async function openInboxForAsk($: EngineInterface): Promise<void> {
 /** The banner's toggle: opens or closes the pane, as `/mission-control-inbox` does. */
 function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined {
   if (!inboxAvailable()) return undefined;
-  return { open, onToggle: () => void toggleComponent($, "inbox") };
+  return { open, onToggle: () => void toggleComponent($, "inbox"), ...(onePressOn() ? { sessions: true as const } : {}) };
 }
 
 /**
@@ -352,7 +471,8 @@ function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined 
  */
 function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
   const pane = inboxToggle($, inboxOpen);
-  const answer = answerButtonState();
+  // The Inbox answers everything the question dialog did, so the button goes with its command.
+  const answer = onePressOn() ? null : answerButtonState();
   const commands: CommandButton[] = [];
   // `/mission-control-dispatch` rides on Headless mode alone, so the button does too, not on the launcher's own flag.
   if (headlessOn && launcherSessionId() !== null) commands.push(launcherButton({ open: launcherMenuUp(), onToggle: () => void pressLauncher($) }));
@@ -391,13 +511,14 @@ async function toggleComponent($: EngineInterface, name: Component): Promise<{ t
   if (name === "inbox" && !inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
   const shown = (await currentVisibility($))[name];
   const overrides: VisibilityOverrides = { ...(await readOverrides($)), [name]: !shown };
-  return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
+  const label = name === "inbox" && onePressOn() ? "Sessions pane" : name;
+  return saved(applyOverrides($, overrides, true), `Mission Control ${label} ${shown ? "hidden" : "shown"}.`);
 }
 
 /** Puts the keyboard on the inbox pane, opening it first when it is hidden. */
 async function focusInboxCommand($: EngineInterface): Promise<{ text: string; exitCode?: number }> {
   if (!inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
-  return saved(openInboxFocused($), "Mission Control inbox focused. Esc returns to the prompt.");
+  return saved(openInboxFocused($), `Mission Control ${onePressOn() ? "Sessions" : "inbox"} focused. Esc returns to the prompt.`);
 }
 
 /** The flag is off: said plainly, never bypassed, with where to turn it on. */
@@ -409,7 +530,7 @@ const SHORTCUTS_UNAVAILABLE = "Mission Control keyboard shortcuts need an intera
  * a chord runs them, and immediate, so a chord works while Claude is mid-turn and writes nothing into
  * the conversation.
  */
-const SHORTCUT_COMMANDS = HEADLESS_SHORTCUTS;
+const SHORTCUT_COMMANDS = ALL_SHORTCUTS;
 
 /**
  * One shortcut, run from its chord. The flag is read fresh from a registration, because flags apply
@@ -419,6 +540,7 @@ const SHORTCUT_COMMANDS = HEADLESS_SHORTCUTS;
 async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<{ text?: string; exitCode?: number }> {
   const register = registerNow;
   if (!register || !inboxAvailable()) return { text: SHORTCUTS_UNAVAILABLE, exitCode: 1 };
+  if (target.kind === "screen") return pressScreen($, target.screen);
   const answer = await register();
   if (answer.kind !== "ok") return toastRefusal($, registrationFailedLine(answer));
   if (answer.value.keyboardShortcuts !== true) return toastRefusal($, SHORTCUTS_FLAG_OFF);
@@ -435,7 +557,7 @@ async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<
       return refused === null ? {} : toastRefusal($, refused);
     }
     case "chip": {
-      const refused = await cycleChipSlot($, target.slot);
+      const refused = await cycleChipSlot($, target.slot, onePressOn() ? (inboxChord(SCREEN_COMMANDS.launcher) ?? "/mission-control-dispatch") : undefined);
       return refused === null ? {} : toastRefusal($, refused);
     }
     case "sheet": {
@@ -537,7 +659,13 @@ export function register(on: On, options: PluginOptions): void {
       ].map((command) => $.command.register(command)),
     );
     await $.command.register(CONTROL_DISPATCH_COMMAND);
-    await $.command.register(ANSWER_COMMAND);
+    // An interactive session offers it once a registration says the preview is off (`offerCommands`).
+    answerOffered = false;
+    sessionsOffered = false;
+    if (!e.isInteractive) {
+      answerOffered = true;
+      await $.command.register(ANSWER_COMMAND);
+    }
     await $.command.register(ADDED_COMMAND);
     await $.command.register(RETRO_ALIAS_COMMAND);
     await $.command.register(RETRO_BAND_COMMAND);
@@ -604,7 +732,7 @@ export function register(on: On, options: PluginOptions): void {
   // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps. The launcher
   // answers first: with the workflow band open too, the arrows lent to the band are what the menu leaves.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
-    const taken = (await launcherKey($, e)) || (await retroBandPromptKey($, e)) || (await workflowBandPromptKey($, e));
+    const taken = (await launcherKey($, e, onePressOn() ? null : undefined)) || (await retroBandPromptKey($, e)) || (await workflowBandPromptKey($, e));
     return taken ? {} : next(e);
   });
 
@@ -645,7 +773,9 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: WORKFLOW_BAND_COMMAND.name }, async ($, e) => toggleWorkflowBand($, typeof e.args === "string" ? e.args : "", () => closeRetroBand($)));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   // Part of Headless mode, read live when it runs (`answer-dialog.ts`); the only way the dialog opens, with the banner's Answer button.
-  on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
+  // Retired under one-press shortcuts: a session that registered it before the preview went on passes it on.
+  on("command.run", { command: ANSWER_COMMAND.name }, async ($, e, next) => (onePressOn() ? next(e) : answerCommand()));
+  on("command.run", { command: SESSIONS_COMMAND.name }, async ($) => pressScreen($, "sessions"));
 
   on("turn.complete", async ($, e, next) => {
     // A turn that ends on a question keeps the run gate waiting for the operator's typed reply.
@@ -672,7 +802,7 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: FOCUS_COMMAND.name }, async ($) => focusInboxCommand($));
 
   for (const name of COMPONENT_NAMES) {
-    on("command.run", { command: COMPONENTS[name].command }, async ($) => toggleComponent($, name));
+    on("command.run", { command: COMPONENTS[name].command }, async ($) => (name === "inbox" && onePressOn() ? pressScreen($, "inbox") : toggleComponent($, name)));
   }
 
   for (const shortcut of SHORTCUT_COMMANDS) {
@@ -683,7 +813,7 @@ export function register(on: On, options: PluginOptions): void {
     if (e.props.hasSurvey) return next(e);
     const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
     const els = $.ui.resolve(e);
-    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, e.props.bodyColumns);
+    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, e.props.bodyColumns, screenCap("launcher"), onePressOn() ? null : undefined);
     const model = visibility?.banner ? bannerModel(status, e.props.bodyColumns, e.props.maxRows) : null;
     const banner = model && bannerTree(model, {
       Box: els.Box,
@@ -693,8 +823,8 @@ export function register(on: On, options: PluginOptions): void {
       Button: "Button" in els ? els.Button : undefined,
       opensLinks: e.surface === "terminal",
     }, bannerActions($, visibility?.inbox ?? false));
-    const workflows = await renderWorkflowBand($, els as unknown as WorkflowBandElements, { columns: e.props.bodyColumns, maxRows: e.props.maxRows });
-    const retros = await renderRetroBand($, els as unknown as RetroBandElements, e.props.bodyColumns, e.surface === "terminal");
+    const workflows = await renderWorkflowBand($, els as unknown as WorkflowBandElements, { columns: e.props.bodyColumns, maxRows: e.props.maxRows, ...(screenCap("workflows") ? { chord: screenCap("workflows")! } : {}) });
+    const retros = await renderRetroBand($, els as unknown as RetroBandElements, e.props.bodyColumns, e.surface === "terminal", screenCap("retro"));
     // The agent setup row, last: under the banner and the bands, and never while the start dialog is open.
     const repoSetup = "Button" in els ? await renderRepoSetupRow($, els as unknown as RepoSetupRowElements, { dialogOpen: launcherOpen(), columns: e.props.bodyColumns }) : null;
     const drawn = [banner, launcher, workflows, retros, repoSetup].filter((tree) => tree !== null && tree !== undefined);
@@ -722,8 +852,18 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on("ui.render", { component: "Pane", requestId: INBOX_PANE_ID }, async ($, e, next) => {
-    const drawn = renderInbox($, $.ui.resolve(e) as unknown as InboxElements, e.props.bodyColumns);
+    const drawn = renderInbox($, $.ui.resolve(e) as unknown as InboxElements, e.props.bodyColumns, e.props.placement === "full");
     return drawn ?? next(e);
+  });
+
+  // Claude Code runs no command binding while a pane holds the keyboard, so in the mod's own panes a
+  // screen's combination arrives as a key. A full-width pane never raises it (`docs/headless-mode.md`).
+  on("ui.key", { component: "Pane" }, async ($, e, next) => {
+    const screen = onePressOn() && (e.requestId === INBOX_PANE_ID || e.requestId === RETRO_READER_PANE) ? screenForKey(e, inboxChord) : null;
+    if (!screen) return next(e);
+    // A key hook answers within 50 ms or the key goes on, so the move runs after it.
+    void pressScreen($, screen).catch(() => undefined);
+    return {};
   });
 
   // The retro band's reader, docked beside the chat: one memory, decided here, then closed.

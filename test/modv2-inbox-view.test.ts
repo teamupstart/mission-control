@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import { groupInbox, type InboxTab } from "../src/modv2/hooks/inbox-model.ts";
-import { inboxNodes, type ChatSnapshot, type InboxActions, type InboxNode, type InboxSnapshot } from "../src/modv2/hooks/inbox-view.ts";
+import { inboxNodes, landingKey, type ChatSnapshot, type InboxActions, type InboxNode, type InboxSnapshot } from "../src/modv2/hooks/inbox-view.ts";
 import { proposeFix } from "../src/modv2/hooks/workflow-fix-tool.ts";
 import { inbox, item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
@@ -10,6 +10,7 @@ const followed: string[] = [];
 const answers: unknown[] = [];
 const actions: InboxActions = {
   selectTab: () => undefined,
+  togglePick: () => undefined,
   follow: (target) => void followed.push(target.taskId),
   back: () => undefined,
   setDraft: () => undefined,
@@ -677,4 +678,71 @@ test("only a separate workflow row lacks a transcript, even when the task runtim
   finished.press();
   assert.equal(followed.at(-1), task.taskId);
   assert.ok(read(nodes).some(line => line.includes("workflow failed")));
+});
+
+const CHORDS = new Map([["mission-key-sessions", "ctrl+s"], ["mission-key-waiting", "ctrl+q"], ["mission-key-launcher", "ctrl+l"]]);
+const ONE_PRESS = { chords: CHORDS, sheet: false, onePress: true };
+const pressKeyed = (nodes: readonly InboxNode[], key: string): boolean =>
+  nodes.some((node) => {
+    if (node.kind === "button" && node.button.key === key) return (node.button.press(), true);
+    return node.kind === "card" && pressKeyed(node.controls ?? [], key);
+  });
+
+test("With one-press shortcuts the pane heads with both ways in and their keys, and Needs you reads Inbox", () => {
+  const lines = read(inboxNodes(snapshot({ shortcuts: ONE_PRESS }), 48, actions));
+  assert.equal(lines[0], "Sessions ⌃s  ·  Inbox ⌃q");
+  assert.ok(lines.includes("[Inbox 1]") && !lines.includes("[Needs you 1]"), lines.join("\n"));
+  const off = read(inboxNodes(snapshot({ shortcuts: { chords: CHORDS, sheet: false } }), 48, actions));
+  assert.ok(off.includes("[Needs you 1]") && !off.some((line) => line.includes("⌃s")), "off is today's pane");
+});
+
+test("An empty Inbox says nothing needs your answer", () => {
+  const empty = snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", sections: groupInbox(inbox([]), []) });
+  assert.ok(read(inboxNodes(empty, 48, actions)).includes("Nothing needs your answer"));
+});
+
+test("The ring lands on the oldest waiting card", () => {
+  const sections = groupInbox(inbox([
+    item({ taskId: "newer", title: "newer", state: "waiting", changedAt: 500 }),
+    item({ taskId: "older", title: "older", state: "waiting", changedAt: 100 }),
+  ], ["older", "newer"]), []);
+  const first = inboxNodes(snapshot({ tab: "needs-you", sections }), 48, actions).find((node) => node.kind === "card");
+  assert.ok(first?.kind === "card");
+  assert.equal(landingKey(sections, 48), first.card.key);
+  assert.match(first.card.key, /older/);
+  assert.equal(landingKey(groupInbox(inbox([]), []), 48), null);
+});
+
+const TEN = Array.from({ length: 10 }, (_, i) => `Option ${i + 1}`);
+const several = (multiSelect: boolean) =>
+  groupInbox(inbox([item({ taskId: "many", title: "many", state: "waiting", pending: { reviewId: "rm", kind: "question", question: "Which?", options: TEN, recommended: "Option 2", ...(multiSelect ? { multiSelect: true as const } : {}), allowsText: false, dashboardOnly: multiSelect } })], ["many"]), []);
+
+test("Everything the question dialog answered is answered in the Inbox: ten options, the recommendation, several picks", () => {
+  answers.splice(0);
+  const single = read(inboxNodes(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", sections: several(false) }), 60, actions)).map((line) => line.trim());
+  assert.ok(single.includes("[Option 10]") && single.includes("[Option 2 (Recommended)]"), single.join("\n"));
+
+  const nodes = inboxNodes(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", sections: several(true), picks: new Map([["rm", new Set(["Option 3", "Option 1"])]]) }), 60, actions);
+  const lines = read(nodes).map((line) => line.trim());
+  assert.ok(lines.includes("[[x] Option 1]") && lines.includes("[[ ] Option 4]") && lines.includes("[Send 2 picked]"), lines.join("\n"));
+  assert.ok(pressKeyed(nodes, "answer-send:many"));
+  assert.deepEqual(answers.splice(0), [{ taskId: "many", reviewId: "rm", options: ["Option 1", "Option 3"] }]);
+
+  const off = read(inboxNodes(snapshot({ tab: "needs-you", sections: several(true) }), 60, actions));
+  assert.ok(!off.some((line) => line.includes("Option 1")), "off, a several-pick question stays with the dashboard");
+});
+
+test("A full-width conversation says to press Esc before a combination", () => {
+  const followed = snapshot({ shortcuts: ONE_PRESS, chat: chat({ taskId: "fix", title: "fix-auth-bug" }) });
+  const full = read(inboxNodes(followed, 80, actions, { full: true }));
+  assert.ok(full.includes("Full width: press Esc before ⌃s ⌃q ⌃l"), full.join("\n"));
+  assert.ok(full.includes("[← Back to list]"));
+  assert.ok(!read(inboxNodes(followed, 80, actions)).some((line) => line.startsWith("Full width")));
+});
+
+test("Under one-press shortcuts a retro's memory review stays in the Retro screen, not the Inbox", () => {
+  const sections = groupInbox(inbox([item({ taskId: "retro", title: "retro", state: "waiting", pending: { reviewId: "rf", kind: "plan-decisions", question: "Retro", allowsText: false, dashboardOnly: true, retroReview: true } })], ["retro"]), []);
+  const lines = read(inboxNodes(snapshot({ shortcuts: ONE_PRESS, tab: "needs-you", sections }), 60, actions));
+  assert.ok(lines.includes("Nothing needs your answer") && lines.includes("[Inbox 0]"), lines.join("\n"));
+  assert.equal(landingKey(sections, 48), null);
 });

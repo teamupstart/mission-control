@@ -288,6 +288,20 @@ test("a filing empties the prompt at once and shows one progress line until the 
   await ui.unmount();
 });
 
+test("under one-press shortcuts the Prompt names no backlog key and keeps the Save button", async ($, on) => {
+  const { clock } = world(on, { ...REGISTRATION, keyboardShortcuts: true, onePressShortcuts: true });
+  solo();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /ctrl\+q/ })).toBeUndefined();
+  expect((await ui.findAll({ type: "Button" })).some((button) => /backlog/i.test(String(button.props.label)))).toBe(true);
+  await ui.unmount();
+});
+
 // The ctrl+q key that asks for the backlog is covered by `decideKey` and `runRequest` (`shelve: true`) in the
 // unit tests; the kit cannot raise it. Here the daemon says it shelved the run, and the receipt reads so.
 test("a run the daemon shelved gets the backlog receipt",async ($, on) => {

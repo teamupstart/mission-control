@@ -953,3 +953,54 @@ test("refresh starts a read even while an earlier poll is still in flight", asyn
   release();
   await settle();
 });
+
+const SEVERAL = { ...QUESTION, options: ["Docs", "Tests", "Build"], multiSelect: true as const, dashboardOnly: true };
+
+/** The inbox the daemon sends with one-press shortcuts on, holding one question that takes several options. */
+function severalAsked() {
+  return asking({
+    inbox: async () => ok({ ...inbox([item({ taskId: "ask", title: "auth-docs", state: "waiting", pending: SEVERAL })], ["ask"]), keyboardShortcuts: true, onePressShortcuts: true }),
+  });
+}
+
+test("Picked options are sent together, and picking again clears one", async () => {
+  const { ctl, calls } = severalAsked();
+  ctl.setShown(true);
+  await settle();
+  assert.equal(ctl.snapshot().shortcuts?.onePress, true);
+
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { options: [] });
+  assert.equal(ctl.snapshot().notice?.text, "Pick an option or write an answer first.");
+  for (const option of ["Docs", "Tests", "Docs"]) ctl.togglePick("r1", option);
+  assert.deepEqual([...(ctl.snapshot().picks?.get("r1") ?? [])], ["Tests"]);
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { options: ["Tests"], text: "  " });
+  await settle();
+  assert.deepEqual(answers(calls), [{ action: "answer", taskId: "ask", reviewId: "r1", options: ["Tests"] }]);
+});
+
+test("Opening the Inbox screen selects its tab and reads the list; Sessions leaves it", async () => {
+  const { ctl } = severalAsked();
+  ctl.setShown(true);
+  await settle();
+  const sections = await ctl.openScreen("inbox");
+  assert.equal(ctl.snapshot().tab, "needs-you");
+  assert.deepEqual(sections?.needsYou.map((i) => i.taskId), ["ask"]);
+  await ctl.openScreen("sessions");
+  assert.equal(ctl.snapshot().tab, "sessions");
+  ctl.selectTab("backlog");
+  await ctl.openScreen("sessions");
+  assert.equal(ctl.snapshot().tab, "backlog", "Sessions keeps the tab of its own that was up");
+});
+
+test("The one-press answer is the newest read's, and off takes it away", async () => {
+  const { ctl } = severalAsked();
+  assert.equal(ctl.onePress(), false, "nothing has answered yet");
+  ctl.setShown(true);
+  await settle();
+  assert.equal(ctl.onePress(), true);
+  ctl.setShortcuts(true, false);
+  assert.equal(ctl.onePress(), false);
+  ctl.setShortcuts(true, true);
+  ctl.setShortcuts(false, true);
+  assert.equal(ctl.onePress(), false, "it is nothing without Headless mode");
+});

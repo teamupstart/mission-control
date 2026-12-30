@@ -57,6 +57,7 @@ export class RepositoryWorkloadFailure extends Error {
     readonly code: Extract<PersonaWorkloadResult, { status: "failed" }>["code"],
     message: string,
     readonly capabilityReason?: RepositoryCapabilityReason,
+    readonly unverifiedObligations = false,
   ) {
     super(message);
   }
@@ -392,7 +393,7 @@ export class RepositoryReview {
         throw new RepositoryWorkloadFailure(
           errorCode,
           `Repository workload failed: ${errorCode}${detail ? ": " + detail : ""}`,
-          capabilityReason,
+          capabilityReason, terminal.result.unverifiedObligations,
         );
       }
       const result = terminal.result.result;

@@ -1,6 +1,6 @@
 // A model response spends a call. Only audited receipts from the whole frozen
 // comparison, including the last synthesis, can spend the workflow's pass edge.
-import { test, after } from "node:test";
+import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -46,9 +46,9 @@ const { WorkflowCommandArtifactService } = await import("../src/server/workflows
 const { createRepositoryReader } = await import("../src/server/workflows/persona-workload/reader.ts");
 const { repositoryWorkerResult, repositoryOutputSchema } = await import("../src/server/workflows/persona-workload/providers.ts");
 const { repositoryWorkerReplyIssue } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
-const { verifyInspectorUnit } = await import("../src/server/workflows/local-inspector-evidence.ts");
+const { assignedSources, verifyInspectorUnit } = await import("../src/server/workflows/local-inspector-evidence.ts");
 const { InspectorUnitSchema } = await import("../src/shared/inspector-review.ts");
-const { renderAssignment } = await import("../src/server/workflows/local-inspector-assignment.ts");
+const { contentItem, renderAssignment } = await import("../src/server/workflows/local-inspector-assignment.ts");
 const { INSPECTOR_UNIT_CAPABILITY, RepositoryOperationSchemas } = await import("../src/shared/repository-access.ts");
 const { openInspectorLedger, digest, ReviewGap } = await import("../src/server/workflows/local-inspector-ledger.ts");
 enableLocalInspector();
@@ -333,7 +333,7 @@ const issue = (path: string, title: string) => ({ path, title, severity: "major"
 const removalAssessment = "The removed helper has no live registration or schema consumer.";
 const groupAssessment = "The registration and schema remain compatible across this partition.";
 
-function assignmentFor(request: ProviderLaunch["request"]) {
+function assignmentFor(request: Pick<ProviderLaunch["request"], "prompt">) {
   return JSON.parse(request.prompt.split("<assignment>\n").at(-1)!.split("\n")[0]!) as {
     unitId: string; role: string; items: Assignment[];
   };
@@ -728,11 +728,11 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
   const loginRefusal = id === "auth" || id === "auto-auth";
   if (automatic) applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
   await capture(store, submissionId, id === "base" ? { ...source, base: source.head } : source, true,
-    id.startsWith("auto-reviewer-") ? "reviewer-v1" : automatic ? "automatic-v1" : undefined, id === "auto-reviewer-hammock" ? [{
+    id.startsWith("auto-reviewer-") ? "reviewer-v1" : automatic ? "automatic-v1" : undefined, id === "auto-reviewer-hammock" ? { artifacts: [{
       id: "test-output", ordinal: 0, displayName: "check", caption: "Compatibility check", repositoryScope: "repo-01",
       mimeType: "text/plain", content: "safe test output", bytes: 16, sha256: createHash("sha256").update("safe test output").digest("hex"),
       availability: "retained", prunedAt: null, createdAt: 1,
-    }] : undefined);
+    }] } : undefined);
   if (id === "allowance-exhausted") {
     // A different gate spent this shared Command allowance. This node has no prior review.
     const earlier = store.insertAttempt({ id: "spent-claim", submissionId, nodeId: "earlier-inspector",
@@ -840,6 +840,230 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
   } finally { await engine.stop(); exerciseInFlight = null; }
+}
+
+for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-schema", "defect",
+  "closure", "closure-twice", "closure-across-units", "closure-confirmed", "closure-resubmit",
+  "resubmit", "resubmit-disagreement", "resubmit-requested", "resume-clean", "exhausted",
+  "changed", "base", "plan", "prompt", "inherited-evidence", "broken-chain", "copied", "lost-step", "late-tamper"]) {
+  test("serial mismatch recovery through the workflow gate: " + mode, async t => {
+    const id = "auto-reviewer-large-probe-" + mode, runId = "run-" + id;
+    const source = submission(true, id);
+    const store = seed(id, source.repo, singleInspectorGraph());
+    const artifacts = new WorkflowCommandArtifactService();
+    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
+    process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "480";
+    let round = 1;
+    let submissionId = "submission-" + id;
+    const closure = mode.startsWith("closure");
+    const earlierClosure = closure && mode !== "closure" && mode !== "closure-twice";
+    const requested = mode === "resubmit-requested";
+    const prior = { ...issue("zz-last.ts", "Still broken"), line: 1, fingerprint: fingerprint("zz-last.ts", "Still broken") };
+    function resubmit() {
+      submissionId += "-again";
+      store.createRepairSubmission({ id: submissionId, runId, round: ++round, triggerSource: "manual",
+        triggerKey: "manual:" + submissionId, allowUnchanged: true, context: {}, evidence: {}, now: Date.now() });
+    }
+    if (closure) {
+      const attemptId = id + "-prior";
+      store.insertAttempt({ id: attemptId, submissionId, nodeId: "inspect", state: "running",
+        attempt: 1, persona: null, inputFingerprint: "prior", now: 4 });
+      assert.ok(store.reserveCheckRun(runId, attemptId, "inspector", 3, null).granted);
+      const retained = artifacts.retainFindings({ runId, submissionId, attemptId }, Buffer.from(JSON.stringify([prior])));
+      store.finishAttempt(attemptId, { state: "completed", output: workflowJson({
+        slot: "inspector", status: "failed", command: null, exitCode: null, output: "", truncatedBytes: 0,
+        note: prior.title, artifacts: [retained], localInspector: { status: "failed", findingCount: 1,
+          publicationTree: null, baseRef: null, mergeBase: null, blockingSeverity: "major" },
+      }) }, 5);
+      store.setSubmissionState(submissionId, "failed", 6);
+      resubmit();
+    }
+    const original = submissionId;
+    function captureRound() {
+      const inheritedFrom = round === 1 ? null : { submissionId: original, round: 1, repositoryFingerprint: source.head };
+      const retained = { repositoryScope: "repo-01", availability: "retained", prunedAt: null, createdAt: 1 } as const;
+      const proof = { ...retained, id: "proof-" + round, ordinal: 0, displayName: "log", caption: "new proof",
+        mimeType: "text/plain" as const, content: "ok", bytes: 2, sha256: createHash("sha256").update("ok").digest("hex") };
+      return capture(store, submissionId, source, true, requested ? "automatic-v1" : "reviewer-v1", mode === "inherited-evidence" ? {
+        artifacts: [{ ...proof, inheritedFrom }],
+        images: [{ ...retained, inheritedFrom, id: "image-" + round, ordinal: 1, displayName: "review.png",
+          caption: "review screenshot", mimeType: "image/png", bytes: 64, sha256: "b".repeat(64) }],
+      } : mode === "prompt" && round > 1 ? { artifacts: [proof] } : undefined);
+    }
+    await captureRound();
+    const calls: ProviderLaunch["request"][] = [];
+    const logs: string[] = [];
+    const info = console.info;
+    t.mock.method(console, "info", (line: string) => {
+      if (line.includes("event=inspector_unit")) logs.push(line);
+      else info(line);
+    });
+    const engine = new WorkflowEngine(store, undefined, {
+      workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 4 }),
+      workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
+      commandArtifacts: artifacts,
+      repositoryExecutor: localExecutor(store, async launch => {
+        const request = launch.request;
+        calls.push(request);
+        const result = await respond(launch, requested ? "clean-divided" : id);
+        const reply = result.verdict;
+        reply.findings = [];
+        if (requested) for (const link of reply.interactions) link.disposition = "compatible";
+        if (earlierClosure && calls.length === 1)
+          reply.resolved.push({ fingerprint: prior.fingerprint, evidence: priorRead(request).evidenceHandleId! });
+        if (request.inspectorUnit?.role !== "integration") return result;
+        if (mode === "late-tamper" && round === 2)
+          openDb().prepare("UPDATE workflow_llm_calls SET state='failed' WHERE id=?").run(calls[0]!.workloadId);
+        const corrected = request.prompt.includes("Correction required") || request.prompt.includes("Correct the rejected resolution");
+        if (mode === "closure-resubmit") {
+          if (round === 2 && !corrected) reply.unitId = digest("wrong");
+          if (round === 2 && corrected) reply.findings.push(issue(prior.path, prior.title));
+          return result;
+        }
+        if (closure) {
+          if (!corrected || mode === "closure-confirmed") reply.findings.push(issue(prior.path, prior.title));
+          if (!earlierClosure && (!corrected || mode === "closure-twice"))
+            reply.resolved.push({ fingerprint: prior.fingerprint, evidence: priorRead(request).evidenceHandleId! });
+          return result;
+        }
+        if (round > 1 && (mode !== "exhausted" || round === 3)) return result;
+        if (requested || mode === "resubmit-disagreement") {
+          if (!corrected) {
+            reply.unitId = digest("wrong");
+            if (requested) reply.findings.push(issue("zz-last.ts", "Private issue"));
+          } else {
+            reply.gaps.push({ item: reply.items[0]!.id, missing: "private subject", check: "Show the caller test" });
+            if (!requested) {
+              reply.findings.push(issue("zz-last.ts", "Private issue"));
+              reply.items[0]!.confirmed.push(digest("unexpected confirmation"));
+            }
+          }
+          return result;
+        }
+        if (corrected && ["clean", "carry"].includes(mode)) return result;
+        if (mode === "unsafe-schema") return { ...result, verdict: { ...reply, summary: null,
+          findings: [issue("zz-last.ts", "Private issue")] } };
+        reply.unitId = digest("wrong");
+        if (mode === "carry" || mode === "unsafe-gap" || (mode === "resubmit" && !corrected))
+          reply.gaps.push({ item: mode === "unsafe-gap" ? digest("unknown") : reply.items[0]!.id,
+            missing: "private subject", check: "Show the caller test" });
+        if (mode === "carry" || mode === "unsafe-finding" || (mode === "resubmit" && corrected))
+          reply.findings.push(issue(mode === "unsafe-finding" ? "outside.ts" : "zz-last.ts", "Private issue"));
+        if (mode === "defect") reply.interactions.push({ source: reply.items[0]!.id, edit: 0,
+          consumer: randomUUID(), disposition: "defect", reason: "private target" });
+        return result;
+      }),
+    });
+    t.after(() => engine.stop());
+    engine.start();
+    const db = openDb();
+    async function finish() {
+      engine.activateSubmission(submissionId);
+      const end = Date.now() + 30000;
+      while (Date.now() < end) {
+        const attempt = store.latestAttemptForNode(submissionId, "inspect");
+        if (attempt && ["completed", "error"].includes(attempt.state)) {
+          const op = db.prepare("SELECT * FROM workflow_inspector_operations WHERE attempt_id=?").get(attempt.id)!;
+          return { attempt, op };
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw Error("Timed out waiting for Inspector");
+    }
+    const first = await finish();
+    const roles = calls.map(r => r.inspectorUnit!.role);
+    const prefix = roles.indexOf("integration");
+    assert.ok(prefix > 1 && roles.includes("group"), first.attempt.error ?? "");
+    const unsafe = mode.startsWith("unsafe") || mode === "defect";
+    assert.deepEqual(roles.slice(prefix), unsafe ? ["integration"] : ["integration", "integration"]);
+    assert.equal(first.op.retries, unsafe ? 0 : 1);
+    if (!closure && mode !== "unsafe-schema") assert.ok(logs.some(line => /error=assignment/.test(line) && /check=unit_id/.test(line)
+      && /role=integration/.test(line) && /expected=\d+/.test(line) && /received=\d+/.test(line)), logs.join("\n"));
+    assert.doesNotMatch(logs.join("\n"), /private|Private|Show the caller|<assignment>|removedHelper/);
+    if (["clean", "carry", "closure", "closure-across-units", "closure-confirmed"].includes(mode)) {
+      assert.equal(first.attempt.state, "completed", first.attempt.error ?? "");
+      const out = WorkflowCheckOutcomeSchema.parse(first.attempt.output);
+      assert.equal(out.localInspector?.findingCount, mode === "clean" ? 0 : 1);
+      assert.equal(out.localInspector?.status, mode === "clean" ? "passed" : mode === "carry" ? "blocked" : "failed");
+      if (mode === "carry") assert.match(out.output, /Show the caller test/);
+      return;
+    }
+    assert.equal(store.getRun(runId)?.currentPhase, "command_action_required");
+    const reason = closure ? "resolution conflict" : mode === "unsafe-schema" ? "invalid verdict" :
+      requested ? "requested" : mode === "resubmit-disagreement" ? "disagreement" : "assignment";
+    assert.ok(first.attempt.error?.includes("(" + reason + ")"), first.attempt.error ?? "");
+    assert.equal(first.op.aggregate_json, null);
+    if (unsafe || mode === "closure-twice") return;
+    const firstCall = calls[0]!.workloadId;
+    if (mode === "broken-chain") db.prepare("UPDATE workflow_llm_calls SET state='failed' WHERE id=?").run(firstCall);
+    if (mode === "copied") {
+      const receipt = db.prepare("SELECT receipt_json FROM workflow_inspector_units WHERE call_id=?").get(firstCall)!;
+      const body = JSON.parse(String(receipt.receipt_json));
+      body.reply.summary = "copied";
+      db.prepare("UPDATE workflow_inspector_units SET receipt_json=?,digest=? WHERE call_id=?")
+        .run(JSON.stringify(body), digest(body), firstCall);
+    }
+    if (mode === "lost-step") db.prepare("DELETE FROM workflow_inspector_retries WHERE attempt_id=?").run(first.attempt.id);
+    resubmit();
+    if (mode === "changed") {
+      const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, "-c", "user.name=Test",
+        "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
+      source.head = git("commit-tree", source.tree, "-p", source.base, "-m", "new head, same tree");
+      git("update-ref", "HEAD", source.head);
+    }
+    if (mode === "plan") process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "481";
+    if (mode === "base") execFileSync("git", ["-C", source.repo, "update-ref", "refs/remotes/origin/other", source.base]);
+    if (mode === "base") execFileSync("git", ["-C", source.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other"]);
+    await captureRound();
+    const second = await finish();
+    const extra = calls.slice(roles.length);
+    if (["broken-chain", "copied", "lost-step"].includes(mode)) {
+      assert.equal(second.attempt.state, "error");
+      assert.equal(second.op?.aggregate_json ?? null, null);
+      assert.equal(extra.length, 0);
+      return;
+    }
+    if (["changed", "base", "plan", "prompt"].includes(mode)) {
+      assert.deepEqual(extra.map(r => r.inspectorUnit!.role), roles.slice(0, prefix + 1));
+      assert.equal(second.attempt.state, "completed");
+      return;
+    }
+    assert.deepEqual(extra.map(r => r.inspectorUnit!.role), ["integration"]);
+    if (mode === "inherited-evidence") {
+      assert.match(extra[0]!.prompt, /"submitted":"new proof".*"round":1/);
+      assert.match(extra[0]!.prompt, /"imageCaptionOnly":"review screenshot".*"round":1/);
+      assert.equal(second.op.manifest_root, first.op.manifest_root);
+    }
+    assert.equal(extra[0]!.inspectorUnit!.unitId, calls[prefix + 1]!.inspectorUnit!.unitId);
+    if (!closure) assert.equal(extra[0]!.prompt, calls[prefix + 1]!.prompt);
+    assert.equal(second.op.retries, 0);
+    assert.ok(logs.some(line => line.includes("reused=" + prefix)));
+    if (mode === "exhausted") {
+      assert.equal(store.getRun(runId)?.currentPhase, "command_action_required");
+      assert.match(second.attempt.error!, /\(assignment\)/);
+      resubmit();
+      await capture(store, submissionId, source, true, "reviewer-v1");
+      const third = await finish();
+      assert.equal(third.op.calls, 1);
+      assert.equal(third.op.retries, 0);
+      assert.equal(WorkflowCheckOutcomeSchema.parse(third.attempt.output).localInspector?.status, "passed");
+    } else if (mode === "late-tamper") {
+      assert.equal(second.attempt.state, "error");
+      assert.equal(second.op.aggregate_json, null);
+    } else {
+      assert.equal(second.attempt.state, "completed", second.attempt.error ?? "");
+      const outcome = WorkflowCheckOutcomeSchema.parse(second.attempt.output);
+      if (mode === "closure-resubmit") {
+        assert.equal(outcome.localInspector?.status, "failed");
+        assert.equal(outcome.localInspector?.findingCount, 1);
+        assert.match(outcome.output, /Still broken/);
+      } else if (mode.startsWith("resubmit")) {
+        assert.equal(outcome.localInspector?.status, "blocked");
+        assert.match(outcome.output, /Show the caller test/);
+        assert.equal(outcome.localInspector?.findingCount, 1);
+      } else assert.equal(outcome.localInspector?.status, "passed");
+    }
+  });
 }
 
 function priorRead(request: ProviderLaunch["request"]) {
@@ -2325,8 +2549,8 @@ async function directReview(id: string, source: ReturnType<typeof repository>, p
   const artifacts = new WorkflowCommandArtifactService();
   const policy = () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] });
   const requests: ProviderLaunch["request"][] = [];
-  const replay = (automatic = false, signal = new AbortController().signal) => runSerialInspector({
-    automatic, runId, submissionId, attemptId, nodeId: "inspect", repoRoot: source.repo, round: 1, segment: 0, context: 0, store,
+  const replay = (automatic = false, signal = new AbortController().signal, onReviewStart?: () => void) => runSerialInspector({
+    automatic, onReviewStart, runId, submissionId, attemptId, nodeId: "inspect", repoRoot: source.repo, round: 1, segment: 0, context: 0, store,
     commandArtifacts: artifacts, resolve: () => liveInspectorExecution(), schedule: fn => fn(), signal, authorized: () => true,
     review: new RepositoryReview(store, localExecutor(store, launch => {
       requests.push(launch.request);
@@ -2660,6 +2884,80 @@ function deletionEvidence() {
   const verify = () => verifyInspectorUnit({ ...args, audits: [deleted], prior: [], raw: JSON.stringify(reply) });
   return { args, reply, audit, deleted, verify };
 }
+
+function inventoryWarnings(t: TestContext) {
+  const lines: string[] = [];
+  const warn = console.warn;
+  t.mock.method(console, "warn", (line: string) => {
+    if (line.includes("event=inspector_unit")) lines.push(line);
+    else warn(line);
+  });
+  return lines;
+}
+
+test("missing_edit stops inventory before dispatch and logs only assignment counts", async t => {
+  const { replay, requests, attemptId } = await directReview("missing-edit", repository(), []);
+  const lines = inventoryWarnings(t);
+  // Supply a range without its edit index after the operation opens. The
+  // normal inventory producer assigns every range an edit before dispatch.
+  const result = await replay(true, undefined, () => {
+    const id = digest("private item");
+    const ranges = [{ entryId: id, side: "new" as const, start: 0, end: 1, line: 1, lines: 1, digest: digest("x") }];
+    contentItem({ root: digest("root"), n: 1, ranges }, {
+      id, path: "private.ts", status: "A", oldMode: "000000", newMode: "100644",
+      oldId: "0".repeat(40), newId: "1".repeat(40), oldBytes: null, newBytes: 1,
+      oldDigest: null, newDigest: digest("x"), gap: null, group: "private", checks: [],
+      removedDeclarations: [], ranges, replacement: false,
+    }, true);
+  });
+  assert.equal(result.kind, "incomplete");
+  assert.equal(result.reason, "assignment");
+  assert.equal(requests.length, 0);
+  const op = openDb().prepare("SELECT state, retries FROM workflow_inspector_operations WHERE attempt_id=?").get(attemptId);
+  assert.deepEqual({ ...op }, { state: "incomplete", retries: 0 });
+  assert.deepEqual(lines, [
+    "[workflow] event=inspector_unit role=inventory state=stop error=assignment check=missing_edit expected=1 received=0 reused=0 retried=0",
+  ]);
+});
+
+test("duplicate_source stops an audited unit without correction and logs only assignment counts", async t => {
+  const lines = inventoryWarnings(t);
+  const run = RepositoryReview.prototype.run;
+  // Inject a repeated leaf at the receipt boundary with a real successful
+  // workload and audit so the correction guard must refuse the assignment.
+  t.mock.method(RepositoryReview.prototype, "run", function (this: InstanceType<typeof RepositoryReview>, ...args: Parameters<typeof run>) {
+    const commit = args[0].commitUnit!;
+    const [leaf] = assignmentFor(args[0]).items;
+    args[0] = { ...args[0], commitUnit(raw) {
+      assignedSources([leaf!, leaf!]);
+      commit(raw);
+    } };
+    return run.apply(this, args);
+  });
+  const { attempt, launches, op, store, runId } = await exercise("auto-duplicate-source");
+  assert.equal(store.getRun(runId)?.currentPhase, "command_action_required");
+  assert.match(attempt.error!, /\(assignment\)/);
+  assert.equal(launches.length, 1);
+  assert.equal(op?.retries, 0);
+  assert.equal(op?.aggregate_json, null);
+  assert.deepEqual(lines, [
+    "[workflow] event=inspector_unit role=inventory state=stop error=assignment check=duplicate_source expected=1 received=2 reused=0 retried=0",
+  ]);
+});
+
+test("assignment diagnostics distinguish counts, duplicates and unassigned IDs without reply text", () => {
+  const { args, reply, verify } = deletionEvidence();
+  reply.summary = "private";
+  const other = digest("other");
+  reply.items[0]!.id = other;
+  assert.throws(verify, { code: "assignment", detail: { check: "unassigned_item", expected: 1, received: 1 } });
+  reply.gaps.push({ item: other, missing: "private", check: "private" });
+  assert.throws(verify, { code: "assignment", detail: { check: "gap_item", expected: 1, received: 1 } });
+  reply.items.push(reply.items[0]!);
+  assert.throws(verify, { code: "assignment", detail: { check: "item_count", expected: 1, received: 2 } });
+  args.items.push({ ...args.items[0]!, id: other });
+  assert.throws(verify, { code: "assignment", detail: { check: "duplicate_item", expected: 2, received: 1 } });
+});
 
 test("reviewer can cite a successful zero-match search for a removed caller", () => {
   const { args, reply, audit } = deletionEvidence();

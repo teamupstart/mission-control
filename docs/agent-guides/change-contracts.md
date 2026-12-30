@@ -551,9 +551,12 @@ running on another.
 The opt-in serial Local Inspector adds an attempt-local operation under the same
 submission. Its versioned digest binds repository, run, round, segment, node, attempt,
 comparison and publication tree, active artifact, Phase 1 inventory, policy, goal,
-prior issues, severity, prompt, execution and time allowance. Never reuse a unit
-across these boundaries. Each child has its own call and workload ID. All children
-share the attempt's Command claim. See [Checkpoints](../repository-review-workloads.md#checkpoints)
+prior issues, severity, prompt, execution and time allowance. Version 2 separates
+the stable unit inputs from attempt ownership. Only an unchanged resubmission
+of the same run and node may replay an incomplete operation's sealed prefix.
+Verify original calls, audits, receipt and instruction digests and the current
+authority. Never copy a Command verdict or graph receipt. New children have
+their own call and workload IDs and share the new attempt's Command claim. See [Checkpoints](../repository-review-workloads.md#checkpoints)
 for the serial Local Inspector publication rules.
 
 Criterion coverage follows the same evidence identity. One current mutable registration is keyed

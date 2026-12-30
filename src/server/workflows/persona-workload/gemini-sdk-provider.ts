@@ -21,6 +21,7 @@ import {
   type ProviderFailureTelemetry,
 } from "../../llm/provider-failure.ts";
 import {
+  providerVerdict,
   ProviderTelemetryError,
   RepositoryCapabilityError,
   type RepositoryProviderLaunch,
@@ -529,15 +530,14 @@ function toolResultPayload(
   return result.isError ? { error: "Repository tool returned an error" } : { status: "ok" };
 }
 
-function parseProviderVerdict(request: PersonaWorkloadRequest, rawText: string): unknown {
+function parseProviderVerdict(request: PersonaWorkloadRequest, rawText: string) {
   let reply: unknown;
   try {
     reply = JSON.parse(rawText);
   } catch {
-    return undefined;
+    return { verdict: undefined };
   }
-  const parsed = repositoryResultContract(request).providerSchema.safeParse(reply);
-  return parsed.success ? parsed.data.result.verdict : undefined;
+  return providerVerdict(request, reply);
 }
 
 /**
@@ -890,7 +890,7 @@ export async function runGeminiSdkRepositoryWorkload(
 
     const finalText = extractResponseText(finalResponse);
     return {
-      verdict: parseProviderVerdict(launch.request, finalText),
+      ...parseProviderVerdict(launch.request, finalText),
       usage: hasRecordedUsage ? snapshotUsage() : {},
       providerRunId: lastResponseId ?? randomUUID(),
       actualModel: resolvedActualModel(),

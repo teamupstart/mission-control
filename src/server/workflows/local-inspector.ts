@@ -67,13 +67,17 @@ export function reviewerEvidence(
   checks: readonly WorkflowCheckEvidence[],
   round: number,
   reviewedHead = evidence.reviewCommit,
+  legacy = false,
 ) {
+  // Only the packet's round is bookkeeping. Use the original capture round
+  // for each item so carrying it into a new submission cannot change the prompt.
+  const current = legacy ? round : "current";
   // Prefer current results over inherited logs if the packet fills up.
   const artifacts = [...evidence.artifacts ?? []].sort((a, b) =>
     (b.inheritedFrom?.round ?? round) - (a.inheritedFrom?.round ?? round));
   const images = evidence.images ?? [];
   const rows = [
-    { round, reviewedHead, capturedCommit: evidence.reviewCommit, checks: checks.length, artifacts: artifacts.length, images: images.length },
+    { round: current, reviewedHead, capturedCommit: evidence.reviewCommit, checks: checks.length, artifacts: artifacts.length, images: images.length },
     ...checks.map(c => ({ observed: c.slot, status: c.status, exitCode: c.exitCode, commit: c.headSha, note: excerpt(c.note, 120),
       command: c.command && excerpt(c.command.join(" "), 240), output: excerpt(c.outputTail, 360), omittedBytes: c.omittedBytes })),
     ...artifacts.map(a => ({ submitted: excerpt(a.caption, 160), scope: a.repositoryScope, round: a.inheritedFrom?.round ?? round,

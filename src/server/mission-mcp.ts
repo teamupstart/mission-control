@@ -120,6 +120,7 @@ export const MISSION_MCP_TOOLS = [
   "copilot_record_learning",
   "copilot_get_learner",
   "copilot_get_achievements",
+  "copilot_get_daemon_environment",
   "update_copilot_settings",
   "update_schedule",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
@@ -337,6 +338,8 @@ export const COPILOT_WAKE_REFUSED_TOOLS = [
   "spoken_reply",
   // Phase 5: a wake never changes Copilot's settings or restarts it, and never acts.
   "update_copilot_settings",
+  // A wake never inspects daemon paths or host identifiers.
+  "copilot_get_daemon_environment",
   ...COPILOT_ACT_TOOLS,
   // Workflow authoring through MCP: a wake may read the library but never write to it or ask to.
   ...workflowLibraryCallTags("direct"),

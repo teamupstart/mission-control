@@ -285,7 +285,7 @@ test("workflow reminders are gated independently and terminal publication or evi
   workflowFlag(true);
   try {
     const runs = ["one", "one-more"].map(id => ({ ...ladderDetail("changes").summary, id, sessionId: id }));
-    registry.initializeWorkflowRuns(runs);
+    registry.initializeWorkflowRuns("v1", runs);
     for (const run of runs) {
       assert.equal((await post(run.id)).status, 200);
       dismissals.dismissAttentionItems([{ itemId: workflowItemId(run.id), occurrence: "before", basis: 0 }], Date.now());

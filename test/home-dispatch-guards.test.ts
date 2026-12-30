@@ -328,7 +328,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // and PUT /api/cost/dashboard, which answer 404 with `cost-dashboard` off.
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry},
   // which answer 404 with `system-notifications` off, and `system-alert` joins ATTENTION_SNOOZE_RULES.
-  assert.equal(others.length, 663);
+  // Copilot daemon environment adds POST /mcp/copilot/environment, which answers 401 without the MCP token.
+  assert.equal(others.length, 664);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -402,11 +403,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config.
   // Raising the default workflow stall threshold from 15 to 30 minutes updates
   // `inbox.workflowRuns.stallMinutes` to 30 and adds `workflowStallDefaultApplied: true` in GET /api/ui/config.
+  // Copilot daemon environment adds POST /mcp/copilot/environment (401 without the MCP token).
   // Promoting eleven preview flags to default-on enables GET/DELETE /api/tasks/:id/source-close,
   // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
   // adds `brief` to GET /api/reports/guidance in the default build.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "763212337639926efe8555675a1ff3bc04a0a8b0b0cd74af90998f4d21ef0bdd");
+    "91dedf2f39dc6fb2d6047c7a640cad2274dc677a738d76dddf6ccb0068ccfed2");
 });
 
 function sourceFiles(dir: string): string[] {

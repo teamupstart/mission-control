@@ -144,7 +144,10 @@ export function liveRunWatchFacts(deps: HomeDispatchDeps, taskId: string): RunWa
     task,
     session: session ? { state: session.state, prUrl: session.prUrl, prNumber: session.prNumber } : null,
     reports: sessionId && deps.reports ? deps.reports.listForSession(sessionId).filter((report) => report.createdAt >= started) : [],
-    runs: sessionId ? (deps.workflows?.runs() ?? []).filter((run) => run.sessionId === sessionId && (run.startedAt === undefined || run.startedAt >= started)) : [],
+    runs: sessionId
+      ? (deps.workflowRouter?.runs({ sessionId }) ?? [])
+        .filter((run) => run.sessionId === sessionId && (run.startedAt === undefined || run.startedAt >= started))
+      : [],
     pending: sessionId ? deps.registry.actionablePendingReviews(sessionId).filter((review) => reviewBelongsTo(task, review.createdAt)) : [],
   };
 }

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
-// Background Git readers yield CPU to local voice inference with PRIO_DARWIN_BG.
+// Git readers and repository providers yield CPU to local voice inference with PRIO_DARWIN_BG.
 // Managed SDK sessions and workflow checks use a utility clamp because startup can stall
 // under that background policy. Both modes exec the target in place, preserving the recorded PID.
 //

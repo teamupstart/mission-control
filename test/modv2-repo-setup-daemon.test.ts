@@ -97,7 +97,19 @@ function fakeSupervisor(registry: InstanceType<typeof Registry>) {
 
 setHarnessesConfig({ sessionRuntime: { claude: "sdk" } });
 const registry = new Registry();
-const workflows = { currentVersionHasPullRequestAction: () => true, dispatchWorkflowBlock: () => null, workflowSelectionBlock: () => null };
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+const workflows = createTestWorkflowRouter({
+  facts: (id) => ({
+    engine: "v1",
+    name: id,
+    versionId: `${id}:v1`,
+    archived: false,
+    acceptsEvidence: false,
+    opensPullRequest: true,
+    needsLiveDelivery: false,
+  }),
+  launchBlock: () => null,
+});
 const tasks = new TaskManager(registry, {}, fakeSupervisor(registry));
 // The Dispatcher's two seams `test/repo-setup-flow.test.ts` drives too: the launch recheck asks the
 // same fake GitHub, and a base is read from the local checkout instead of a fetch.
@@ -107,7 +119,7 @@ dispatcherDeps.resolveBases = (repos: Parameters<typeof resolveTaskBases>[0], pi
   resolveTaskBases(repos, pinned, async (root) => gitIn(root, "rev-parse", "HEAD").trim());
 const app = buildApp({
   registry, reviews: new ReviewManager(registry), tasks, queues: new QueueManager(registry),
-  repoSetupFiler: { workflows: workflows as never, lookup: { run: run as never } },
+  repoSetupFiler: { workflows, lookup: { run: run as never } },
 });
 /** The headers the mod's daemon helper sends (`src/modv2/hooks/daemon.ts`). */
 const mod = { host: "127.0.0.1:7317", "content-type": "application/json", "x-harness-token": ensureToken(), "x-harness-surface": "mod" };

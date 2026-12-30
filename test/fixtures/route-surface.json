@@ -596,6 +596,7 @@
   "POST /mcp/blocker/clear": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/copilot/docs/read": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/copilot/docs/search": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/copilot/environment": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/copilot/learning": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/copilot/learning/read": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/copilot/progress": "401 {\"error\":\"unauthorized\"}",

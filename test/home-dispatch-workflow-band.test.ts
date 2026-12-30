@@ -260,15 +260,18 @@ const runs = [
   summary({ id: "fixing-latest", sessionId: fixing.id, bindingId: "second-binding", status: "completed", repoRoot: home, startedAt: 20, updatedAt: 70 }),
   ...[1, 2, 3, 4].map((n) => summary({ id: `done-${n}`, status: "completed", sessionId: "gone", repoRoot: home, updatedAt: n })),
 ];
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 const app = buildApp({
   registry,
   reviews: new ReviewManager(registry),
   tasks: new TaskManager(registry),
   queues: new QueueManager(registry),
-  // The app also reads its plan publications at start.
-  workflows: {
+  workflowRouter: createTestWorkflowRouter({
     bindingSummaries: () => bindings,
     runs: () => runs,
+  }),
+  // The app also reads its plan publications and V1 run detail at start.
+  workflows: {
     run: (id: string) => (id === "run" ? { kind: "found", detail } : { kind: "missing" }),
     localPlanPublication: () => null,
   } as never,

@@ -7,7 +7,7 @@ import { formatBytes } from "@shared/format-bytes.ts";
 import { LiveRunDraining } from "../../live-run.ts";
 import { commandCheckoutsOf, type CommandCheckout } from "../checkouts.ts";
 import {
-  OUTPUT_BYTES, OUTPUT_TAIL, partsOf, plainOutput, runsUsed, sentence, slotOfNode, tailOf, times, type CommandParts,
+  OUTPUT_BYTES, OUTPUT_TAIL, keepOutput, lastBytes, partsOf, plainOutput, runsUsed, sentence, slotOfNode, tailOf, times, type CommandParts,
 } from "../command-rows.ts";
 import type { V2Files } from "../files.ts";
 import { TailRing, getWorkflowPolicy, runCheck, runSupervisedCheck, type CheckExecutor, type CheckScheduler } from "../library.ts";
@@ -114,6 +114,8 @@ interface Ran {
   misfit?: string[];
 }
 
+const BESIDE = "Something an earlier Command started was still running after two minutes of tries to end it, so this Command ran beside it.";
+
 /** Test, lint and the others whose exit code is their answer. */
 function createExitCode(deps: CommandDeps): RunSlot {
   const { store, processes } = deps;
@@ -219,14 +221,14 @@ function createExitCode(deps: CommandDeps): RunSlot {
   return (call) => inTurn(call.row.runId, call.signal, async () => {
     const { row, round, signal } = call;
     const notes: string[] = [];
-    if (await unlessStopped(processes.runGone(row), signal) === false) {
-      notes.push("Something an earlier Command started was still running after two minutes of tries to end it, so this Command ran beside it.");
-    }
+    if (await unlessStopped(processes.runGone(row), signal) === false) notes.push(BESIDE);
     const checkouts = await commandCheckoutsOf(round);
     // Asked once, so several repositories use one of the allowed runs together.
     const grant = allowance(store, call);
     const all: Ran[] = [];
     for (const checkout of checkouts) {
+      // The row names one process, so what the repository before left running is ended first.
+      if (all.length > 0 && await unlessStopped(processes.gone(row.id), signal) === false) notes.push(BESIDE);
       if (signal.aborted) return null;
       const one = await runIn(checkout, call, grant, checkouts.length > 1 ? ` in ${checkout.copy.name}` : "");
       if (!one) return null;
@@ -243,12 +245,15 @@ function finish({ store, files }: Pick<CommandDeps, "store" | "files">, { row, r
   const several = all.length > 1;
   const printed = all.filter((one) => one.output.trim());
   // Each repository gets the same share, so one that prints a lot can't push another's out.
-  const share = Math.floor(OUTPUT_BYTES / Math.max(1, printed.length)) - 200;
+  const share = Math.floor(OUTPUT_BYTES / Math.max(1, printed.length));
   const text = printed.map((one) => {
-    const body = tailOf(one.output, printed.length > 1 ? share : one.output.length);
-    return several ? `== ${one.part.repoName}: ${one.part.command ?? "no command"}\n${body.trimEnd()}\n` : body;
+    if (!several) return lastBytes(one.output, share);
+    const head = `== ${one.part.repoName}: ${short(one.part.command ?? "no command")}\n`;
+    // Two for the line breaks after it.
+    return `${head}${lastBytes(one.output.trimEnd(), share - Buffer.byteLength(head) - 2)}\n`;
   }).join("\n");
-  const outputRef = text ? files.write(Buffer.from(text)) : null;
+  const { outputRef, lost } = keepOutput(files, Buffer.from(text));
+  notes.push(...lost);
   const failures = all.filter((one) => one.is === "failed");
   const passes = all.filter((one) => one.is === "passed");
   const asks = all.find((one) => one.is === "ask");

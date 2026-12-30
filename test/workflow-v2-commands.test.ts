@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { Hono } from "hono";
 import type { LlmRunner } from "../src/shared/llm.ts";
@@ -180,6 +180,7 @@ test("no Command set: skipped with a note, also on Block", async () => {
     f.judges.pass("Ann");
     assert.equal(f.run().result, "passed_with_notes");
     assert.deepEqual(f.run().notes, ["Test Command was skipped. No Command is set for this repository."]);
+    assert.equal(f.v2.run.details(f.run().id)!.sentence, "Passed with notes after round 1.", "it isn't said to have passed");
   }
 });
 
@@ -314,6 +315,71 @@ test("two repositories: each changed one is run in turn, together they are one r
   writeFileSync(join(other, "lib.txt"), "fixed\n");
   await submit(f, "Fixed.");
   assert.deepEqual(told(f), ["passed", 0, true], "the first round used one run, not two");
+});
+
+test("two repositories: what is kept of their output fits the limit in bytes, with the end of each", async () => {
+  const f = await commanded([process.execPath, "-e", "process.stdout.write('\u20ac'.repeat(40_000) + require('node:path').basename(process.cwd()))"]);
+  secondRepo(f);
+  await submit(f);
+  const kept = f.v2.files.read(f.row("test").outputRef)!;
+  assert.ok(kept.length <= 64 * 1_024 && kept.length > 60 * 1_024, `${kept.length} bytes`);
+  assert.match(kept.toString("utf8"), /^== app: [^]*\n\u20ac+app\n\n== library: [^]*\n\u20ac+library\n$/, "whole characters only");
+});
+
+test("two repositories: what the first left running is ended before the second starts, or a note says that it wasn't", async () => {
+  for (const ends of [true, false]) {
+    const f = await commanded(sh("echo fine"));
+    secondRepo(f);
+    const { processes } = f.v2;
+    const order: string[] = [];
+    const real = f.v2.run.deps.members.command!;
+    f.v2.run.deps.members.command = createCommand({
+      store: f.store, files: f.v2.files, processes, schedule: (work) => work(), command: () => f.library.get("test"),
+      codeRabbit: async () => null, inspector: async () => null,
+      run: (async ({ attemptId, leasePath }: Parameters<typeof runSupervisedCheck>[0]) => {
+        order.push(`${basename(leasePath)} ${processes.recorded(attemptId) ? "beside" : "alone"}`);
+        if (order.length === 1) processes.record(attemptId, 1, "left");
+        return { result: { kind: "exited", exitCode: 0, output: "", truncatedBytes: 0 }, emptiness: "not-empty", supervisor: { pid: 1, startTimeTicks: "left" } };
+      }) as unknown as typeof runSupervisedCheck,
+    });
+    const gone = processes.gone.bind(processes);
+    processes.gone = async (rowId) => {
+      if (ends) processes.clear(rowId);
+      return ends || !processes.recorded(rowId);
+    };
+    try {
+      await submit(f);
+    } finally {
+      processes.gone = gone;
+      processes.clear(f.row("test").id);
+      f.v2.run.deps.members.command = real;
+    }
+    assert.deepEqual(order, [`${basename(f.repo)} alone`, `library ${ends ? "alone" : "beside"}`]);
+    assert.equal(f.row("test").outcome, "passed");
+    if (ends) assert.equal(f.row("test").note, null);
+    else assert.match(f.row("test").note!, /was still running after two minutes/);
+  }
+});
+
+test("output that can't be stored loses neither the result nor that it ran", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const f = await commanded(sh("echo ran >> ran.log; echo planted output; exit 3"), { maxRuns: 1 });
+  const write = f.v2.files.write.bind(f.v2.files);
+  f.v2.files.write = (data) => {
+    if (data.includes("planted output")) throw new Error("ENOSPC");
+    return write(data);
+  };
+  try {
+    await submit(f);
+    assert.deepEqual(told(f), ["failed", 3, false]);
+    assert.match(findings(f), /exited 3[^]*planted output/, "the session still gets the end of it");
+    assert.match(f.row("test").note!, /couldn't be saved/);
+    await submit(f, "Fixed.");
+    assert.match(f.row("test").note!, /It already ran once in this run, and one run is allowed/);
+    assert.equal(readFileSync(join(f.repo, "ran.log"), "utf8"), "ran\n");
+  } finally {
+    f.v2.files.write = write;
+  }
 });
 
 test("two repositories: one without a change isn't run, and one without trust is a note", async () => {

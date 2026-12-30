@@ -16,8 +16,12 @@ export class ReviewCheckouts {
 
   constructor(private readonly folder: string = V2_CHECKOUTS_DIR) {}
 
-  /** Check the copy out, let `work` use it, and remove it again whatever happens. */
-  async with<T>(rowId: string, repo: CopyRepo, work: (root: string) => Promise<T>): Promise<T> {
+  /**
+   * Check the copy out, let `work` use it, and remove it again. While `busy` something may still be
+   * writing there, so it stays for the sweep, and no other checkout is made for the same Command.
+   */
+  async with<T>(rowId: string, repo: CopyRepo, busy: () => boolean, work: (root: string) => Promise<T>): Promise<T> {
+    if (busy()) throw new Error("what it started before is still running");
     mkdirSync(this.folder, { recursive: true });
     const path = join(realpathSync(this.folder), `${rowId}-${repo.slot}`);
     await this.remove(path, repo.root);
@@ -28,7 +32,7 @@ export class ReviewCheckouts {
       if (!added.ok) throw new Error(added.reason);
       return await work(path);
     } finally {
-      await this.remove(path, repo.root);
+      if (!busy()) await this.remove(path, repo.root);
     }
   }
 

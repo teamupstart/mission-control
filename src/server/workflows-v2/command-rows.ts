@@ -59,6 +59,26 @@ export function tailOf(text: string, most = OUTPUT_TAIL): string {
   return line >= 0 && line < most / 4 ? cut.slice(line + 1) : cut.replace(/^[\udc00-\udfff]/, "");
 }
 
+/** The end of a text in at most so many bytes, from the start of a character. */
+export function lastBytes(text: string, most: number): string {
+  const data = Buffer.from(text);
+  if (data.length <= most) return text;
+  let start = data.length - Math.max(0, most);
+  while ((data[start]! & 0xc0) === 0x80) start += 1;
+  return data.subarray(start).toString("utf8");
+}
+
+/** Keep what a Command printed. When that fails, what it said and that it ran still count. */
+export function keepOutput(files: V2Files, data: Buffer): { outputRef: string | null; lost: string[] } {
+  if (data.length === 0) return { outputRef: null, lost: [] };
+  try {
+    return { outputRef: files.write(data), lost: [] };
+  } catch (error) {
+    console.error("workflows v2: a Command's output could not be stored", error);
+    return { outputRef: null, lost: ["Its full output couldn't be saved on this computer."] };
+  }
+}
+
 /** Printed text without colours, other control characters and secrets, so it can be typed and shown. */
 export function plainOutput(text: string): string {
   const plain = stripVTControlCharacters(text).replace(/\r\n?/g, "\n");

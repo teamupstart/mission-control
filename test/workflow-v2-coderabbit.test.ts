@@ -158,6 +158,45 @@ test("two repositories: each is reviewed in a checkout of its own, and a finding
   assert.deepEqual(left(f), []);
 });
 
+test("a checkout stays while something may still write there, and no other is made for the same review", async () => {
+  let started = 0;
+  const deps: Partial<CodeRabbitDeps> = {
+    run: (async ({ attemptId }: { attemptId: string }, { registry }: { registry: V2Fixture["v2"]["processes"] }) => {
+      started += 1;
+      registry.record(attemptId, 1, "left");
+      return { result: { kind: "infrastructure", reason: "it was stopped" }, emptiness: "unknown", supervisor: null };
+    }) as unknown as NonNullable<CodeRabbitDeps["run"]>,
+  };
+  let release = (): void => {};
+  const f = await reviewed({ deps }, (at) => {
+    const other = join(realpathSync(tempDir("workflow-v2-rabbit-left-")), "library");
+    mkdirSync(other);
+    seedGitRepo(other, { files: { "README.md": "one\n" }, message: "base", branch: "main" });
+    writeFileSync(join(other, "README.md"), "two\n");
+    writeFileSync(join(other, ".coderabbit.yaml"), "");
+    patchWorkflowPolicy({ repoAllowlist: [at.repo, other] });
+    at.registry.upsertTask({ ...taskOfV2(at, at.session().id), extraRepos: [{
+      repoRoot: other, worktreePath: other, branch: "main", provider: null, worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null,
+    }] });
+    const { processes } = at.v2;
+    const gone = processes.gone.bind(processes);
+    processes.gone = async (rowId) => at.store.results.get(rowId)?.process == null;
+    release = () => { processes.gone = gone; };
+  });
+  const row = f.row("rabbit");
+  try {
+    assert.deepEqual([row.outcome, started, f.judges.open], ["skipped", 1, ["Ann"]]);
+    assert.match(row.note!, /it was stopped[^]*still running/);
+    assert.deepEqual(readdirSync(V2_CHECKOUTS_DIR), [`${row.id}-repo-01`]);
+    assert.notEqual(row.process, null, "the next start finds it");
+  } finally {
+    release();
+    f.v2.processes.clear(row.id);
+  }
+  await new ReviewCheckouts().sweep(f.store, f.v2.processes);
+  assert.deepEqual(left(f), []);
+});
+
 test("stopping the run ends the review and removes its checkout", async () => {
   const f = await createV2Fixture({ stages: [[{ id: "rabbit", kind: "check", slot: "coderabbit" }], ["Ann"]], parts: { codeRabbit: { probe } } });
   rmSync(join(records, "coderabbit.jsonl"), { force: true });

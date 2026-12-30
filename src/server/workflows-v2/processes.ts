@@ -29,6 +29,11 @@ export class V2Processes implements CheckProcessRegistry {
     this.store.results.update(rowId, { process: null });
   }
 
+  /** Whether something this row started may still be running. */
+  recorded(rowId: string): boolean {
+    return Boolean(this.store.results.get(rowId)?.process);
+  }
+
   /**
    * End what this row's Command left running. False when that can't be confirmed after two minutes
    * of tries. Two callers share one attempt, so neither can end what the other starts next.

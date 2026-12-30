@@ -4,7 +4,7 @@ import {
   codeRabbitUnverifiedWarning, effectiveWorkflowCommandTimeoutMs, formatCheckCommand, type CodeRabbitSeverity, type WorkflowPolicy,
 } from "@shared/workflow.ts";
 import { commandCheckoutsOf, type CommandCheckout } from "../checkouts.ts";
-import { OUTPUT_BYTES, plainOutput, sentence, type CommandParts } from "../command-rows.ts";
+import { OUTPUT_BYTES, keepOutput, plainOutput, sentence, type CommandParts } from "../command-rows.ts";
 import type { V2Files } from "../files.ts";
 import {
   CodeRabbitResultParser, captureCodeRabbitConfig, getWorkflowPolicy, probeCodeRabbit, resolveReviewComparison,
@@ -73,7 +73,7 @@ export function createCodeRabbit(deps: CodeRabbitDeps): RunSlot {
     const { command, env } = ready;
     const paths = await reviewChangedPaths(copy.root, base, copy.commit);
 
-    return deps.checkouts.with(row.id, copy, async (root) => {
+    return deps.checkouts.with(row.id, copy, () => processes.recorded(row.id), async (root) => {
       if (signal.aborted) return null;
       const argv = codeRabbitReviewArgv(tuning.command ?? view.defaultCommand ?? DEFAULT_CODERABBIT_COMMAND, tuning.severity, base);
       line = formatCheckCommand(argv);
@@ -86,7 +86,7 @@ export function createCodeRabbit(deps: CodeRabbitDeps): RunSlot {
       }, { registry: processes, env });
       if (signal.aborted) return null;
       ms = Math.round(performance.now() - startedAt);
-      // Its checkout is removed next, so nothing of it may still be writing there.
+      // Its checkout is removed next, unless something of it may still be writing there.
       if (emptiness !== "empty") await unlessStopped(processes.gone(row.id), signal);
       if (result.kind === "infrastructure") return skipped(`It didn't finish: ${sentence(result.reason)}`);
       if (result.kind !== "exited") return skipped("It didn't answer.");
@@ -134,9 +134,9 @@ export function createCodeRabbit(deps: CodeRabbitDeps): RunSlot {
       `[${finding.severity}] ${several ? `${part.repoSlot}/` : ""}${where(finding)}\n${body(finding)}\n`,
     ))).join("\n");
     const parts: CommandParts = { ...(all.some((one) => one.ran) ? { ran: true } : {}), repos: all.map((one) => one.part) };
+    const { outputRef, lost } = keepOutput(files, Buffer.from(text).subarray(0, OUTPUT_BYTES));
     store.results.update(row.id, {
-      parts,
-      outputRef: text ? files.write(Buffer.from(text).subarray(0, OUTPUT_BYTES)) : null,
+      parts, outputRef,
       exitCode: all.find((one) => one.part.outcome === "failed")?.part.exitCode ?? all.find((one) => one.part.exitCode !== null)?.part.exitCode ?? null,
     });
 
@@ -150,6 +150,7 @@ export function createCodeRabbit(deps: CodeRabbitDeps): RunSlot {
     const less = smaller > 0 ? ` ${smaller} smaller ${smaller === 1 ? "one is" : "ones are"} in its output.` : "";
     const looked = all.some((one) => one.part.outcome !== "skipped");
     const notes = [
+      ...lost,
       ...all.flatMap((one) => (one.note ? [one.note] : [])),
       ...(looked ? all.filter((one) => one.part.outcome === "skipped").map((one) => `CodeRabbit didn't review ${one.part.repoName}: ${one.part.note}`) : []),
     ].join(" ");

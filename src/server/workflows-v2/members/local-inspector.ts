@@ -19,7 +19,7 @@ import { boundedSection } from "../../review/prompt.ts";
 import { readStandardsFromGitTree } from "../../standards.ts";
 import { scrubSecrets } from "../../util/scrub-secrets.ts";
 import { commandCheckoutsOf, type CommandCheckout } from "../checkouts.ts";
-import { OUTPUT_BYTES, partsOf, type CommandParts } from "../command-rows.ts";
+import { OUTPUT_BYTES, keepOutput, partsOf, type CommandParts } from "../command-rows.ts";
 import { copiedFile } from "../copy.ts";
 import { splitPatch } from "../diff-text.ts";
 import type { V2Files } from "../files.ts";
@@ -111,10 +111,9 @@ export function createLocalInspector(deps: LocalInspectorDeps): RunSlot {
         };
       }),
     };
-    const notes = [...asked.notes, ...left.map((checkout) => `${NAME} didn't review ${checkout.copy.name}: ${why(checkout)}`)].join(" ");
-    store.results.update(row.id, {
-      parts, note: notes || null, outputRef: text ? files.write(Buffer.from(text).subarray(0, OUTPUT_BYTES)) : null,
-    });
+    const { outputRef, lost } = keepOutput(files, Buffer.from(text).subarray(0, OUTPUT_BYTES));
+    const notes = [...asked.notes, ...lost, ...left.map((checkout) => `${NAME} didn't review ${checkout.copy.name}: ${why(checkout)}`)].join(" ");
+    store.results.update(row.id, { parts, note: notes || null, outputRef });
     const summary = [
       plan.summary,
       smaller.length > 0 ? `Smaller findings that don't hold the work back: ${smaller.slice(0, 8).map((finding) => finding.title).join("; ")}${smaller.length > 8 ? `; and ${smaller.length - 8} more` : ""}.` : "",

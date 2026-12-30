@@ -98,6 +98,22 @@ test("nothing found: it passes, having read the diff, the brief, the repository'
   assert.equal(options.spendContext!.judgeKey, "inspector");
 });
 
+test("findings that can't be stored lose neither the result nor that it ran", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const { f, calls } = await inspected(() => ({ ...CLEAN, findings: [found("major", "A planted one")] }), { over: { maxRuns: 1 } }, (at) => {
+    const write = at.v2.files.write.bind(at.v2.files);
+    at.v2.files.write = (data) => {
+      if (data.includes("A planted one")) throw new Error("ENOSPC");
+      return write(data);
+    };
+  });
+  assert.equal(f.row("inspector").outcome, "failed");
+  assert.match(f.row("inspector").note!, /couldn't be saved/);
+  await submit(f, "Fixed.");
+  skipped(f, /It already ran once in this run, and one run is allowed/);
+  assert.equal(calls.length, 1);
+});
+
 test("only what reaches the severity holds the work back, and the rest is named", async () => {
   const both = { summary: "Two things.", findings: [found("minor", "A small one"), found("major", "A big one")], resolved: [] };
   const { f } = await inspected(() => both);

@@ -89,7 +89,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(cleanupRetry, '403 {"error":"forbidden"}');
   assert.equal(cleanupSnooze, '403 {"error":"forbidden"}');
   assert.equal(cleanupExecute, '403 {"error":"forbidden"}');
-  assert.equal(bulkSyncResolve, '404 {"error":"This feature is disabled.","feature":"task-source-sync-review"}');
+  assert.match(bulkSyncResolve ?? "", /^400 \{"error":.*invalid_value.*choice.*reviews/);
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(costReport, '401 {"error":"unauthorized"}');
@@ -408,9 +408,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Raising the default workflow stall threshold from 15 to 30 minutes updates
   // `inbox.workflowRuns.stallMinutes` to 30 and adds `workflowStallDefaultApplied: true` in GET /api/ui/config.
   // Copilot daemon environment adds POST /mcp/copilot/environment (401 without the MCP token).
+  // Promoting eleven preview flags to default-on enables GET/DELETE /api/tasks/:id/source-close,
+  // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
+  // adds `brief` to GET /api/reports/guidance in the default build.
   // The headless shortcuts add GET and PUT /api/headless/keybindings, which answer 404 with headless mode off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "cd230f19c7f4f9c6da166adc43c1beb63191ce4bc6031042a6273db3ab20e351");
+    "dde18ea6e3439eca114779d6eedd07591f8fb320539bfac7944606967fb9eaa1");
 });
 
 function sourceFiles(dir: string): string[] {

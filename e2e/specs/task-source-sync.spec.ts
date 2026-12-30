@@ -25,9 +25,20 @@ async function sweep(page: Page) {
 async function tasks(page: Page, daemon: DaemonHandle): Promise<Task[]> {
   return (await page.request.get(`${daemon.baseURL}/api/tasks`)).json();
 }
-async function configure(page: Page, daemon: DaemonHandle, options: { maxPerSweep?: number; keepUpdated?: boolean; otherSource?: boolean } = {}) {
+async function setSyncReview(page: Page, daemon: DaemonHandle, enabled: boolean) {
+  const response = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID, enabled },
+  });
+  expect(response.ok()).toBe(true);
+}
+async function configure(
+  page: Page,
+  daemon: DaemonHandle,
+  options: { maxPerSweep?: number; keepUpdated?: boolean; otherSource?: boolean; syncReview?: boolean } = {},
+) {
   upstream(daemon);
-  const { otherSource, ...syncOptions } = options;
+  const { otherSource, syncReview, ...syncOptions } = options;
+  if (syncReview !== undefined) await setSyncReview(page, daemon, syncReview);
   const source = {
     id:"s",kind:"github-issues",label:"Sync test issues",repoRoot:daemon.repo,enabled:false,config:{repo:"acme/demo"},...syncOptions,
   };
@@ -87,7 +98,7 @@ test("imported update setting matches the backlog autopilot typography and card"
 });
 
 test("source updates preserve task identity, arrive over SSE, and resolve local conflicts",async({page,context,daemon})=>{
-  await configure(page,daemon);
+  await configure(page,daemon,{syncReview:false});
   const updates = page.getByRole("checkbox", { name: "Keep imported backlog tasks updated" });
   const updateDescription = "Refresh imported details on each sweep while tasks have not started";
   await expect(updates).toHaveAccessibleDescription(updateDescription);
@@ -159,7 +170,7 @@ test("scheduled refresh resumes after daemon restart without losing its baseline
 });
 
 test("older imports need adoption and missing source items leave a visible error", async ({ page, daemon }) => {
-  await configure(page, daemon);
+  await configure(page, daemon, { syncReview: false });
   await sweep(page);
   const [task] = await tasks(page, daemon);
   // Simulate an import made before content baselines existed.
@@ -185,6 +196,7 @@ test("older imports need adoption and missing source items leave a visible error
 });
 
 test("Jira link failures render per task instead of poisoning the batch", async ({ page, daemon }) => {
+  await setSyncReview(page, daemon, false);
   const source = { id: "s", kind: "jira", repoRoot: daemon.repo, enabled: false, keepUpdated: true,
     config: { site: "acme.atlassian.net", jql: "project = MC" } };
   expect((await page.request.put(`${daemon.baseURL}/api/task-sources/config`, { data: { revision: await taskSourcesRevision(page, daemon), sources: [source] } })).ok()).toBe(true);
@@ -222,7 +234,7 @@ test("Jira link failures render per task instead of poisoning the batch", async 
 test.describe("scheduled review visibility", () => {
   test.use({ daemonEnv: { MISSION_TASK_SOURCE_TICK_MS: "5000" } });
   test("an open settings page receives conflict-only and error-only sweeps without reload or manual sweep", async ({ page, daemon }) => {
-    await configure(page, daemon); await sweep(page); await enable(page, daemon);
+    await configure(page, daemon, { syncReview: false }); await sweep(page); await enable(page, daemon);
     const [task] = await tasks(page, daemon);
     expect((await page.request.post(`${daemon.baseURL}/api/tasks/${task!.id}/update`, {
       data: { intent: "Local notes before scheduled refresh" },
@@ -265,7 +277,7 @@ test("an upstream blocking-link change that overlaps a local dependency edit is 
       ...[98, 99].map((n) => ({ ...blocker(n), body: "", labels: [], stateReason: "", discoverable: false })),
     ]));
   };
-  await configure(page, daemon);
+  await configure(page, daemon, { syncReview: false });
   withBlockers(99);
   await sweep(page);
   const [task] = await tasks(page, daemon);
@@ -298,9 +310,13 @@ test("an upstream blocking-link change that overlaps a local dependency edit is 
 });
 
 test("GitHub label rules apply without Copy labels and show kind conflicts", async ({ page, daemon }) => {
-  await configure(page, daemon);
+  await configure(page, daemon, { syncReview: false });
   const advanced = page.getByText("Advanced", { exact: true });
   const mapping = page.getByRole("checkbox", { name: "Map GitHub labels to task kinds" });
+  await expect(advanced).toBeVisible();
+  expect((await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID, enabled: false },
+  })).ok()).toBe(true);
   await expect(advanced).toHaveCount(0);
   await expect(mapping).toHaveCount(0);
   expect((await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
@@ -433,10 +449,7 @@ test("GitHub label rules apply without Copy labels and show kind conflicts", asy
 const batchPath = "**/api/task-sources/s/sync/resolve";
 
 async function enableSyncReview(page: Page, daemon: DaemonHandle) {
-  const response = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID, enabled: true },
-  });
-  expect(response.ok()).toBe(true);
+  await setSyncReview(page, daemon, true);
 }
 
 test("the Sync review tab resolves a selection and reports a stale review before keeping the rest", async ({ page, daemon }) => {
@@ -465,6 +478,8 @@ test("the Sync review tab resolves a selection and reports a stale review before
   await sweep(page);
 
   const reviewTab = page.getByRole("tab", { name: /^Sync review/ });
+  await expect(reviewTab).toBeVisible();
+  await setSyncReview(page, daemon, false);
   await expect(reviewTab).toHaveCount(0);
   expect((await page.request.post(`${daemon.baseURL}/api/task-sources/s/sync/resolve`, {
     data: { choice: "local", reviews: [{ taskId: taskFor(17).id, version: "preview-off" }] },

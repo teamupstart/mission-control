@@ -359,6 +359,7 @@ test("a failure landing after Enable all went on and off elsewhere offers no Ret
   const tab = page.getByRole("tabpanel");
   const alpha = tab.getByRole("checkbox", { name: "Alpha updates" });
   const featureFlagsLink = tab.getByRole("link", { name: "Feature flags", exact: true });
+  const alert = tab.getByRole("alert").filter({ hasText: "Enable all feature flags could not be switched on" });
   const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
   const setup = page.getByRole("tab", { name: /Setup/ });
   await alpha.check();
@@ -377,7 +378,7 @@ test("a failure landing after Enable all went on and off elsewhere offers no Ret
   release();
   await expect.poll(() => settled).toBe(true);
   await expect(alpha).toBeChecked();
-  await expect(tab.getByRole("alert")).toHaveCount(0);
+  await expect(alert).toHaveCount(0);
   await expect(tab.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expect(peerMaster).not.toBeChecked();
 });

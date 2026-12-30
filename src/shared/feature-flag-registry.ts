@@ -22,7 +22,7 @@ export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
 export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
 
-/** Preview for the fenced code block Copy button. */
+/** Default-on flag for the fenced code block Copy button. */
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
@@ -106,8 +106,8 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 /**
- * The one owner of the Workflow authoring through MCP preview's id: the `workflow_library` MCP
- * tool's daemon route (`POST /mcp/workflow-library`). Off, every call from a signed session is
+ * The one owner of the Workflow authoring through MCP flag's id (default-on): the `workflow_library`
+ * MCP tool's daemon route (`POST /mcp/workflow-library`). Off, every call from a signed session is
  * refused with `flag_disabled`; the tool stays listed. See
  * `docs/workflows.md#workflow-authoring-through-mcp`.
  */
@@ -227,7 +227,7 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 
 /**
- * The one owner of the backlog-delete source-close preview flag's id. While it is on,
+ * The one owner of the backlog-delete source-close flag's id (default-on). While it is on,
  * deleting a backlog task linked to a task source offers an optional choice to close or
  * resolve the upstream item with an optional reason. Off, backlog deletion stays local-only
  * and the close-on-delete endpoints answer 404. See
@@ -243,8 +243,8 @@ export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source"
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 /**
- * The one owner of the Inbox settings hub preview's id. It chooses only how Settings > Inbox is laid
- * out; every setting key, anchor and saved value is the same either way.
+ * The one owner of the Inbox settings hub flag's id (default-on). It chooses only how Settings >
+ * Inbox is laid out; every setting key, anchor and saved value is the same either way.
  */
 export const INBOX_SETTINGS_HUB_FLAG_ID = "inbox-settings-hub" as const;
 
@@ -257,28 +257,29 @@ export const INBOX_SETTINGS_HUB_FLAG_ID = "inbox-settings-hub" as const;
 export const REMOTE_CONTROL_FLAG_ID = "remote-control" as const;
 
 /**
- * The one owner of the Work streams preview's id. While on, the daemon serves `/api/work-streams`,
- * projects bounded work-stream summaries on SSE, reconciles non-terminal archived streams, and
- * inherits membership automatically. Switching it off preserves stored memberships and returns to
- * an undivided fleet. See `docs/feature-flags.md` and `docs/plans/work-streams/plan.md`.
+ * The one owner of the Work streams flag's id (default-on). While on, the daemon serves
+ * `/api/work-streams`, projects bounded work-stream summaries on SSE, reconciles non-terminal
+ * archived streams, and inherits membership automatically. Switching it off preserves stored
+ * memberships and returns to an undivided fleet. See `docs/feature-flags.md` and
+ * `docs/plans/work-streams/plan.md`.
  */
 export const WORK_STREAMS_FLAG_ID = "work-streams" as const;
 
 /** Settings > Cost gains a Dashboard tab. The cost summary behind it is kept whatever this says. */
 export const COST_DASHBOARD_FLAG_ID = "cost-dashboard" as const;
 /**
- * The one owner of the Report briefs preview's id. While it and `focused-inbox` are on, new
- * sessions' `post_report` requires a `brief` the agent writes (what happened, what the operator
+ * The one owner of the Report briefs flag's id (default-on). While it and `focused-inbox` are on,
+ * new sessions' `post_report` requires a `brief` the agent writes (what happened, what the operator
  * needs to do, one warning), and the inbox shows that brief, or the text as written, in place of
  * the extracted Caveats and References boxes. Off, a stored brief is kept and never drawn.
  */
 export const REPORT_BRIEFS_FLAG_ID = "report-briefs" as const;
 
 /**
- * The one owner of the Reply briefs preview's id. While it and `focused-inbox` are on, new sessions'
- * `spoken_reply` asks for a `brief` with the final reply, and the inbox opens a long voice Reply, and
- * a conversation of several, on that brief. Automatic summaries are not written while it is on.
- * Off, a stored brief is kept and never drawn. Independent of `report-briefs`.
+ * The one owner of the Reply briefs flag's id (default-on). While it and `focused-inbox` are on,
+ * new sessions' `spoken_reply` asks for a `brief` with the final reply, and the inbox opens a long
+ * voice Reply, and a conversation of several, on that brief. Automatic summaries are not written
+ * while it is on. Off, a stored brief is kept and never drawn. Independent of `report-briefs`.
  */
 export const REPLY_BRIEFS_FLAG_ID = "reply-briefs" as const;
 
@@ -295,7 +296,7 @@ export const FEATURE_FLAGS = [
     id: TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
     label: "Task source sync review",
     description: "Resolve reviews in bulk.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["task sources", "backlog", "sync", "source updates", "bulk review", "conflicts"],
   },
@@ -303,7 +304,7 @@ export const FEATURE_FLAGS = [
     id: GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
     label: "GitHub task kind mapping editor",
     description: "Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["github", "issues", "task source", "labels", "mapping", "bugfix", "task kind"],
   },
@@ -319,7 +320,7 @@ export const FEATURE_FLAGS = [
     id: WORKFLOW_MCP_AUTHORING_FLAG_ID,
     label: "Workflow authoring through MCP",
     description: "Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
     keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],
   },
@@ -629,7 +630,7 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
     label: "Resident standing instructions",
     description: "Write shared launch instructions for residents in Settings > Standing instructions.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls whether operator-written instructions reach resident launches.",
     keywords: ["resident", "standing instructions", "prompt"],
   },
@@ -851,7 +852,7 @@ export const FEATURE_FLAGS = [
     id: WORKTREES_SPLIT_VIEW_FLAG_ID,
     label: "Simpler Worktrees settings",
     description: "Tabs, search and plain-language actions in Settings > Worktrees.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls which layout Settings > Worktrees uses. No worktree changes either way.",
     keywords: ["worktrees", "pool", "repository", "search", "cleanup", "settings", "layout"],
   },
@@ -859,9 +860,9 @@ export const FEATURE_FLAGS = [
     id: CODE_BLOCK_COPY_FLAG_ID,
     label: "Copy button on code blocks",
     description:
-      "Add a Copy button to the top-right corner of every fenced code block in the conversation, " +
-      "plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.",
-    stage: "preview",
+      "Add a Copy button to fenced code blocks in conversations, plans and reports. " +
+      "Files preview is unchanged.",
+    stage: "default-on",
     sessionSetting: "Controls the Copy button on fenced code blocks in conversations, plans and reports.",
     keywords: ["copy", "clipboard", "code block", "fence", "command", "markdown"],
   },
@@ -886,7 +887,7 @@ export const FEATURE_FLAGS = [
     label: "Close source item when deleting backlog tasks",
     description:
       "When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable closing external source items when deleting backlog tasks.",
     keywords: ["backlog", "delete", "task source", "github", "jira", "close", "resolve", "writeback"],
   },
@@ -902,7 +903,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_SETTINGS_HUB_FLAG_ID,
     label: "Inbox settings hub",
     description: "Split Settings > Inbox into overview cards and pages.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "settings", "hub", "overview", "pages", "tabs", "layout", "cards"],
   },
@@ -926,7 +927,7 @@ export const FEATURE_FLAGS = [
     id: WORK_STREAMS_FLAG_ID,
     label: "Work streams",
     description: "Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable or disable Work streams.",
     keywords: ["work stream", "work streams", "stream", "group", "filter", "cross-repo", "archive", "default"],
   },
@@ -942,7 +943,7 @@ export const FEATURE_FLAGS = [
     id: REPORT_BRIEFS_FLAG_ID,
     label: "Report briefs",
     description: "Reports open on a brief their agent writes; Replies show as written. Needs Focused Inbox.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Operator only: it changes what new sessions must send with a report.",
     keywords: ["inbox", "report", "reports", "brief", "summary", "caveats", "references", "preview", "replies"],
   },
@@ -950,7 +951,7 @@ export const FEATURE_FLAGS = [
     id: REPLY_BRIEFS_FLAG_ID,
     label: "Reply briefs",
     description: "Long Replies open on their agent's brief. Needs Focused Inbox.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Operator only: it changes what new sessions are asked to send with a reply.",
     keywords: ["inbox", "reply", "replies", "brief", "summary", "caveats", "references", "conversation", "voice"],
   },

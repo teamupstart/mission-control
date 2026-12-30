@@ -686,7 +686,7 @@ test("Cmd+F works with focus inside the preview, which cannot reach the parent a
 
   // Escape from inside the frame closes find rather than handing focus to the file list, which
   // is what the keyboard bridge's exit means while find is the innermost thing open.
-  await frame.locator("h1").click();
+  await frame.locator("h1").click({ position: { x: 10, y: 10 } });
   await dashboard.keyboard.press("Escape");
   await expect(searchbox(dashboard)).toHaveCount(0);
 });

@@ -26,7 +26,7 @@ test("Workflow desktop alerts appear with the preview and persist across reloads
     await page.reload();
     await workflowCard.click();
     await expect(alerts).toHaveValue(value);
-    await expect(page.getByRole("spinbutton", { name: "Workflow stall threshold in minutes" })).toHaveValue("15");
+    await expect(page.getByRole("spinbutton", { name: "Workflow stall threshold in minutes" })).toHaveValue("30");
   }
   if (process.env.MC_E2E_EVIDENCE) {
     await alerts.scrollIntoViewIfNeeded();

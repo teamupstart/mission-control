@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
-// Background Git and workflow checks yield CPU to local voice inference with PRIO_DARWIN_BG.
-// Managed SDK sessions use a utility clamp because their first tool and hooks can stall under
-// that background policy. Both modes exec the target in place, preserving the recorded PID.
+// Background Git readers yield CPU to local voice inference with PRIO_DARWIN_BG.
+// Managed SDK sessions and workflow checks use a utility clamp because startup can stall
+// under that background policy. Both modes exec the target in place, preserving the recorded PID.
 //
 // Like `process-lifetime.ts` and `executable-environment.ts`, this module stays a pure leaf:
 // Node builtins only, so both the daemon and isolated bundles (such as `repository-mcp`) can
@@ -112,7 +112,7 @@ export function isBackgroundQosAvailable(options: BackgroundQosOptions = {}): bo
 }
 
 /**
- * Apply the requested macOS policy, defaulting to background for checks and Git readers.
+ * Apply the requested macOS policy, defaulting to background for Git readers.
  *
  * Returns the original command and arguments unchanged on non-macOS platforms, when disabled via
  * `MISSION_DISABLE_BACKGROUND_QOS`, when `taskpolicy` is absent or disallowed, when already

@@ -85,6 +85,7 @@ export const WORKTREES_SPLIT_VIEW_FLAG_ID = "worktrees-split-view" as const;
  */
 export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_CHECK_CONTROLS_FLAG_ID = "workflow-check-controls" as const;
 export const WORKFLOW_STAGE_LEDGER_FLAG_ID = "workflow-inbox-stage-ledger" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
 export const WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID = "workflow-infrastructure-auto-retry" as const;
@@ -402,6 +403,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change which workflow runs call for attention.",
     keywords: ["workflow", "blocked", "inbox", "stalled", "needs you"],
+  },
+  {
+    id: WORKFLOW_CHECK_CONTROLS_FLAG_ID,
+    label: "Workflow check controls",
+    description: "Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.",
+    stage: "preview",
+    sessionSetting: "Only the operator can authorize changes to workflow coverage and check priority.",
+    keywords: ["workflow", "checks", "queue", "disabled", "commands"],
   },
   {
     id: WORKFLOW_STAGE_LEDGER_FLAG_ID,

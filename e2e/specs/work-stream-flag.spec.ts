@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
@@ -93,6 +94,7 @@ test("Work streams flag row matches View 23 Option A in Orca Dark and Orca Light
   // With the flag off, Fleet hides the left rail, Dispatch omits the Work stream field, and #/work-streams is gated.
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByRole("navigation", { name: "Work streams switcher" })).toHaveCount(0);
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const offDispatch = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(offDispatch).toBeVisible();

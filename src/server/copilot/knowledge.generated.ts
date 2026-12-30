@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44909 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44965 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1490,6 +1490,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
 |\`work-streams\`|Work streams|default-on|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
+|\`workflow-check-controls\`|Workflow check controls|preview|Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.|
 |\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
 |\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
@@ -1913,4 +1914,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "c439263bbce09a93b9be7ff04e2b77aa2a49dafb2fdc377cf021947303deaee3";
+export const COPILOT_DIGEST_HASH = "9aae142fb6ebfb6967e654800d31eab40f8edbab37fc8b62ebd2e2dc499835ad";

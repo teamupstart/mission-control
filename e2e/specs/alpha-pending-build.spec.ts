@@ -7,6 +7,7 @@ import { writeUpdatePreferences, readUpdatePreferences } from "../../src/main/up
 import { UPDATE_DIALOGS, type UpdateDialogRequest } from "../../src/shared/update-dialog.ts";
 import type { UpdateSnapshot } from "../../src/shared/update.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -106,6 +107,7 @@ test("a check while main's signed build is running offers the newest complete al
   };
   try {
     await dashboard.reload();
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: "Settings" }).click();
     await dashboard.getByRole("tab", { name: "Setup" }).click();
     const panel = dashboard.getByRole("region", { name: "Application updates" });

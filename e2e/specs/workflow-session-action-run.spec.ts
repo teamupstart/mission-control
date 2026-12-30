@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { displayItemsShowing } from "../fixtures/display-items.ts";
@@ -175,6 +176,7 @@ for (const enabled of [true, false]) {
       trackReviewFeedback: !enabled,
     }, "PUT");
     await dashboard.goto(daemon.baseURL);
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: /Foreman - the auto-responder/ }).click();
     const popover = dashboard.getByRole("dialog", { name: "Foreman settings" });
     const ci = popover.getByRole("checkbox", { name: "Keep sessions on track with CI" });

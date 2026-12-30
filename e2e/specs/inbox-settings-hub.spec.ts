@@ -78,7 +78,7 @@ test("each card shows the saved values, and a change on its page updates the car
   await setFeatureFlag(daemon.baseURL, "reply-briefs", false);
   await expect(card(page, "Rows to answer")).toHaveAccessibleDescription(/7 of 7 shown Questions always shown Open /);
   await expect(card(page, "Previews & summaries")).toHaveAccessibleDescription(/Concise AI summaries on Open /);
-  await expect(card(page, "Workflow runs")).toHaveAccessibleDescription(/Listed Stalled after 15 min Desktop alerts off Open /);
+  await expect(card(page, "Workflow runs")).toHaveAccessibleDescription(/Listed Stalled after 30 min Desktop alerts off Open /);
   await shoot(page, "01-overview");
 
   await card(page, "Rows to answer").click();
@@ -96,13 +96,13 @@ test("each card shows the saved values, and a change on its page updates the car
   await shoot(page, "04-previews-and-summaries");
   await tab(page, "Workflow runs").click();
   const minutes = page.getByRole("spinbutton", { name: "Workflow stall threshold in minutes" });
-  await minutes.fill("30");
+  await minutes.fill("45");
   await minutes.press("Tab");
   await page.getByRole("combobox", { name: "Workflow desktop alerts" }).selectOption({ label: "Hard blocks" });
   await expect.poll(async () => {
     const inbox = await savedInbox(daemon.baseURL);
     return [inbox.writtenDetail, inbox.automaticSummaries, inbox.workflowRuns.stallMinutes, inbox.workflowRuns.alerts];
-  }).toEqual(["detailed", false, 30, "hard"]);
+  }).toEqual(["detailed", false, 45, "hard"]);
   await shoot(page, "05-workflow-runs");
 
   await page.getByRole("button", { name: "All Inbox" }).click();
@@ -110,7 +110,7 @@ test("each card shows the saved values, and a change on its page updates the car
     await expect(card(page, "Rows to answer")).toHaveAccessibleDescription(/6 of 7 shown/);
     await expect(card(page, "Replies & reports")).toHaveAccessibleDescription(/Reports hidden/);
     await expect(card(page, "Previews & summaries")).toHaveAccessibleDescription(/Detailed AI summaries off Open /);
-    await expect(card(page, "Workflow runs")).toHaveAccessibleDescription(/Listed Stalled after 30 min Alerts for hard blocks Open /);
+    await expect(card(page, "Workflow runs")).toHaveAccessibleDescription(/Listed Stalled after 45 min Alerts for hard blocks Open /);
   };
   await expectSaved();
   await page.reload();
@@ -219,7 +219,7 @@ test("a save that fails after its page is left is still named, and a bad stall v
   await minutes.fill("4");
   await minutes.press("Tab");
   await expect(page.getByRole("alert").filter({ hasText: "Enter a whole number from 5 to 240." })).toBeVisible();
-  expect((await savedInbox(daemon.baseURL)).workflowRuns.stallMinutes).toBe(15);
+  expect((await savedInbox(daemon.baseURL)).workflowRuns.stallMinutes).toBe(30);
 });
 
 test("a reply unmute or retention value refused on its page is still named after leaving it", async ({ dashboard: page, daemon }) => {

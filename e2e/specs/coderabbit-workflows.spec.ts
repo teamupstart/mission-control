@@ -185,6 +185,31 @@ test("many findings keep the recorded outcome valid for downstream workflow evid
  await expect(dashboard.locator(".wf-run-command-artifact pre")).toContainText("Finding 8:");
 });
 
+test.describe("slow check supervisor", () => {
+ test.use({ daemonEnv: {
+  NODE_OPTIONS: "--import=" + new URL("../fixtures/slow-check-supervisor.mjs", import.meta.url).href,
+ } });
+
+ test("CodeRabbit supervisor timeout offers retry without a Setup link", async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  yaml(daemon, "reviews: {}");
+  const { id } = await start(dashboard, daemon, { script: { mode: "clean" } });
+  await expect.poll(async () => (await detail(daemon, id)).run.status, { timeout: 90_000 }).toBe("blocked");
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${id}`);
+  const main = dashboard.getByRole("main");
+  const card = main.getByRole("article").filter({ hasText: "Command · coderabbit" });
+  const error = card.getByText(/CodeRabbit did not run\. Retry when the machine is less busy/);
+  await expect(error).toContainText("the check supervisor did not start within 30000ms");
+  await expect(card).not.toContainText("CodeRabbit ended without a completion event");
+  await expect(main).not.toContainText("Open Settings > Setup");
+  await expect(main.getByRole("link", { name: "Settings > Setup" })).toHaveCount(0);
+  await expect(main.getByRole("button", { name: /Retry the failed call/ })).toBeVisible();
+  await error.scrollIntoViewIfNeeded();
+  await expect(error).toBeInViewport();
+  await shot(dashboard, "supervisor-timeout");
+ });
+});
+
 test("enabled unavailable trust block links to Setup and shows version/auth diagnostics",async({dashboard,daemon})=>{
  yaml(daemon,"reviews: {auto_review: {enabled: true}}");writeFileSync(join(daemon.home,"coderabbit-script.json"),JSON.stringify({unauthenticated:true}));const r=await start(dashboard,daemon,{checks:false});
  await expect.poll(async()=>{const d=await detail(daemon,r.id);return d.attempts.find(a=>a.nodeId==="cr")?.state;}).toBe("error");

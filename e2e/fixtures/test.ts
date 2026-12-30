@@ -2,6 +2,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 import { startBrowserCoverage } from "./coverage.ts";
 import { FIXTURE_FEATURE_FLAGS_SEED, startDaemon, type DaemonHandle } from "./daemon.ts";
+import { waitForDashboardReady } from "./dashboard-ready.ts";
 
 /** The default-on inbox flags the `daemon` fixture seeds off unless a spec sets `legacyInbox: false`. */
 export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "inbox-launch-failures", "focused-inbox", "inbox-scout-reports"] as const;
@@ -22,8 +23,18 @@ export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "in
  * loses the click. The mark leaving is the visible proof that the stored offs are in force.
  */
 export async function waitForSeededFlags(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: /^Inbox, / })).toHaveCount(0);
+  await expect(defaultInboxMark(page)).toHaveCount(0);
 }
+
+/**
+ * The same wait with no deadline of its own, only the test's, for one that stands in front of a
+ * press on a page `waitForDashboardReady` cannot serve: its stream never reads as live.
+ */
+export async function waitForSeededFlagsBeforePress(page: Page): Promise<void> {
+  await defaultInboxMark(page).waitFor({ state: "detached" });
+}
+
+const defaultInboxMark = (page: Page) => page.getByRole("button", { name: /^Inbox, / });
 
 function fixtureFlagSeed(shippedFlagDefaults: boolean, legacyInbox: boolean): string {
   if (shippedFlagDefaults) return "";
@@ -258,6 +269,12 @@ export const test = base.extend<{
       if (legacyInbox && !shippedFlagDefaults && daemonEnv.MISSION_FEATURE_FLAGS_SEED === undefined) {
         await waitForSeededFlags(page);
       }
+      // The bar is drawn before the daemon's first snapshot, with every default-on control, and
+      // moves when the stored flags arrive, whatever the seed. Hand the page over only after that,
+      // so no spec's first press lands on a moving button. Under the fixture's own seed the line
+      // above has already bounded it. A spec's own seed was never waited for, so this wait has no
+      // deadline of its own and adds none to that spec.
+      await waitForDashboardReady(page);
       await provide(page);
     } finally {
       if (stopCoverage) await stopCoverage();

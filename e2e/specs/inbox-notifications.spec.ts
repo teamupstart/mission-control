@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
@@ -874,6 +875,7 @@ test("while away a report does not interrupt, and the return digest counts the r
   await page.reload();
   await expect(toRead(page).locator(".pulse-n")).toHaveText("1", { timeout: 30_000 });
   for (const on of [true, false]) {
+    await waitForDashboardReady(page);
     await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
     const again = page.getByRole("switch", { name: "Away mode" });
     await again.click();

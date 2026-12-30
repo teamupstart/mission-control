@@ -8,6 +8,7 @@ import {
   seedDirectConductorEngineerSuccessor,
   writeConductorProjects,
 } from "../fixtures/conductor.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
@@ -49,6 +50,7 @@ test("provider readiness blocks model launch and rechecks the same attempt", asy
   expect(configured.ok, await configured.text()).toBe(true);
   await dashboard.reload();
 
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
@@ -132,6 +134,7 @@ test("typed failure refuses task completion and retries once on a fresh host", a
   mkdirSync(evidenceDir, { recursive: true });
 
   const intent = "Expose typed provider failure";
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
@@ -269,6 +272,7 @@ test("an exact direct provider successor is reviewed and adopted without rewriti
   expect(configured.ok, await configured.text()).toBe(true);
   await dashboard.reload();
 
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
@@ -378,6 +382,7 @@ test.describe("mixed-version provider", () => {
     expect(configured.ok, await configured.text()).toBe(true);
     await dashboard.reload();
 
+    await waitForDashboardReady(dashboard);
     await dashboard.getByRole("button", { name: "Dispatch" }).click();
     const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
     await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

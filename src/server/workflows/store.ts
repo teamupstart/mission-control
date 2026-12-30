@@ -1,3 +1,5 @@
+import { WORKFLOW_CHECK_CONTROLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { WORKFLOW_EXECUTION_FAILURE_KINDS } from "@shared/workflow.ts";
 import { stageExceptionSchema, verifiedMemberVerdict, workflowCoverage, type WorkflowStageException } from "@shared/workflow-stage-exceptions.ts";
@@ -1590,6 +1592,7 @@ const WorkflowBindingRowSchema = z.object({
   state: z.enum(WORKFLOW_BINDING_STATES),
   max_repair_rounds: integer.min(WORKFLOW_LIMITS.repairRoundsMin).max(WORKFLOW_LIMITS.repairRoundsMax),
   judge_repair_policy_json: nullableText.optional(),
+  default_disabled_nodes_json: nullableText.optional(),
   created_at: integer,
   updated_at: integer,
 });
@@ -1616,6 +1619,9 @@ export function parseWorkflowBindingRow(value: unknown): WorkflowBinding {
     state: row.state,
     maxRepairRounds: row.max_repair_rounds,
     ...(judgeRepairPolicy ? { judgeRepairPolicy } : {}),
+    ...(row.default_disabled_nodes_json && { defaultDisabledNodeIds: parseNullableJson(
+      "workflow_bindings", row.id, "default_disabled_nodes_json", row.default_disabled_nodes_json, DisabledNodesSchema,
+    ) ?? [] }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -5923,12 +5929,16 @@ export class WorkflowStore {
 
   updateBinding(
     id: string,
-    patch: Partial<Pick<WorkflowBinding, "triggerMode" | "deliveryMode" | "state" | "maxRepairRounds">>,
+    patch: Partial<Pick<WorkflowBinding, "defaultDisabledNodeIds" | "triggerMode" | "deliveryMode" | "state" | "maxRepairRounds">>,
     now = Date.now(),
   ): WorkflowBinding | null {
     return this.mutate(() => {
       const assignments: string[] = [];
       const values: Array<string | number> = [];
+      if (patch.defaultDisabledNodeIds !== undefined) {
+        assignments.push("default_disabled_nodes_json = ?");
+        values.push(JSON.stringify(patch.defaultDisabledNodeIds));
+      }
       if (patch.triggerMode !== undefined) { assignments.push("trigger_mode = ?"); values.push(patch.triggerMode); }
       if (patch.deliveryMode !== undefined) { assignments.push("delivery_mode = ?"); values.push(patch.deliveryMode); }
       if (patch.state !== undefined) { assignments.push("state = ?"); values.push(patch.state); }
@@ -9043,6 +9053,16 @@ export class WorkflowStore {
     return result;
   }
 
+  /** Snapshot the current binding inside both run-creation transactions, never on replay or repair. */
+  private applyCheckDefaults(runId: string, bindingId: string, now: number): void {
+    if (!featureEnabled(WORKFLOW_CHECK_CONTROLS_FLAG_ID)) return;
+    const defaults = this.getBinding(bindingId)?.defaultDisabledNodeIds;
+    if (!defaults?.length) return;
+    this.setRunDisabledNodes(runId, defaults, defaults.map(nodeId => ({
+      kind: "node_disabled", payload: { nodeId, source: "binding_default", bindingId },
+    })), now);
+  }
+
   /** Freeze the entire manual fan-out before publishing any of its runs. */
   reserveManualSubmissionGroup(
     requests: { run: WorkflowRunInsert; submission: Omit<WorkflowRootSubmissionInsert, "runId" | "round"> }[],
@@ -9097,6 +9117,7 @@ export class WorkflowStore {
         provenance.json,
       );
       this.announceIntentProvenance(run.id, provenance.provenance);
+      this.applyCheckDefaults(run.id, run.binding.id, run.now);
       this.insertSubmissionInTransaction({
         ...submission,
         runId: run.id,
@@ -9393,6 +9414,7 @@ export class WorkflowStore {
           provenance.json,
         );
         this.announceIntentProvenance(input.runId, provenance.provenance);
+        this.applyCheckDefaults(input.runId, binding.id, input.now);
         this.insertSubmissionInTransaction({
           id: input.submissionId,
           runId: input.runId,
@@ -12197,6 +12219,18 @@ export class WorkflowStore {
     return verifiedMemberVerdict("persona", attempt) === "pass" ? attempt : null;
   }
 
+  /** Latest attempt per node without loading verdicts, prompts, logs or evidence. */
+  pendingAttemptSummaries(submissionId: string) {
+    return this.db.prepare(`SELECT a.id, a.node_id AS nodeId, a.attempt, a.state,
+        a.created_at AS createdAt, a.updated_at AS updatedAt, a.retry_at AS retryAt, a.started_at AS startedAt
+      FROM workflow_node_attempts a
+      WHERE a.submission_id = ? AND a.state <> 'completed'
+        AND NOT EXISTS (SELECT 1 FROM workflow_node_attempts newer
+          WHERE newer.submission_id = a.submission_id AND newer.node_id = a.node_id AND newer.attempt > a.attempt)
+      ORDER BY a.created_at, a.id LIMIT ?`).all(submissionId, WORKFLOW_LIMITS.graphNodes) as unknown as
+      Pick<WorkflowNodeAttempt, "id" | "nodeId" | "attempt" | "state" | "createdAt" | "updatedAt" | "retryAt" | "startedAt">[];
+  }
+
   listAttempts(submissionId: string): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT * FROM workflow_node_attempts
@@ -12301,16 +12335,18 @@ export class WorkflowStore {
     });
   }
 
-  listRunnableAttempts(now = Date.now()): WorkflowNodeAttempt[] {
+  listRunnableAttempts(now = Date.now(), options?: { includeDisabledBackoff: boolean }): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT a.* FROM workflow_node_attempts a
          JOIN workflow_submissions s ON s.id = a.submission_id
          JOIN workflow_runs r ON r.id = s.run_id
         WHERE a.state IN ('queued', 'retry_wait')
-          AND (a.retry_at IS NULL OR a.retry_at <= ?)
+          AND (a.retry_at IS NULL OR a.retry_at <= ?
+            OR (CASE WHEN ? AND json_valid(r.disabled_nodes_json)
+                THEN a.node_id IN (SELECT value FROM json_each(r.disabled_nodes_json)) ELSE 0 END))
           AND s.status = 'running' AND r.status = 'running'
         ORDER BY a.created_at ASC, a.id ASC`,
-    ).all(now) as unknown[]).map(parseWorkflowNodeAttemptRow);
+    ).all(now, Number(!!options?.includeDisabledBackoff)) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
   listAttemptsDueAfter(now = Date.now()): number | null {

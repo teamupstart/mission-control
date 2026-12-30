@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
 
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -50,6 +51,7 @@ const EDITOR_TYPED = "And this line is the one that says it.";
 
 /** Dispatch one session, the way every other file spec does. */
 async function dispatch(page: Page, daemon: DaemonHandle): Promise<void> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

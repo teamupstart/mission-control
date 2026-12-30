@@ -137,6 +137,12 @@ test("a working session draws no row, and a stale row stops applying once work r
   assert.equal(stallStillAppliesToSession(st, nextCycle), false, "a new generation kept the old row");
   const active = session({ workCycle: { ...idle.workCycle!, active: true } });
   assert.equal(stallStillAppliesToSession(st, active), false);
+  const awaiting = {
+    id: "wait-1", what: "CI checks", wakeSource: "monitor" as const,
+    startedAt: COMPLETED, updatedAt: COMPLETED, expectedBy: now + MIN, referenceUrl: null, details: null,
+  };
+  assert.equal(stallStillAppliesToSession(st, session({ awaiting }), now + MIN - 1), false);
+  assert.equal(stallStillAppliesToSession(st, session({ awaiting }), now + MIN), true);
 });
 
 test("the fingerprint is stable across the episode and changes with it", () => {

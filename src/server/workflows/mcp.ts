@@ -1,3 +1,4 @@
+import { checkControlsEnabled, compactWorkflowRun, controllableChecks, offerCheckToggle, prioritizeCheck } from "./check-controls.ts";
 import { projectInboxStageLedger, workflowStageLedgerEnabled } from "./stage-ledger.ts";
 import { canMessage } from "@shared/pane.ts";
 import { recoveryRoute } from "@shared/workflow-actions.ts";
@@ -15,7 +16,7 @@ import {
 } from "@shared/workflow-mcp.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves, type WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryRequestOfRun, recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves, type WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { checkToken } from "../auth.ts";
 import { logEvent } from "../db.ts";
@@ -68,17 +69,23 @@ function actionIsOwned(
  * dashboard's moves come from. Absent with the preview flag off, and for a run that is not
  * stopped with a move on offer, so the read is unchanged there.
  */
-async function withRecoveryChoices(response: Response, mayAct: boolean, registry: Registry, manager: WorkflowManager): Promise<Response> {
+async function withRecoveryChoices(response: Response, mayAct: boolean, control: boolean, registry: Registry, manager: WorkflowManager): Promise<Response> {
   // A read-only grant may see the run but not run its moves, so it is offered neither the
   // executable requests nor a question the operator could only answer into a denial.
   const legacy = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID);
   const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
   const ledgerEnabled = workflowStageLedgerEnabled();
-  if (!response.ok || (!mayAct && !ledgerEnabled) || (!legacy && !cards)) return response;
+  const offerChecks = control && checkControlsEnabled();
+  if (!response.ok || (!offerChecks && ((!mayAct && !ledgerEnabled) || (!legacy && !cards)))) return response;
   const text = await response.text();
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {
     const detail = JSON.parse(text) as WorkflowRunDetail;
+    if (offerChecks) {
+      const recovery = offerCheckToggle(manager, detail.summary);
+      detail.summary.recovery = recovery;
+      detail.run.recovery = recovery;
+    }
     const choices = mayAct && legacy && recoveryChoicesFor(detail, cards, ledgerEnabled);
     const ledger = ledgerEnabled && projectInboxStageLedger(manager, detail, "session");
     const owner = detail.binding.sessionId && registry.getSession(detail.binding.sessionId);
@@ -130,6 +137,9 @@ export function registerWorkflowMcpRoutes(
         || page.items.some(item => !ownsBinding(registry, caller, manager.store.getBinding(item.bindingId))))) {
       return denied(c);
     }
+    if (checkControlsEnabled() && registry.sessionControlEnabled(caller)) {
+      for (const item of page.items) item.recovery = offerCheckToggle(manager, item);
+    }
     return c.json(redactUnverifiedForSession(page));
   });
 
@@ -145,6 +155,11 @@ export function registerWorkflowMcpRoutes(
     const allowed = () => registry.sessionControlEnabled(current.caller!, "read") || ownsBinding(registry, current.caller!,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""));
     if (!allowed()) return denied(c);
+    if (parsed.data.view === "compact") {
+      if (!checkControlsEnabled()) return c.json({ code: "feature_disabled", error: "Enable Workflow check controls." }, 409);
+      const compact = compactWorkflowRun(manager, parsed.data.runId, registry.sessionControlEnabled(current.caller!));
+      return compact ? c.json(compact) : c.json({ code: "workflow_run_not_found", error: "No such workflow run" }, 404);
+    }
     const response = await app.request(`http://localhost/api/workflow-runs/${encodeURIComponent(parsed.data.runId)}`, { headers: { host: "localhost" } });
     const stillCurrent = callerFor(c, registry);
     if (stillCurrent.response) return stillCurrent.response;
@@ -153,7 +168,7 @@ export function registerWorkflowMcpRoutes(
     const mayAct = ownsBinding(registry, caller,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
       || registry.sessionControlEnabled(caller);
-    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct, registry, manager);
+    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct, registry.sessionControlEnabled(caller), registry, manager);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {
@@ -261,14 +276,40 @@ export function registerWorkflowMcpRoutes(
     if (request.action === "skip-stage") {
       return c.json({ error: "Choose the scoped exception in the Inbox.", code: "operator_only" }, 403);
     }
-    if (workflowStageLedgerEnabled() && request.action === "set-nodes-disabled" && request.parameters.disabled) {
-      return c.json({ code: "recovery_not_offered", error: "Stage skips are unavailable in workflow Inbox recovery." }, 409);
+    const toggleAllowed = () => {
+      if (!workflowStageLedgerEnabled() || request.action !== "set-nodes-disabled" || !request.parameters.disabled) return true;
+      if (!checkControlsEnabled() || !registry.sessionControlEnabled(caller)
+        || request.parameters.requestId.startsWith("recovery-")) return false;
+      const checks = controllableChecks(manager, manager.store.getRunMetadata(request.runId));
+      if (request.parameters.nodeIds.every(id => checks.some(node => node.id === id))) return true;
+      // The last skipped Command can complete the run before the caller sees the response.
+      const saved = manager.store.requestHistory(request.runId, request.parameters.requestId)
+        ?.filter(event => event.kind === "node_disabled").map(event => event.payload);
+      return saved?.length === request.parameters.nodeIds.length && saved.every(payload =>
+        !!payload && typeof payload === "object" && !Array.isArray(payload)
+        && typeof payload.nodeId === "string" && request.parameters.nodeIds.includes(payload.nodeId));
+    };
+    if (request.action === "set-nodes-disabled" && !toggleAllowed()) {
+      const error = isRecoveryRequestOfRun(request.parameters.requestId, request.runId)
+        ? "Stage skips are unavailable in workflow Inbox recovery."
+        : "Use Runs to disable nodes. MCP requires Workflow check controls, Control other sessions and only Commands on a capturing or running run.";
+      return c.json({ code: "recovery_not_offered", error }, 409);
+    }
+    if (request.action === "retry" && request.parameters.moveToFront) {
+      if (!registry.sessionControlEnabled(caller)) return denied(c);
+      if (!checkControlsEnabled()) return c.json({ code: "feature_disabled", error: "Enable Workflow check controls." }, 409);
+      const { requestId, nodeAttemptId } = request.parameters;
+      const result = nodeAttemptId && !requestId.startsWith("recovery-")
+        && prioritizeCheck(manager, request.runId, nodeAttemptId, requestId, mcpRecoveryOrigin(registry, caller));
+      return result ? c.json(result) : c.json({ code: "check_not_overdue",
+        error: "Choose a local Command behind another waiter with at least five minutes of eligible wait time. Read compact status again." }, 409);
     }
     if (route?.preview && !cards) {
       return c.json({ code: "feature_disabled", error: "Workflow attention is disabled." }, 409);
     }
     if ((cards || featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)) && "runId" in request
-      && "requestId" in request.parameters && typeof request.parameters.requestId === "string") {
+      && "requestId" in request.parameters && typeof request.parameters.requestId === "string"
+      && request.parameters.requestId.startsWith("recovery-")) {
       const found = manager.run(request.runId);
       if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId, {
         accepted: !!recoveryReceipt(manager.store, request.runId, request.parameters.requestId, route?.receipt),
@@ -306,7 +347,7 @@ export function registerWorkflowMcpRoutes(
       body: JSON.stringify(request.parameters),
     }, {
       workflowOrigin: cards || request.action === "reattach" ? mcpRecoveryOrigin(registry, caller) : undefined,
-      workflowAuthorized: () => callerFor(c, registry).caller === caller
+      workflowAuthorized: () => callerFor(c, registry).caller === caller && toggleAllowed()
         && (actionIsOwned(manager, registry, caller, request) || registry.sessionControlEnabled(caller)),
     });
     logEvent(caller, Date.now(), "workflow_mcp_action", {

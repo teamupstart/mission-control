@@ -107,6 +107,15 @@ function originatingRequest(conversation: TypedConversation | null): string | nu
   return at < 0 ? null : conversation!.ids[at]!;
 }
 
+/** Why what the operator typed does not allow this real call, or `null`. An unreadable conversation refuses nothing. */
+function requestRefusal(conversation: TypedConversation | null, shelve: boolean): string | null {
+  if (conversation === null) return null;
+  const timing = standingRequest(conversation.typed.slice(Math.max(conversation.retired, conversation.typed.length - REQUEST_MESSAGES)));
+  if (timing === null) return RUN_NOT_ASKED_LINE;
+  if (conversation.previewOwed) return RUN_PREVIEW_LINE;
+  return timing === "backlog" && !shelve ? RUN_BACKLOG_LINE : null;
+}
+
 /** The task an earlier attempt of this same call filed, if one is still standing. */
 function alreadyFiled(deps: HomeDispatchDeps, key: string) {
   const since = Date.now() - RETRY_WINDOW_MS;
@@ -280,12 +289,8 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   const worker = callerWorkerRefusal(deps, c, { sessionId: request.sessionId ?? "", cwd: request.cwd });
   if (worker) return c.json({ error: `${worker.reason}, so nothing was created. Use create_task to save it to the backlog.`, code: "refused" } satisfies RunRefusal, 403);
   if (root === null) return fail(refuse("Repo is not set, so nothing was created. Name a repository.", 400, "invalid"));
-  if (conversation !== null) {
-    const timing = standingRequest(conversation.typed.slice(Math.max(conversation.retired, conversation.typed.length - REQUEST_MESSAGES)));
-    if (timing === null) return fail(refuse(RUN_NOT_ASKED_LINE));
-    if (conversation.previewOwed) return fail(refuse(RUN_PREVIEW_LINE));
-    if (timing === "backlog" && request.shelve !== true) return fail(refuse(RUN_BACKLOG_LINE));
-  }
+  const unasked = requestRefusal(conversation, request.shelve === true);
+  if (unasked) return fail(refuse(unasked));
   const retryKey = key!;
   const answerFiled = () => {
     const earlier = alreadyFiled(deps, retryKey);
@@ -332,6 +337,10 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   return inTurn(retryKey, async () => {
   const concurrent = answerFiled();
   if (concurrent) return concurrent;
+  // The wait can be long, and the operator may have called it off meanwhile: ask again before anything is written.
+  if (c.req.raw.signal.aborted) return fail(refuse("The call was cancelled, so nothing was created."));
+  const withdrawn = requestRefusal(typedConversation(request), request.shelve === true);
+  if (withdrawn) return fail(refuse(withdrawn));
   let trustedNow = false;
   if (!trusted) {
     try {

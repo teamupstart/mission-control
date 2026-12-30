@@ -1425,6 +1425,10 @@ server.registerTool(
     const toolUseId = extra._meta?.["claudecode/toolUseId"];
     // Whether nothing can have been written yet: true until a real call may have reached the daemon.
     let untouched = true;
+    // The call stops at a minute, or when the operator cancels it, so the daemon sees it was called off.
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(new Error("timed out")), 60_000);
+    extra.signal?.addEventListener("abort", () => stop.abort(), { once: true });
     try {
       untouched = input.dryRun === true;
       const res = await http("/dispatch/run-task", "POST", {
@@ -1432,7 +1436,7 @@ server.registerTool(
         cwd: process.cwd(),
         ...(RUN_TASK_SESSION_ID ? { sessionId: RUN_TASK_SESSION_ID } : {}),
         ...(typeof toolUseId === "string" ? { toolUseId } : {}),
-      }, false, AbortSignal.timeout(60_000));
+      }, false, stop.signal);
       const text = await res.text();
       let body: unknown;
       try { body = JSON.parse(text); } catch { body = null; }
@@ -1459,6 +1463,8 @@ server.registerTool(
     } catch (err) {
       const refusedToConnect = err instanceof Error && (err.cause as { code?: unknown } | undefined)?.code === "ECONNREFUSED";
       return textResult(`Could not reach Mission Control: ${String(err)}. ${untouched || refusedToConnect ? "Nothing was created." : "The task may have been filed: calling run_task again with the same values will not file it twice."}`, true);
+    } finally {
+      clearTimeout(timer);
     }
   },
 );

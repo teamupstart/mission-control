@@ -749,3 +749,30 @@ test("after a typed go-ahead, a real call must match a task that was previewed",
   }
   await startedId({ ...shown, ...call });
 });
+
+test("a request cancelled while a prerequisite comes up files nothing", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const first = await startedId(real());
+  const id = "cancelled-waiting";
+  const call = { ...real(), prompt: `${brief()} second`, dependsOn: [first], sessionId: id, toolUseId: `toolu_${id}` };
+  for (const [messages, expected] of [
+    [["run this in Mission Control", toolCall(call.toolUseId), "cancel"], RUN_NOT_ASKED_LINE],
+    [null, "The call was cancelled, so nothing was created."],
+  ] as const) {
+    registry.upsertTask({ ...registry.getTask(first)!, status: "dispatching" });
+    transcript(id, "run this in Mission Control", toolCall(call.toolUseId));
+    const before = registry.listTasks().length;
+    const cancel = new AbortController();
+    const answer = app.request("/dispatch/run-task", { method: "POST", headers, body: JSON.stringify(call), signal: cancel.signal });
+    setTimeout(() => {
+      if (messages) transcript(id, ...messages);
+      else cancel.abort();
+      registry.upsertTask({ ...registry.getTask(first)!, status: "backlog" });
+    }, 600);
+    const res = await answer;
+    assert.equal(res.status, 409, await res.clone().text());
+    assert.equal(((await res.json()) as { error: string }).error, expected);
+    assert.equal(registry.listTasks().length, before);
+  }
+});

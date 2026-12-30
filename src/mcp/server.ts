@@ -58,6 +58,7 @@ import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
 import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { CopilotDaemonEnvironmentSchema } from "@shared/copilot-environment.ts";
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -2335,6 +2336,38 @@ server.registerTool(
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       return textResult(JSON.stringify(body, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_get_daemon_environment",
+  {
+    title: "Read safe daemon host configuration",
+    description:
+      "Read the Mission Control daemon's resolved state directory (MISSION_HOME or default, plus canonical path), " +
+      "daemon home directory, runtime origin, platform/arch, short hostname, daemon OS user, and active non-secret " +
+      "path/port/executable override variable names. Use this for setup questions instead of guessing paths from " +
+      "resident directories. Operator turns only; exposes no raw environment variables, secret file contents, or " +
+      "browser-machine context.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/environment", "POST", {}, true, AbortSignal.timeout(10_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      const parsed = CopilotDaemonEnvironmentSchema.safeParse(body);
+      if (!parsed.success) {
+        return textResult("Not read: Mission Control returned an unexpected daemon environment payload.", true);
+      }
+      return textResult(
+        `${JSON.stringify(parsed.data, null, 2)}\n\n` +
+        "These facts come directly from the Mission Control daemon host. Mission Control cannot observe the operator's browser machine or read secret file contents.",
+      );
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44928 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44991 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -26,6 +26,8 @@ use it. This digest describes the build you are running in.
 - When the digest does not cover a question, look it up before you answer: search with
   \`copilot_search_docs\`, then read the best match with \`copilot_read_doc\`. Say so when the docs do
   not answer it either.
+- For daemon-host paths (\`FACTORY_API_KEY\`, \`MISSION_HOME\`), call \`copilot_get_daemon_environment\`
+  instead of guessing; distinguish daemon facts from unobserved browser or secret state.
 - If Mission Control does not do something, say "Mission Control does not do that" plainly.
   Never invent a shortcut, setting, button or command. The keyboard, flag, settings and route
   sections of this digest are generated from the code, so a key or flag missing from them does
@@ -1913,4 +1915,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "48efd8a57af471f7fbaae942d480a144cdd4af31d49a002e10fee57b364e9c28";
+export const COPILOT_DIGEST_HASH = "d1ee6708a1380a7e0ef6d2f46b230702f12571b0afd4c76effd0863595bcab02";

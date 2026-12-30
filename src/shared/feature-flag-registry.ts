@@ -747,9 +747,8 @@ export const FEATURE_FLAGS = [
     id: VOICE_CUSTOM_WORDS_FLAG,
     label: "Voice custom words",
     description:
-      "Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead " +
-      "(starts with \"Sidekick: Side Kick\", Strong boost), applied to dictation, routed messages and the live preview. " +
-      "Exact whole words only, never sound-alikes; stays on this machine.",
+      "In Settings > Voice > Names & routing, list words voice mishears and what it wrote instead, for dictation, " +
+      "messages and the live preview. Exact whole words only; stays on this machine.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
@@ -757,10 +756,7 @@ export const FEATURE_FLAGS = [
   {
     id: VOICE_WAKE_WORD_FLAG,
     label: "Voice wake word",
-    description:
-      "Adds Require a wake word to Settings > Voice > Listening. With it on, Always-on listening ignores speech until you say " +
-      "your wake word: \"Houston, Steve, check the build\" goes to Steve, and \"Steve, check the build\" does nothing. The " +
-      "switch starts off, and you can change the word. Requires Voice addressing. Push-to-talk is unaffected.",
+    description: "Let Always-on ignore speech until you say \"Houston\" or your own word. Turn it on in Voice settings.",
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["voice", "wake word", "houston", "hotword", "always-on", "listening", "background talk", "microphone"],

@@ -99,7 +99,9 @@ export function VoiceWakeWordRow({ state, dedicated, roster = [], onCustomWords 
             ? "Applies to Always-on listening."
             : <>Say it within the first three words, in the same breath as your message. A word that sounds the same also counts.
               {onCustomWords && <> If voice writes it as something else, add that spelling in{" "}
-                <button type="button" className="settings-link" onClick={onCustomWords}>Custom words</button>.</>}</>}</span>
+                <Tooltip label="Open Custom words, where you can add how voice writes a word">
+                  <button type="button" className="settings-link" onClick={onCustomWords}>Custom words</button>
+                </Tooltip>.</>}</>}</span>
           {!dedicated && warning && <span className="voice-roster-warn voice-wake-word-warning" role="note"><span aria-hidden>⚠</span> {warning}</span>}
           {alert("word")}
         </div>

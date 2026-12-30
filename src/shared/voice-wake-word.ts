@@ -115,7 +115,7 @@ export type WakeWordMatch<W extends SeparatorTiming = SeparatorTiming> =
   | { kind: "none" };
 
 /** Marks left between the wake word and what follows it. A quote that opens the next word is kept. */
-const AFTER_WORD = /^(?:[\s.,;:!?…‐-―)\]}”»-]|["'’](?![\p{L}\p{N}]))+/u;
+const AFTER_WORD = /^(?:[\s.,;:!?…\u2010-\u2015)\]}”»-]|["'’](?![\p{L}\p{N}]))+/u;
 
 function letters(text: string): string {
   return text.normalize("NFC").toLocaleLowerCase("en-US").replace(/[^\p{L}\p{N}]/gu, "");

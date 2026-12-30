@@ -12222,13 +12222,13 @@ export class WorkflowStore {
   /** Latest attempt per node without loading verdicts, prompts, logs or evidence. */
   pendingAttemptSummaries(submissionId: string) {
     return this.db.prepare(`SELECT a.id, a.node_id AS nodeId, a.attempt, a.state,
-        a.created_at AS createdAt, a.retry_at AS retryAt, a.started_at AS startedAt
+        a.created_at AS createdAt, a.updated_at AS updatedAt, a.retry_at AS retryAt, a.started_at AS startedAt
       FROM workflow_node_attempts a
       WHERE a.submission_id = ? AND a.state <> 'completed'
         AND NOT EXISTS (SELECT 1 FROM workflow_node_attempts newer
           WHERE newer.submission_id = a.submission_id AND newer.node_id = a.node_id AND newer.attempt > a.attempt)
       ORDER BY a.created_at, a.id LIMIT ?`).all(submissionId, WORKFLOW_LIMITS.graphNodes) as unknown as
-      Pick<WorkflowNodeAttempt, "id" | "nodeId" | "attempt" | "state" | "createdAt" | "retryAt" | "startedAt">[];
+      Pick<WorkflowNodeAttempt, "id" | "nodeId" | "attempt" | "state" | "createdAt" | "updatedAt" | "retryAt" | "startedAt">[];
   }
 
   listAttempts(submissionId: string): WorkflowNodeAttempt[] {

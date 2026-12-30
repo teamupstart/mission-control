@@ -1242,6 +1242,37 @@ test("MCP controllers can inspect, prioritize and disable pending Commands witho
   }
 });
 
+test("a recovered Command keeps its age but waits five minutes from requeue for priority", async t => {
+  const { createCheckScheduler } = await import("../src/server/workflows/checks.ts");
+  const { compactWorkflowRun } = await import("../src/server/workflows/check-controls.ts");
+  const scheduler = createCheckScheduler(1);
+  const f = await runtimeFixture(t, false, { checkScheduler: scheduler });
+  overrideFeatureFlag(t, "workflow-check-controls", true);
+  const hold = deferred();
+  const occupant = scheduler(() => hold.promise);
+  try {
+    f.workflows.engine.start();
+    const { run, submission } = f.seedRun(f.bind(undefined, undefined, true));
+    f.store.setRunState(run.id, "running", "persona_review", null);
+    const resumed = Date.now();
+    const attempt = f.store.insertAttempt({ id: randomUUID(), submissionId: submission.id, nodeId: "reviewer",
+      attempt: 1, state: "error", persona: null, inputFingerprint: "fixture", now: resumed - 3_600_000 });
+    // Login recovery and manual Inspector recovery both requeue the original attempt.
+    f.store.finishAttempt(attempt.id, { state: "queued" }, resumed);
+    f.workflows.engine.wake();
+    await waitFor(() => scheduler.snapshot().positions.has(attempt.id), "recovered check queued");
+    const status = (elapsed: number) => compactWorkflowRun(f.workflows, run.id, true, resumed + elapsed)!.attempts[0]!;
+    assert.equal(status(0).ageMs, 3_600_000);
+    assert.equal(status(299_999).canPrioritize, false);
+    assert.equal(status(300_000).canPrioritize, true);
+    await f.act("retry", { runId: run.id }, { nodeAttemptId: attempt.id, moveToFront: true }, /check_not_overdue/);
+    assert.ok(!f.store.listEvents(run.id).some(event => event.kind === "check_prioritized"));
+  } finally {
+    hold.resolve();
+    await occupant;
+  }
+});
+
 test("only operator binding defaults seed new manual and Foreman runs, never active runs", async t => {
   const f = await runtimeFixture(t);
   const binding = f.bind(undefined, undefined, true);

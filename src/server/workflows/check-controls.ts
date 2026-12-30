@@ -40,9 +40,10 @@ export function compactWorkflowRun(manager: WorkflowManager, runId: string, cont
   const disabledNodeIds = run.disabledNodeIds ?? [];
   const commandNodeIds = commands(store.getWorkflowVersionById(run.workflowVersionId)).map(node => node.id);
   const recovery = control ? offerCheckToggle(manager, summary) : summary.recovery;
-  const attempts = (latest ? store.pendingAttemptSummaries(latest.id) : []).map(attempt => {
+  const attempts = (latest ? store.pendingAttemptSummaries(latest.id) : []).map(({ updatedAt, ...attempt }) => {
     const position = queue?.positions.get(attempt.id) ?? null;
-    const eligibleAt = Math.max(attempt.createdAt, attempt.retryAt ?? 0);
+    // Requeueing an Inspector attempt updates its state timestamp but preserves its original age.
+    const eligibleAt = Math.max(updatedAt, attempt.retryAt ?? 0);
     const canPrioritize = control && position !== null && run.status === "running" && latest?.status === "running"
       && recovery?.phaseKnown === true && commandNodeIds.includes(attempt.nodeId)
       && !disabledNodeIds.includes(attempt.nodeId) && (attempt.state === "queued" || attempt.state === "retry_wait")

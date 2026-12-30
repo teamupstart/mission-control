@@ -5248,6 +5248,37 @@ export class WorkflowManager {
     return { ok: true, value: recovered.run, idempotent: recovered.idempotent };
   }
 
+  // Only a dashboard confirmation can supply this one-evaluation exception.
+  // No change to the PR ledger, Shipping provenance or any other run.
+  async waiveInspector(runId: string, requestId: string, prKey: string, head: string): Promise<WorkflowRuntimeMutation<WorkflowRun>> {
+    return this.withGateLock<WorkflowRuntimeMutation<WorkflowRun>>(runId, async () => {
+      const run = this.store.getRun(runId);
+      const gate = run && this.gateState(run);
+      const refusal: WorkflowRuntimeRefusal = { ok: false, reason: "conflict",
+        message: "Cannot waive this review. Verify the open head, outstanding findings and other workflow requirements." };
+      if (!run || !gate) return refusal;
+      if (run.status === "completed" && gate.waivedHeadSha === head && gate.prKey === prKey) {
+        return { ok: true, value: run, idempotent: true };
+      }
+      const matches = (pr: InspectorPr | null) => pr?.lastFailKind === "too-large" && pr.lastAttemptSha === head
+        && pr.observedHeadSha === head && pr.observedState === "OPEN" && pr.state === "open";
+      const before = getInspectorPr(prKey);
+      if (run.status !== "blocked" || run.currentPhase !== "inspector_review_too_large"
+          || gate.waitReason !== "review_too_large" || gate.prKey !== prKey || gate.targetHeadSha !== head
+          || gate.observedHeadSha !== head || !matches(before) || !this.options.reobservePullRequest) return refusal;
+      const fresh = await this.options.reobservePullRequest(prKey).catch(() => null);
+      const ledger = loadInspectorInspection(prKey);
+      if (!fresh?.ok || fresh.state !== "OPEN" || fresh.reviewHold || !ledger || !matches(ledger)
+          || ledger.observedAt === null || ledger.baseRefName !== before?.baseRefName
+          || loadInspectorComments(prKey).some(row => row.status !== "resolved")) return refusal;
+      await this.evaluateInspectorGate(runId, { prKey, observedHeadSha: head, observedAt: ledger.observedAt,
+        observedState: "OPEN", ledger }, undefined, { prKey, head, requestId });
+      const updated = this.store.getRun(runId);
+      return updated?.status === "completed" && this.gateState(updated)?.waivedHeadSha === head
+        ? { ok: true, value: updated } : refusal;
+    });
+  }
+
   recheckInspector(
     runId: string,
     requestId: string,
@@ -8185,6 +8216,7 @@ export class WorkflowManager {
     runId: string,
     observation: InspectionUpdated | null,
     recoveryCheck?: PendingInspectorRecoveryCheck,
+    waiver?: { prKey: string; head: string; requestId: string },
   ): Promise<void> {
     let run = this.store.getRun(runId);
     if (run?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return;
@@ -8549,6 +8581,11 @@ export class WorkflowManager {
     const baseAtReadback = ledger.baseRefName ?? null;
     const showReviewFailure = (gateRun: WorkflowRun, gate: WorkflowInspectorGateState, inspection: InspectorPr) => {
       if (!gate.targetHeadSha || inspection.lastAttemptSha !== gate.targetHeadSha || !inspection.lastError) return false;
+      if (inspection.lastFailKind === "too-large") {
+        this.transitionInspectorGate(gateRun, gate, { ...gate, waitReason: "review_too_large" },
+          "blocked", "inspector_review_too_large", null, null, now);
+        return true;
+      }
       const backedOff = inspection.nextAttemptAt !== null && inspection.nextAttemptAt > now;
       this.transitionInspectorGate(gateRun, gate,
         { ...gate, reviewPosture: inspection.reviewPosture, waitReason: backedOff ? "review_backoff" : "review_error" },
@@ -8969,7 +9006,12 @@ export class WorkflowManager {
               : "GitHub Inspector review of changes after verified publication",
             expectedState: state,
             state: nextState,
-            allowedStatuses: ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
+            // Accepted proof clears the old head's size block only. The store
+            // also matches expectedState before pinning the new review.
+            allowedStatuses: latestRun.status === "blocked" && latestRun.currentPhase === "inspector_review_too_large"
+              && state.waitReason === "review_too_large"
+              ? ["blocked"]
+              : ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
             expectedAdoptionSequence: latestRun.intentAdoption?.sequence ?? null,
             now,
           });
@@ -9194,7 +9236,7 @@ export class WorkflowManager {
     }
 
     if (state.postReviewRepair && !verifiedPostReviewRepair && state.prKey && state.prUrl && state.targetHeadSha
-      && !(submission.mode === "inspector_only" && ledger.headSha !== state.targetHeadSha)) {
+      && (waiver || !(submission.mode === "inspector_only" && ledger.headSha !== state.targetHeadSha))) {
       let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
       try {
         check = await this.verifyGatePostReviewRepair({
@@ -9267,8 +9309,10 @@ export class WorkflowManager {
       }
     }
 
-    if (showReviewFailure(run, state, ledger)) return;
-    if (ledger.headSha !== state.targetHeadSha
+    const waived = waiver && waiver.prKey === state.prKey && waiver.head === state.targetHeadSha
+      && ledger.lastAttemptSha === waiver.head && ledger.lastFailKind === "too-large";
+    if (!waived && showReviewFailure(run, state, ledger)) return;
+    if ((!waived && ledger.headSha !== state.targetHeadSha)
       || stackReviewPending(ledger, verifiedPostReviewRepair ?? verifiedPublication)
       || (verifiedPostReviewRepair && ledger.reviewedBaseRef && ledger.reviewedBaseRef !== verifiedPostReviewRepair.baseRefName)) {
       this.transitionInspectorGate(
@@ -9292,7 +9336,7 @@ export class WorkflowManager {
       await this.handleInspectorFindings(run, submission, binding, version, state, ledger.round, findings, now);
       return;
     }
-    if (ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== state.targetHeadSha) {
+    if (!waived && ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== state.targetHeadSha) {
       this.transitionInspectorGate(run, state,
         { ...state, reviewPosture: ledger.reviewPosture, waitReason: "clean_review_pending" },
         "waiting_for_inspector", "inspector_clean_review", null, null, now);
@@ -9311,7 +9355,7 @@ export class WorkflowManager {
         waitForReadback(run, state, threadProblem);
         return;
       }
-      if (ledger.reviewPosture === "live" && !verifiedPostReviewRepair.inspectorStatus.cleanReviewOnHead) {
+      if (!waived && ledger.reviewPosture === "live" && !verifiedPostReviewRepair.inspectorStatus.cleanReviewOnHead) {
         waitForReadback(run, state, "Fresh GitHub proof did not confirm an Inspector clean review on the repaired pull request head.");
         return;
       }
@@ -9366,11 +9410,15 @@ export class WorkflowManager {
       return;
     }
     if (workflowInspectorGateNeedsFreshReview(state)) return;
+    if (waived && (latestInspection.lastFailKind !== "too-large" || latestInspection.lastAttemptSha !== waiver.head
+        || latestInspection.observedHeadSha !== waiver.head || latestInspection.observedState !== "OPEN"
+        || loadInspectorComments(waiver.prKey).some(row => row.status !== "resolved"))) return;
     const cleanState: WorkflowInspectorGateState = {
       ...state,
       reviewPosture: ledger.reviewPosture,
       waitReason: null,
       findingFingerprints: [],
+      ...(waived ? { waivedHeadSha: waiver.head } : {}),
     };
     this.transitionInspectorGate(
       run,
@@ -9378,12 +9426,13 @@ export class WorkflowManager {
       cleanState,
       "completed",
       "complete",
-      "inspector_gate_clean",
+      waived ? "inspector_gate_waived" : "inspector_gate_clean",
       {
         prKey: state.prKey,
         targetHeadSha: state.targetHeadSha,
         reviewPosture: ledger.reviewPosture,
-        path: "github",
+        path: waived ? "operator" : "github",
+        ...(waived ? { requestId: waiver.requestId } : {}),
         ...(state.postReviewRepair ? { postReviewRepair: state.postReviewRepair } : {}),
       },
       now,

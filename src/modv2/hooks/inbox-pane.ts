@@ -143,9 +143,10 @@ export async function focusInbox($: EngineInterface): Promise<void> {
 
 /**
  * A keyboard shortcut's jump: follow `target` full width with the keyboard in its composer, so what
- * the person types next goes to that session and never to the prompt. Opened without
- * `closeOnEscape`, so Esc hands the keys back to the prompt and the pane returns to its dock still
- * showing that conversation, where a card pressed in the list goes back to the list on Esc.
+ * the person types next goes to that session and never to the prompt. Under one-press shortcuts it
+ * opens with `closeOnEscape`, so Esc goes back to the list as from a card pressed there. Without them
+ * it does not: Esc hands the keys back to the prompt and the pane returns to its dock still showing
+ * that conversation.
  * The pane must already be shown (`register.ts` shows it first), or showing it would go back.
  *
  * While the composer holds the keyboard Claude Code runs no chord (see `SHORTCUT_CONTEXT`): Esc, or
@@ -155,7 +156,7 @@ export async function followInboxFocused($: EngineInterface, target: FollowTarge
   const ctl = controller;
   if (!ctl) return;
   ctl.follow(target);
-  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: paneTitle(), columns: DOCK_COLUMNS, placement: "full", focus: true });
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: paneTitle(), columns: DOCK_COLUMNS, placement: "full", focus: true, ...(onePressOn() ? { closeOnEscape: true as const } : {}) });
   if (!opened.isPlaced) {
     $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
     return;
@@ -183,6 +184,19 @@ export async function inboxToList($: EngineInterface): Promise<boolean> {
   return true;
 }
 
+/**
+ * Esc under one-press shortcuts: back one level, with the draft kept; a conversation left goes back to
+ * its dock. False on the list, which the caller then closes.
+ */
+export function inboxStepBack($: EngineInterface): boolean {
+  const ctl = controller;
+  if (!ctl) return false;
+  const following = ctl.following();
+  if (!ctl.stepBack()) return false;
+  if (following && !ctl.following()) seat($, false).catch(logFailure($, "going back to the list"));
+  return true;
+}
+
 /** The session or resident a shortcut opens, from the controller (`slot`, `step`). */
 export async function inboxJump(target: { kind: "session" | "resident"; slot: number } | { kind: "step"; delta: 1 | -1 }): Promise<JumpOutcome | null> {
   const ctl = controller;
@@ -203,6 +217,11 @@ export function setInboxShortcuts(on: boolean, onePress = false): void {
 /** Whether the one-press preview is on: the controller's answer, and false before the mod is wired. */
 export function onePressOn(): boolean {
   return controller?.onePress() ?? false;
+}
+
+/** Every bound chord by command, while the shortcuts are on; empty before they are known. */
+export function boundScreenChords(): ReadonlyMap<string, string> {
+  return controller?.snapshot().shortcuts?.chords ?? new Map();
 }
 
 /** A screen's bound one-press combination as a keycap, for its header; undefined while the preview is off. */
@@ -319,11 +338,14 @@ export function renderInbox($: EngineInterface, ui: InboxElements, bodyColumns: 
 }
 
 /**
- * The pane is closing. A person's Esc while following goes back to the list and keeps the pane
- * (`"back"`, answered without `next`); any other close stands (`"closed"`), and the poll stops.
+ * The pane is closing. A person's Esc while following (under one-press shortcuts, on any level below
+ * the list) goes back a level and keeps the pane (`"back"`, answered without `next`); any other close
+ * stands (`"closed"`), and the poll stops. A full-width conversation raises no `ui.key`, so this is
+ * the only way Esc reaches the mod there.
  */
 export function closeInbox($: EngineInterface, by: "plugin" | "person" | "unload"): "back" | "closed" {
-  if (by === "person" && controller?.following()) {
+  if (by === "person" && onePressOn() && inboxStepBack($)) return "back";
+  if (by === "person" && !onePressOn() && controller?.following()) {
     controller.back();
     seat($, false).catch(logFailure($, "going back to the list"));
     return "back";

@@ -532,6 +532,11 @@ export function launcherUp(): boolean {
   return state.phase === "menu" || state.phase === "steps" || asksAboutLive();
 }
 
+/** Whether a task is being created with nothing to answer: the launcher's line is up and Esc has no level to go back to. */
+export function launcherFiling(): boolean {
+  return state.phase === "running" && state.liveAsk === undefined;
+}
+
 /**
  * Closes the menu or the steps, as another screen's combination does. A pending Live delivery question
  * is answered no first, which turns nothing on and puts the words back in the box. A task already

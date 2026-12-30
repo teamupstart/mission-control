@@ -28,6 +28,8 @@ export interface RetroReaderActions {
   skip: () => void;
   edit: () => void;
   stopEditing: () => void;
+  /** Under one-press shortcuts: told what is in the editor, so Esc keeps it. */
+  draft?: (text: string) => void;
   rewrite: (words: string) => void;
   openEditor: () => void;
 }
@@ -35,6 +37,8 @@ export interface RetroReaderActions {
 export interface RetroReaderFrame {
   rows: number;
   editing: boolean;
+  /** What the person typed in the editor and has not used yet, kept across Esc. */
+  draft?: string;
   /** The editor's short name when it can take over this terminal, else null and the button is not drawn. */
   editor: string | null;
   /** Why the editor is not offered, or what the last attempt did; drawn dim. */
@@ -82,7 +86,7 @@ export function drawRetroReader(ui: RetroReaderElements, frame: RetroReaderFrame
           children: [
             t("edit-title", memory.title, { bold: true }),
             t("g2", " "),
-            ui.Input({ key: `${K}:field`, value: textOf(memory), rows: Math.max(6, Math.min(20, frame.rows - 12)), submitLabel: "use these words", autoFocus: true, onSubmit: (words: string) => actions.rewrite(words) }),
+            ui.Input({ key: `${K}:field`, value: frame.draft ?? textOf(memory), rows: Math.max(6, Math.min(20, frame.rows - 12)), submitLabel: "use these words", autoFocus: true, ...(actions.draft ? { onInput: actions.draft } : {}), onSubmit: (words: string) => actions.rewrite(words) }),
             t("g3", " "),
             ui.Box({
               key: `${K}:edit-actions`,

@@ -8,6 +8,7 @@ import { refusalText } from "../../mod/pane/controller.ts";
 import { plain } from "../../mod/pane/text.ts";
 import { exclusively } from "./band-lock.ts";
 import { sentLine, settledLine } from "./answer-dialog-model.ts";
+import { onePressOn } from "./inbox-pane.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { answersToSend } from "./inbox-form.ts";
 import type { InboxAnswerRequest } from "./inbox-controller.ts";
@@ -127,6 +128,9 @@ let inFlight = false;
 let again = false;
 /** Whether the band's ring is on one of the band's own rows, which `ui.focus` reports and a key on the band reads. */
 let ringOnBand = false;
+/** What was typed in the reader's editor and not used yet, by retro and memory, under one-press shortcuts. */
+const rewriteDrafts = new Map<string, string>();
+const draftKey = (reader: { retroId: string; memoryId: string }): string => `${reader.retroId}:${reader.memoryId}`;
 /** Whether this surface can hand a child the terminal: only the terminal can, and not every terminal session. */
 let surfaceHasTerminal = false;
 /** The retros and tasks a start is on its way for, and the reviews being sent: a second press is not a second send. */
@@ -223,7 +227,7 @@ async function refresh($: EngineInterface): Promise<void> {
 }
 
 async function setOpen($: EngineInterface, isOpen: boolean, history?: number): Promise<void> {
-  await update($, choiceAtom, (choice) => (isOpen ? { ...choice, isOpen, history: history ?? choice.history } : { ...CLOSED_CHOICE, answers: choice.answers }));
+  await update($, choiceAtom, (choice) => (isOpen ? { ...choice, isOpen, history: history ?? choice.history } : { ...CLOSED_CHOICE, answers: choice.answers, ...(onePressOn() ? { filter: choice.filter } : {}) }));
   poller?.cancel();
   ticker?.cancel();
   poller = null;
@@ -406,6 +410,20 @@ async function closeReader($: EngineInterface): Promise<void> {
   if ((await read($, readerAtom)) === null) return;
   await update($, readerAtom, () => null);
   await $.ui.close({ id: RETRO_READER_PANE }).catch(() => undefined);
+  $.ui.invalidate("ui.render");
+}
+
+/** Whether a memory is open in the reader. */
+export async function retroReaderUp($: EngineInterface): Promise<boolean> {
+  return (await read($, readerAtom)) !== null;
+}
+
+/** Esc under one-press shortcuts: out of the editor, keeping what was typed, and then out of the reader. */
+export async function retroReaderStepBack($: EngineInterface): Promise<void> {
+  const reader = await read($, readerAtom);
+  if (!reader) return;
+  if (!reader.editing) return closeReader($);
+  await update($, readerAtom, (current) => (current ? { ...current, editing: false } : current));
   $.ui.invalidate("ui.render");
 }
 
@@ -630,12 +648,20 @@ export async function renderRetroReader($: EngineInterface, ui: RetroReaderEleme
   if (!subject) return ui.Text({ key: "retro-reader:none", dimColor: true, children: "No memory is open. Press ⏎ on one in the retro band." }) as RenderElement;
   const { reader, retro, memory, index, memories } = subject;
   const offer = editorOffer(await read($, editorAtom), surfaceHasTerminal);
-  const decided = (change: (choice: RetroBandChoice) => RetroBandChoice) => void update($, choiceAtom, change).then(() => closeReader($));
-  return drawRetroReader(ui, { rows, editing: reader.editing, editor: offer.editor, note: reader.note ?? (offer.editor ? null : offer.why) }, { task: retro.title, index, count: memories.length, memory }, {
+  const decided = (change: (choice: RetroBandChoice) => RetroBandChoice) => {
+    rewriteDrafts.delete(draftKey(reader));
+    void update($, choiceAtom, change).then(() => closeReader($));
+  };
+  const draft = rewriteDrafts.get(draftKey(reader));
+  return drawRetroReader(ui, { rows, editing: reader.editing, ...(draft === undefined ? {} : { draft }), editor: offer.editor, note: reader.note ?? (offer.editor ? null : offer.why) }, { task: retro.title, index, count: memories.length, memory }, {
     commit: () => decided((choice) => decide(choice, retro, memory.id, "commit")),
     skip: () => decided((choice) => decide(choice, retro, memory.id, "skip")),
     edit: () => void update($, readerAtom, (current) => (current ? { ...current, editing: true, note: null } : current)),
-    stopEditing: () => void update($, readerAtom, (current) => (current ? { ...current, editing: false } : current)),
+    stopEditing: () => {
+      rewriteDrafts.delete(draftKey(reader));
+      void update($, readerAtom, (current) => (current ? { ...current, editing: false } : current));
+    },
+    ...(onePressOn() ? { draft: (text: string) => void rewriteDrafts.set(draftKey(reader), text) } : {}),
     rewrite: (words) => decided((choice) => rewrite(choice, retro, memory.id, words, "here")),
     openEditor: () => void openInEditor($),
   }) as RenderElement;

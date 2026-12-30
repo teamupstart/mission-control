@@ -1,8 +1,8 @@
-import type { WorkflowEdge } from "../../src/shared/workflow.ts";
+import type { SessionActionSnapshot, WorkflowEdge } from "../../src/shared/workflow.ts";
 import type { WalkGraph } from "../../src/shared/workflow-v2/walk.ts";
 
 type Kind = WalkGraph["nodes"][number]["kind"];
-export type GraphMember = string | { id: string; kind: "persona" | "check" | "session_action" };
+export type GraphMember = string | { id: string; kind: "persona" | "check" | "session_action"; action?: Partial<SessionActionSnapshot> };
 
 /** A workflow as the Library builds it: a stage of several shares a group, and a stage that fails returns to the Session. */
 export function stagedGraph(stages: GraphMember[][]): WalkGraph {

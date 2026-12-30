@@ -123,48 +123,28 @@ test("with the preview off nothing of V2 can be started, and its flag brings it 
 
 test("what later phases open is refused in one sentence, and the dashboard doesn't offer V2 workflows", async ({ dashboard: page, daemon }) => {
   await allowV2(daemon);
-  const ask = async (path: string, method: string, body: unknown) => {
-    const response = await fetch(`${daemon.baseURL}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const ask = async (path: string, body: unknown) => {
+    const response = await fetch(`${daemon.baseURL}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     return { status: response.status, text: await response.text() };
   };
 
-  // Publishing a Command or a step.
-  const [action] = (await api(daemon, "/api/session-actions") as Array<{ id: string }>);
-  for (const [member, sentence] of [
-    [{ id: "member", kind: "check", slot: "test" }, V2_DOORS.publishCommand],
-    [{ id: "member", kind: "session_action", sessionActionId: action!.id }, V2_DOORS.publishStep],
-  ] as const) {
-    const graph = stagedGraph([[{ id: member.id, kind: member.kind }]]);
-    const created = await api(daemon, "/api/workflows", {
-      name: `With a ${member.kind}`, engine: "v2",
-      draft: {
-        nodes: graph.nodes.map((node, index) => ({
-          ...node, position: { x: index * 220, y: 0 }, ...(node.id === member.id ? member : {}), ...(node.kind === "end" ? { outcome: "Approved" } : {}),
-        })),
-        edges: graph.edges,
-      },
-    }) as { workflow: { id: string } };
-    const published = await ask(`/api/workflows/${created.workflow.id}/publish`, "POST", { expectedDraftRevision: 1 });
-    expect(published.status).toBeGreaterThanOrEqual(400);
-    expect(published.text).toContain(sentence);
-  }
-
-  // Giving a task a V2 workflow: at launch, in the backlog, and on a task that is there already.
-  await publishV2(daemon, { name: "Judges only", stages: [[{ name: "Easy judge", marker: "E2E_PASS_VERDICT" }]] });
-  const listed = await api(daemon, "/api/workflows") as Array<{ id: string; name: string }>;
-  const workflowId = listed.find((workflow) => workflow.name === "Judges only")!.id;
-  const task = { repoRoot: daemon.repo, intent: "write a haiku", title: "A task", kind: "ship", agent: "claude" };
-  const waiting = await api(daemon, "/api/tasks", { ...task, workflowId: null, backlog: true }) as { id: string };
-  for (const refused of [
-    await ask("/api/tasks", "POST", { ...task, workflowId }),
-    await ask("/api/tasks", "POST", { ...task, workflowId, backlog: true }),
-    await ask(`/api/tasks/${waiting.id}/update`, "POST", { workflowId }),
-  ]) {
-    expect(refused.status).toBe(409);
-    expect(refused.text).toContain(V2_DOORS.taskLaunch);
-  }
+  // Publishing a Command.
+  const graph = stagedGraph([[{ id: "member", kind: "check" }]]);
+  const created = await api(daemon, "/api/workflows", {
+    name: "With a Command", engine: "v2",
+    draft: {
+      nodes: graph.nodes.map((node, index) => ({
+        ...node, position: { x: index * 220, y: 0 }, ...(node.id === "member" ? { slot: "test" } : {}), ...(node.kind === "end" ? { outcome: "Approved" } : {}),
+      })),
+      edges: graph.edges,
+    },
+  }) as { workflow: { id: string } };
+  const published = await ask(`/api/workflows/${created.workflow.id}/publish`, { expectedDraftRevision: 1 });
+  expect(published.status).toBeGreaterThanOrEqual(400);
+  expect(published.text).toContain(V2_DOORS.publishCommand);
 
   // The dashboard's own lists.
+  await publishV2(daemon, { name: "Judges only", stages: [[{ name: "Easy judge", marker: "E2E_PASS_VERDICT" }]] });
   await api(daemon, "/api/workflows", { name: "An ordinary one" });
   await page.goto(`${daemon.baseURL}/#/library/workflows`);
   await expect(page.getByText("An ordinary one").first()).toBeVisible();

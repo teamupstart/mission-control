@@ -12,7 +12,7 @@ import { confirmReservedInjection, injectionFingerprint, releaseInjection, reser
 import { noteKeyFor, type Registry } from "../registry.ts";
 import { REPEATED } from "./instructions.ts";
 import { getWorkflowPolicy } from "./library.ts";
-import type { BindingRow, MessageRow, V2Store } from "./store.ts";
+import type { BindingRow, MessageRow, RunRow, V2Store } from "./store.ts";
 import { V2_TIMES, backoff } from "./times.ts";
 
 // Everything V2 types into a session. A message is a row before it is typed: `waiting` until the
@@ -173,7 +173,12 @@ export class V2Messages {
     if (message.kind === "continue" && store.bindings.get(message.bindingId)?.turnFailure == null) return false;
     if (!message.runId) return store.latestRunOf(message.bindingId) === null;
     const run = store.runs.get(message.runId);
-    return run !== null && run.round === message.round && (run.state === "working" || run.state === "step");
+    if (run === null || run.round !== message.round) return false;
+    if (message.nodeId === null) return run.state === "working" || run.state === "step";
+    // A step's message counts while the step is open, and once more when you ask for it afterwards.
+    if (askedAfterEnd(run, message)) return store.latestRunOf(message.bindingId)?.id === run.id;
+    const row = store.resultOf(run.id, run.round, message.nodeId);
+    return v2RunIsOpen(run.state) && row !== null && row.state !== "done";
   }
 
   /**
@@ -254,7 +259,7 @@ export class V2Messages {
 
   private runIsOver(message: MessageRow): boolean {
     const run = message.runId ? this.deps.store.runs.get(message.runId) : null;
-    return run !== null && !v2RunIsOpen(run.state);
+    return run !== null && !v2RunIsOpen(run.state) && !askedAfterEnd(run, message);
   }
 
   private update(message: MessageRow, patch: Partial<MessageRow>): void {
@@ -316,6 +321,10 @@ export class V2Messages {
       `A message may not have arrived: ${result.error ?? "the terminal didn't answer"}.`, this.now());
   }
 }
+
+/** You asked a finished run's session for its pull request again. The run stays finished. */
+const askedAfterEnd = (run: RunRow, message: MessageRow): boolean =>
+  message.kind === "step" && run.state === "finished" && run.endedAt !== null && message.createdAt >= run.endedAt;
 
 /** Whether the session's transcript is longer than when this was typed. */
 function grew(message: MessageRow): boolean {

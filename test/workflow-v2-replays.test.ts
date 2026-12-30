@@ -3,6 +3,7 @@ import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { createV2Fixture, type V2Fixture } from "./helpers/workflow-v2.ts";
+import { OPEN_PR, git, step, stepsV2, type StepFixture } from "./helpers/workflow-v2-steps.ts";
 import { PASSES, USAGE_LIMIT, boundV2, nextSession, sessionGone, taskOfV2, withProviders } from "./helpers/workflow-v2-trouble.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -15,6 +16,7 @@ const home = tempDir("mission-workflow-v2-replays-");
 process.env.MISSION_HOME = home;
 const { closeDb } = await import("../src/server/db.ts");
 const { createCopies, LAST_COMMIT_NOTE, NO_COPY_NOTE } = await import("../src/server/workflows-v2/copy.ts");
+const { MERGED_NOTE } = await import("../src/server/workflows-v2/decide.ts");
 const { StackDiffBaseError } = await import("../src/server/stacking/diff-base.ts");
 
 after(async () => {
@@ -28,7 +30,7 @@ const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 
 const NO_STEP = "V2 has no such step";
-type End = typeof NO_STEP | { open: 4 | 5 } | (() => Promise<void>);
+type End = typeof NO_STEP | { open: 4 } | (() => Promise<void>);
 interface Group { stops: number; causes: Record<string, End> }
 
 /** The round goes on as if nothing had happened. */
@@ -39,6 +41,31 @@ function reviewed(f: V2Fixture, round = 1): void {
 const noteOf = (f: V2Fixture): string | null => f.store.roundOf(f.run().id, f.run().round)!.copies.at(-1)!.repos[0]!.note;
 /** Everything a copy may take before it settles for less. */
 const waitForCopy = async (f: V2Fixture): Promise<void> => { for (let tries = 0; tries < 13; tries += 1) await f.pass(10 * SECOND); };
+
+/** The judges passed the work, and its session is asked for the pull request. */
+async function publishing(options: Parameters<typeof stepsV2>[1] = {}): Promise<StepFixture> {
+  const f = await stepsV2([["Ann"], [OPEN_PR]], options);
+  await f.submit();
+  f.judges.pass("Ann");
+  await f.pass(11 * SECOND);
+  assert.deepEqual([f.run().state, f.typed.length], ["step", 1]);
+  return f;
+}
+/** The session commits, unless the test did, and opens its pull request, and nothing about the text, the branch or the files is held against it. */
+async function finishes(f: StepFixture, notes: string[] = [], pr?: Parameters<StepFixture["github"]["put"]>[1]): Promise<void> {
+  await f.turn(() => {
+    if (notes.length === 0 && git(f.repo, "status", "--porcelain")) git(f.repo, "commit", "-qam", "work");
+    f.github.put(f.repo, pr);
+  });
+  assert.deepEqual([f.run().state, f.run().result, f.run().notes], ["finished", "passed", notes]);
+  assert.equal(f.registry.pendingReviews(f.session().id).length, 0, "nobody is asked anything");
+}
+/** What the session reads before it writes, and what is held against a new or changed pull request: nothing. */
+async function mayWrite(f: StepFixture): Promise<void> {
+  const answer = await f.v2.pullRequests.read(f.session(), { repoSlot: "repo-01" } as never);
+  assert.ok(answer.writing);
+  assert.deepEqual([f.v2.pullRequests.createProblem(f.session(), "repo-01"), await f.v2.pullRequests.editProblem(f.session(), {} as never)], [null, null]);
+}
 
 const GROUPS: Record<string, Group> = {
   "Repair rounds used up": {
@@ -170,7 +197,21 @@ const GROUPS: Record<string, Group> = {
         closed.registry.upsertTask(taskOfV2(closed, null, "done"));
         assert.deepEqual([closed.run().state, closed.run().endedReason], ["stopped", "Its task ended."]);
       },
-      "Session lost during a pull request step": { open: 5 },
+      "Session lost during a pull request step": async () => {
+        const f = await publishing({ task: true });
+        await sessionGone(f);
+        nextSession(f);
+        await f.pass(11 * SECOND);
+        assert.equal(f.typed.length, 2, "the next session is asked for it");
+        f.github.put(f.repo);
+        f.later(SECOND);
+        for (const event of ["UserPromptSubmit", "Stop"]) {
+          f.registry.applyHook({ agent: "claude", event, sessionId: "native-next", cwd: f.repo, transcriptPath: null, env: {}, ...(event === "Stop" ? {} : { prompt: f.typed[1] }) } as never);
+          f.later(SECOND);
+        }
+        await f.pass(11 * SECOND);
+        assert.deepEqual([f.run().state, f.run().result], ["finished", "passed"]);
+      },
     },
   },
   "AI provider at its limit": {
@@ -204,7 +245,16 @@ const GROUPS: Record<string, Group> = {
         assert.equal(f.typed.length, 1);
         assert.equal(f.run().state, "working");
       },
-      "Skill reload": { open: 5 },
+      "Skill reload": async () => {
+        const f = await stepsV2([["Ann"], [step("Open", "pull_request", { requiredSkillId: "pull-request" })]], {
+          steps: { skillCommand: () => ({ ok: false, message: "the skill isn't loaded" }) as never },
+        });
+        await f.submit();
+        f.judges.pass("Ann");
+        await f.pass(11 * SECOND);
+        git(f.repo, "commit", "-qam", "work");
+        await finishes(f, ["Open: Its skill couldn't be used, so it was sent without it: the skill isn't loaded"]);
+      },
     },
   },
   "Local Inspector couldn't finish": {
@@ -242,25 +292,107 @@ const GROUPS: Record<string, Group> = {
   "Pull request draft": {
     stops: 173,
     causes: {
-      "Draft: not staged": { open: 5 },
-      "Draft: preflight unverified": { open: 5 },
-      "Draft: wants changes": { open: 5 },
-      "Draft: quota": { open: 5 },
-      "Draft: other episode": { open: 5 },
+      "Draft: not staged": async () => {
+        const f = await publishing();
+        await mayWrite(f);
+        await finishes(f);
+      },
+      "Draft: preflight unverified": async () => {
+        const f = await stepsV2([["Ann"], [OPEN_PR]]);
+        f.github.down = true;
+        await f.submit();
+        f.judges.pass("Ann");
+        await f.pass(11 * SECOND);
+        assert.equal(f.typed.length, 1, "it is asked although GitHub couldn't be");
+        await mayWrite(f);
+        f.github.down = false;
+        await finishes(f);
+      },
+      "Draft: wants changes": async () => {
+        const f = await publishing();
+        await mayWrite(f);
+        assert.deepEqual(f.judges.open, [], "nobody reviews the words of a pull request");
+        await finishes(f);
+      },
+      "Draft: quota": async () => {
+        let used = false;
+        const { f, calls, ...go } = await withProviders([["Ann"]], () => (used ? new Error(USAGE_LIMIT) : PASSES));
+        await go.submit();
+        used = true;
+        const before = calls.length;
+        await mayWrite(f as StepFixture);
+        assert.deepEqual([f.run().result, calls.length], ["passed", before], "writing a pull request asks no provider");
+      },
+      "Draft: other episode": async () => {
+        const f = await publishing();
+        f.later(SECOND);
+        f.hook("UserPromptSubmit", "Something else first.");
+        await mayWrite(f);
+        f.later(SECOND);
+        f.hook("Stop");
+        f.later(SECOND);
+        await finishes(f);
+      },
     },
   },
   "Published pull request": {
     stops: 109,
     causes: {
-      "Published pull request: readback": { open: 5 },
-      "Published pull request: text differs": { open: 5 },
-      "Published pull request: head not recovered": { open: 5 },
-      "Published pull request: files differ": { open: 5 },
-      "Published pull request: base moved": { open: 5 },
-      "Published pull request: checkout changed": { open: 5 },
+      "Published pull request: readback": async () => {
+        const f = await publishing();
+        f.github.down = true;
+        await f.turn();
+        assert.equal(f.run().state, "step");
+        f.github.down = false;
+        f.github.put(f.repo);
+        await f.pass(2 * MINUTE);
+        assert.deepEqual([f.run().state, f.run().result], ["finished", "passed"]);
+      },
+      "Published pull request: text differs": async () => {
+        const f = await publishing();
+        await finishes(f);
+        await mayWrite(f);
+        await f.turn();
+        assert.deepEqual([f.store.allRuns().length, f.run().state], [1, "finished"], "changing the text later starts nothing");
+      },
+      "Published pull request: head not recovered": async () => {
+        await finishes(await publishing(), [], { state: "open", headSha: "0".repeat(40) });
+      },
+      "Published pull request: files differ": async () => {
+        const f = await publishing();
+        git(f.repo, "commit", "-qam", "work");
+        writeFileSync(join(f.repo, "app.txt"), "three\n");
+        git(f.repo, "commit", "-qam", "more work");
+        await finishes(f, ["app: 2 commits came after the last review and weren't judged."]);
+      },
+      "Published pull request: base moved": async () => {
+        const f = await publishing();
+        const tree = git(f.repo, "rev-parse", "main^{tree}");
+        git(f.repo, "update-ref", "refs/heads/main", git(f.repo, "commit-tree", tree, "-p", "main", "-m", "someone else"));
+        await finishes(f);
+      },
+      "Published pull request: checkout changed": async () => {
+        const f = await publishing();
+        git(f.repo, "branch", "-m", "renamed");
+        writeFileSync(join(f.repo, "left.txt"), "not committed\n");
+        await finishes(f, ["app: some files aren't committed."]);
+      },
     },
   },
-  "Pull request over before the last check": { stops: 10, causes: { "Pull request closed or merged before the gate": { open: 5 } } },
+  "Pull request over before the last check": { stops: 10, causes: { "Pull request closed or merged before the gate": async () => {
+        const merged = await stepsV2([["Ann"], [OPEN_PR]]);
+        await merged.submit();
+        merged.v2.run.setPullRequests(merged.run().id, [{ repoSlot: "repo-01", url: "https://github.com/acme/app/pull/7", number: 7, state: "merged" }]);
+        merged.v2.run.advance(merged.run().id);
+        await merged.settled();
+        assert.deepEqual([merged.run().state, merged.run().result], ["finished", "not_reviewed"]);
+        assert.ok(merged.run().notes.includes(MERGED_NOTE));
+
+        const closed = await publishing();
+        await closed.turn(() => { closed.github.put(closed.repo, { state: "closed" }); });
+        assert.equal(closed.run().state, "step", "a closed one isn't the work's pull request");
+        await finishes(closed, [], { state: "open", number: 8 });
+      } } },
 };
 
 test("every cause is here once, and only later phases have open ones", () => {

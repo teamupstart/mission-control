@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { Session } from "../../src/shared/types.ts";
+import type { Session, Task } from "../../src/shared/types.ts";
 import type { WorkflowV2RunDetails } from "../../src/shared/workflow-v2/details.ts";
 import { stagedGraph } from "../../test/helpers/workflow-v2-graph.ts";
 import { artifactsDir } from "./artifacts.ts";
@@ -14,8 +14,8 @@ export const V2_FAST = { MISSION_WORKFLOWS_V2_TIME_SCALE: "0.01" };
 
 export interface V2Workflow {
   name: string;
-  /** The judges, stage by stage: a name, and the marker the fake Claude answers it by. */
-  stages: Array<Array<{ name: string; marker: string }>>;
+  /** The judges, stage by stage: a name, and the marker the fake Claude answers it by. A step names its Library entry. */
+  stages: Array<Array<{ name: string; marker: string } | { name: string; action: string }>>;
   maxRepairRounds?: number;
   judgeRepairPolicy?: { maxRounds: number; exhaustion: "skip" | "pause" };
   deliveryMode?: "live" | "preview";
@@ -29,12 +29,23 @@ export async function allowV2(daemon: DaemonHandle): Promise<void> {
 
 /** A published V2 workflow, made through the routes the Library uses. Answers with its version id. */
 export async function publishV2(daemon: DaemonHandle, input: V2Workflow): Promise<string> {
+  return (await createV2(daemon, input)).versionId;
+}
+
+export async function createV2(daemon: DaemonHandle, input: V2Workflow): Promise<{ workflowId: string; versionId: string }> {
   const judges = new Map<string, string>();
-  for (const { name, marker } of input.stages.flat()) {
+  const steps = new Map<string, string>();
+  for (const member of input.stages.flat()) {
+    if ("action" in member) {
+      steps.set(member.name, member.action);
+      continue;
+    }
+    const { name, marker } = member;
     const persona = await api(daemon, "/api/personas", { name, guidanceMarkdown: `# ${name}\n\n${marker}` }) as { id: string };
     judges.set(name, persona.id);
   }
-  const graph = stagedGraph(input.stages.map((stage) => stage.map((judge) => judge.name)));
+  const graph = stagedGraph(input.stages.map((stage) => stage.map((member) =>
+    ("action" in member ? { id: member.name, kind: "session_action" as const } : member.name))));
   const created = await api(daemon, "/api/workflows", {
     name: input.name,
     engine: "v2",
@@ -43,6 +54,7 @@ export async function publishV2(daemon: DaemonHandle, input: V2Workflow): Promis
         ...node,
         position: { x: index * 220, y: 0 },
         ...(node.kind === "persona" ? { personaId: judges.get(node.id) } : {}),
+        ...(node.kind === "session_action" ? { sessionActionId: steps.get(node.id) } : {}),
         ...(node.kind === "end" ? { outcome: "Approved" } : {}),
       })),
       edges: graph.edges,
@@ -55,7 +67,15 @@ export async function publishV2(daemon: DaemonHandle, input: V2Workflow): Promis
     },
   }) as { workflow: { id: string } };
   const { version } = await api(daemon, `/api/workflows/${created.workflow.id}/publish`, { expectedDraftRevision: 1 }) as { version: { id: string } };
-  return version.id;
+  return { workflowId: created.workflow.id, versionId: version.id };
+}
+
+/** A task that names a V2 workflow, dispatched like any other. Nothing binds it by hand. */
+export async function dispatchV2(daemon: DaemonHandle, title: string, workflowId: string, options: { also?: string; extraRepoRoots?: string[] } = {}): Promise<Task> {
+  return api(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, extraRepoRoots: options.extraRepoRoots ?? [], title, kind: "ship", agent: "claude", workflowId,
+    intent: `Write work.txt. E2E_SUBMIT_WORK ${options.also ?? ""}`,
+  }) as Promise<Task>;
 }
 
 /** A session with a V2 workflow bound to it, before it has handed anything in. */

@@ -855,7 +855,8 @@ const workflowsV1 = new V1WorkflowEngineAdapter(workflows);
 const workflowsV2 = new WorkflowsV2({
   registry, reviews, workflows: personas.store, schedule: reviewScheduler, inject: injectWorkflowPrompt,
   canBindSession: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
-  pullRequests: workflowsV1.pullRequests,
+  afterWorkSkills,
+  followCi: () => getForemanConfig().trackCiFailures,
 });
 const workflowRouter = new WorkflowEngineRouter(workflowsV1, workflowsV2, registry);
 // Every Persona and Session Action write, through any surface, refreshes workflow summaries.
@@ -869,6 +870,7 @@ connectCatalogEffects(workflows, personas, sessionActions);
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflowRouter.facts(task.workflowId)?.acceptsEvidence)
 );
+tasks.registerSubmitWorkText((task) => task.workflowId ? workflowRouter.launchInstructions(task.workflowId) : null);
 tasks.registerWorkflowNames((workflowId) => workflowRouter.facts(workflowId)?.name ?? null);
 tasks.registerWorkflowPromptOwnership((prompt) => workflowRouter.ownsLastPrompt(prompt));
 tasks.registerLocalPlanStore((target) => workflowRouter.localPlanStore(target));

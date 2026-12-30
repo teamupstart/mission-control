@@ -121,7 +121,7 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
         ...(node.kind === "session_action" ? {
           action: {
             sourceSessionActionId: "a-1", sourceRevision: 1, name: node.id, description: "", promptMarkdown: "Open it.", requiredSkillId: null,
-            completion: { kind: "session_turn" },
+            completion: { kind: "session_turn" }, ...(node as { action?: object }).action,
           },
         } : {}),
         ...(node.kind === "end" ? { outcome: "Complete" } : {}),
@@ -184,9 +184,6 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
     judges = new FakeJudge();
     const engine: WorkflowsV2 = new Engine({
       registry, reviews, workflows, schedule: createReviewScheduler(), inject,
-      pullRequests: {
-        read: async () => { throw new Error("not asked in these tests"); }, createProblem: () => null, editProblem: async () => null,
-      },
       parts: {
         members: { judge: judges }, ...options.parts,
         tend: { turnEnd: () => said.end, lastReply: () => said.reply, blockedUntil: () => null, ...options.parts?.tend },

@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { taskRepoRefs } from "@shared/task-repos.ts";
+import { taskRepoRefs, type TaskRepoRef } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 import { repoRootOf } from "../diff.ts";
 
@@ -9,6 +9,19 @@ export interface Checkout {
   slot: string;
   name: string;
   root: string;
+}
+
+const slotOf = (ref: TaskRepoRef): string => `repo-${String(ref.position + 1).padStart(2, "0")}`;
+
+/** The repository a slot stands for, or null when the task has none there. */
+export function repoRootOfSlot(task: Task | null, slot: string): string | null {
+  return (task ? taskRepoRefs(task) : []).find((ref) => slotOf(ref) === slot)?.repoRoot ?? null;
+}
+
+/** The slot of one of the task's repositories, or null when it isn't one of them. */
+export function slotOfRepoRoot(task: Task | null, repoRoot: string): string | null {
+  const ref = (task ? taskRepoRefs(task) : []).find((item) => item.repoRoot === repoRoot);
+  return ref ? slotOf(ref) : null;
 }
 
 /**
@@ -22,7 +35,7 @@ export async function checkoutsOf(cwd: string, task: Task | null): Promise<Check
   for (const ref of task ? taskRepoRefs(task) : []) {
     if (ref.role === "primary" || !ref.worktreePath) continue;
     out.push({
-      slot: `repo-${String(ref.position + 1).padStart(2, "0")}`,
+      slot: slotOf(ref),
       name: basename(ref.repoRoot),
       root: ref.worktreePath,
     });

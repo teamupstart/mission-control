@@ -127,6 +127,27 @@ function returnsToSession(
   return false;
 }
 
+/** The steps after which a judge or a Command still looks at the work. */
+export function stepsBeforeJudges(graph: WalkGraph): Set<string> {
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const outgoing = edgesBy(graph.edges, "source");
+  const judged = (id: string): boolean => {
+    const seen = new Set<string>();
+    const queue = [id];
+    while (queue.length > 0) {
+      for (const { target } of outgoing.get(queue.shift()!) ?? []) {
+        const kind = nodes.get(target)?.kind;
+        if (kind === "persona" || kind === "check") return true;
+        if (!kind || kind === "session" || seen.has(target)) continue;
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+    return false;
+  };
+  return new Set(graph.nodes.filter((node) => node.kind === "session_action" && judged(node.id)).map((node) => node.id));
+}
+
 function edgesBy(edges: readonly WorkflowEdge[], end: "source" | "target"): Map<string, WorkflowEdge[]> {
   const grouped = new Map<string, WorkflowEdge[]>();
   for (const edge of edges) {

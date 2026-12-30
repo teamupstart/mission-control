@@ -151,7 +151,7 @@ so it cannot drift from what is enforced.
 | `get_version` | `workflowId`, `version`, `detail?` | The frozen version's stages and its Persona and Session Action snapshots, each marked outdated when its source has changed since |
 | `validate` | `workflowId` and `expectedDraftRevision`, or a `candidate` | `valid`, `errors`, `warnings`, `pipelineView {available, blockers}` and the stage list. Nothing is saved |
 | `list_personas`, `get_persona` | filters, or `personaId` and `includeGuidance?` | Identity, revision, routing, repository access and `inUse`; `get_persona` adds the residents and open tasks that use it, and the guidance on request |
-| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, and the instruction on request |
+| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, `workflowEngine` when only one engine can run it, and the instruction on request |
 | `list_commands` | none | Each Command slot: interpreter, whether this build offers it, the default command, override repository roots and limits |
 | `get_proposal` | `reviewId` | One of your own approval requests: `pending`, or its outcome once answered. Another session's request reads as `not_found` |
 

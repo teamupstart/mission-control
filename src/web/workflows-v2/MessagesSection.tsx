@@ -11,7 +11,10 @@ const WHY: Partial<Record<V2MessageView["state"], string>> = {
 /** The text you have to pass on yourself: preview delivery, or a message that may be lost. */
 export function MessagesSection({ details }: V2SectionProps): React.JSX.Element | null {
   const newest = details.messages.at(-1);
-  if (details.state !== "working" || !newest || !WHY[newest.state]) return null;
+  if (!newest || !WHY[newest.state]) return null;
+  // After the end only a step you asked for again is still worth passing on. Rounds come newest first.
+  const askedAfter = details.state === "finished" && newest.createdAt > (details.rounds[0]?.finishedAt ?? Infinity);
+  if (details.state !== "working" && details.state !== "step" && !askedAfter) return null;
   return <PassOn message={newest} />;
 }
 

@@ -25,10 +25,62 @@ Everything in [Workflows](workflows.md) keeps describing V1, which V2 doesn't ch
    finding of that stage in one message, once it is idle. A judge that passed isn't asked again in
    later rounds, unless the workflow says to recheck it after a repair, or **Skip judges that already
    passed** is off in **Settings > Workflows**.
-5. **The work passes** when every judge has passed it. If a judge was skipped or switched off, the
-   run says **Passed with notes** and lists why.
+5. **Steps run.** A Session Action in the workflow, such as **Pull Request**, starts once the judges
+   before it have passed the work. See [Steps](#steps).
+6. **The work passes** when every judge has passed it and every step is over. If a judge or a step
+   was skipped or switched off, the run says **Passed with notes** and lists why.
 
 A restart of Mission Control at any point carries on from there.
+
+## A task with a V2 workflow
+
+A task can name a V2 workflow when it is created, while it waits in the backlog, or when it is given
+to a session that is already there. It needs a published version, and Live delivery that is allowed
+for its repository. Foreman doesn't have to be on, and the preview only has to be on when you choose
+the workflow, not when the task starts.
+
+- **Its first prompt** says who reviews the work, how to hand it in with `submit_work`, and that it may
+  commit but not push. It doesn't mention `submit_workflow_evidence`, which V2 doesn't take.
+- **The workflow is bound to the session** as soon as its conversation is known, once for all of the
+  task's repositories. If that fails, it is tried again whenever the task or the session changes. A
+  workflow you unbind from a task stays unbound for that conversation.
+- **It starts by itself**, even when the workflow is set to start by hand. That setting is for sessions
+  you bind yourself.
+- **The task stays open** while its run does. Ending the task stops the run.
+
+## Steps
+
+A step asks the session to do something. It is sent once, when the session is idle, as one message
+that names every repository the work changed. After that Mission Control only watches.
+
+| The step ends with | It is done when | If the session stops first |
+|---|---|---|
+| The session's turn | That turn ends, or the session submits | The message is sent again twice, in case the session never started on it. Then the step is skipped |
+| A new commit | A repository's newest commit has changed | Two reminders, then the step is skipped |
+| A pull request | The turn is over and every repository that changed has one | Two reminders, then the run finishes and a card tells you |
+
+A step whose skill can't be used is sent without it, with a note. **Skip this step** on the run page
+goes on without it. Judges after a step look at a new copy of the work, together with the evidence the
+session attached during the step.
+
+**Pull requests** are looked up on GitHub by the branch each checkout is on. An open one counts. A
+merged one counts if it was merged after the run started or holds exactly this work. A closed one
+doesn't. Mission Control doesn't check the title, the description or the files. The step is sent even if a pull request is open
+already, because the last repairs still have to be pushed.
+
+- A repository that isn't on GitHub, or work with nothing to publish, needs none. The notes say so.
+- When GitHub doesn't answer, it is asked again like a judge that can't run. When its limit is used
+  up, the run waits until GitHub's own reset time. If it never answers, the run finishes with a note and
+  without a card.
+- When every pull request is merged before the judges passed the work, the run ends as **Not reviewed**.
+- With **Track CI failures** on, the step also asks the session to follow the checks before its turn ends.
+
+What the session reads before it writes a pull request is never refused, whatever its run is doing. It
+includes who passed the work, and the open findings and notes the description has to list.
+
+**When a run finishes** it leaves later work alone: nothing is reminded and no new run starts by itself.
+Its notes name commits the judges never saw, commits that weren't pushed, and files that weren't
+committed. **Review again** starts another run.
 
 ## A run keeps itself going
 
@@ -56,12 +108,14 @@ is, and so does the session's card when no run is open yet or you may need to do
 | A judge | It answers, or it is skipped after about an hour of tries |
 | A message to arrive | It is sent again |
 | A session that is gone | The task's next session takes the run over and gets the findings again. The run ends with its task, or after 24 hours |
+| A step | It is done, it is skipped after its reminders, or you skip it |
+| GitHub | It answers, or its limit resets. After about an hour of tries the run finishes with a note |
 | A card | Your answer. The card about judges that can't run also closes when one can |
 
 Four waits have no time limit: a workflow you start by hand, Preview delivery, a session you paused,
 and a session whose turns Mission Control can't see the end of. The last one is a Gemini session in a
 terminal, or a session without Mission Control's hooks. It has to submit by itself, or you submit for
-it.
+it. At a step, such a session's new commit or pull request ends the step, and so does submitting.
 
 **A judge that can't run** is tried again after 1, 2, 4, 8, 15, 15 and 15 minutes. These are tries, not
 hours on the clock, so a computer that sleeps doesn't use them up. When Claude is out of usage and
@@ -84,10 +138,14 @@ its reason is gone, also after a restart and after the session has ended. **Remi
 | Repair rounds used up | The last allowed repair round still has findings | 5 more rounds, 15 more rounds, accept the work as it is, stop the run |
 | A judge reached its limit | One judge sent the work back more often than the workflow allows, and the workflow says to ask you | 5 more rounds for that judge, 15 more rounds, switch the judge off, stop the run |
 | No judge could run | Every judge that was due in this round was skipped because it couldn't run | Continue without review, stop the run |
+| No pull request | The run has finished, and a repository it changed has no pull request | Ask the session again, close the card |
 
 While **No judge could run** is open, one of those judges is tried again every ten minutes. When one
 answers, the card closes and the others get their turn too. If you continue without a review, the run
 ends as **Not reviewed**.
+
+**No pull request** doesn't hold anything up, because its run is over. It closes by itself when the pull
+request appears.
 
 With more rounds you can add a note. The session gets it above the findings.
 
@@ -97,12 +155,13 @@ and the run's notes say so.
 ## The run page
 
 **Runs** lists V1 and V2 runs together. A V2 run has "(V2)" after its workflow's name. Its page says in
-one sentence what is going on and when that changes by itself, and shows the open findings and what
-each judge said in the newest round. **What happened** lists the newest events: rounds, reminders,
+one sentence what is going on and when that changes by itself, and shows its pull requests, the open
+findings and what each judge said in the newest round. **What happened** lists the newest events: rounds, reminders,
 failed turns and what was done about them. The buttons are the ones that do something right now:
 
 - **Submit now** has the judges review the work as it is, without waiting for the session.
 - **Review again** starts a new run of the same work after one has ended.
+- **Skip this step** goes on without the step the session is at.
 - **Stop** ends the run. The work and the results are kept.
 
 With Preview delivery nothing is typed into the session. The page shows the message with **Copy
@@ -115,12 +174,16 @@ delivery off or take back the repository's trust.
 The preview grows in phases. For now, a V2 workflow:
 
 - is created, published and bound through the API. It isn't in the Library or in any picker yet.
-- can only have judges. Publishing one with a Command or a Session Action is refused.
-- can't be given to a task before it starts, to an ensemble or to a local plan.
+- can't have Commands. Publishing one with a Command is refused.
+- can be given to a task through the API and MCP, but isn't in any picker. An ensemble or a local plan
+  can't use one.
 - keeps its session where it is: the session can't move to a terminal or be put to sleep.
 
+The built-in Session Action **Gather Evidence** asks the session to show the next judges that the work
+does what was asked. Only V2 workflows can use it, because it hands its evidence in with `submit_work`.
+
 Turning the preview off stops new V2 workflows and new bindings. Runs that are already open go on to
-their end.
+their end, and a task that already names a V2 workflow still gets it.
 
 ## For developers
 
@@ -136,6 +199,12 @@ their end.
 step to the database before it carries it out, and looks at every open run again every five seconds,
 so a missed event costs seconds and nothing hangs on it. Every waiting time is in `times.ts`.
 `MISSION_WORKFLOWS_V2_TIME_SCALE` multiplies all of them, for tests.
+
+`members/step.ts` runs the steps, and `pull-requests.ts` answers which repositories have their pull
+request. `bindings.ts` binds a launched task, on every event of its task or session and at start-up.
+`leftovers.ts` writes the notes about work the judges never saw. The launch text comes from
+`instructions.ts` and reaches the dispatcher through the router, so a launch asks which engine it has
+without importing V2.
 
 `tend.ts` looks after the bound sessions while the work is with them. `quiet.ts` decides, as a pure
 function, whether a session has stopped on its own, and gives the reason when it hasn't. A provider's

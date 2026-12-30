@@ -70,6 +70,19 @@ test("the run page says where the run stands, with the buttons that work now", a
   assert.match(text, /Notes/);
   assert.match(text, /Review again/);
   assert.doesNotMatch(text, /Submit now/);
+
+  // Rounds come newest first, so what counts as sent after the end is measured from the last one.
+  const over = details(f);
+  assert.deepEqual(over.rounds.map((round) => round.round), [2, 1]);
+  const [last, first] = over.rounds.map((round) => round.finishedAt!) as [number, number];
+  assert.ok(first < last);
+  const Messages = V2_RUN_SECTIONS.find(({ Section }) => Section.name === "MessagesSection")!.Section;
+  const shown = (createdAt: number) => renderToStaticMarkup(createElement(Messages, {
+    details: { ...over, messages: [{ ...over.messages[0]!, kind: "step", state: "preview", createdAt }] },
+    session: f.session(), busy: null, act: () => {}, onOpenSession: () => {},
+  }));
+  assert.equal(shown(first + 1), "", "sent between the rounds of a run that is over");
+  assert.match(shown(last + 1), /Message for the session/);
 });
 
 test("the session's card says what its workflow waits for, before a run and when a run can't go on", async () => {

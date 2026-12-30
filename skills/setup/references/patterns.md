@@ -91,7 +91,8 @@ is not asked.
   import order a lint rule checks. The package's commands already name the tool.
 - Shared standards text. It belongs to its own source, which task shaping can deliver to agents
   when it is configured to.
-- Anything the root `AGENTS.md` already says.
+- Anything the root `AGENTS.md` already says for the whole repository. A parent package's
+  own patterns do not decide a child package's topics.
 
 ## Decided topics
 
@@ -113,8 +114,8 @@ opening paragraph and the bullet form are fixed:
 
 Decided with the maintainers. Follow these in new and changed code. Leave existing code that differs as it is, unless the task says to change it.
 
-- **Tests:** Table-driven tests in the `tests/` tree, one file per module. Example: `tests/billing/test_invoice.py`.
-- **Errors:** Return wrapped errors. Older handlers under `legacy/` log and continue: do not copy that.
+- **Tests:** Use table-driven tests. Example: `test_invoice.py`.
+- **Errors:** Return wrapped errors. Older handlers log and continue: do not copy that.
 - **Data access:** No single pattern: match the file being edited.
 ```
 

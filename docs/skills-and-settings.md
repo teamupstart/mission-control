@@ -310,18 +310,30 @@ constraints and links. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rul
 overwritten. When only `CLAUDE.md` exists, the person chooses between moving its content
 into `AGENTS.md` and keeping it with a short `AGENTS.md` that points at it.
 
-Setup covers every code package in the repository. From the tracked files and the
-manifests alone, it lists the directories that are declared workspace or build members or
-carry their own manifest, and that hold tracked source. It leaves out imported, vendored and
-generated code by evidence: submodules, directories marked vendored or generated in
+Setup finds workspace members and manifests, then uses tracked filenames to find every
+folder that directly contains source in the enclosing package's languages, at any depth.
+For example, a single `go.mod` can yield separate choices for `cmd/api` and
+`internal/store`, even if one has only one Go file. Nested manifests define their own
+languages. Each file counts once, in its own directory.
+
+Workspace members, manifest directories and folders with an existing `AGENTS.md`
+remain selectable with zero direct source files. For example, when all the code for
+`packages/billing` lives in `packages/billing/src`, select the parent to review its
+package commands and guidance and the child to discover its source patterns.
+
+Setup leaves out imported, vendored and generated code. It skips submodules,
+directories marked vendored or generated in
 `.gitattributes`, tracked dependency directories such as `node_modules`, generated-only
 packages and fixtures. Directories whose evidence can mislead, such as a `third_party/` or
 `examples/` directory, a local copy of a published library, or a manifest with no source,
-are borderline. Before any discovery starts, one question shows the packages it found, what
-it leaves out and why, and how many sets of packages there are. The person ticks the
-borderline directories to cover, or narrows the run. Borderline directories left out that
-carry vendoring evidence are named as imported code in one line of the root `AGENTS.md`, so
-a later run does not ask again.
+are borderline. Before discovery, the inventory groups choices by parent directory and
+shows each package's source count and whether it has an `AGENTS.md` with or without
+recorded patterns. Long lists span several questions. Each package can be selected
+independently, including one with existing guidance. Choose **Recheck every package**
+on a re-run to include already covered packages in the choices. Setup reports exclusions
+and previews the sets of packages it will discover. Skipping a page leaves those choices
+open for a later run. When the person confirms a directory is vendored, setup names it as
+imported code in the root `AGENTS.md` so a later run does not ask again.
 
 Setup cuts the confirmed packages into sets of at most eight, grouped by ecosystem and
 parent directory. Where the session can start subagents, one run covers every set: setup
@@ -343,6 +355,8 @@ only, to recheck every package, or to stop. When nothing is new, the default ans
 package source, asks nothing more and writes nothing. A recheck counts the patterns again,
 and asks about a recorded rule that now holds in under half of the places it covers.
 
+Each selected package gets its own discovery report. Setup creates or refines that
+directory's `AGENTS.md` when it has commands, constraints or chosen rules of its own.
 For each package it covers, setup also finds the patterns the code already follows: how
 tests, errors, logging, data access and six other topics are written. It counts each from the tracked files, never from git history. The
 person ticks the consistent patterns they want agents to follow, and for each topic where

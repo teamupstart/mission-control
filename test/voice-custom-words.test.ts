@@ -273,4 +273,11 @@ test("a heard-as form that is the required wake word is warned about, unless the
   assert.deepEqual(text(entry), [], "nothing while no word is required");
   assert.deepEqual(text({ word: "Houston", heardAs: ["hugh sten"] }, "Houston"), [], "teaching voice the wake word is fine");
   assert.deepEqual(text({ word: "houston", heardAs: ["Houston"] }, "Houston"), []);
+  const replaced = (word: string) => `“houston” is your wake word. Voice writes “${word}” before it looks for the wake word`;
+  for (const word of ["Houston Echo", "Mission Control Houston"]) {
+    assert.deepEqual(text({ word, heardAs: ["houston"] }, "Houston"), [`${replaced(word)}.`], "still wakes voice");
+  }
+  for (const word of ["Our Mission Control Houston", "Houston's Echo"]) {
+    assert.deepEqual(text({ word, heardAs: ["houston"] }, "Houston"), [`${replaced(word)}, so saying it no longer wakes voice.`]);
+  }
 });

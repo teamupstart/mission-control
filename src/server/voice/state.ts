@@ -2596,6 +2596,7 @@ export class VoiceStateStore {
       muted: config.muted,
       mode,
       ...(mode === "listening" && wakeWord !== undefined && { wakeWord: { word: wakeWord, heard: this.wakePhrases.heardUntil(now) !== null } }),
+      ...(wakeWord !== undefined && { alwaysOnWakeWord: wakeWord }),
       speech: { ...resolved, job, overlaySettingsRevision: this.overlaySettingsRevision, ...(overlay && { overlay }),
         lastAudition: manager.lastAudition, catalog, model },
       modeVersion: { source: this.source, revision: this.modeRevision },

@@ -6847,7 +6847,7 @@ export function App(): React.JSX.Element {
         onMuteFailureChange={setVoiceMuteFailure}
       >
       <VoiceAnswersContext.Provider value={voiceHints ? { conversation: voice?.conversation, questionFor, planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
-      <WakeWordHintContext.Provider value={spokenNames ? voice?.wakeWord?.word : undefined}>
+      <WakeWordHintContext.Provider value={spokenNames ? voice?.alwaysOnWakeWord : undefined}>
       <VoiceRosterContext.Provider value={voiceRoster}>
       <InboxReplyBoxesContext.Provider value={inboxReplyBoxes}>
       <LaunchFailureProvider value={launchFailureControls}>

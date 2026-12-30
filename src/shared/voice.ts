@@ -963,6 +963,11 @@ export interface VoiceState {
    * `heard` says a phrase being spoken has had it. It never carries what was said.
    */
   wakeWord?: { word: string; heard: boolean };
+  /**
+   * The wake word Always-on speech needs with the saved settings, even while voice cannot listen, so a
+   * hint read while muted still works after unmuting. Absent in a conversation, which needs no word.
+   */
+  alwaysOnWakeWord?: string;
   planFormsByVoice?: boolean;
   speech: VoiceSpeechState;
   /**
@@ -1113,6 +1118,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.modeVersion?.revision,
     state.muted ?? false,
     state.wakeWord && [state.wakeWord.word, state.wakeWord.heard],
+    state.alwaysOnWakeWord,
     state.localHoldPolicy?.autoMuteDuringCalls,
     state.holdLimitMs,
     state.pushToTalkSession,

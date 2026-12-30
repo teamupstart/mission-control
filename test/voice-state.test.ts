@@ -3468,21 +3468,36 @@ test("the wake word field is absent unless listening needs the word, and a chang
   t.after(() => h.store.reset());
   assert.equal(h.store.state().mode, "unavailable");
   assert.equal("wakeWord" in h.store.state(), false, "no listener");
+  assert.equal(h.store.state().alwaysOnWakeWord, "Houston", "hints still show the word");
   h.store.acceptHello(listenerId, HELLO);
   const state = h.store.state();
   assert.deepEqual(state.wakeWord, { word: "Houston", heard: false });
   assert.notEqual(canonicalVoiceState(state), canonicalVoiceState({ ...state, wakeWord: { word: "Houston", heard: true } }));
   assert.notEqual(canonicalVoiceState(state), canonicalVoiceState({ ...state, wakeWord: { word: "Jupiter", heard: false } }));
+  assert.notEqual(canonicalVoiceState(state), canonicalVoiceState({ ...state, alwaysOnWakeWord: "Jupiter" }));
   for (const [patch, context] of [[{ muted: true }, "muted"], [{ muted: false, wakeWordRequired: false }, "not required"],
     [{ wakeWordRequired: true, listeningMode: "push-to-talk" }, "Push-to-talk"]] as const) {
     h.setConfig(patch);
     assert.equal("wakeWord" in h.store.state(), false, context);
+    assert.equal(h.store.state().alwaysOnWakeWord, context === "muted" ? "Houston" : undefined, context);
   }
   h.setConfig({ listeningMode: "always-on" });
   h.store.acceptShellReport({ ...REPORT, callActive: true });
   assert.equal(h.store.state().mode, "auto-muted");
   assert.equal("wakeWord" in h.store.state(), false, "on a call");
+  assert.equal(h.store.state().alwaysOnWakeWord, "Houston", "on a call");
   h.store.acceptShellReport(REPORT);
   h.flags.delete(VOICE_WAKE_WORD_FLAG);
   assert.equal("wakeWord" in h.store.state(), false, "the flag is off");
+  assert.equal("alwaysOnWakeWord" in h.store.state(), false, "the flag is off");
+});
+
+test("hints leave the wake word out during a conversation, which needs none", t => {
+  const { h, finch, conversation } = conversationBeforeLeaseExpiry(t);
+  h.flags.add(VOICE_WAKE_WORD_FLAG);
+  h.setConfig({ wakeWordRequired: true, listeningMode: "always-on" });
+  assert.equal(h.store.conversation!.current?.sessionId, finch.id);
+  assert.equal(h.store.state().alwaysOnWakeWord, undefined);
+  assert.equal(h.store.conversation!.change({ action: "end", sessionId: finch.id, generation: conversation().generation }), null);
+  assert.equal(h.store.state().alwaysOnWakeWord, "Houston");
 });

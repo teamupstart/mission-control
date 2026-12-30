@@ -16,6 +16,7 @@ import type { SpokenName } from "./voice-names.ts";
 import { VOICE_COMMON_WORDS } from "./voice-common-words.ts";
 import { VOICE_FOCUS_VERB_WORDS } from "./voice-focus-verbs.ts";
 import { matchesVoiceInboxCommand } from "./voice-inbox-command.ts";
+import { matchWakeWord } from "./voice-wake-word.ts";
 
 /** The preview flag for custom words. */
 export const VOICE_CUSTOM_WORDS_FLAG = "voice-custom-words" as const;
@@ -318,7 +319,8 @@ export type VoiceCustomWordWarning =
   | { kind: "roster-form"; form: string; name: string }
   | { kind: "roster-word"; name: string }
   | { kind: "separator"; text: string }
-  | { kind: "wake-word"; form: string; word: string }
+  /** `wakes` says the word written instead still has the wake word where voice looks for it. */
+  | { kind: "wake-word"; form: string; word: string; wakes: boolean }
   | { kind: "common"; form: string }
   | { kind: "shared-form"; form: string; word: string };
 
@@ -362,7 +364,7 @@ export function customWordWarnings(entry: Pick<VoiceCustomWord, "word" | "heardA
   const wakeWord = context.wakeWord;
   if (wakeWord !== undefined && !sameWords(entry.word, wakeWord)) {
     const form = entry.heardAs.find(heard => sameWords(heard, wakeWord));
-    if (form) warnings.push({ kind: "wake-word", form, word: entry.word });
+    if (form) warnings.push({ kind: "wake-word", form, word: entry.word, wakes: matchWakeWord(entry.word, [], wakeWord).kind === "heard" });
   }
   for (const form of entry.heardAs) {
     const keys = spokenKeys(form);
@@ -385,7 +387,7 @@ export function customWordWarningText(warning: VoiceCustomWordWarning): string {
     case "separator":
       return `“${warning.text}” is your separator word. Replacing it stops it splitting messages.`;
     case "wake-word":
-      return `“${warning.form}” is your wake word. Voice writes “${warning.word}” before it looks for the wake word, so saying it no longer wakes voice.`;
+      return `“${warning.form}” is your wake word. Voice writes “${warning.word}” before it looks for the wake word${warning.wakes ? "" : ", so saying it no longer wakes voice"}.`;
     case "common":
       return `“${warning.form}” is an everyday word. Every time voice hears it, it is replaced.`;
     case "shared-form":

@@ -1094,16 +1094,16 @@ quieter, with dashes where it has only an icon or a line. Hearing the word light
 until the phrase ends, or for 15 seconds if its end never arrives. Speech without the word never lights
 it, and it lights with the live transcript off. The menu bar reads **Voice: waiting for “Houston”**
 throughout. Speaking hints put the word in front wherever a phrase needs it, such as “Houston, Will, …”
-in the message box. They follow what voice needs now, so they stay plain while voice is muted, in
-Push-to-talk or on a call.
+in the message box. They keep the word while voice is muted or cannot listen, since it is needed again
+as soon as voice listens. They stay plain in Push-to-talk and in a conversation.
 
 **Practice.** [Voice practice](#voice-practice) shows the word in front of each line that names an agent.
 A typed line needs it too, even while voice cannot hear you: “Echo, hello” is answered with “Start the
 line with “Houston”.”
 
 **New names.** While the word is required, in either listening mode, a new call sign or reference name is
-refused when it or its first word sounds like the wake word. The name field shows why while voice is
-listening. An [automatic call sign](#automatic-call-signs) skips such a name. A name saved earlier
+refused when it or its first word sounds like the wake word. In Always-on, the name field shows why
+as you type. An [automatic call sign](#automatic-call-signs) skips such a name. A name saved earlier
 stays, and the word wins.
 
 **Choosing a word.** Use one word, in the same form as the separator word. The page and the daemon
@@ -1124,13 +1124,14 @@ Known gaps in this preview:
   then the message can arrive as two phrases, and the message is lost.
 
 `VoiceState.wakeWord` carries the word and whether it has been heard, and is absent while none is needed.
+`VoiceState.alwaysOnWakeWord` carries only the word, also while voice cannot listen, for the hints.
 
 Three functions read the settings. Use the one that fits the question:
 
 | Function | What it decides |
 | --- | --- |
 | `VoiceStateStore.wakeWordGate()` | Whether a spoken phrase needs the word. The only check that gates speech. By default it answers for a phrase still being spoken. `wakeWordGate("finished")` answers for one that has ended, which needs the word even if the mode changed while it waited |
-| `VoiceStateStore.alwaysOnWakeWord()` | The word Always-on needs with the saved settings, whatever voice is doing now. For typed practice lines, notices that say what to say next, and the published `VoiceState.wakeWord`, which also needs voice to be listening outside a conversation. `wakeWordGate()` builds on it |
+| `VoiceStateStore.alwaysOnWakeWord()` | The word Always-on needs with the saved settings, whatever voice is doing now. For typed practice lines, notices that say what to say next, and the published `VoiceState.alwaysOnWakeWord` and `VoiceState.wakeWord`. Both are absent in a conversation, and `wakeWord` also needs voice to be listening. `wakeWordGate()` builds on it |
 | `requiredWakeWord()` in `src/server/voice/config.ts` | The word while its flag and switch are on, in either listening mode. For refusing and skipping agent names |
 
 `matchWakeWord` in `src/shared/voice-wake-word.ts` is the only matching rule, and `WakePhrases` holds

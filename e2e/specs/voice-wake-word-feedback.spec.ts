@@ -204,6 +204,13 @@ test("a call sign that sounds like the wake word is refused, and Custom words wa
     const warning = "“houston” is your wake word. Voice writes “Hudson” before it looks for the wake word, so saying it no longer wakes voice.";
     await expect(group.getByText(warning)).toBeVisible();
     await evidence(group, "custom-words-warning");
+    // This word still opens with the wake word, so voice still wakes and the warning does not say otherwise.
+    await group.getByRole("textbox", { name: "Word", exact: true }).fill("Houston Echo");
+    await expect(group.getByText("“houston” is your wake word. Voice writes “Houston Echo” before it looks for the wake word.")).toBeVisible();
+    await expect(group.getByText("no longer wakes voice")).toHaveCount(0);
+    await evidence(group, "custom-words-still-wakes");
+    await group.getByRole("textbox", { name: "Word", exact: true }).fill("Hudson");
+    await expect(group.getByText(warning)).toBeVisible();
     await group.getByRole("button", { name: /^(Save|Add)( word)?$/ }).last().click();
     await expect(group.getByRole("row", { name: /Hudson/ })).toContainText(warning);
     await config(page, daemon, { wakeWordRequired: false });
@@ -221,15 +228,27 @@ test("a call sign that sounds like the wake word is refused, and Custom words wa
     const advanced = dialog.getByRole("button", { name: /^Advanced/ });
     if (await advanced.getAttribute("aria-expanded") !== "true") await advanced.click();
     await dialog.getByRole("textbox", { name: "Call sign", exact: true }).fill("Hueston");
-    await expect(dialog.getByText("Distinctive", { exact: true }).first()).toBeVisible();
-    // With voice listening, the field itself says so before anything is sent.
-    const listener = await beListener(daemon);
-    try {
+    // The word is needed again as soon as voice listens, so the field says so whatever voice is doing now.
+    const clash = async () => {
       await expect(dialog.getByText("Houston, Hueston, check the build")).toBeVisible();
       await expect(dialog.getByRole("meter", { name: "Distinctiveness" })).toHaveAttribute("aria-valuetext", "0 of 4: Sounds like the wake word");
       await expect(dialog.getByText("Distinctive", { exact: true })).toHaveCount(0);
+    };
+    await clash();
+    const listener = await beListener(daemon);
+    try {
+      await expect(page.locator("button.vi-status-line")).toContainText('Waiting for "Houston"');
+      await clash();
+      await config(page, daemon, { muted: true });
+      await expect(page.locator("button.vi-status-line")).toContainText("Muted");
+      await clash();
       await dialog.getByText("Sounds like the wake word", { exact: true }).first().scrollIntoViewIfNeeded();
-      await evidence(page, "call-sign-field-warning");
+      await evidence(page, "call-sign-field-warning-muted");
+      // Push-to-talk never needs the word, so the example is plain there.
+      await config(page, daemon, { listeningMode: "push-to-talk" });
+      await expect(dialog.getByText("Hueston, check the build", { exact: true })).toBeVisible();
+      await config(page, daemon, { listeningMode: "always-on", muted: false });
+      await clash();
     } finally {
       listener.stop();
     }

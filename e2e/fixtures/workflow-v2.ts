@@ -72,10 +72,13 @@ export async function bindV2(daemon: DaemonHandle, name: string, workflow: V2Wor
  * `E2E_STEER_KEEP` has the fake classifier read this as steering. Without it the message opens an
  * intent card, which rightly holds the findings until somebody answers it.
  */
-export async function askForWork(daemon: DaemonHandle, session: Session): Promise<void> {
-  await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/send`, {
-    text: "Write work.txt and hand it in. E2E_SUBMIT_WORK E2E_STEER_KEEP", submit: true, origin: "human",
-  });
+export async function askForWork(daemon: DaemonHandle, session: Session, also = ""): Promise<void> {
+  await tell(daemon, session, `Write work.txt and hand it in. E2E_SUBMIT_WORK ${also}`);
+}
+
+/** Write to a session as you would, without opening an intent card. */
+export async function tell(daemon: DaemonHandle, session: Session, text: string): Promise<void> {
+  await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/send`, { text: `${text.trim()} E2E_STEER_KEEP`, submit: true, origin: "human" });
 }
 
 /** Open the newest run of a workflow the way a person does, from the list in Runs. */

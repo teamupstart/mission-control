@@ -169,6 +169,12 @@ export function reserveTaskPlans(task: Task): void {
   }
 }
 
+/** Whether this task, or a session without one, has a complete saved plan. */
+export function hasSavedPlan(taskId: string | null, sessionId: string): boolean {
+  return openDb().prepare("SELECT 1 FROM managed_plan_revisions WHERE status = 'ready' AND (task_id = ? OR (task_id IS NULL AND session_id = ?)) LIMIT 1")
+    .get(taskId, sessionId) !== undefined;
+}
+
 export function planRecord(id: string) { return row(id); }
 export function planRevisionRecord(id: string, revision: number) { return readyRevisionRow(id, revision); }
 export async function listPlans(authority: PlanAuthority | PlanAuthority[], cursor?: string): Promise<ManagedPlanCatalog> {

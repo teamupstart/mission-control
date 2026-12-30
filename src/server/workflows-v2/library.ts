@@ -10,6 +10,6 @@ export {
   inspectCheckoutImage, inspectCheckoutTextArtifact, shortenEvidenceText,
 } from "../workflows/evidence-files.ts";
 export { WorkflowImageEvidenceError } from "../workflows/evidence-error.ts";
-export { resolveWorkflowNodeExecution } from "../workflows/persona-execution.ts";
+export { resolvePersonaExecution, resolveWorkflowNodeExecution } from "../workflows/persona-execution.ts";
 export { boundedWorkflowTranscript } from "../workflows/transcript-bounds.ts";
 export type { WorkflowStore as WorkflowLibrary } from "../workflows/store.ts";

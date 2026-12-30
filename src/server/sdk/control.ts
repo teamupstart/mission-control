@@ -92,6 +92,8 @@ export async function interruptSession(
   pendingTurns?: PendingTurnQueueDrop,
   paneDeps?: PaneDeps,
   pause?: PauseRelease,
+  /** Told once a running turn was really stopped. Every caller that acts for the operator passes it. */
+  announce?: { noteTurnStopped(sessionId: string): void },
 ): Promise<InterruptResult> {
   if (session.pause && pause) {
     // Interrupting a paused session is a person deciding what it should do next, and a frozen
@@ -117,6 +119,7 @@ export async function interruptSession(
     // happen is data loss, and reporting "Stopped, and dropped 1 queued message" for it is a
     // lie the operator would act on.
     if (!stopped.ok || !stopped.stoppedTurn) return stopped;
+    announce?.noteTurnStopped(session.id);
     return { ...stopped, droppedQueued: pendingTurns?.dropQueued(session.id) ?? 0 };
   } finally {
     resumeDelivery?.();

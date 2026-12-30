@@ -16,7 +16,7 @@ import { isPrioritySession, useFleetPause } from "../../lib/fleet-pause.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { useCallback, useEffect, useState } from "react";
 import type { AssignResetConfirm, Session } from "@shared/types.ts";
-import type { WorkflowRunSummary } from "@shared/workflow.ts";
+import type { WorkflowBindingSummary, WorkflowRunSummary } from "@shared/workflow.ts";
 import type { EnsembleSummary } from "@shared/ensemble.ts";
 import type { PipelineCommission, PipelineRun, PipelineRunLink } from "@shared/pipeline.ts";
 import { liveActivity, sessionWorkspaceRoot } from "@shared/session.ts";
@@ -41,6 +41,7 @@ import { isDragSelection } from "../../lib/pointer.ts";
 import {
   AgentDot,
   WorkflowActionWait,
+  WorkflowBoundWait,
   CostChip,
   InspectorTileFlag,
   PrTileFlag,
@@ -105,6 +106,7 @@ export function SessionTile({
   workflowRun = null,
   workflowStageDetail = "load",
   workflowRuns = null,
+  workflowBinding = null,
   registerWorkflowDisclosure,
   onOpenWorkflowRun,
   onOpenSchedule,
@@ -161,6 +163,8 @@ export function SessionTile({
   workflowStageDetail?: "load" | "summary";
   /** Every review this conversation carries - one per repository a multi-repo task changed. */
   workflowRuns?: readonly WorkflowRunSummary[] | null;
+  /** The workflow this session is armed with, for what it waits for. */
+  workflowBinding?: WorkflowBindingSummary | null;
   /** Quiet Work stream marker shown under All streams for non-Default tasks (View 03 Option B). */
   workStream?: { name: string; color: string } | null;
   /** Contribute `Move to work stream…` to the shared ContextMenuHost when true. */
@@ -679,6 +683,7 @@ export function SessionTile({
           budget are not. So the collapsed peek is what a card says about a run unless someone
           asks it for more. */}
       <WorkflowActionWait runs={workflowRuns ?? (workflowRun ? [workflowRun] : [])} />
+      <WorkflowBoundWait binding={workflowBinding} />
 
       {shown("workflow") && workflowRun && (
         <WorkflowLadderPanel

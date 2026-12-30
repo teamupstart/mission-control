@@ -20,8 +20,11 @@ export interface RoundContext {
 export type MemberOutcome =
   | { is: "passed"; note?: string; summary?: string }
   | { is: "failed"; summary: string; findings: Finding[] }
-  /** `tell` also files that card. The run doesn't wait for its answer. */
-  | { is: "skipped"; note: string; tell?: "no_pull_request" }
+  /**
+   * `tell` also files that card. The run doesn't wait for its answer. `unavailable` says that it
+   * never got to look, because its provider failed it.
+   */
+  | { is: "skipped"; note: string; tell?: "no_pull_request"; unavailable?: true }
   | { is: "retry"; at: number; error: string }
   | { is: "ask"; card: "command_cant_run"; reason: string };
 

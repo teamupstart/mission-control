@@ -23,6 +23,7 @@ import type { ThinkingLevel } from "./types.ts";
 import type { IntentActor, IntentSurface } from "./intent.ts";
 import { repoAllowlisted } from "./allowlist.ts";
 import { parseBuiltinWorkflowVersionId } from "./builtin-workflow.ts";
+import type { V2Wait } from "./workflow-v2/lists.ts";
 
 // Browser-safe workflow contracts. This module is intentionally data and pure helpers only:
 // the daemon persists and executes these records, while the dashboard renders the same wire
@@ -4700,6 +4701,8 @@ export interface WorkflowBindingSummary {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   updatedAt: number;
+  /** What a bound session waits for, in one sentence. Only V2 sets it. Null when there is nothing to say. */
+  waiting?: { for: V2Wait; until: number | null; text: string } | null;
 }
 
 /**

@@ -120,9 +120,12 @@ test("interrupting stops the turn and takes the queue behind it with it", async 
   claimNextPendingTurn(f.key, 4);
   f.registry.refreshPendingTurns(f.key);
 
+  const stopped: string[] = [];
+  f.registry.onTurnStopped((id) => stopped.push(id));
   const response = await interrupt(f.app, f.session.id);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, stoppedTurn: true, droppedQueued: 2 });
+  assert.deepEqual(stopped, [f.session.id], "workflows hear that you stopped it, so its end isn't a failure");
   assert.deepEqual(f.interrupted, [f.session.id]);
   // The count is not the assertion - what survived is. Leaving the queue armed would have
   // restarted the work the operator just stopped; deleting the row that already left would
@@ -136,6 +139,7 @@ test("interrupting stops the turn and takes the queue behind it with it", async 
 
 test("a driver that has gone is a 500 naming what is missing, not a silent success", async () => {
   const f = fixture({ interrupt: async () => null });
+  f.registry.onTurnStopped(() => assert.fail("no turn was stopped"));
   createPendingTurn({ id: "survives", noteKey: f.key, text: "still wanted", now: 1 });
   f.registry.refreshPendingTurns(f.key);
 

@@ -67,7 +67,13 @@ const REPLY_FORMAT = [
   "Leave out an optional field (marked ?) when you have nothing for it.",
 ].join("\n");
 
-export function judgePrompt(input: PromptInput): { text: string; leftOut: string[] } {
+/** `halved` is how often the model has already said that the prompt was too long for it. */
+export function judgePrompt(input: PromptInput, halved = 0): { text: string; leftOut: string[] } {
+  const share = (chars: number): number => Math.floor(chars / 2 ** halved);
+  const limits = {
+    prompt: share(V2_PROMPT_LIMITS.prompt), section: share(V2_PROMPT_LIMITS.section), evidence: share(V2_PROMPT_LIMITS.evidence),
+    messages: share(V2_PROMPT_LIMITS.messages), standards: share(V2_PROMPT_LIMITS.standards),
+  };
   const leftOut: string[] = [];
   const opens = input.repos.some((repo) => repo.folder !== null);
 
@@ -98,10 +104,10 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
       "",
     ] : []),
     "# The request",
-    boundedSection(input.request, 60_000),
+    boundedSection(input.request, share(60_000)),
     "",
     "# What the session says it did",
-    ...untrustedBlock("session-summary", input.summary || "(no summary)", 20_000),
+    ...untrustedBlock("session-summary", input.summary || "(no summary)", share(20_000)),
   ].join("\n");
 
   const earlier = [
@@ -111,11 +117,11 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
       ...untrustedBlock("earlier-findings", input.earlier.map((item) => [
         `Round ${item.round}: ${item.outcome}. ${item.summary}`,
         ...item.findings.map((finding) => `- ${finding.title}: ${finding.detail}`),
-      ].join("\n")).join("\n\n"), 60_000),
+      ].join("\n")).join("\n\n"), share(60_000)),
     ].join("\n"),
   ].join("\n");
 
-  let room = V2_PROMPT_LIMITS.prompt - head.length - earlier.length - 2_000;
+  let room = limits.prompt - head.length - earlier.length - 2_000;
   /** Take a section's text from what is left. */
   const take = (text: string): string => {
     room -= text.length + 1;
@@ -125,22 +131,22 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
   const messages = take(section(
     "# The session's recent messages",
     untrustedBlock("session-messages", newestThatFit(
-      input.messages.map((message) => `${message.role}: ${message.text}`), Math.min(room, V2_PROMPT_LIMITS.messages), leftOut, "earlier messages",
+      input.messages.map((message) => `${message.role}: ${message.text}`), Math.min(room, limits.messages), leftOut, "earlier messages",
     ).join("\n\n") || "(none)", Infinity),
   ));
 
-  const evidence = take(evidenceSection(input, Math.min(room, V2_PROMPT_LIMITS.evidence), leftOut));
+  const evidence = take(evidenceSection(input, Math.min(room, limits.evidence), leftOut));
 
   const commands = take(section("# This round's Commands", input.commands.length === 0 ? ["(none)"] : untrustedBlock(
     "commands", input.commands.map((item) =>
       `${item.name}: ${item.outcome}${item.exitCode === null ? "" : `, exit code ${item.exitCode}`}\n${item.text}`).join("\n\n"),
-    Math.min(Math.max(0, room), 60_000),
+    Math.min(Math.max(0, room), share(60_000)),
   )));
 
   const standards = take(section("# The repository's instructions for agents", input.repos.flatMap((repo) => {
     const docs = wholeThatFit(
       repo.standards.map((doc) => ({ path: doc.path, text: `== ${named(input, repo, doc.path)}\n${doc.text}` })),
-      Math.min(room, V2_PROMPT_LIMITS.standards), leftOut, (path) => named(input, repo, path),
+      Math.min(room, limits.standards), leftOut, (path) => named(input, repo, path),
     );
     return docs.length ? untrustedBlock("repository-instructions", docs.join("\n\n"), Infinity) : [];
   })));
@@ -153,10 +159,10 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
       ...(repo.note ? [repo.note] : []),
       ...(repo.omittedBytes > 0 ? [`The last ${repo.omittedBytes} bytes of this diff are too much to keep, so its last files are named here only.`] : []),
       `Every changed file (${repo.files.length}):`,
-      ...untrustedBlock("changed-files", names.join("\n") || "(nothing changed)", 60_000),
+      ...untrustedBlock("changed-files", names.join("\n") || "(nothing changed)", share(60_000)),
     ])));
     const patches = wholeThatFit(
-      repo.patches, Math.min(room, V2_PROMPT_LIMITS.section), leftOut, (path) => `the diff of ${named(input, repo, path)}`,
+      repo.patches, Math.min(room, limits.section), leftOut, (path) => `the diff of ${named(input, repo, path)}`,
     );
     changes.push(take(section("Diff:", untrustedBlock("diff", patches.join("") || "(empty)", Infinity))));
   }
@@ -165,7 +171,7 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
   for (const repo of input.repos) {
     const whole = wholeThatFit(
       repo.texts.map((file) => ({ path: file.path, text: `== ${named(input, repo, file.path)}\n${file.text}` })),
-      Math.min(room, V2_PROMPT_LIMITS.section), [], (path) => path,
+      Math.min(room, limits.section), [], (path) => path,
     );
     if (whole.length > 0) texts.push(take(section(`# Current text of changed documents and small files in ${repo.name}`,
       untrustedBlock("changed-file-texts", whole.join("\n\n"), Infinity))));

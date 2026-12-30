@@ -178,10 +178,12 @@ export function ownBindingBySession(
  * that may not hold for it.
  */
 export function workflowBindChipTitle(
-  binding: Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode"> | null | undefined,
+  binding: Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode" | "waiting"> | null | undefined,
 ): string {
   if (!binding) return "Bind a published workflow version";
   const armed = `${binding.workflowName} v${binding.workflowVersion}`;
+  // A V2 binding says itself what it waits for.
+  if (binding.waiting) return `${armed}. ${binding.waiting.text} Click to change it`;
   switch (binding.triggerMode) {
     case "foreman_complete":
       return `${armed} runs when this session's work is complete - click to change it`;
@@ -215,7 +217,7 @@ export function workflowBindChipTitle(
 export function workflowCompletionStallReason(
   session: Pick<Session, "goal" | "workCycle">,
   binding:
-    | (Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode" | "state"> & { id?: string })
+    | (Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode" | "state" | "waiting"> & { id?: string })
     | null
     | undefined,
   runs: readonly WorkflowRunSummary[] | null | undefined,
@@ -232,6 +234,8 @@ export function workflowCompletionStallReason(
   now: number = Date.now(),
 ): string | null {
   if (!binding || binding.triggerMode !== "foreman_complete" || binding.state !== "active") return null;
+  // Foreman doesn't start V2's reviews, so nothing it is held up by holds this one up.
+  if (binding.waiting !== undefined) return null;
   if (runs?.some((run) => workflowRunIsOpen(run.status))) return null;
   if (unstarted && (binding.id === undefined || binding.id === unstarted.bindingId)) {
     const reason = `${unstarted.workflowName} v${unstarted.workflowVersion} has not started: `

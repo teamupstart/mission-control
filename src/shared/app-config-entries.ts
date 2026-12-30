@@ -350,6 +350,8 @@ const uiFields = {
   collapsedBoardColumns: "setting",
   sessionRailFolded: "setting",
   sessionRailWidth: "setting",
+  scoutHeaderCollapsed: "setting",
+  scoutPromptHeight: "setting",
   hiddenTopbarItems: "setting",
   compactTopbarItems: "setting",
   pauseCardControls: "setting",

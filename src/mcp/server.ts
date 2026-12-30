@@ -76,8 +76,8 @@ import {
   MISSION_AGENT_SESSION_ID_ENV,
   SCOUT_SUBMISSION_CREDENTIAL_HEADER,
   captureTerminalEnv,
-  readClientToken,
   readSessionScoutSubmissionCredential,
+  resolveClientToken,
 } from "@shared/harness-runtime.mjs";
 import { CostReportQuerySchema } from "@shared/cost-query.ts";
 import { TASK_REFERENCE_RULE } from "@shared/task-references.ts";
@@ -174,6 +174,8 @@ async function http(
   signal?: AbortSignal,
   extraHeaders: Record<string, string> = {},
 ): Promise<Response> {
+  const auth = resolveClientToken();
+  if (!auth.ok) throw new Error(auth.message);
   const headers: Record<string, string> = {
     // The imported `randomUUID`, never the `crypto` global: Node 18 has no such global, and
     // a Node 18 child made every tool call fail with "ReferenceError: crypto is not defined".
@@ -182,7 +184,7 @@ async function http(
     "x-mission-operation-actor": "agent",
     ...extraHeaders,
     "content-type": "application/json",
-    "x-harness-token": readClientToken(),
+    "x-harness-token": auth.token,
   };
   const tool = currentToolCall.getStore();
   // Every request made for a tool names the tool and the calling session, so the daemon's gates

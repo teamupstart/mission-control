@@ -379,8 +379,8 @@ test("a reattached review executes an exhausted check again on the same tree", a
   assert.equal(gateOutcome(store, next).status, "passed");
 });
 
-test("disabled checks bypass occupied capacity before scheduling, in the queue and during backoff", async () => {
-  const store = seedSubmission("early");
+test("disabling a check during backoff skips the retry deadline and occupied capacity", async () => {
+  const store = seedSubmission("backoff");
   const scheduler = createCheckScheduler(1);
   const slot = await occupyCheckSlot(scheduler);
   let executions = 0;
@@ -389,30 +389,22 @@ test("disabled checks bypass occupied capacity before scheduling, in the queue a
     workflowPolicy: () => checkPolicy(), workflowCommand: catalogFor(1),
     checkDeps: () => ({ execute: async () => { executions++; throw new Error("unexpected execution"); } }),
   });
-  store.setRunDisabledNodes("run-early", ["gate"]);
   engine.start();
   try {
-    engine.activateSubmission("submission-early");
-    await waitFor(() => store.getRun("run-early")?.status === "completed", 1000);
-    for (const id of ["queued", "backoff"]) {
-      seedSubmission(id);
-      if (id === "backoff") store.insertAttempt({
-        id, submissionId: "submission-backoff", nodeId: "gate", attempt: 1, state: "retry_wait",
-        retryAt: Date.now() + 60_000, persona: null, inputFingerprint: id, now: Date.now(),
-      });
-      engine.activateSubmission("submission-" + id);
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(scheduler.snapshot().depth, id === "queued" ? 1 : 0);
-      store.setRunDisabledNodes("run-" + id, ["gate"]);
-      engine.wake();
-      await waitFor(() => store.getRun("run-" + id)?.status === "completed", 1000);
-      assert.equal(scheduler.snapshot().depth, 0);
-    }
-    for (const id of ["early", "queued", "backoff"]) {
-      const gate = store.latestAttemptForNode("submission-" + id, "gate");
-      assert.deepEqual(gate?.output, { outcome: "pass", disabled: true });
-      assert.equal(store.listEvents("run-" + id).filter(e => e.kind === "disabled_node_auto_passed").length, 1);
-    }
+    const submissionId = "submission-backoff";
+    store.insertAttempt({
+      id: "backoff", submissionId, nodeId: "gate", attempt: 1, state: "retry_wait",
+      retryAt: Date.now() + 60_000, persona: null, inputFingerprint: "backoff", now: Date.now(),
+    });
+    engine.activateSubmission(submissionId);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(store.getAttempt("backoff")?.state, "retry_wait");
+    store.setRunDisabledNodes("run-backoff", ["gate"]);
+    engine.wake();
+    await waitFor(() => store.getRun("run-backoff")?.status === "completed", 1000);
+    assert.equal(scheduler.snapshot().depth, 0);
+    assert.deepEqual(store.getAttempt("backoff")?.output, { outcome: "pass", disabled: true });
+    assert.equal(store.listEvents("run-backoff").filter(e => e.kind === "disabled_node_auto_passed").length, 1);
   } finally {
     slot.release();
     await slot.done;

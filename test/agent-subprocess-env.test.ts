@@ -35,15 +35,19 @@ const {
   cleanupAgentSubprocessEnv,
   dropPaneIdentityEnv,
   isolatedAgentArgv,
+  restoreMissingLoopbackToken,
 } = await import("../src/server/agent-subprocess-env.ts");
 const {
+  AGENT_CAPABILITIES_DIR_ENV,
   MISSION_API_TOKEN_ENV,
   MISSION_API_TOKEN_FILE_ENV,
   PORT,
   SCOUT_SUBMISSION_CREDENTIAL_FILE_ENV,
+  daemonAgentCapabilitiesRoot,
   isolatedScoutSubmissionCredentialPath,
   readClientToken,
   readToken,
+  resolveClientToken,
 } = await import("../src/shared/harness-runtime.mjs");
 
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -94,9 +98,11 @@ test("agent launch env replaces every inherited state alias and preserves loopba
   assert.equal(first.FLEET_HOME, undefined);
   assert.equal(first.HARNESS_HOME, undefined);
   assert.notEqual(first.MISSION_HOME, operatorState);
+  assert.ok(first.MISSION_HOME!.startsWith(join(operatorState, "runtime", "agent-state", "session-")));
   assert.notEqual(first.MISSION_HOME, second.MISSION_HOME, "each launch receives its own home");
   assert.ok(existsSync(first.MISSION_HOME!));
   assert.equal(first.MISSION_PORT, String(daemonPort));
+  assert.equal(first[AGENT_CAPABILITIES_DIR_ENV], daemonAgentCapabilitiesRoot(operatorState));
   assert.equal(first[MISSION_API_TOKEN_ENV], undefined);
   assert.equal(readFileSync(first[MISSION_API_TOKEN_FILE_ENV]!, "utf8").trim(), "loopback-test-token");
   assert.equal(statSync(first[MISSION_API_TOKEN_FILE_ENV]!).mode & 0o777, 0o600);
@@ -104,6 +110,7 @@ test("agent launch env replaces every inherited state alias and preserves loopba
     first[SCOUT_SUBMISSION_CREDENTIAL_FILE_ENV],
     isolatedScoutSubmissionCredentialPath(cwd),
   );
+  assert.ok(first[SCOUT_SUBMISSION_CREDENTIAL_FILE_ENV]!.startsWith(join(operatorState, "runtime", "agent-capabilities")));
   cleanupAgentSubprocessEnv(first);
   cleanupAgentSubprocessEnv(second);
 });
@@ -129,6 +136,29 @@ test("an isolated client reads the restrictive token file without a direct beare
   process.env[MISSION_API_TOKEN_FILE_ENV] = tokenFile;
   try {
     assert.equal(readClientToken(), "file-delivered-token");
+    assert.deepEqual(resolveClientToken(), {
+      ok: true,
+      token: "file-delivered-token",
+      source: "file",
+      path: tokenFile,
+    });
+    rmSync(tokenFile);
+    assert.equal(readClientToken(), "", "fail-open readClientToken keeps returning empty string");
+    const missing = resolveClientToken();
+    assert.equal(missing.ok, false);
+    if (!missing.ok) {
+      assert.equal(missing.code, "ENOENT");
+      assert.equal(missing.path, tokenFile);
+      assert.match(missing.message, /token file is missing/);
+      assert.ok(missing.message.includes(tokenFile));
+    }
+    writeFileSync(tokenFile, "   \n", { mode: 0o600 });
+    const empty = resolveClientToken();
+    assert.equal(empty.ok, false);
+    if (!empty.ok) {
+      assert.equal(empty.code, "EMPTY");
+      assert.match(empty.message, /token file is empty/);
+    }
   } finally {
     if (previousDirect === undefined) delete process.env[MISSION_API_TOKEN_ENV];
     else process.env[MISSION_API_TOKEN_ENV] = previousDirect;
@@ -245,8 +275,76 @@ test("a workflow-style environment gets disposable state without daemon credenti
   assert.ok(existsSync(env.MISSION_HOME!));
   assert.equal(env[MISSION_API_TOKEN_ENV], undefined);
   assert.equal(env[MISSION_API_TOKEN_FILE_ENV], undefined);
+  assert.equal(env[AGENT_CAPABILITIES_DIR_ENV], undefined);
   assert.equal(env[SCOUT_SUBMISSION_CREDENTIAL_FILE_ENV], undefined);
   cleanupAgentSubprocessEnv(env);
+});
+
+test("restoreMissingLoopbackToken heals a deleted token in a known private launch home and refuses unsafe targets", async () => {
+  const { chmodSync, symlinkSync } = await import("node:fs");
+  const { legacyDisposableStateRoot } = await import("../src/server/terminal/launch-process.ts");
+  const env = agentSubprocessEnv({}, { loopbackAccess: true });
+  const home = env.MISSION_HOME!;
+  const tokenFile = env[MISSION_API_TOKEN_FILE_ENV]!;
+  try {
+    assert.equal(restoreMissingLoopbackToken(home), false, "already-present token needs no write");
+    rmSync(tokenFile);
+    assert.equal(existsSync(tokenFile), false);
+    assert.equal(restoreMissingLoopbackToken(home), true, "restores a deleted token");
+    assert.equal(readFileSync(tokenFile, "utf8").trim(), "loopback-test-token");
+    assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
+
+    // Refuses to overwrite a symlink at loopback-token.
+    rmSync(tokenFile);
+    const decoy = join(root, "symlink-target");
+    writeFileSync(decoy, "untouched\n");
+    symlinkSync(decoy, tokenFile);
+    assert.equal(restoreMissingLoopbackToken(home), false);
+    assert.equal(readFileSync(decoy, "utf8"), "untouched\n");
+
+    // Refuses an unknown directory outside the daemon's launch roots.
+    const unknown = mkdtempSync(join(root, "unknown-home-"));
+    assert.equal(restoreMissingLoopbackToken(unknown), false);
+    assert.equal(existsSync(join(unknown, "loopback-token")), false);
+
+    // Refuses an unowned legacy home, a foreign-port legacy home, or a non-private legacy home;
+    // restores only when ownership by this daemon is established.
+    const legacyRoot = legacyDisposableStateRoot();
+    mkdirSync(legacyRoot, { recursive: true, mode: 0o700 });
+    const legacyHome = mkdtempSync(join(legacyRoot, "session-"));
+    try {
+      // Unowned legacy home (no wrapper script, not minted by this daemon, no legacyOwned proof).
+      assert.equal(restoreMissingLoopbackToken(legacyHome), false, "refuses unowned legacy temp home");
+      assert.equal(existsSync(join(legacyHome, "loopback-token")), false);
+
+      // Wrapper targeting another daemon's port is refused even with legacyOwned: true.
+      writeFileSync(join(legacyHome, "launch-and-cleanup.sh"), "#!/bin/sh\nexport MISSION_PORT='99999'\n", { mode: 0o700 });
+      assert.equal(restoreMissingLoopbackToken(legacyHome, undefined, { legacyOwned: true }), false, "refuses foreign-port legacy wrapper");
+      assert.equal(existsSync(join(legacyHome, "loopback-token")), false);
+
+      // Wrapper targeting this daemon's port still requires private 0700 home permissions.
+      writeFileSync(join(legacyHome, "launch-and-cleanup.sh"), `#!/bin/sh\nexport MISSION_PORT='${daemonPort}'\n`, { mode: 0o700 });
+      chmodSync(legacyHome, 0o755);
+      assert.equal(restoreMissingLoopbackToken(legacyHome), false, "refuses non-private legacy home");
+      chmodSync(legacyHome, 0o700);
+      assert.equal(restoreMissingLoopbackToken(legacyHome), true, "heals pre-upgrade legacy home owned by this daemon's port");
+      assert.equal(readFileSync(join(legacyHome, "loopback-token"), "utf8").trim(), "loopback-test-token");
+
+      // Without a wrapper script (e.g. if dirhelper deleted it too), explicit daemon ownership still heals.
+      rmSync(join(legacyHome, "launch-and-cleanup.sh"));
+      rmSync(join(legacyHome, "loopback-token"));
+      assert.equal(restoreMissingLoopbackToken(legacyHome, undefined, { legacyOwned: true }), true);
+      assert.equal(readFileSync(join(legacyHome, "loopback-token"), "utf8").trim(), "loopback-test-token");
+    } finally {
+      rmSync(legacyHome, { recursive: true, force: true });
+    }
+  } finally {
+    cleanupAgentSubprocessEnv(env);
+  }
+  // Never recreates a home whose wrapper already removed it.
+  assert.equal(existsSync(home), false);
+  assert.equal(restoreMissingLoopbackToken(home), false);
+  assert.equal(existsSync(home), false);
 });
 
 /** A stand-in agent that records how many arguments it got and the length of its last one. */
@@ -396,24 +494,26 @@ test("at the exact limit where an interpreter re-exec fails, the wrapper launche
 
 test("restart recovery removes a turn-one outcome whose launch is over, and keeps a live one", async () => {
   const { reconcileDisposableAgentStateHomes, createDisposableAgentStateHome } = await import("../src/server/agent-subprocess-env.ts");
-  const { DISPOSABLE_STATE_ROOT } = await import("../src/server/terminal/launch-process.ts");
+  const { disposableStateRoot } = await import("../src/server/terminal/launch-process.ts");
+  const stateRoot = disposableStateRoot();
+  mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
   // A launch whose wrapper already removed its state home, from a daemon that has since died.
   // Unique names, so a concurrent run of this file cannot reclaim or remove this run's fixtures.
   const tag = `${process.pid}-${Date.now()}`;
-  const orphan = join(DISPOSABLE_STATE_ROOT, `session-orphaned-turn-one-${tag}`);
+  const orphan = join(stateRoot, `session-orphaned-turn-one-${tag}`);
   writeFileSync(`${orphan}.turn-one`, "original");
   const longAgo = new Date(Date.now() - 60 * 60 * 1000);
   utimesSync(`${orphan}.turn-one`, longAgo, longAgo);
   // A launch that just finished under another daemon: its state home is gone, but its dispatch may
   // not have read the outcome yet.
-  const fresh = join(DISPOSABLE_STATE_ROOT, `session-fresh-turn-one-${tag}`);
+  const fresh = join(stateRoot, `session-fresh-turn-one-${tag}`);
   writeFileSync(`${fresh}.turn-one`, "shaped");
   // A launch still running: its state home exists.
   const live = createDisposableAgentStateHome();
   writeFileSync(`${live}.turn-one`, "shaped");
   // An orphaned outcome name held by a non-empty directory, as an interrupted run leaves one. A
   // plain `rm` refuses it with EISDIR, so it used to survive, and warn, on every daemon start.
-  const directory = join(DISPOSABLE_STATE_ROOT, `session-directory-turn-one-${tag}`);
+  const directory = join(stateRoot, `session-directory-turn-one-${tag}`);
   mkdirSync(join(`${directory}.turn-one`, "held"), { recursive: true });
   utimesSync(`${directory}.turn-one`, longAgo, longAgo);
   const warn = console.warn;
@@ -527,12 +627,14 @@ test("persistent inventory loss retires the observer with an uncertain result an
 
 test("restart recovery logs an outcome it cannot remove in one line and goes on with the rest", async (t) => {
   const { reconcileDisposableAgentStateHomes } = await import("../src/server/agent-subprocess-env.ts");
-  const { DISPOSABLE_STATE_ROOT } = await import("../src/server/terminal/launch-process.ts");
+  const { disposableStateRoot } = await import("../src/server/terminal/launch-process.ts");
+  const stateRoot = disposableStateRoot();
+  mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
   const tag = `${process.pid}-${Date.now()}`;
   const longAgo = new Date(Date.now() - 60 * 60 * 1000);
   // Sorted ahead of the reclaimable one, so the scan must get past the failure to reach it.
-  const stuck = join(DISPOSABLE_STATE_ROOT, `session-0-stuck-turn-one-${tag}`);
-  const orphan = join(DISPOSABLE_STATE_ROOT, `session-orphaned-turn-one-${tag}`);
+  const stuck = join(stateRoot, `session-0-stuck-turn-one-${tag}`);
+  const orphan = join(stateRoot, `session-orphaned-turn-one-${tag}`);
   for (const home of [stuck, orphan]) {
     writeFileSync(`${home}.turn-one`, "original");
     utimesSync(`${home}.turn-one`, longAgo, longAgo);

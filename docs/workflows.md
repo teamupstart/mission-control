@@ -845,10 +845,13 @@ fail routed somewhere other than Session, a Join fed from two different stages -
 Graph with a banner naming each reason in a sentence. Both views write ordinary draft graphs,
 so a draft moves between them freely and existing workflows need no migration.
 
-Use **＋ Stage** between cards to create a stage from the grouped list of Personas, Check
-slots and available session actions. The picker inside an evaluation stage adds only Personas
-or Checks. Check slots are predefined, so you can add one before creating a Persona.
-A session action stage has its own picker for the single action it sends.
+There are two add controls, because they answer two different questions. **＋ Stage**, on the
+seam between cards, creates a stage and offers all three things a stage can be: your Personas,
+the check slots, and your addable session actions, grouped. The picker inside an
+evaluation stage adds another *member* to it, so it offers Personas and checks only. A session
+action stage has neither - it holds exactly one action by construction - so its own control
+chooses **which** action it sends. Checks are offered even before you have authored a Persona,
+because the slots are a fixed vocabulary rather than something you configure here.
 
 Immediately after End, the Pipeline draws a fixed **GitHub Inspector** footer whenever the workflow's
 final gate is GitHub Inspector. It is a projection of the completion policy and not a stage: it has
@@ -1553,7 +1556,10 @@ until fewer checks than the new limit are running, which can take more than one 
 check also holds a pooled worktree that dispatched sessions draw from, so raise it only as far as
 the machine and the repository's pool allow. A CodeRabbit review is not counted: the review runs
 on the vendor's side, so it neither waits for a slot nor holds one. CodeRabbit is queued only
-behind another CodeRabbit review of the same run.
+behind another CodeRabbit review of the same run. A Command disabled for the run (including one
+disabled while already queued) or whose per-run execution allowance is already spent also
+bypasses the check queue and settles without waiting for a slot, except for a Local Inspector
+attempt that already holds an active reservation.
 
 Workflow settings also store binding defaults: Manual or Foreman-complete trigger, Preview
 or Live delivery, and a repair-round limit. Foreman complete plus Live is the default for
@@ -2786,12 +2792,9 @@ can set this default. It applies to new manual and Foreman runs of the same bind
 it, choose **Enable for new runs on this binding**. The current run keeps its own switches.
 Turning off the preview keeps saved defaults but stops applying them to new runs.
 
-**Disable for this run** works with either flag state. When the graph reaches a disabled
-Command, it records the skipped result without waiting for capacity. A queued Command leaves
-the queue and a pending retry skips its backoff. Running and finished work keeps its real
-outcome, including an interrupted Local Inspector review with a reserved execution.
-The review worklist names the Command and marks it **Skipped**. A disabled result lets the
-graph advance and earns no review coverage.
+**Disable for this run** works with either flag state. A pending Command skips its retry
+backoff unless it has a Local Inspector reservation. The review worklist names the Command
+and marks it **Skipped**. A disabled result lets the graph advance and earns no review coverage.
 
 With the preview enabled, agents and residents with **Control other sessions** can use
 `trigger_workflow_action` to switch Commands even with the Inbox stage ledger on. Look for
@@ -3087,7 +3090,10 @@ run** and the row turns red with a ⊘ mark; choose **Enable for this run** to r
 stage menu switches every eligible member at once. A disabled gate auto-passes instead of
 running: any round that has not reached it yet, the current one included, records a pass
 verdict that says plainly the gate was disabled, stamps no provider, and appears in the
-timeline as `Disabled node auto passed`. A gate already running or already finished this
+timeline as `Disabled node auto passed`. Disabled Commands and Personas settle right away
+without waiting for a check or review slot, including when disabled while already queued behind
+other runs (except a Local Inspector attempt that already holds an active reservation, which
+still waits for a check slot). A gate already running or already finished this
 round keeps its real outcome - the red row treatment says the gate is switched off going
 forward, while the member's chip stays the viewed round's history: **Disabled** only for
 a gate the round has not reached (or the auto-pass itself), the recorded verdict

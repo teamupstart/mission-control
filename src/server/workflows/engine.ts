@@ -120,6 +120,8 @@ import type { CheckAttemptRef } from "./check-runtime.ts";
 import { hostSuspendMonitor, type HostSuspendClock, type HostSuspendMark } from "../host-suspend.ts";
 
 const MAX_INFRA_ATTEMPTS = 3;
+/** Sentinel abort reason when `pump()` withdraws an unstarted queue waiter. */
+const WAIT_WITHDRAWN = Symbol("workflow_wait_withdrawn");
 /**
  * How long ONE Persona call may run before the runner kills it and the attempt is recorded
  * as an infrastructure failure.
@@ -610,6 +612,13 @@ export class WorkflowEngine {
    * not registered yet is stopped the moment it does.
    */
   private readonly checkAttemptAborts = new Map<string, AbortController>();
+  /**
+   * Abort controllers for attempts currently waiting in `checkLimit` or `limit` before their
+   * callback has started. Aborting withdraws an unstarted waiter so a newly disabled node (or a
+   * check whose run budget was spent, or an attempt that is no longer runnable) leaves the queue
+   * immediately without holding or claiming a slot.
+   */
+  private readonly waitingSlotAborts = new Map<string, AbortController>();
 
   constructor(
     readonly store: WorkflowStore,
@@ -679,6 +688,10 @@ export class WorkflowEngine {
     this.stopped = true;
     this.stopWatchingFallback?.();
     this.checkShutdown.abort();
+    for (const [attemptId, controller] of this.waitingSlotAborts) {
+      this.waitingSlotAborts.delete(attemptId);
+      controller.abort(WAIT_WITHDRAWN);
+    }
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.wakeTimer = null;
     // Cancel live check groups BEFORE awaiting the attempts that own them. A check attempt is
@@ -1338,32 +1351,41 @@ export class WorkflowEngine {
     return this.checkLimit.prioritize?.(attemptId) ?? false;
   }
 
-  // An interrupted Inspector review already started. A toggle cannot replace its missing aggregate.
-  private disabledCheck(run: WorkflowRun, node: PublishedWorkflowNode, attemptId: string): boolean {
-    return node.kind === "check" && disabledWorkflowMembers(run).includes(node.id)
-      && !(node.slot === "inspector" && this.store.hasInspectorReservation(attemptId));
-  }
-
   private async pump(): Promise<void> {
     if (this.stopped || this.pumping || !liveRun.allowsStart()) return;
     this.pumping = true;
     try {
       const schedulingNow = this.now();
-      const ready = this.store.listRunnableAttempts(schedulingNow, { scheduled: this.scheduledAttempts });
-      for (const attempt of ready) {
-        const resolved = this.resolveAttempt(attempt);
-        const target = resolved?.node;
-        const disabled = resolved && this.disabledCheck(resolved.run, resolved.node, attempt.id);
-        if (!disabled && (attempt.retryAt ?? 0) > schedulingNow) continue;
-        if (this.scheduledAttempts.has(attempt.id)) {
-          // A toggle can arrive after admission was requested. Withdrawal settles the
-          // old promise, whose finally wakes a fresh pump to recheck the durable override.
-          if (disabled) this.checkLimit.withdraw?.(attempt.id);
+      const ready = this.store.listRunnableAttempts(schedulingNow, { includeDisabledBackoff: true });
+      const readyById = new Map(ready.map((attempt) => [attempt.id, attempt]));
+      // Withdraw any unstarted waiter whose attempt is no longer runnable or now qualifies to
+      // bypass its limiter (for example, after "Disable for this run" or a spent check budget).
+      // Its scheduler promise settles cleanly without claiming a slot, freeing `scheduledAttempts`
+      // so the next `pump()` schedules it directly on the bypass path.
+      for (const [attemptId, controller] of this.waitingSlotAborts) {
+        const queued = readyById.get(attemptId);
+        if (!queued) {
+          this.waitingSlotAborts.delete(attemptId);
+          controller.abort(WAIT_WITHDRAWN);
           continue;
         }
+        const resolved = this.resolveAttempt(queued);
+        if (!resolved || this.shouldSkipLimiter(queued, resolved)) {
+          this.waitingSlotAborts.delete(attemptId);
+          controller.abort(WAIT_WITHDRAWN);
+        }
+      }
+      for (const attempt of ready) {
+        if (this.scheduledAttempts.has(attempt.id)) continue;
+        const resolved = this.resolveAttempt(attempt);
+        const target = resolved?.node;
+        // Only a disabled Command may settle before its retry deadline. In particular,
+        // interrupted Inspector reservations still honor the persisted backoff.
+        const disabledCheck = resolved && target?.kind === "check" && this.isDisabledAttempt(attempt, resolved.run, target);
+        if (!disabledCheck && (attempt.retryAt ?? 0) > schedulingNow) continue;
         // A CodeRabbit reservation can be returned. Let it settle before a sibling in
         // this run decides the allowance is exhausted, without holding a check slot to wait.
-        const codeRabbitRunId = !disabled && resolved && target?.kind === "check" && target.slot === "coderabbit"
+        const codeRabbitRunId = !disabledCheck && resolved && target?.kind === "check" && target.slot === "coderabbit"
           ? resolved.run.id : null;
         if (codeRabbitRunId && this.scheduledCodeRabbitRuns.has(codeRabbitRunId)) continue;
         // Honor the persisted retry even during backoff or after restart. Otherwise a
@@ -1379,39 +1401,40 @@ export class WorkflowEngine {
         // would still have made every waiting and running check occupy one of the three
         // tool-less model-review slots, which is exactly what a separate budget is for.
         //
-        // A CodeRabbit review is no member of the check budget at all: its work runs on the
-        // vendor's side, so it neither needs one of the local build slots to be decided nor
-        // holds one while it runs. It takes the direct branch below, never the review
-        // limiter - `checkLimitHeld` false alone would route it there.
-        const skipCheckLimit = resolved && target?.kind === "check"
-          && (disabled || !checkTakesSlot(target.slot)
-            || (!(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
-              && this.checkBudgetAlreadySpent(resolved.run, target)));
-        const checkLimitHeld = target?.kind === "check" && !skipCheckLimit;
+        // A CodeRabbit review, a check whose per-run allowance is already spent, and any
+        // disabled Check or Persona need no local capacity: starting them directly avoids
+        // sitting behind running builds or reviews merely to be skipped once a slot opens.
+        // `runAttempt()` remains the claim-time authority; `runClaimedCheckAttempt()` still
+        // gates its executor as a race-safe fallback and Persona execution refuses to launch
+        // a provider call without a held review slot.
+        const skipLimiter = !resolved || this.shouldSkipLimiter(attempt, resolved);
+        const checkLimitHeld = target?.kind === "check" && !skipLimiter;
+        const reviewLimitHeld = !checkLimitHeld && !skipLimiter;
+        const waitAbort = skipLimiter ? null : new AbortController();
+        if (waitAbort) this.waitingSlotAborts.set(attempt.id, waitAbort);
         // The held check slot goes to the attempt, which gives it up while a dependency claim
         // runs and takes one again before its Command spawns.
         const run = async (slot?: CheckSlot) => {
+          this.waitingSlotAborts.delete(attempt.id);
           try {
-            await this.runAttempt(attempt, checkLimitHeld, slot);
+            await this.runAttempt(attempt, checkLimitHeld, reviewLimitHeld, slot);
           } finally {
             // Retry and infrastructure results can settle an attempt without advancing the graph.
             if (resolved) this.settleOperatorDecisionHold(resolved.submission);
           }
         };
-        // A Command whose per-run allowance is already spent needs no execution capacity:
-        // `runCheck` records budget_spent without calling the executor. Starting that attempt
-        // directly prevents a repair round from sitting behind unrelated builds merely to be
-        // skipped once a slot opens. `runCheckAttempt` still gates its executor as a race-safe
-        // fallback if the budget epoch or catalog changes after this read.
-        const scheduled = skipCheckLimit ? run() : checkLimitHeld
-          ? this.checkLimit(run, { attemptId: attempt.id, withdrawn: () => {} })
-          : this.limit(run);
-        const promise = scheduled
+        const promise = (skipLimiter
+          ? run()
+          : checkLimitHeld
+            ? this.checkLimit(run, { signal: waitAbort!.signal, attemptId: attempt.id })
+            : this.limit(run, "normal", { signal: waitAbort!.signal }))
           .catch(error => {
+            if (error === WAIT_WITHDRAWN) return;
             if (resolved) this.failAdvancement(resolved.submission, error, attempt.id);
             else workflowLog("error", { event: "attempt_failed", call: attempt.id, error: workflowErrorCode(error) });
           })
           .finally(() => {
+            this.waitingSlotAborts.delete(attempt.id);
             this.inFlight.delete(promise);
             this.scheduledAttempts.delete(attempt.id);
             this.stepLimits.delete(attempt.id);
@@ -1478,9 +1501,48 @@ export class WorkflowEngine {
     );
   }
 
+  /**
+   * Whether `attempt` should be auto-passed because its verdict node is disabled for `run`.
+   * Shared between `pump()` (limiter bypass and queued waiter withdrawal) and `runAttempt()`
+   * (claim-time authority) so both honor the same Local Inspector reservation guard.
+   */
+  private isDisabledAttempt(
+    attempt: WorkflowNodeAttempt,
+    run: WorkflowRun,
+    node: PublishedWorkflowNode,
+  ): boolean {
+    if (!isVerdictNode(node) || !disabledWorkflowMembers(run).includes(node.id)) return false;
+    // An interrupted automatic review already started. A later toggle cannot
+    // supply a pass in place of its missing aggregate.
+    if (isCheck(node) && node.slot === "inspector" && this.store.hasInspectorReservation(attempt.id)) return false;
+    return true;
+  }
+
+  /**
+   * Whether `attempt` can bypass both `checkLimit` and `limit` because it needs no local
+   * check or review slot. Always an admission hint; `runAttempt()` remains the authority.
+   */
+  private shouldSkipLimiter(
+    attempt: WorkflowNodeAttempt,
+    resolved: NonNullable<ReturnType<WorkflowEngine["resolveAttempt"]>>,
+  ): boolean {
+    const { run, node } = resolved;
+    if (this.isDisabledAttempt(attempt, run, node)) return true;
+    if (isPersona(node)) {
+      return this.store.skippedJudgeRepairLimit(run.id, node.id) !== null;
+    }
+    if (isCheck(node)) {
+      if (!checkTakesSlot(node.slot)) return true;
+      if (node.slot === "inspector" && this.store.hasInspectorReservation(attempt.id)) return false;
+      return this.checkBudgetAlreadySpent(run, node);
+    }
+    return false;
+  }
+
   private async runAttempt(
     initial: WorkflowNodeAttempt,
     checkLimitHeld = false,
+    reviewLimitHeld = false,
     checkSlot?: CheckSlot,
   ): Promise<void> {
     if (!liveRun.allowsStart()) return;
@@ -1508,9 +1570,7 @@ export class WorkflowEngine {
     // now, so the set is current; an attempt that already started keeps its real outcome,
     // which is exactly the "has not reached that phase yet" boundary.
     const skipDisabled = (currentRun: WorkflowRun): boolean => {
-      if (!isVerdictNode(node)) return false;
-      if (isCheck(node) ? !this.disabledCheck(currentRun, node, initial.id)
-        : !disabledWorkflowMembers(currentRun).includes(node.id)) return false;
+      if (!isVerdictNode(node) || !this.isDisabledAttempt(initial, currentRun, node)) return false;
       const verdict = disabledVerdict(node);
       if (!verdict) return false;
       this.runSkippedAttempt(initial, submission, currentRun, version, node, verdict);
@@ -1522,6 +1582,10 @@ export class WorkflowEngine {
       return;
     }
     if (!isPersona(node)) return;
+    // Safety net: never run a Persona provider call without a held review slot. If a node
+    // bypassed `this.limit` on an admission hint that no longer holds, return unclaimed so
+    // the next `pump()` schedules it under `this.limit`.
+    if (!reviewLimitHeld) return;
     const context = WorkflowContextSnapshotSchema.safeParse(submission.context);
     if (this.workflowPolicy().skipPassedJudges && !node.recheckAfterRepair) {
       const prior = this.store.priorPassedJudge(run.id, node.id, submission.round);

@@ -329,7 +329,7 @@ function DiffViewerContent({
               containerRef={bodyRef}
               leadingPaneRef={fileListRef}
               label="Resize changed files list"
-              widthProperty="--diff-file-list-width"
+              sizeProperty="--diff-file-list-width"
             />
             <div className="diff-detail">
               {active && activeTarget && (

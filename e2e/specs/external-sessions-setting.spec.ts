@@ -8,7 +8,7 @@ import type { Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { openSetupFamily } from "../fixtures/setup-panel.ts";
-import { tempDir, testTempRoot } from "../../test/temp-root.mjs";
+import { tempDir } from "../../test/temp-root.mjs";
 
 /**
  * Settings > Setup > Terminals: **Show sessions started outside Mission Control**.
@@ -111,7 +111,7 @@ test.describe("the Board with discovery on", () => {
   });
 
   /** A tmux session running a fake `claude` that idles forever, named for this test only. */
-  function startPane(kind: "mission" | "outside"): string {
+  function startPane(kind: "mission" | "outside", stateHome?: string): string {
     const dir = realpathSync(tempDir(`mc-e2e-${kind}-pane-`));
     const bin = join(dir, "fake-bin");
     mkdirSync(bin);
@@ -122,9 +122,9 @@ test.describe("the Board with discovery on", () => {
     let command = agent;
     let home: string | null = null;
     if (kind === "mission") {
-      // Where and how a dispatch's wrapper lives: one private home under the shared root, a
-      // script that runs the agent without exec, started as `/bin/sh <script>`.
-      const root = join(testTempRoot(), "mission-control-agent-state");
+      // Where and how a dispatch's wrapper lives: one private home under `<state>/runtime/agent-state`,
+      // a script that runs the agent without exec, started as `/bin/sh <script>`.
+      const root = join(stateHome!, "runtime", "agent-state");
       mkdirSync(root, { recursive: true, mode: 0o700 });
       home = mkdtempSync(join(root, "session-"));
       const wrapper = join(home, "launch-and-cleanup.sh");
@@ -145,7 +145,7 @@ test.describe("the Board with discovery on", () => {
     dashboard,
     daemon,
   }) => {
-    const mission = startPane("mission");
+    const mission = startPane("mission", daemon.home);
     const outside = startPane("outside");
     const layout = await fetch(`${daemon.baseURL}/api/ui/config`, {
       method: "PUT",

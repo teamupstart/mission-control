@@ -357,6 +357,8 @@ test("file actions own Shift+F, Shift+O, and l and every default round-trips fro
     chordFromEvent(key("g", { ctrl: true })),
     // `[`, fold the session rail. Uncased, so it is spelled as typed with no shift token.
     chordFromEvent(key("[")),
+    // `]`, the Scouts full reader view (the `scout-reader-layout` preview).
+    chordFromEvent(key("]")),
     // `i`, open or close the Inbox (the `inbox-title-bar` flag).
     chordFromEvent(key("i")),
     // Shift+I, the session's Intent tab (the `editable-intent` preview). The same "i" as the
@@ -582,7 +584,10 @@ test("inbox is a global toggle defaulting to i, gated by the inbox-title-bar fla
   // `e` keeps its contextual behaviour beside it.
   assert.equal(ACTIONS.find((a) => a.id === "review")?.defaultBinding, "e");
   // The gated actions: no other shortcut changes with a flag.
-  assert.deepEqual(ACTIONS.filter((a) => a.featureFlag).map((a) => a.id), ["inbox", "copilotConsole", "sessionIntent"]);
+  assert.deepEqual(
+    ACTIONS.filter((a) => a.featureFlag).map((a) => a.id),
+    ["scoutReaderView", "inbox", "copilotConsole", "sessionIntent"],
+  );
 
   setBinding("inbox", "shift+u");
   assert.equal(stored().inbox, "shift+u");

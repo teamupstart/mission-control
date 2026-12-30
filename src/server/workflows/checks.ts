@@ -219,20 +219,26 @@ export interface CheckSlot {
   reacquire(): Promise<void>;
 }
 
+type CheckQueueControls = {
+  snapshot(): { active: number; limit: number; depth: number; positions: Map<string, number> };
+  prioritize(attemptId: string): boolean;
+};
+
+export interface CheckScheduleOptions {
+  /** Only the initial admission has an identity. Reacquisition belongs to a started check. */
+  attemptId?: string;
+  /** Withdraws an unstarted wait from the queue without claiming a slot. */
+  signal?: AbortSignal;
+}
+
 /**
  * Runs `fn` once the shared check budget has a slot. Same shape as `ReviewScheduler`, with the
  * held slot handed to `fn`. A scheduler that hands none, such as a test's pass-through, simply
  * keeps the slot for the whole attempt.
  */
-type CheckQueueControls = {
-  snapshot(): { active: number; limit: number; depth: number; positions: Map<string, number> };
-  withdraw(attemptId: string): boolean;
-  prioritize(attemptId: string): boolean;
-};
-
 export type CheckScheduler = (<T>(
   fn: (slot?: CheckSlot) => Promise<T>,
-  ticket?: { attemptId: string; withdrawn: () => T },
+  options?: CheckScheduleOptions,
 ) => Promise<T>) & Partial<CheckQueueControls>;
 
 /**
@@ -260,17 +266,9 @@ export function createCheckScheduler(
 ): LiveCheckScheduler {
   const limit = (): number => usableConcurrency(typeof concurrency === "function" ? concurrency() : concurrency);
   let active = 0;
-  const waiting: Array<{ id?: string; resolve: (admitted: boolean) => void }> = [];
+  const waiting: Array<{ attemptId?: string; wake: () => void }> = [];
   let poll: ReturnType<typeof setInterval> | null = null;
-  // A waiter is admitted by whoever frees capacity, in arrival order, and the slot is counted
-  // for it BEFORE it wakes. A woken waiter that re-checked the count on its own could lose the
-  // slot to a newcomer and rejoin the queue behind everyone who arrived after it.
-  const admit = (): void => {
-    const ceiling = limit();
-    while (waiting.length > 0 && active < ceiling) {
-      active++;
-      waiting.shift()!.resolve(true);
-    }
+  const syncPoll = (): void => {
     if (waiting.length > 0 && !poll) {
       // Unreferenced: a daemon that is stopping must not be held open by a queue.
       poll = setInterval(admit, CEILING_POLL_MS);
@@ -280,13 +278,38 @@ export function createCheckScheduler(
       poll = null;
     }
   };
-  const take = (id?: string): Promise<boolean> => {
+  // A waiter is admitted by whoever frees capacity, in arrival order, and the slot is counted
+  // for it BEFORE it wakes. A woken waiter that re-checked the count on its own could lose the
+  // slot to a newcomer and rejoin the queue behind everyone who arrived after it.
+  const admit = (): void => {
+    const ceiling = limit();
+    while (waiting.length > 0 && active < ceiling) {
+      active++;
+      waiting.shift()!.wake();
+    }
+    syncPoll();
+  };
+  const take = ({ signal, attemptId }: CheckScheduleOptions = {}): Promise<void> => {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Check wait aborted"));
     if (waiting.length === 0 && active < limit()) {
       active++;
-      return Promise.resolve(true);
+      return Promise.resolve();
     }
-    return new Promise<boolean>((resolve) => {
-      waiting.push({ id, resolve });
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        const index = waiting.indexOf(waiter);
+        if (index === -1) return;
+        waiting.splice(index, 1);
+        syncPoll();
+        reject(signal?.reason ?? new Error("Check wait aborted"));
+      };
+      const wake = (): void => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const waiter = { attemptId, wake };
+      waiting.push(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
       admit();
     });
   };
@@ -295,10 +318,10 @@ export function createCheckScheduler(
     admit();
   };
   const schedule = async function schedule<T>(
-    fn: (slot?: CheckSlot) => Promise<T>, ticket?: { attemptId: string; withdrawn: () => T },
+    fn: (slot?: CheckSlot) => Promise<T>,
+    options?: CheckScheduleOptions,
   ): Promise<T> {
-    // Only initial admission can be withdrawn. Reacquiring a slot belongs to an already running check.
-    if (!await take(ticket?.attemptId)) return ticket!.withdrawn();
+    await take(options);
     const state: { held: boolean; taking: Promise<void> | null } = { held: true, taking: null };
     const slot: CheckSlot = {
       release() {
@@ -332,18 +355,11 @@ export function createCheckScheduler(
     refresh: admit,
     snapshot() {
       const positions = new Map<string, number>();
-      waiting.forEach(({ id }, index) => { if (id) positions.set(id, index + 1); });
+      waiting.forEach(({ attemptId }, index) => { if (attemptId) positions.set(attemptId, index + 1); });
       return { active, limit: limit(), depth: waiting.length, positions };
     },
-    withdraw(attemptId: string) {
-      const index = waiting.findIndex(entry => entry.id === attemptId);
-      if (index < 0) return false;
-      waiting.splice(index, 1)[0]!.resolve(false);
-      admit();
-      return true;
-    },
     prioritize(attemptId: string) {
-      const index = waiting.findIndex(entry => entry.id === attemptId);
+      const index = waiting.findIndex(waiter => waiter.attemptId === attemptId);
       if (index < 0) return false;
       waiting.unshift(waiting.splice(index, 1)[0]!);
       return true;

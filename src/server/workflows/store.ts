@@ -12335,21 +12335,18 @@ export class WorkflowStore {
     });
   }
 
-  /** The pump also needs disabled waiters, even in backoff or already waiting for a slot.
-   * Avoid reloading a submission and its evidence for every other waiter on each wake. */
-  listRunnableAttempts(now = Date.now(), pump?: { scheduled: ReadonlySet<string> }): WorkflowNodeAttempt[] {
-    const rows = this.db.prepare(
-      `SELECT a.*, CASE WHEN ? AND json_valid(r.disabled_nodes_json)
-           THEN a.node_id IN (SELECT value FROM json_each(r.disabled_nodes_json)) ELSE 0 END AS disabled
-         FROM workflow_node_attempts a
+  listRunnableAttempts(now = Date.now(), options?: { includeDisabledBackoff: boolean }): WorkflowNodeAttempt[] {
+    return (this.db.prepare(
+      `SELECT a.* FROM workflow_node_attempts a
          JOIN workflow_submissions s ON s.id = a.submission_id
          JOIN workflow_runs r ON r.id = s.run_id
         WHERE a.state IN ('queued', 'retry_wait')
-          AND (a.retry_at IS NULL OR a.retry_at <= ? OR disabled)
+          AND (a.retry_at IS NULL OR a.retry_at <= ?
+            OR (CASE WHEN ? AND json_valid(r.disabled_nodes_json)
+                THEN a.node_id IN (SELECT value FROM json_each(r.disabled_nodes_json)) ELSE 0 END))
           AND s.status = 'running' AND r.status = 'running'
         ORDER BY a.created_at ASC, a.id ASC`,
-    ).all(Number(!!pump), now);
-    return rows.filter(row => row.disabled || !pump?.scheduled.has(String(row.id))).map(parseWorkflowNodeAttemptRow);
+    ).all(now, Number(!!options?.includeDisabledBackoff)) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
   listAttemptsDueAfter(now = Date.now()): number | null {

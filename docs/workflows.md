@@ -1229,6 +1229,19 @@ reads the requirements with the PR URL, puts the same review boundary in the PR 
 updates the latest commit after a push and verifies the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
 are unreviewed by Personas.” That distinction remains visible after Inspector clears the PR.
 
+The publishing session can refresh the note after the final Pull Request action finishes,
+including during Inspector review and after a restart. Call `get_pull_request_writing` with
+`operation: publish`, the issued `repoSlot` and the same open PR's `pullRequestUrl`. This works
+for both draft and ready PRs. Mission Control checks the latest run's saved opening commit
+and reads the current head from GitHub. It keeps the original review attached to the work
+the Personas saw. Reading the note does not reopen the action or authorize a new PR.
+
+If the read returns HTTP 409, check the reason in the tool response. A session or repository
+binding mismatch requires the original session and checkout for that review. Check the PR URL,
+source repository and target branch for a GitHub mismatch. Retry a temporary read failure
+once GitHub is available. A superseded review or a missing opening commit requires fresh
+review. Restarting the app cannot restore missing proof.
+
 | What follows Pull Request | How later pushes affect the run |
 |---|---|
 | End with no completion policy, as in Bug Fix Review | The run finishes on the verified publication. |

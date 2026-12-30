@@ -1066,6 +1066,11 @@ A SessionAction is a durable side effect, not an evaluator:
   the opening. Require the reviewed tree or proof of its original publication in that case.
   Inspector verifies the current head and base independently. The base tip may advance on
   the intended branch. Further workflow stages still require proof for the head they consume.
+- A URL-scoped `publish` read can recover the note after the final action completes. Follow
+  the latest run's continuation back to its completed attempt, delivered packet and reviewed
+  parent. Require a matching full opening receipt, active session binding, issued checkout
+  and work episode. Recheck the binding and delivery after GitHub responds. A recovered read
+  cannot adopt a PR, update Inspector observations, or grant a creation or edit exemption.
 - The adapter itself never talks to a provider. The GitHub Inspector poller records observations, and
   `inspector_prs.observed_head_sha` / `observed_state` / `head_ref_name` are the durable form
   of what it saw. A second poll loop would double the API cost of every open pull request to

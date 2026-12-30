@@ -28,7 +28,7 @@ import type { Inject } from "./messages.ts";
 import { createRequestReader } from "./request.ts";
 import { V2Store, type BindingRow, type RunRow } from "./store.ts";
 import { V2_TIMES } from "./times.ts";
-import { bindingState, bindingSummary } from "./view.ts";
+import { bindingState } from "./view.ts";
 
 // V2 behind the router both engines share (phased-plan.md, section 5.1). What isn't built yet
 // answers with its line in `doors.ts`.
@@ -43,7 +43,7 @@ export interface WorkflowsV2Options {
   /** Answers about pull request text as for a session without a workflow, until V2 writes its own. */
   pullRequests: WorkflowPullRequestPort;
   /** Tests put their own judge, copies, clock or store here. */
-  parts?: Partial<Pick<EngineDeps, "store" | "files" | "takeCopy" | "readRequest" | "members" | "now" | "skipPassedJudges">>;
+  parts?: Partial<Pick<EngineDeps, "store" | "files" | "takeCopy" | "readRequest" | "members" | "now" | "skipPassedJudges" | "tend">>;
 }
 
 export class WorkflowsV2 implements WorkflowEnginePort {
@@ -71,6 +71,7 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       members: parts.members ?? { judge: createJudge({ store, evidence, files: this.files, schedule: options.schedule }) },
       now: parts.now,
       skipPassedJudges: parts.skipPassedJudges,
+      tend: parts.tend,
     });
     this.bound = new V2Bindings({ engine: this.run, canBindSession: options.canBindSession });
     this.run.publishBinding = (bindingId) => this.bound.publish(bindingId);
@@ -120,11 +121,15 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       switch (event.type) {
         case "session_upsert": return this.bound.follow(event.session);
         case "session_remove": return this.bound.left(event.id);
-        case "task_upsert": return this.bound.taskEnded(event.task);
+        case "task_upsert":
+          this.bound.taskEnded(event.task);
+          return this.bound.taskMoved(event.task);
         case "task_remove": return this.bound.taskEnded({ id: event.id, status: "cancelled" });
         default:
       }
     }));
+    this.stopWatching.push(registry.onDriverTurnDone(({ sessionId, failure }) => this.run.tend.turnDone(sessionId, failure)));
+    this.stopWatching.push(registry.onTurnStopped((sessionId) => this.run.tend.turnStopped(sessionId)));
     // Nothing is judged, typed or ended before the sessions are known again.
     this.stopWatching.push(registry.onSessionsObserved(() => {
       this.bound.reconcile();
@@ -210,8 +215,7 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   bindings() { return this.store.activeBindings().map((binding) => this.bound.wire(binding)); }
 
   bindingSummaries() {
-    return this.store.activeBindings().map((binding) =>
-      bindingSummary(binding, this.store.latestRunOf(binding.id), this.run.named(binding.workflowVersionId)));
+    return this.store.activeBindings().map((binding) => this.bound.summary(binding));
   }
 
   checkout(bindingId: string): string | null {

@@ -3379,6 +3379,17 @@ export class Registry extends EventEmitter {
     return () => this.off("driver_turn_done", fn);
   }
 
+  /** The operator stopped a session's running turn. Whatever it ends with is no failure of its own. */
+  noteTurnStopped(sessionId: string): void {
+    this.emit("turn_stopped", sessionId);
+  }
+
+  /** Listeners must not throw. */
+  onTurnStopped(fn: (sessionId: string) => void): () => void {
+    this.on("turn_stopped", fn);
+    return () => this.off("turn_stopped", fn);
+  }
+
   /** Internal Inspector-to-workflow wakeup. This is deliberately not browser SSE. */
   onInspectionUpdated(fn: (e: InspectionUpdated) => void): () => void {
     this.on("inspection_updated", fn);

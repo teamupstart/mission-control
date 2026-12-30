@@ -24,6 +24,10 @@ export interface DecideResult {
   /** Why it asks, while `state` is `asking`. */
   error: string | null;
   finishedAt: number | null;
+  /** Skipped because it couldn't run at all, whatever the reason was. */
+  unavailable?: boolean;
+  /** Its pass from an earlier round still stood, so it wasn't asked. */
+  reused?: boolean;
 }
 
 export interface DecideFacts {
@@ -42,6 +46,8 @@ export interface DecideFacts {
   skipPassedJudges: boolean;
   /** The task's last open pull request was merged. */
   merged: boolean;
+  /** You let the run go on although no judge could look at this round. */
+  unreviewed?: boolean;
 }
 
 export type Action =
@@ -107,9 +113,15 @@ export function decide(facts: DecideFacts): Action[] {
 
   if (walk.failed.length > 0) return sendBack(facts, walk.failed);
 
+  // The run leaves its judges here. If none of them could look, only you can say that's fine.
+  if (!facts.accepted && !facts.unreviewed && noJudgeRan(facts, mine)) {
+    return [{ do: "open_card", card: "no_judge", nodeId: null, reason: null }];
+  }
+
   const step = walk.dueSteps[0];
   if (step) return [{ do: "start", nodeId: step.nodeId }];
 
+  if (facts.unreviewed) return [{ do: "finish", result: "not_reviewed", note: null }];
   if (facts.accepted) return [{ do: "finish", result: "accepted", note: null }];
   const noted = walk.setAside.length > 0
     || [...mine.values()].some((row) => row.outcome === "skipped")
@@ -168,6 +180,15 @@ function latestStep(facts: DecideFacts, mine: ReadonlyMap<string, DecideResult>)
   const steps = [...mine.values()].filter((row) => row.state === "done" && facts.members[row.nodeId]?.kind === "step");
   steps.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
   return steps[0]?.nodeId ?? null;
+}
+
+/** Whether judges were due in this round and not one of them could run. A pass that still stands wasn't due. */
+function noJudgeRan(facts: DecideFacts, mine: ReadonlyMap<string, DecideResult>): boolean {
+  const due = [...mine.values()].filter((row) => {
+    const member = facts.members[row.nodeId];
+    return member?.kind === "judge" && member.mayAsk && !member.off && !row.reused;
+  });
+  return due.length > 0 && due.every((row) => row.unavailable === true);
 }
 
 /** Whether every judge of the workflow has had its say in this round without objecting. */

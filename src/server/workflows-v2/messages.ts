@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { awaitsOperator, settledIdle } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import type { Finding } from "@shared/workflow-v2/details.ts";
@@ -9,14 +10,19 @@ import { workflowV2Ledger } from "../delivery-ledgers.ts";
 import { sessionMessages } from "../harness/index.ts";
 import { confirmReservedInjection, injectionFingerprint, releaseInjection, reserveInjection } from "../injections.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
+import { REPEATED } from "./instructions.ts";
 import { getWorkflowPolicy } from "./library.ts";
 import type { BindingRow, MessageRow, V2Store } from "./store.ts";
-import { V2_TIMES } from "./times.ts";
+import { V2_TIMES, backoff } from "./times.ts";
 
 // Everything V2 types into a session. A message is a row before it is typed: `waiting` until the
-// session can take it, `sending` from just before the first key, and then `sent` or `unsure`.
+// session can take it, `sending` from just before the first key, and then `sent` or `unsure`. An
+// unsure one is sent once more when nothing shows that it arrived.
 
 export type Inject = typeof injectPrompt;
+
+/** A reminder is only a courtesy. After this many refusals the work is submitted without it. */
+const REMINDER_TRIES = 3;
 
 export interface MessagesDeps {
   store: V2Store;
@@ -83,9 +89,38 @@ export class V2Messages {
     this.deps.store.messages.remove("run_id = ? AND state = 'waiting'", runId);
   }
 
+  /** Forget what was still to be said to this session before its first round. */
+  dropEarly(bindingId: string): void {
+    this.deps.store.messages.remove("binding_id = ? AND run_id IS NULL AND state = 'waiting'", bindingId);
+  }
+
+  /** The session goes on by itself, so nobody has to tell it to. */
+  dropContinue(bindingId: string): void {
+    this.deps.store.messages.remove("binding_id = ? AND kind = 'continue' AND state = 'waiting'", bindingId);
+  }
+
+  /** What V2 is still trying to say to this session, or null. */
+  open(binding: BindingRow): MessageRow | null {
+    const { messages } = this.deps.store;
+    const waiting = messages.first("binding_id = ? AND state IN ('waiting', 'sending') ORDER BY created_at, rowid", binding.id);
+    if (waiting) return waiting;
+    const newest = messages.first("binding_id = ? ORDER BY created_at DESC, rowid DESC", binding.id);
+    return newest?.state === "unsure" && this.wanted(newest) ? newest : null;
+  }
+
+  /** The newest message this session was sent, or null. */
+  lastSent(bindingId: string): MessageRow | null {
+    return this.deps.store.messages.first("binding_id = ? AND sent_at IS NOT NULL ORDER BY sent_at DESC, rowid DESC", bindingId);
+  }
+
   /** A restart in the middle of a write: the message may or may not have arrived. */
   recover(): void {
     for (const message of this.deps.store.messages.all("state = 'sending'")) {
+      // The anchor is written just before the first key. Without one, nothing was typed.
+      if (!message.anchor) {
+        this.update(message, { state: "waiting", sessionId: null });
+        continue;
+      }
       this.update(message, { state: "unsure" });
       this.deps.store.event(message.bindingId, message.runId, "message_unsure",
         "Mission Control restarted while it was sending a message, so it may not have arrived.", this.now());
@@ -95,6 +130,7 @@ export class V2Messages {
   /** Try every message whose session can take it now. One per session at a time. */
   pump(): void {
     if (this.stopped) return;
+    this.settleUnsure();
     const asked = new Set<string>();
     for (const message of this.deps.store.messages.all("state = 'waiting' ORDER BY created_at, rowid")) {
       if (asked.has(message.bindingId) || this.typing.has(message.bindingId)) continue;
@@ -103,10 +139,13 @@ export class V2Messages {
       const binding = this.deps.store.bindings.get(message.bindingId);
       const session = binding ? this.sessionOf(binding) : null;
       if (!binding) continue;
+      if (!this.wanted(message)) {
+        this.deps.store.messages.remove("id = ?", message.id);
+        continue;
+      }
       // It may have waited a while. What you switched off since then counts, not how it was then.
       if (deliveryBlocked(binding, session)) {
-        this.update(message, { state: "preview" });
-        this.deps.changed(binding.id);
+        this.onlyShow(message);
         continue;
       }
       if (this.held(session) || !session) continue;
@@ -120,12 +159,79 @@ export class V2Messages {
     }
   }
 
+  /** You read findings on the run page. A reminder or a "go on" has no reader there. */
+  private onlyShow(message: MessageRow): void {
+    if (message.kind === "findings" || message.kind === "step") this.update(message, { state: "preview" });
+    else this.deps.store.messages.remove("id = ?", message.id);
+    if (message.kind === "reminder") this.deps.store.bindings.update(message.bindingId, { remindedAt: null });
+    this.deps.changed(message.bindingId);
+  }
+
+  /** Whether the session still has a use for this message. */
+  private wanted(message: MessageRow): boolean {
+    const { store } = this.deps;
+    if (message.kind === "continue" && store.bindings.get(message.bindingId)?.turnFailure == null) return false;
+    if (!message.runId) return store.latestRunOf(message.bindingId) === null;
+    const run = store.runs.get(message.runId);
+    return run !== null && run.round === message.round && (run.state === "working" || run.state === "step");
+  }
+
+  /**
+   * Messages that may not have arrived. Anything the session did since then means it did. If the
+   * session has been idle and its transcript is as long as it was, a second copy is sent.
+   */
+  private settleUnsure(): void {
+    const { store } = this.deps;
+    const newest = store.messages.all(
+      `state = 'unsure' AND binding_id IN (SELECT id FROM workflow2_bindings WHERE state = 'active')
+        AND rowid = (SELECT MAX(later.rowid) FROM workflow2_messages later WHERE later.binding_id = workflow2_messages.binding_id)`,
+    );
+    for (const message of newest) {
+      const binding = store.bindings.get(message.bindingId);
+      if (!binding || this.typing.has(binding.id) || !this.wanted(message)) continue;
+      const session = this.sessionOf(binding);
+      if (deliveryBlocked(binding, session)) {
+        this.onlyShow(message);
+        continue;
+      }
+      if (!session) continue;
+      const typedAt = message.anchor?.deliveredAt ?? message.updatedAt;
+      // Another session's work says nothing about a message this one was sent.
+      const active = session.id === message.sessionId && (session.lastActivity ?? 0) > typedAt;
+      if (active || grew(message)) {
+        this.update(message, { state: "sent", sentAt: typedAt });
+        store.event(binding.id, message.runId, "message_arrived", "The session went on after the message, so it has arrived.", this.now());
+        this.deps.changed(binding.id);
+        continue;
+      }
+      if (this.held(session)) continue;
+      const at = this.now();
+      store.messages.insert({
+        ...message, id: randomUUID(), sessionId: null, state: "waiting", anchor: null, createdAt: at, updatedAt: at,
+        ...repeated(message.text),
+        // The first repeat goes at once. If that one gets lost too, the gaps grow.
+        nextAt: message.tries > 1 ? at + this.gap(message.tries - 1) : null,
+      });
+      store.event(binding.id, message.runId, "message_repeated", "Nothing shows that the message arrived, so it is sent again.", at);
+      this.deps.changed(binding.id);
+    }
+  }
+
+  private gap(tries: number): number {
+    return backoff(tries, V2_TIMES.messageRetry(), V2_TIMES.messageRetryMax());
+  }
+
   /** Why nothing is typed into this session right now, or null when it can take a message. */
   held(session: Session | null): V2Wait | null {
     if (!session || session.state === "exited" || session.state === "stopping") return "no_session";
     if (session.pause) return "session_paused";
-    if (awaitsOperator(session) || this.deps.registry.completionHeldByQuestion(session)) return "session_question";
+    if (this.asksYou(session)) return "session_question";
     return settledIdle(session, this.now(), V2_TIMES.settle()) ? null : "message";
+  }
+
+  /** Something is open between you and this session, snoozed or not. A run's own card isn't. */
+  asksYou(session: Session): boolean {
+    return awaitsOperator(session) || this.deps.registry.completionHeldByQuestion(session);
   }
 
   typingInto(bindingId: string): boolean {
@@ -195,14 +301,36 @@ export class V2Messages {
       // Nothing was typed. It is tried again, unless the run it belongs to is over.
       if (reserved) releaseInjection(session.id, message.text);
       workflowV2Ledger.release(binding.noteKey, message.id);
-      this.update(message, { state: "waiting", sessionId: null, nextAt: this.now() + V2_TIMES.messageRetry() });
+      const tries = message.tries + 1;
+      this.update(message, { state: "waiting", sessionId: null, nextAt: this.now() + this.gap(tries) });
       if (this.runIsOver(message)) this.drop(message.runId!);
+      else if (message.kind === "reminder" && tries >= REMINDER_TRIES) {
+        store.messages.remove("id = ?", message.id);
+        store.event(message.bindingId, message.runId, "reminder_skipped",
+          `The session couldn't be reminded: ${result.error ?? "it didn't take the message"}.`, this.now());
+      }
       return;
     }
     this.update(message, { state: "unsure" });
     store.event(message.bindingId, message.runId, "message_unsure",
       `A message may not have arrived: ${result.error ?? "the terminal didn't answer"}.`, this.now());
   }
+}
+
+/** Whether the session's transcript is longer than when this was typed. */
+function grew(message: MessageRow): boolean {
+  const { transcriptPath = null, transcriptOffset = null } = message.anchor ?? {};
+  if (transcriptPath === null || transcriptOffset === null) return false;
+  try {
+    return statSync(transcriptPath).size > transcriptOffset;
+  } catch {
+    return false;
+  }
+}
+
+function repeated(text: string): Pick<MessageRow, "text" | "fingerprint"> {
+  const again = text.endsWith(REPEATED) ? text : `${text}\n\n${REPEATED}`;
+  return { text: again, fingerprint: injectionFingerprint(again) };
 }
 
 /**

@@ -5,13 +5,14 @@ import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry
 import type { LlmImageInput, LlmRunner, LlmRunnerId, LlmToolGrant } from "@shared/llm.ts";
 import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import type { Finding } from "@shared/workflow-v2/details.ts";
-import type { PersonaSnapshot, WorkflowNodeExecutionOverride } from "@shared/workflow.ts";
+import type { PersonaExecutionView, PersonaSnapshot, WorkflowNodeExecutionOverride } from "@shared/workflow.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { envVar } from "@shared/harness-runtime.mjs";
 import { setSpendVerdict } from "../../db.ts";
 import { isolatedGitEnvironment } from "../../git/worktree-tree.ts";
 import { LiveRunDraining } from "../../live-run.ts";
 import { llmRunner } from "../../llm/index.ts";
+import { isPromptOverflow, isUsageExhaustion, usageFallbackRunner } from "../../llm/provider-failure.ts";
 import type { ReviewScheduler } from "../../llm/review-scheduler.ts";
 import { parseModelReply, runStructured, type ModelReplyMiss } from "../../llm/structured.ts";
 import { readStandardsFromGitTree } from "../../standards.ts";
@@ -20,10 +21,10 @@ import { copiedFile } from "../copy.ts";
 import { splitPatch, type FilePatch } from "../diff-text.ts";
 import type { V2Evidence } from "../evidence.ts";
 import type { V2Files } from "../files.ts";
-import { resolveWorkflowNodeExecution } from "../library.ts";
+import { resolvePersonaExecution, resolveWorkflowNodeExecution } from "../library.ts";
+import { providerAnswered, providerFailed, retryAt } from "../outage.ts";
 import { judgePrompt, type PromptInput, type PromptRepo } from "../prompt.ts";
 import type { CopyRepo, ResultRow, V2Store } from "../store.ts";
-import { V2_TIMES } from "../times.ts";
 import type { MemberOutcome, RoundContext, StageMember } from "./member.ts";
 
 const TIMEOUT_MS = Number(envVar("WORKFLOW_PERSONA_TIMEOUT_MS") ?? 600_000);
@@ -88,10 +89,21 @@ export interface JudgeDeps {
   runner?: (id: LlmRunnerId) => LlmRunner;
   resolve?: typeof resolveWorkflowNodeExecution;
   canOpenFiles?: () => boolean;
+  /** Who reviews when Claude is out of usage, or null when nobody does. */
+  fallback?: (runner: LlmRunnerId) => PersonaExecutionView | null;
   now?: () => number;
 }
 
-/** One judge: one model call, whose verdict is its result. */
+/** Codex, while its setting is on. The same switch V1's judges follow. */
+function usageFallback(runner: LlmRunnerId): PersonaExecutionView | null {
+  const other = featureEnabled("workflow-persona-model-fallback") ? usageFallbackRunner(runner) : null;
+  return other && resolvePersonaExecution({ runner: other, model: null });
+}
+
+/** How often a prompt that is too long for the model is cut in half. */
+const MOST_HALVED = 2;
+
+/** One judge: one model call, whose verdict is its result. What stops the call is handled here. */
 export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise<void> } {
   const now = deps.now ?? Date.now;
   const calls = new Map<string, { stop: AbortController; done: Promise<void> }>();
@@ -103,7 +115,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
       .catch((error: unknown): MemberOutcome | null => {
         // The daemon is stopping. The row stays as it is, and the judge is asked again after it.
         if (error instanceof LiveRunDraining || stop.signal.aborted) return null;
-        return failed(error instanceof Error ? error.message : String(error));
+        return tryLater(row, round, null, now(), error instanceof Error ? error.message : String(error));
       })
       .then((outcome) => {
         calls.delete(row.id);
@@ -112,44 +124,74 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
     calls.set(row.id, { stop, done });
   };
 
-  const failed = (error: string): MemberOutcome => ({ is: "retry", at: now() + V2_TIMES.judgeRetry(), error });
+  /**
+   * It couldn't run. It is tried again until the retries are used up, and then it is skipped with
+   * a note. `provider` is null when the call never reached one.
+   */
+  function tryLater(row: ResultRow, round: RoundContext, provider: LlmRunnerId | null, startedAt: number, error: string): MemberOutcome {
+    const own = (deps.store.results.get(row.id)?.tries ?? row.tries) + 1;
+    deps.store.results.update(row.id, { tries: own });
+    const at = provider === null ? retryAt(own, now()) : providerFailed(deps.store, round.run.id, provider, { startedAt, own }, now());
+    return at === null ? { is: "skipped", unavailable: true, note: `It couldn't run: ${error}` } : { is: "retry", at, error };
+  }
 
   async function judge(row: ResultRow, round: RoundContext, signal: AbortSignal): Promise<MemberOutcome | null> {
     const node = round.version.graph.nodes.find((item) => item.id === row.nodeId);
     if (node?.kind !== "persona") return { is: "skipped", note: "This judge isn't in the workflow any more." };
-    const execution = (deps.resolve ?? resolveWorkflowNodeExecution)(node);
-    const runner = (deps.runner ?? llmRunner)(execution.runner.id);
-    deps.store.results.update(row.id, {
-      state: "running", tries: row.tries + 1, nextAt: null, runner: execution.runner.id, model: execution.model.id, updatedAt: now(),
-    });
-    const { prompt, images, grant, note } = await gather(row, round, node, runner);
-    if (signal.aborted) return null;
-    let callId = "";
-    const result = await deps.schedule(() => runStructured(
-      (request) => {
-        callId = randomUUID();
-        return runner.run(request, {
-          signal,
-          role: "workflow:persona",
-          model: execution.model.id,
-          ...(execution.effort?.level ? { effort: execution.effort.level } : {}),
-          timeoutMs: TIMEOUT_MS,
-          images,
-          ...(grant ? { grant } : {}),
-          spendContext: spend(round, node, row, callId),
-        });
-      },
-      prompt, readVerdict, node.persona.name, undefined, { deferOnDrain: true },
-    ), undefined, { signal });
-    if (result.kind === "failed") return result.cause === "cancelled" ? null : failed(result.reason);
-    setSpendVerdict(callId, result.value.verdict);
-    if (result.value.verdict === "pass") {
-      return { is: "passed", summary: result.value.summary, ...(note ? { note } : {}) };
+    let execution = (deps.resolve ?? resolveWorkflowNodeExecution)(node);
+    let halved = 0;
+    const notes: string[] = [];
+    for (;;) {
+      const provider = execution.runner.id;
+      const runner = (deps.runner ?? llmRunner)(provider);
+      deps.store.results.update(row.id, { state: "running", nextAt: null, runner: provider, model: execution.model.id, updatedAt: now() });
+      const { prompt, images, grant, note } = await gather(row, round, node, runner, halved);
+      if (signal.aborted) return null;
+      const startedAt = now();
+      const { model, effort } = execution;
+      let callId = "";
+      const result = await deps.schedule(() => runStructured(
+        (request) => {
+          callId = randomUUID();
+          return runner.run(request, {
+            signal,
+            role: "workflow:persona",
+            model: model.id,
+            ...(effort?.level ? { effort: effort.level } : {}),
+            timeoutMs: TIMEOUT_MS,
+            images,
+            ...(grant ? { grant } : {}),
+            spendContext: spend(round, node, row, callId),
+          });
+        },
+        prompt, readVerdict, node.persona.name, undefined, { deferOnDrain: true },
+      ), undefined, { signal });
+
+      if (result.kind === "ok") {
+        providerAnswered(deps.store, round.run.id, provider);
+        setSpendVerdict(callId, result.value.verdict);
+        if (result.value.verdict === "fail") return { is: "failed", summary: result.value.summary, findings: result.value.findings };
+        if (halved > 0) notes.push(`The work was too long for ${node.persona.name}'s model, so it reviewed a shortened version.`);
+        if (note) notes.push(note);
+        return { is: "passed", summary: result.value.summary, ...(notes.length > 0 ? { note: notes.join(" ") } : {}) };
+      }
+      if (result.cause === "cancelled") return null;
+      if (isPromptOverflow(result.reason)) {
+        halved += 1;
+        if (halved <= MOST_HALVED) continue;
+        // The same prompt would be refused again, so there is nothing to wait for.
+        return { is: "skipped", unavailable: true, note: "The work is too long for its model, even shortened." };
+      }
+      const other = isUsageExhaustion(result.reason) ? (deps.fallback ?? usageFallback)(provider) : null;
+      if (!other || other.runner.id === provider) {
+        return tryLater(row, round, provider, startedAt, result.reason.replace(`${node.persona.name} failed: `, ""));
+      }
+      notes.push(`${node.persona.name} ran on ${(deps.runner ?? llmRunner)(other.runner.id).label}, because ${runner.label} is out of usage.`);
+      execution = other;
     }
-    return { is: "failed", summary: result.value.summary, findings: result.value.findings };
   }
 
-  async function gather(row: ResultRow, round: RoundContext, node: JudgeNode, runner: LlmRunner): Promise<{
+  async function gather(row: ResultRow, round: RoundContext, node: JudgeNode, runner: LlmRunner, halved: number): Promise<{
     prompt: string; images: LlmImageInput[]; grant: LlmToolGrant | null; note: string | null;
   }> {
     const copy = round.round.copies.at(-1);
@@ -185,6 +227,12 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
       });
     }
 
+    // Images take room in the prompt too. The newest ones show the work as it is now.
+    for (const image of images.splice(0, images.length - Math.ceil(images.length / 2 ** halved))) {
+      const [item] = items.splice(items.findIndex((candidate) => candidate.kind === "image"), 1);
+      gone.push(`${item?.label ?? image.id}: the prompt was too long for this image.`);
+    }
+
     const results = deps.store.resultsOf(round.run.id);
     const member = round.run.members[row.nodeId];
     const { text: prompt } = judgePrompt({
@@ -210,7 +258,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
           round: result.round, outcome: result.outcome === "passed" ? "you passed it" : "you sent it back",
           summary: result.summary ?? "", findings: result.findings,
         })),
-    });
+    }, halved);
     const roots = repos.flatMap((repo) => (repo.folder ? [repo.folder] : []));
     return {
       prompt,
@@ -243,7 +291,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
     return {
       slot: repo.slot, name: repo.name, note: repo.note, files: repo.files, patches: ordered, texts,
       standards: standards.docs.map((doc) => ({ path: doc.path, text: doc.text })),
-      omittedBytes: repo.omittedBytes, folder: opens ? repo.root : null,
+      omittedBytes: repo.omittedBytes, folder: opens && repo.commit ? repo.root : null,
     };
   }
 

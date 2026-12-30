@@ -20,7 +20,7 @@ export function WorkflowV2RunPage(props: RunPageProps): React.JSX.Element {
 }
 
 function RunPage({ runId, updatedAt, sessions, onOpenSession, onSelectRun }: RunPageProps): React.JSX.Element {
-  const { details, error, refused, busy, act } = useWorkflowV2Run(runId, updatedAt, onSelectRun);
+  const { details, error, refused, clearRefused, busy, act } = useWorkflowV2Run(runId, updatedAt, onSelectRun);
   const session = sessions.find((item) => item.id === details?.binding.sessionId) ?? null;
   const problem = refused ?? error;
   return (
@@ -32,7 +32,7 @@ function RunPage({ runId, updatedAt, sessions, onOpenSession, onSelectRun }: Run
           {V2_RUN_SECTIONS.map(({ id, Section }) => (
             <Section
               key={id} details={details} session={session} busy={busy} refused={refused}
-              act={act} onOpenSession={onOpenSession}
+              clearRefused={clearRefused} act={act} onOpenSession={onOpenSession}
             />
           ))}
         </article>

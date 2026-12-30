@@ -17,7 +17,7 @@ function limitWords(member: V2MemberView): string | null {
 }
 
 /** The workflow's stages in order, with what each judge and Command said in the newest round. */
-export function StagesSection({ details, busy, refused, act }: V2SectionProps): React.JSX.Element | null {
+export function StagesSection({ details, busy, refused, clearRefused, act }: V2SectionProps): React.JSX.Element | null {
   const [guiding, setGuiding] = useState<string | null>(null);
   if (details.stages.length === 0) return null;
   const open = v2RunIsOpen(details.state);
@@ -30,7 +30,7 @@ export function StagesSection({ details, busy, refused, act }: V2SectionProps): 
       <>
         {can("feedback") && (
           <Tooltip label={`Tell ${member.name} what matters most in every later round of this run`}>
-            <button type="button" className="btn" aria-label={`Critical feedback for ${member.name}`} disabled={busy !== null} onClick={() => setGuiding(member.nodeId)}>
+            <button type="button" className="btn" aria-label={`Critical feedback for ${member.name}`} disabled={busy !== null} onClick={() => { clearRefused(); setGuiding(member.nodeId); }}>
               Critical feedback
             </button>
           </Tooltip>

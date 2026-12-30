@@ -45,7 +45,7 @@ function details(state: V2RunState, over: Partial<WorkflowV2RunDetails> = {}): W
 }
 
 const markup = (of: WorkflowV2RunDetails): string => V2_RUN_SECTIONS.map(({ Section }) => renderToStaticMarkup(withOverlayHost(
-  <Section details={of} session={null} busy={null} refused={null} act={async () => true} onOpenSession={() => {}} />,
+  <Section details={of} session={null} busy={null} refused={null} clearRefused={() => {}} act={async () => true} onOpenSession={() => {}} />,
 ))).join("\n");
 const plain = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, "\"").replace(/\s+/g, " ").trim();
 const buttons = (html: string): string[] => [...html.matchAll(/<button[^>]*>(.*?)<\/button>/gs)].map((match) => plain(match[1]!)).filter(Boolean);

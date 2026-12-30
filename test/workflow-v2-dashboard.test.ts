@@ -32,7 +32,7 @@ const details = (f: V2Fixture): WorkflowV2RunDetails => f.v2.run.details(f.run()
 
 /** The run page as text: every section, in order, without its tags. */
 function page(f: V2Fixture): string {
-  const props = { details: details(f), session: f.session(), busy: null, refused: null, act: async () => true, onOpenSession: () => {} };
+  const props = { details: details(f), session: f.session(), busy: null, refused: null, clearRefused: () => {}, act: async () => true, onOpenSession: () => {} };
   return V2_RUN_SECTIONS.map(({ Section }) => renderToStaticMarkup(createElement(Section, props))).join("\n")
     .replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 }

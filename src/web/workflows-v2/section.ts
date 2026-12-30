@@ -13,6 +13,8 @@ export interface V2SectionProps {
   busy: V2RunAction | null;
   /** Why the last action didn't work. The page shows it, and so does a dialog that covers the page. */
   refused: string | null;
+  /** Forget it. Call this when a dialog opens, so it never shows why something else didn't work. */
+  clearRefused: () => void;
   act: V2Act;
   onOpenSession: (id: string) => void;
 }

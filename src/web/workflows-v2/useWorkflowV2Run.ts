@@ -11,6 +11,7 @@ export function useWorkflowV2Run(runId: string, updatedAt: number, onSelectRun: 
   error: string | null;
   /** Why the last action didn't work. */
   refused: string | null;
+  clearRefused: () => void;
   busy: V2RunAction | null;
   act: V2Act;
 } {
@@ -59,5 +60,5 @@ export function useWorkflowV2Run(runId: string, updatedAt: number, onSelectRun: 
     }
   };
 
-  return { details, error, refused, busy, act };
+  return { details, error, refused, clearRefused: () => setRefused(null), busy, act };
 }

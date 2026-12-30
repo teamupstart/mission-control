@@ -210,17 +210,17 @@ struct Recognizer {
     }
 
     /// Writes the custom words the rescorer proposed into the transcript, under the same guards the
-    /// daemon keeps: never over Cancel or a focus verb, the separator word or a roster name, never
+    /// daemon keeps: never over Cancel or a focus verb, the separator word, the wake word or a roster name, never
     /// inside the opening address, and only where the proposal names the words it replaces. The
     /// word keeps its own spelling, and the heard words' outer punctuation.
-    static func applyCustomWords(_ proposals: [WordReplacement], roster: [String], separator: String?,
+    static func applyCustomWords(_ proposals: [WordReplacement], roster: [String], separator: String?, wakeWord: String? = nil,
                                  protecting protected: Range<Int>?, deferInboxRewrite: Bool = false, checkInboxRewrite: InboxRewriteCheck? = nil,
                                  text: inout String, words: inout [TimedWord]) async {
         guard !proposals.isEmpty,
               text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") == words.map(\.text).joined(separator: " ")
         else { return }
         let names = Set(roster.flatMap { $0.split(whereSeparator: { $0.isWhitespace }).map { core($0) } })
-        let blocked = guardWords.union(names).union(separator.map { [core($0)] } ?? [])
+        let blocked = guardWords.union(names).union([separator, wakeWord].compactMap { $0.map { core($0) } })
         var accepted: [WordReplacement] = []
         for proposal in proposals {
             let range = proposal.range
@@ -313,6 +313,35 @@ struct Recognizer {
         let word = bare(index)
         if word == focusVerb { return true }
         return switchVerbs.contains(word) && index + 1 < words.count && toForms.contains(bare(index + 1))
+    }
+
+    /// How many words at the start of a phrase the daemon searches for the wake word (`VOICE_WAKE_WORD_WINDOW`).
+    static let wakeWordWindow = 3
+
+    /// Where a phrase's address starts: the first word, or the word after the wake word while one is
+    /// required. Nil when the wake word is not there with its own spelling. The daemon may still
+    /// recognize it by sound, so nothing in that phrase is taken for a misheard name.
+    static func addressStart(_ words: [TimedWord], wakeWord: String?) -> Int? {
+        guard let wakeWord else { return 0 }
+        return words.prefix(wakeWordWindow).firstIndex { bareWord($0.text) == bareWord(wakeWord) }.map { $0 + 1 }
+    }
+
+    /// Corrects a misheard name where the phrase's address starts. After a wake word, the rest of the phrase is
+    /// corrected under the same rules as a whole phrase, and the words up to the wake word stay as heard.
+    static func applyAddressCorrection(_ name: String, in range: Range<Int>, roster: [String], separator: String?, wakeWord: String?,
+                                       deferInboxRewrite: Bool = false, checkInboxRewrite: InboxRewriteCheck? = nil,
+                                       text: inout String, words: inout [TimedWord]) async {
+        guard let start = addressStart(words, wakeWord: wakeWord), range.lowerBound == start, range.upperBound <= words.count else { return }
+        let parts = text.split(maxSplits: start, whereSeparator: { $0.isWhitespace })
+        guard parts.count == start + 1, parts.prefix(start).map(String.init) == words.prefix(start).map(\.text),
+              let first = parts[start].firstIndex(where: { !$0.isWhitespace }) else { return }
+        let lead = text[..<first]
+        var rest = String(text[first...])
+        var restWords = Array(words[start...])
+        await applyAddressCorrection(name, in: 0..<range.count, roster: roster, separator: separator,
+                                     deferInboxRewrite: deferInboxRewrite, checkInboxRewrite: checkInboxRewrite, text: &rest, words: &restWords)
+        text = lead + rest
+        words.replaceSubrange(start..., with: restWords)
     }
 
     static func applyAddressCorrection(_ name: String, in range: Range<Int>, roster: [String], separator: String? = nil,
@@ -574,7 +603,7 @@ struct Recognizer {
         return aligned
     }
 
-    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String? = nil, deferInboxRewrite: Bool = false,
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String? = nil, wakeWord: String? = nil, deferInboxRewrite: Bool = false,
                     onAddressSuggestion: ((String, Range<Int>) -> Void)? = nil) async throws -> Utterance? {
         var decoder = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
         let result = try await asr.transcribe(segment.samples, decoderState: &decoder)
@@ -592,17 +621,20 @@ struct Recognizer {
             TimedWord(text: $0.word, startMs: $0.startTime * 1000, endMs: $0.endTime * 1000)
         }
         let original = Utterance.Transcript(text: text, words: words)
-        let address = boosted?.replacements.first(where: { $0.shouldReplace && $0.wordRange?.lowerBound == 0 })
-        // Custom words first, over the whole phrase but never inside the address the roster may correct.
+        let addressStart = Self.addressStart(words, wakeWord: wakeWord)
+        let address = boosted?.replacements.first(where: { $0.shouldReplace && $0.wordRange?.lowerBound == addressStart })
+        // Custom words first, over the whole phrase but never inside the address the roster may correct, nor in
+        // the words before it, which end with the wake word and are dropped with it.
+        let protected = address?.wordRange.map { 0..<$0.upperBound }
         if let boosting, !boosting.words.isEmpty {
             let proposals = await customWordProposals(boosting, tokens: tokens, samples: segment.samples)
             try Task.checkCancellation()
-            await Self.applyCustomWords(proposals, roster: boosting.roster, separator: separator, protecting: address?.wordRange,
+            await Self.applyCustomWords(proposals, roster: boosting.roster, separator: separator, wakeWord: wakeWord, protecting: protected,
                                         deferInboxRewrite: deferInboxRewrite, checkInboxRewrite: permitsInboxRewrite, text: &text, words: &words)
         }
         if let boosting, let address, let range = address.wordRange, let name = address.replacementWord {
             onAddressSuggestion?(name, range)
-            await Self.applyAddressCorrection(name, in: range, roster: boosting.roster, separator: separator,
+            await Self.applyAddressCorrection(name, in: range, roster: boosting.roster, separator: separator, wakeWord: wakeWord,
                                               deferInboxRewrite: deferInboxRewrite, checkInboxRewrite: permitsInboxRewrite,
                                               text: &text, words: &words)
         }
@@ -612,7 +644,7 @@ struct Recognizer {
 }
 
 extension Recognizer: SegmentTranscriber {
-    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, deferInboxRewrite: Bool) async throws -> Utterance? {
-        try await transcribe(segment, boosting: boosting, separator: separator, deferInboxRewrite: deferInboxRewrite, onAddressSuggestion: nil)
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, wakeWord: String?, deferInboxRewrite: Bool) async throws -> Utterance? {
+        try await transcribe(segment, boosting: boosting, separator: separator, wakeWord: wakeWord, deferInboxRewrite: deferInboxRewrite, onAddressSuggestion: nil)
     }
 }

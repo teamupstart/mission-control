@@ -25,7 +25,7 @@ import { spokenNameLabel, type SpokenName } from "@shared/voice-names.ts";
 import { agentDisplayName, sessionDisplayNameInput } from "@shared/display-name.ts";
 import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
-import { voiceHostTimeUs } from "./host-clock.ts";
+import { ONSET_TRANSIT_MS, voiceHostTimeUs } from "./host-clock.ts";
 import { nothingAfterWakeWord, withoutOpeningWakeWord } from "@shared/voice-wake-word.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
 import { awaitingVoiceHold, heardCaptureMode, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
@@ -118,8 +118,6 @@ export interface PendingVoiceAction extends ActionTime {
   cancel(): void;
 }
 
-// Allow a final Core Audio tap, its 20 ms VAD frame and a loopback POST to arrive.
-const ONSET_TRANSIT_MS = 250;
 // A missing Cancel result must eventually release its countdown reservation.
 const SPEECH_RESULT_TIMEOUT_MS = 35_000;
 const FLUID_DECODE_MARGIN_MS = 30_000; // Closing silence and CPU decoding after capture.
@@ -787,6 +785,19 @@ export class VoiceRouter {
     if (!this.speechCaptures.has(key)) return false;
     const said = spokenWords(words).map(({ word }) => heardForm(word)).filter(word => !isPrefixFillerOrOpener(word));
     return !said.length || (said.length === 1 && "cancel".startsWith(said[0]!));
+  }
+
+  /**
+   * Whether what followed the wake word is no message yet: nothing but hesitation, or only an agent's
+   * name. The name that answers an open “Who is this for?” is an answer.
+   */
+  awaitsMessage(utterance: VoiceUtterance, wakeWord: string, onsetUs: number): boolean {
+    if (nothingAfterWakeWord(utterance.text, wakeWord)) return true;
+    const { roster } = this.state();
+    if (parseVoiceVerbCommand(utterance.text, roster)) return false;
+    const decision = routeUtterance(utterance, { roster: [...roster], prefixRecovery: true, localHold: true,
+      ...this.recipientPicks({ openedAt: utterance.capturedAt, openedAtHostUs: onsetUs }) });
+    return decision.kind === "ignored" && decision.reason === "no-message";
   }
 
   /** Reserve only the action that a cancel at this physical onset could address. */

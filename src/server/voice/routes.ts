@@ -12,6 +12,7 @@ import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { speechCaptureKey } from "./conversation-capture.ts";
+import { joinPhrases, type KeptPhrase } from "./wake-phrases.ts";
 import { VoiceRouter, type VoiceDeliverer, type WakeOutcome } from "./router.ts";
 import { settingsLookup } from "@shared/voice-form-navigation.ts";
 import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
@@ -1117,7 +1118,9 @@ export function registerVoiceUtteranceRoutes(
       // Command recognition and dictation must see the same custom-word corrections.
       let preview = parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined;
       if (wakeWord !== undefined) {
-        const words = woken(preview);
+        const heard = woken(preview);
+        // A phrase that follows a short breath types what came before it too.
+        const words = heard === undefined ? undefined : `${voiceStateStore.wakePhraseLead(owner, revision, speechStartUs)} ${heard}`.trim();
         // Claiming the field lets a countdown go that this phrase may still cancel.
         if (words === undefined || router.awaitingCancel(key, words)) return c.json({ accepted: false });
         if (preview !== undefined) preview = words || undefined;
@@ -1140,6 +1143,7 @@ export function registerVoiceUtteranceRoutes(
       // reports its transcript only after key-up, so its reservation lasts the whole hold.
       router.speechStarted(key, speechStartUs, { held: kind !== "current", direct: kind === "direct",
         formKey: router.formOwner && voiceStateStore.formCaptureId(owner, revision, speechStartUs) });
+      if (wakeWord !== undefined) voiceStateStore.startWakePhrase(owner, revision, speechStartUs);
       // Sherpa reports quiet and audio in order through its transcript endpoint.
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });
@@ -1229,7 +1233,12 @@ export function registerVoiceUtteranceRoutes(
     const received = await parseBody(c, VoiceListenerUtteranceSchema, { strict: true });
     if (!received.ok) return received.res;
     const receivedUtterance = received.data;
-    const corrected = (state = voiceStateStore.routingState()) => correctHeardTranscript(receivedUtterance, state);
+    // The phrase with the wake word that a short breath separated from this one, once it is known to continue it.
+    let first: KeptPhrase | undefined;
+    const corrected = (state = voiceStateStore.routingState()) => {
+      const own = correctHeardTranscript(receivedUtterance, state);
+      return first && startUs !== undefined ? joinPhrases(first, own, startUs) : own;
+    };
     // Capture may have stopped and resumed while the request was in flight or its body was being read.
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled) return disabled;
@@ -1276,6 +1285,11 @@ export function registerVoiceUtteranceRoutes(
       if (disabled) return disabled;
       if (c.req.raw.signal.aborted || !voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
       disposition = classify(disposition.revision);
+    }
+    if (disposition.kind === "current" && voiceStateStore.keptWakePhrase(receivedUtterance.id)) return c.json({ accepted: true });
+    if ((disposition.kind === "current" || disposition.kind === "while-speaking" || disposition.kind === "cut-off") &&
+        startUs !== undefined && onsetUs !== undefined) {
+      first = await voiceStateStore.continueWakePhrase(owner, submitted, onsetUs, receivedUtterance.id, corrected().text);
     }
     if (disposition.kind === "held") c.header(VOICE_HELD_REVISION_HEADER, disposition.revision);
     if (disposition.kind === "cutoff") {
@@ -1452,13 +1466,29 @@ export function registerVoiceUtteranceRoutes(
         return c.json({ accepted: true });
       }
       if (!heldBeforeRelease && onsetUs !== undefined && (!wake || (wake.match === "heard" && utterance.text))) {
-        voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text: utterance.text, final: true }, { woken: true });
+        // The transcript still shows what came before a breath, so only this phrase's own words are new.
+        const text = first ? correctHeardText(receivedUtterance.text, voiceStateStore) : utterance.text;
+        voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text, final: true }, { woken: true });
       }
       // A local hold is speech captured under a verified direct push-to-talk grant and released by its key.
       const localHold = heldBeforeRelease && releaseUs !== undefined;
-      return c.json({ accepted: await router.accept(utterance, { heldBeforeRelease, localHold, startHostUs: startUs, speechStartHostUs: onsetUs,
-        captureKey, dictation: dictation ?? null, onCapacity: retryRelease,
-        ...(wake && { wake: { word: wake.word, match: wake.match, opened: wake.opened, after: wake.after } }) }, state) });
+      const spoken = { startHostUs: first?.startUs ?? startUs, speechStartHostUs: first?.onsetUs ?? onsetUs };
+      const timing = { heldBeforeRelease, localHold, ...spoken, captureKey, onCapacity: retryRelease,
+        ...(wake && { wake: { word: wake.word, match: wake.match, opened: wake.opened, after: wake.after } }) };
+      if (wake?.match === "heard" && spoken.startHostUs !== undefined && spoken.speechStartHostUs !== undefined && onsetUs !== undefined &&
+          router.awaitsMessage(utterance, wake.word, spoken.speechStartHostUs)) {
+        const lastWord = whole.words.at(-1);
+        const phrase = { utterance: whole, startUs: spoken.startHostUs, onsetUs: spoken.speechStartHostUs, lead: utterance.text, afterUs: onsetUs,
+          lastWordUs: Math.min(end * 1000, lastWord ? spoken.startHostUs + lastWord.endMs * 1000 : Infinity) };
+        if (voiceStateStore.keepWakePhrase(owner, submitted, phrase, async () => {
+          const focused = await router.resolveDictation();
+          if (focused !== false) await router.accept(utterance, { ...timing, dictation: focused ?? null });
+        })) {
+          if (captureKey) router.retractPreviews(captureKey);
+          return c.json({ accepted: true });
+        }
+      }
+      return c.json({ accepted: await router.accept(utterance, { ...timing, dictation: dictation ?? null }, state) });
     } finally {
       if (!release && onsetUs !== undefined) voiceStateStore.finishWakePhrase(owner, submitted, onsetUs);
       if (captureKey) router.speechFinished(captureKey);

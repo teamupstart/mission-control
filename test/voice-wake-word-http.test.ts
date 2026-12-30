@@ -563,7 +563,10 @@ test("with a voice form open, the wake word still sends a message, and other wor
 test("with the flag or the switch off, the directive, the voice state and routing are what they were", async t => {
   dashboard(t);
   const plain = ({ revision: _revision, ...rest }: ReturnType<typeof voiceStateStore.directive>) => rest;
-  const on = { directive: plain(voiceStateStore.directive()), state: voiceStateStore.state() };
+  // The wake word itself is the one thing the directive gains while the gate applies.
+  const { wakeWord, ...directive } = plain(voiceStateStore.directive());
+  assert.equal(wakeWord, "Houston");
+  const on = { directive, state: voiceStateStore.state() };
   const off = async (context: string) => {
     assert.deepEqual(plain(voiceStateStore.directive()), on.directive, context);
     assert.deepEqual(voiceStateStore.state(), on.state, context);

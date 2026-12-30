@@ -10,6 +10,7 @@ import { COST_DASHBOARD_FLAG_ID, FEATURE_FLAGS, HERDR_DESKTOP_FLAG_ID, RESIDENT_
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { availableCardCategory, cardEnabled, WhatsNewAckAllSchema, type WhatsNewCard } from "../src/shared/whats-new.ts";
 import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG } from "../src/shared/voice.ts";
+import { VOICE_WAKE_WORD_FLAG } from "../src/shared/voice-wake-word.ts";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
 import { WhatsNew } from "../src/web/components/WhatsNew.tsx";
 import { tempDir } from "./temp-root.mjs";
@@ -108,6 +109,17 @@ test("the cost dashboard announcement waits for its release and preview, and ope
   const enabled = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [COST_DASHBOARD_FLAG_ID]: true } };
   assert.equal(cardEnabled(card, enabled), true);
   assert.equal(availableCardCategory(card, enabled), "cost");
+});
+
+test("the wake word announcement waits for its release and preview, and opens Settings > Voice", () => {
+  const card = WHATS_NEW_CARDS.find(c => c.id === "voice-wake-word-preview");
+  assert.ok(card);
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.10.0").includes(card));
+  assert.ok(releasedCards(WHATS_NEW_CARDS, "2.11.0").includes(card));
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), false);
+  const enabled = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_WAKE_WORD_FLAG]: true } };
+  assert.equal(cardEnabled(card, enabled), true);
+  assert.equal(availableCardCategory(card, enabled), "voice");
 });
 
 test("skipped-version upgrades to 2.6.1 only release the kept 2.6.0 subset and never retired cards", () => {

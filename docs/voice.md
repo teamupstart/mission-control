@@ -752,6 +752,9 @@ For automatic capture the directive's `separator` names the Always-on separator 
 also preserves an opening separator, so “Bagel.” or “bagel Carol, check the build” reaches the
 daemon intact, unless the suggested name is a call sign spelled the same way. A separator edit
 issues a new directive revision with the same capture grant, so the open microphone keeps listening.
+While a [wake word](#wake-word-preview) is required, automatic capture's directive names it in `wakeWord`,
+and an edit to it is live in the same way. The helper then corrects a name right after that word
+instead of at the start of the phrase. A listener too old to know the field ignores it.
 The rest of the decoder transcript, including its punctuation, passes through verbatim.
 Word timings come from the decoder. When a CTC correction changes the word count, the listener
 divides the measured span evenly among the corrected words. Interior boundaries are estimates.
@@ -1068,6 +1071,26 @@ or transcript shows the word.
   later message is dropped.
 - The word alone, or with only “um” after it, does nothing.
 - The next phrase needs the word again.
+- On macOS, a misheard agent name right after the word is corrected, as it is when the name comes first.
+  The listener looks only for the word's exact spelling. When it wrote the word another way it corrects
+  no name in that phrase, and the daemon still matches names by sound. The word itself is never
+  rewritten into a name or a custom word.
+
+**Pausing after the word.** While a message counts down, the listener ends a phrase after half a second
+of silence so that “cancel” is quick. A breath after “Houston” would then split your message in two. So
+a phrase that ends with only the word, or the word and a name, waits for the rest. “Houston”, a breath,
+“Steve, check the build” is one message, and so is “Houston, Steve”, a breath, “check the build”.
+
+- The rest must start within your **End-of-speech delay**, counted from the last word. You can pause more
+  than once, and a cough does not end the wait.
+- “Houston”, a breath, “cancel” stops the countdown.
+- If the next phrase has the word itself, it is a message of its own.
+- If nothing follows in time, the phrase ends as it does without a countdown: nothing for “Houston”, and
+  “Not sent. Say a message after the name.” for “Houston, Steve”.
+- Muting or turning voice off, turning the wake word off, choosing Push-to-talk or another microphone,
+  or a listener restart drops the waiting phrase with no trace.
+
+With no countdown nothing waits this way, because the listener already allows the whole delay.
 
 **What works without the word.** None of these can start a message to another agent.
 
@@ -1105,15 +1128,15 @@ Known gaps in this preview:
 - [Voice practice](#voice-practice) and the speaking hints do not show the word. Typed practice lines
   work without it.
 - An agent can still be given a name that sounds like the word. The word wins.
-- The macOS listener corrects a misheard agent name only when it is the first word of the phrase, so
-  not after the wake word.
-- During a countdown the listener ends a phrase after a shorter silence. “Houston”, a short breath and
-  then the message can arrive as two phrases, and the message is lost.
+- Nobody has measured it with a real voice in a real room. [The microphone
+  check](#wake-word-microphone-check) is needed before the feature leaves preview.
 
 `VoiceStateStore.wakeWordGate()` is the only check of whether the word is needed. By default it answers
 for a phrase still being spoken. `wakeWordGate("finished")` answers for one that has ended, which needs
 the word even if the mode changed while it waited. `matchWakeWord` in `src/shared/voice-wake-word.ts` is
-the only matching rule, and `WakePhrases` holds which unfinished phrases have had the word.
+the only matching rule. `WakePhrases` holds which unfinished phrases have had the word, and the one
+finished phrase that waits for its message.
+[`test/voice-wake-word-pauses.test.ts`](../test/voice-wake-word-pauses.test.ts) covers the wait.
 [`test/voice-wake-word-http.test.ts`](../test/voice-wake-word-http.test.ts) sends each phrase through
 the listener’s routes without the word and records every event, then sends it again with the word.
 
@@ -4408,6 +4431,61 @@ What these runs did not establish:
 - The holdout is small: 66 cases, of which 17 are addresses after a spoken prefix.
 - The listener's roster correction still starts only at the first word, so a misheard name after a
   prefix asks rather than routes; that adjacent change from the scout was not made.
+
+### Wake word measurements
+
+[`e2e/specs/voice-wake-word-recorded.spec.ts`](../e2e/specs/voice-wake-word-recorded.spec.ts) plays
+synthesized speech through the release Swift listener and its speech model into an isolated daemon. It
+records every live transcript, card and Recently heard row, not only the last. Five macOS voices
+speak: Samantha, Daniel, Karen, Moira and Rishi. **These are synthetic voices with no room, microphone or
+other people talking.** The spec needs `MISSION_LONG_VOICE_MODELS` and skips without it.
+
+On December 30, 2026, on a Mac with an Apple M4 Pro and the installed
+`parakeet-v2-ee09c569-ctc110m-accdafd8` models, both tests passed. An earlier run the same day gave the
+same outcome for every clip. Nothing was heard, shown or sent outside a clip.
+
+| What was played | Clips | Did what was expected |
+| --- | --- | --- |
+| Speech without the word, 7 of them opening with an agent's name | 10 | 10 did nothing |
+| “And so we drove all day Houston, Steve, check the logs”, with no pause | 5 | 5 did nothing |
+| The word, an agent's name and a message | 10 | 9 reached the agent |
+| A message with a 0.7-second breath after the word, or after the name, during a countdown | 10 | 10 arrived as one message, to the right agent |
+| The same countdown, without the word | 1 | 1 did nothing |
+
+“Did nothing” means no transcript, card or Recently heard row. No message went to a wrong agent. The
+miss was Rishi's “Houston, Quinn, check the build”, written as “to win, check the bill”, which opened **Who
+is this for?**. One joined message kept its agent but had a word misheard: “logs” as “loves”. For the
+breaths, the listener's own log shows 22 phrases for the 12 clips, so it did cut each of the 10 in two.
+
+`WakeWordTests.testCorrectsNamesAfterTheWakeWordInSynthesizedSpeech` decodes “Houston, Steve, check the
+build” with eight names in the same five voices, with and without the wake word in the directive. The
+name was right in 38 of 40 clips without it and 39 with it (“Rouan” became “Rowan”), and no other word
+changed. “Quinn” as “Kivin” was not corrected. This is one repaired name, so it shows that the correction
+works on audio, not how often it helps. To repeat it, run that test with `MISSION_WAKE_WORD_SPEECH=1`
+and `MISSION_VOICE_MODEL_DIR` set to the model directory.
+
+The [microphone check](#wake-word-microphone-check) covers what this cannot.
+
+#### Wake word microphone check
+
+This is for a person to do, on their own Mac with their own microphone. **It has not been done.** The
+feature needs these results before it leaves preview.
+
+1. Turn on `voice-wake-word` in **Settings > Feature flags > Advanced**.
+2. In **Settings > Voice > Listening**, choose Always-on, turn on **Require a wake word** and keep
+   “Houston”. Start two or more agents with call signs.
+3. In **Settings > Voice > Recently heard**, clear the list. Then leave the dashboard open.
+4. **Talk that is not for voice.** Play 30 minutes of talk radio or a podcast through speakers, at the
+   volume you would normally use. Watch for live transcripts and cards, then read Recently heard. Pass:
+   no message, no card and no transcript. Note any row, near misses included.
+5. **Commands.** From where you normally sit, say 20 commands, such as “Houston, Steve, check the build”.
+   Use every agent, and wait for each card before the next command. Count a command as heard when its
+   card names the right agent. Pass: at least 19 of 20.
+6. Fill in the table, with what voice wrote for every miss.
+
+| Date | Mac and microphone | Talk played | Messages, cards and transcripts (pass: 0) | Commands heard of 20 (pass: 19) | Misses, as voice wrote them |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |
 
 ### Focus command measurements
 

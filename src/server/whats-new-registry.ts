@@ -9,10 +9,19 @@ import {
   WORKFLOW_MCP_AUTHORING_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { VOICE_WAKE_WORD_FLAG } from "@shared/voice-wake-word.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "voice-wake-word-preview",
+    introducedIn: "2.11.0",
+    featureFlag: VOICE_WAKE_WORD_FLAG,
+    title: "Say a word before voice acts",
+    body: "Turn on Require a wake word under Settings > Voice > Listening, and Always-on listening sends a message only when you open with it: “Houston, Steve, check the build.” That keeps everyday talk from starting one by mistake.",
+    action: { label: "Open Voice settings", target: "settings/voice" },
+  },
   {
     id: "cost-dashboard-preview",
     introducedIn: "2.9.0",

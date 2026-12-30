@@ -264,3 +264,44 @@ test("a near miss of the wake word is listed in Recently heard, and the words af
     listener.stop();
   }
 });
+
+test("while a message counts down, a short breath after the wake word does not lose the message", async ({ dashboard: page, daemon }) => {
+  await requireWakeWord(page, daemon);
+  const listener = await beListener(daemon);
+  try {
+    await runningAgent(page, daemon, "Steve");
+    await runningAgent(page, daemon, "Carol");
+    await speak(daemon, "Houston, Carol, run the tests");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    const screen = await recordScreen(page);
+
+    // The listener ended this phrase at the breath, before the message was said.
+    await speak(daemon, "Houston");
+    await page.waitForTimeout(700);
+    const speech = await startSpeech(daemon);
+    await transcriptSample(daemon, { phase: "audio", onset: speech.onset });
+    await transcriptSample(daemon, { phase: "words", onset: speech.onset, text: "Steve, check the" });
+    await expect(transcript(page), "the words after the breath show while they are spoken").toContainText("Steve, check the");
+    await evidence(page, "breath-live-words");
+    expect((await (await speech.finish("Steve, check the build")).json()).accepted).toBe(true);
+    await expect(toTheAgent(page, "Steve")).toContainText("check the build");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    await evidence(page, "breath-one-message");
+    expect((await heard(page, daemon)).map(entry => entry.text)).toEqual(["Steve, check the build", "Carol, run the tests"]);
+
+    // With nothing after the breath, the name alone is answered once the End-of-speech delay is over.
+    await speak(daemon, "Houston, Steve");
+    const notice = page.getByRole("status").filter({ hasText: "Not sent. Say a message after the name." });
+    await expect(notice).toHaveCount(0);
+    await expect(notice).toBeVisible();
+    await evidence(notice, "breath-nothing-followed");
+    // The word alone does nothing, and what comes after the delay needs it again.
+    await speak(daemon, "Houston");
+    await page.waitForTimeout(2600);
+    await speak(daemon, "Steve, deploy the site");
+    await expect(toTheAgent(page, "Steve").filter({ hasText: "deploy" })).toHaveCount(0);
+    expect((await screen()).filter(text => /Houston|deploy/iu.test(text))).toEqual([]);
+  } finally {
+    listener.stop();
+  }
+});

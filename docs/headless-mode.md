@@ -485,7 +485,7 @@ While Headless mode is on, Settings > Keyboard has a **Headless mode, in Claude 
 
 Claude Code's `keybindings.json` is the only place these are stored, and the group names the file it reads. The daemon reads it each time and writes it on each change, so a hand edit shows within a few seconds. A write renames the one entry the row shows, in the `Chat` context, and carries everything else over, through a temporary file and a rename. A second chord you bound to the same screen stays and is listed on the row. A file that is not JSON, or whose shape is not a keybindings file, is reported and left byte for byte as it is.
 
-A key that the file binds to anything else, or unbinds with `null`, or that would start or sit under another chord, is refused and named. **Jump to** moves all its chords or none, and does not bring back a jump you unbound. Keys that cost something are handled by level:
+A key that the file binds to anything else, or unbinds with `null`, or that would start or sit under another chord, is refused and named. **Jump to** moves every chord a jump has, or none of them, and does not bring back a jump you unbound. A single key you added beside a jump's chord stays. A move that would put two commands on one chord is refused. Keys that cost something are handled by level:
 
 | Level | Keys | What happens |
 | --- | --- | --- |

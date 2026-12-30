@@ -57,7 +57,9 @@ test("headless shortcuts: the group edits Claude Code's keybindings file, warns,
   await press("Sessions", "Control+r");
   const confirm = row("Sessions").getByRole("alertdialog");
   await expect(confirm).toContainText(`Replaces Claude Code's "history search"`);
+  await expect(confirm.getByRole("button", { name: "Save anyway" })).toBeFocused();
   await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(capture("Sessions")).toBeFocused();
   expect(chat()["ctrl+r"]).toBeUndefined();
   await press("Sessions", "Control+r");
   await confirm.getByRole("button", { name: "Save anyway" }).click();

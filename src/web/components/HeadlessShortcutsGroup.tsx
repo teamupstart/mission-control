@@ -138,6 +138,14 @@ export function HeadlessShortcutsView({ view, recording, asking, error, onRecord
   );
 }
 
+/** One function for every render, so React calls it only as the button appears. */
+const focusOnOpen = (button: HTMLButtonElement | null) => button?.focus();
+
+/** Puts focus back on the row's recorder before the confirmation holding `from` goes. */
+function focusRecorder(from: HTMLElement): void {
+  from.closest(".kb-row")?.querySelector<HTMLButtonElement>(".kb-capture")?.focus();
+}
+
 function HeadlessRow({ row, value, disabled, recording, asking, onRecord, onReset, onConfirm, onCancel }: {
   row: HeadlessRowDef;
   value: { chord: string | null; others: string[] } | null;
@@ -164,8 +172,13 @@ function HeadlessRow({ row, value, disabled, recording, asking, onRecord, onRese
         {asking && (
           <span className="kb-row-confirm" role="alertdialog" aria-label={`Confirm ${asking.chord} for ${row.label}`}>
             <span>{asking.message}. Save {asking.chord} anyway?</span>
-            <button type="button" className="btn" onClick={() => onConfirm(asking.chord)}>Save anyway</button>
-            <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+            {/* Focused as it opens: it sits before the recorder in the tab order, so Tab would pass it by. */}
+            <Tooltip label={`Bind ${asking.chord} to ${row.label}`}>
+              <button type="button" className="btn" ref={focusOnOpen} onClick={(e) => { focusRecorder(e.currentTarget); onConfirm(asking.chord); }}>Save anyway</button>
+            </Tooltip>
+            <Tooltip label="Keep the current key">
+              <button type="button" className="btn btn-ghost" onClick={(e) => { focusRecorder(e.currentTarget); onCancel(); }}>Cancel</button>
+            </Tooltip>
           </span>
         )}
       </div>

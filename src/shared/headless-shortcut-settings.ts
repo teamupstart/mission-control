@@ -90,7 +90,7 @@ export function chordWarning(row: HeadlessRowId, chord: string): ChordWarning | 
   if (refused) return { level: "refused", message: `Not saved: ${refused}.` };
   const parts = key.split("+");
   const name = parts[parts.length - 1]!;
-  if (!parts.some((mod) => mod === "ctrl" || mod === "alt" || mod === "cmd") && !/^f\d{1,2}$/.test(name)) {
+  if (!parts.some((mod) => mod === "ctrl" || mod === "alt") && !/^f\d{1,2}$/.test(name)) {
     return { level: "refused", message: "Not saved: use ctrl or alt, or the key could no longer be typed." };
   }
   const known = CLAUDE_DEFAULT_KEYS[key];
@@ -114,7 +114,11 @@ export function keybindingsShapeError(file: unknown): string | null {
   if (file === null) return null;
   if (typeof file !== "object" || Array.isArray(file)) return "the file is not a JSON object";
   const bindings = (file as { bindings?: unknown }).bindings;
-  return bindings === undefined || Array.isArray(bindings) ? null : `"bindings" is not a list`;
+  if (bindings === undefined) return null;
+  if (!Array.isArray(bindings)) return `"bindings" is not a list`;
+  const readable = keybindingBlocks(file).filter((block) =>
+    Object.values(block.bindings).every((action) => action === null || typeof action === "string"));
+  return readable.length === bindings.length ? null : `a block in "bindings" is not a context with its bindings`;
 }
 
 const chatBlocks = (file: unknown): KeybindingBlock[] => keybindingBlocks(file).filter((b) => b.context === SHORTCUT_CONTEXT);
@@ -127,6 +131,16 @@ function chordsFor(blocks: readonly KeybindingBlock[], command: string): string[
 
 const firstStroke = (chord: string) => normalizeChord(chord).split(" ")[0]!;
 
+/**
+ * Every chord `command`'s jump is bound to. A single key added beside a chord is not a jump chord and
+ * stays as it is; a jump bound only to single keys is moved from those.
+ */
+function jumpChords(chat: readonly KeybindingBlock[], command: string): string[] {
+  const all = chordsFor(chat, command);
+  const chords = all.filter((chord) => normalizeChord(chord).includes(" "));
+  return chords.length > 0 ? chords : all;
+}
+
 export function headlessRowValues(file: unknown): HeadlessRowValues {
   const chat = chatBlocks(file);
   const out = {} as HeadlessRowValues;
@@ -135,7 +149,7 @@ export function headlessRowValues(file: unknown): HeadlessRowValues {
     const [chord = null, ...others] = chordsFor(chat, shortcut.command);
     out[shortcut.target.screen] = { chord, others };
   }
-  const starts = [...new Set(JUMP_SHORTCUTS.flatMap((s) => chordsFor(chat, s.command).slice(0, 1).map(firstStroke)))];
+  const starts = [...new Set(JUMP_SHORTCUTS.flatMap((s) => jumpChords(chat, s.command).map(firstStroke)))];
   out.jump = starts.length === 1 ? { chord: starts[0]!, others: [] } : { chord: null, others: starts };
   return out;
 }
@@ -173,6 +187,16 @@ function conflict(blocks: readonly KeybindingBlock[], chord: string, command: st
   return null;
 }
 
+/** Two commands the edit itself would put on one chord, or one chord on the way to the other. */
+function collisions(changes: readonly Change[]): string[] {
+  return changes.flatMap((a, i) => changes.slice(i + 1).flatMap((b) => {
+    if (a.command === b.command) return [];
+    const [x, y] = [`${normalizeChord(a.to)} `, `${normalizeChord(b.to)} `];
+    if (!x.startsWith(y) && !y.startsWith(x)) return [];
+    return [`${b.to} would clash between "${shortcutForCommand(a.command)!.description}" and "${shortcutForCommand(b.command)!.description}"`];
+  }));
+}
+
 export type RowEdit =
   | { ok: true; next: Record<string, unknown> | null }
   | { ok: false; error: string };
@@ -197,7 +221,7 @@ export function setHeadlessRow(file: unknown, row: HeadlessRowId, chord: string)
         Object.entries(block.bindings).filter(([bound, action]) => !(block.context === SHORTCUT_CONTEXT && moving.has(`${action}\n${bound}`))),
       ),
     }));
-  const taken = changes.flatMap((c) => conflict(remaining, c.to, c.command) ?? []);
+  const taken = [...changes.flatMap((c) => conflict(remaining, c.to, c.command) ?? []), ...collisions(changes)];
   if (taken.length > 0) {
     const named = taken.slice(0, 3).join("; ") + (taken.length > 3 ? `; and ${taken.length - 3} more` : "");
     return { ok: false, error: `Not saved: ${named} in keybindings.json.` };
@@ -213,21 +237,25 @@ function screenChanges(chat: readonly KeybindingBlock[], row: HeadlessRowId, cho
 
 /**
  * Every jump moved to start with `start`, keeping the rest of a chord the person changed. A jump with
- * no entry is added, unless the file holds its old chord for something else or as `null`: that one
- * was taken away on purpose.
+ * no entry is added, unless it was taken away on purpose: its default chord or its chord under the
+ * current start is claimed, or a chord ending as it does is `null`, which an earlier move leaves behind.
  */
 function jumpChanges(file: unknown, chat: readonly KeybindingBlock[], start: string): Change[] {
   const current = headlessRowValues(file).jump.chord ?? headlessRow("jump").defaultChord;
-  const claimed = new Set(chat.flatMap((block) => Object.keys(block.bindings).map(normalizeChord)));
+  const entries = chat.flatMap((block) => Object.entries(block.bindings)).map(([chord, action]) => [normalizeChord(chord), action] as const);
+  const claimed = new Set(entries.map(([chord]) => chord));
+  const unbound = new Set(entries.flatMap(([chord, action]) => (action === null ? [chord.split(" ").slice(1).join(" ")] : [])));
   return JUMP_SHORTCUTS.flatMap((shortcut): Change[] => {
     const defaultRest = shortcut.chord.split(" ").slice(1).join(" ");
-    const from = chordsFor(chat, shortcut.command)[0];
-    if (from === undefined) {
-      return claimed.has(normalizeChord(`${current} ${defaultRest}`)) ? [] : [{ command: shortcut.command, from, to: `${start} ${defaultRest}` }];
+    const bound = jumpChords(chat, shortcut.command);
+    if (bound.length === 0) {
+      const removed = unbound.has(defaultRest) || [current, headlessRow("jump").defaultChord].some((key) => claimed.has(normalizeChord(`${key} ${defaultRest}`)));
+      return removed ? [] : [{ command: shortcut.command, from: undefined, to: `${start} ${defaultRest}` }];
     }
-    const rest = from.trim().split(/\s+/).slice(1).join(" ") || defaultRest;
-    const to = `${start} ${rest}`;
-    return normalizeChord(from) === normalizeChord(to) ? [] : [{ command: shortcut.command, from, to }];
+    return bound.flatMap((from) => {
+      const to = `${start} ${from.trim().split(/\s+/).slice(1).join(" ") || defaultRest}`;
+      return normalizeChord(from) === normalizeChord(to) ? [] : [{ command: shortcut.command, from, to }];
+    });
   });
 }
 
@@ -263,14 +291,15 @@ const KEY_NAMES: Readonly<Record<string, string>> = {
 };
 
 /**
- * The keystroke of a keydown in Claude Code's syntax, or null for a modifier pressed alone. A letter
- * or digit held with alt is read from the physical key, because macOS turns it into a symbol.
+ * The keystroke of a keydown in Claude Code's syntax, or null for a modifier pressed alone. With alt,
+ * the letter or digit the layout reports is used, and the physical key only where the event holds
+ * none: macOS turns Option and a letter into a symbol or a dead key.
  */
 export function terminalChordFromEvent(e: {
   key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean;
 }): string | null {
   if (["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Dead"].includes(e.key) && !(e.key === "Dead" && e.altKey)) return null;
-  const physical = e.altKey ? /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code) : null;
+  const physical = e.altKey && !/^[a-z0-9]$/i.test(e.key) ? /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code) : null;
   const raw = physical ? (physical[1] ?? physical[2])! : e.key;
   const key = KEY_NAMES[raw] ?? raw.toLowerCase();
   const character = raw.length === 1 && raw.toLowerCase() === raw.toUpperCase() && raw !== " " && !physical;

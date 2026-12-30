@@ -59,8 +59,8 @@ test("a confirmation, a refusal and a broken file are each shown", () => {
 
 test("terminal and dashboard shortcuts are checked each within its own keys", () => {
   const dashboard = resolveKeybindings({});
-  // A key the terminal file holds is free to the dashboard, and the dashboard's palette chord is free to the terminal.
+  // A key the terminal file holds is free to the dashboard, and a key the dashboard holds is free to the terminal.
   assert.equal(bindingValidationError(dashboard, "fleet", "ctrl+s"), null);
-  assert.equal(dashboard.settingsSearch, "cmd+k");
-  assert.equal(setHeadlessRow(mergeShortcuts(null, true).next, "sessions", "cmd+k").ok, true);
+  assert.equal(resolveKeybindings({ fleet: "ctrl+n" }).fleet, "ctrl+n");
+  assert.equal(setHeadlessRow(mergeShortcuts(null, true).next, "sessions", "ctrl+n").ok, true);
 });

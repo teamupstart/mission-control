@@ -48,6 +48,8 @@ test("each warning level matches the table, and no default asks for confirmation
   assert.equal(chordWarning("sessions", "ctrl+x")?.level, "note");
   assert.equal(chordWarning("sessions", "s")?.level, "refused", "a bare letter would stop typing");
   assert.equal(chordWarning("sessions", "f5"), null);
+  assert.equal(chordWarning("sessions", "cmd+k")?.level, "refused", "a terminal does not deliver ⌘ alone");
+  assert.equal(chordWarning("sessions", "cmd+ctrl+k")?.level, "note");
 });
 
 test("a screen row renames only its own entry, in place, and keeps everything else", () => {
@@ -120,6 +122,8 @@ test("a keydown is spelled as Claude Code spells it", () => {
     terminalChordFromEvent({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
   assert.equal(press("s", "KeyS", { ctrlKey: true }), "ctrl+s");
   assert.equal(press("π", "KeyP", { altKey: true }), "alt+p");
+  assert.equal(press("z", "KeyY", { altKey: true }), "alt+z", "the layout's letter, not the physical key");
+  assert.equal(press("Dead", "KeyE", { altKey: true }), "alt+e");
   assert.equal(press("S", "KeyS", { ctrlKey: true, shiftKey: true }), "ctrl+shift+s");
   assert.equal(press("ArrowUp", "ArrowUp", { ctrlKey: true }), "ctrl+up");
   assert.equal(press("[", "BracketLeft", { ctrlKey: true }), "ctrl+[");
@@ -153,6 +157,7 @@ test("the routes read the file each time, write it, and leave a broken one byte 
   assert.equal((await get()).rows?.sessions?.chord, "ctrl+t");
 
   assert.equal((await put({ row: "sessions", chord: "ctrl+c" })).status, 400);
+  assert.equal((await put({ row: "sessions", chord: "cmd+k" })).status, 400);
   assert.equal((await put({ row: "sessions", chord: "ctrl+r" })).status, 409);
   assert.equal((await put({ row: "sessions", chord: "ctrl+r", confirmed: true })).status, 200);
   assert.equal((await put({ row: "sessions", chord: "ctrl+n m" })).status, 400, "one keystroke only");
@@ -211,4 +216,39 @@ test("reset restores one screen row's default and leaves every other row as the 
   assert.deepEqual(headlessRowValues(reset), { ...headlessRowValues(moved), sessions: { chord: "ctrl+s", others: [] } });
   assert.equal(chat(reset)["ctrl+t"], "command:mission-key-waiting");
   assert.equal(chat(reset)["ctrl+y 1"], "command:mission-session-1");
+});
+
+const file = (bindings: Record<string, string | null>) => ({ bindings: [{ context: "Chat", bindings }] });
+
+test("Jump to refuses a move that would put two commands on one chord", () => {
+  for (const other of ["ctrl+n 1", "ctrl+n 1 q"]) {
+    const result = setHeadlessRow(file({ "ctrl+x 1": "command:mission-session-1", [other]: "command:mission-session-2" }), "jump", "ctrl+t");
+    assert.ok(!result.ok && /would clash/.test(result.error), other);
+  }
+});
+
+test("Jump to reports and moves every chord a jump has, and leaves a single key added beside one", () => {
+  const both = file({ "ctrl+x 1": "command:mission-session-1", "ctrl+n 1": "command:mission-session-1", "ctrl+alt+1": "command:mission-session-1" });
+  assert.deepEqual(headlessRowValues(both).jump, { chord: null, others: ["ctrl+x", "ctrl+n"] });
+  const moved = chat(edited(both, "jump", "ctrl+t"));
+  assert.deepEqual(Object.keys(moved).filter((chord) => moved[chord] === "command:mission-session-1"), ["ctrl+t 1", "ctrl+alt+1"]);
+});
+
+test("a jump unbound with null stays unbound across repeated prefix changes", () => {
+  for (const start of ["ctrl+x", "ctrl+n"]) {
+    const stale = setup();
+    const first = start === "ctrl+x" ? stale : (edited(stale, "jump", start) as typeof stale);
+    for (const [chord, action] of Object.entries(chat(first))) {
+      if (action === "command:mission-session-1") chat(first)[chord] = null;
+    }
+    const twice = edited(edited(first, "jump", "ctrl+t"), "jump", "ctrl+y")!;
+    assert.ok(!Object.values(chat(twice)).includes("command:mission-session-1"), start);
+  }
+});
+
+test("a malformed binding block is a broken file, not one to write into", () => {
+  for (const block of [{ context: "Chat", bindings: null }, { bindings: {} }, "text", { context: "Chat", bindings: { "ctrl+n": 3 } }]) {
+    assert.ok(keybindingsShapeError({ bindings: [block] }), JSON.stringify(block));
+    assert.equal(setHeadlessRow({ bindings: [block] }, "retro", "ctrl+g").ok, false);
+  }
 });

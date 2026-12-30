@@ -6,7 +6,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { stateDir } from "../../shared/harness-runtime.mjs";
 import { type PendingTerminalLaunch, TERMINAL_RECEIPT_NAME } from "@shared/launch-failure.ts";
-import { DISPOSABLE_STATE_ROOT, LAUNCH_PID_FILE, readTerminalWrapperProcess, type LaunchProcess } from "./launch-process.ts";
+import { disposableStateRoot, LAUNCH_PID_FILE, legacyDisposableStateRoot, readTerminalWrapperProcess, type LaunchProcess } from "./launch-process.ts";
 import { RESUME_START_MS } from "./resume-lease.ts";
 
 const POLL_INTERVAL_MS = 5_000;
@@ -24,14 +24,20 @@ function privateDirectory(path: string): boolean {
   return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0;
 }
 
-function receiptDirectory(create = false): string {
-  // Multiple daemons can share the disposable root. Only this state store's records belong to it.
-  if (!privateDirectory(DISPOSABLE_STATE_ROOT)) throw new Error("Unsafe terminal scratch directory");
+function receiptDirectory(create = false, root = disposableStateRoot()): string {
+  // Only this state store's records belong to it.
+  if (!privateDirectory(root)) throw new Error("Unsafe terminal scratch directory");
   const scope = createHash("sha256").update(realpathSync(stateDir())).digest("hex");
-  const path = join(DISPOSABLE_STATE_ROOT, ".pending-" + scope);
+  const path = join(root, ".pending-" + scope);
   if (create) mkdirSync(path, { recursive: true, mode: 0o700 });
   if (!privateDirectory(path)) throw new Error("Unsafe terminal receipt directory");
   return path;
+}
+
+function receiptRoots(): string[] {
+  const current = disposableStateRoot();
+  const legacy = legacyDisposableStateRoot();
+  return legacy !== current ? [current, legacy] : [current];
 }
 
 function receiptName(home: string, file: Stats): string {
@@ -86,13 +92,14 @@ function observe(home: string, fd: number, readOwner: typeof readTerminalWrapper
     confirmed: () => outcome() === true,
     revokeUnstarted: () => revokeUnstartedWrapper(home, identity),
     pinReceipt(): string {
+      const root = disposableStateRoot();
       const receipt = receiptName(home, identity);
       const source = join(home, WRAPPER_EXIT_FILE);
-      if (!TERMINAL_RECEIPT_NAME.test(receipt) || dirname(home) !== DISPOSABLE_STATE_ROOT
+      if (!TERMINAL_RECEIPT_NAME.test(receipt) || dirname(home) !== root
         || !privateDirectory(home) || !sameFile(lstatSync(source), identity)) {
         throw new Error("Could not pin the terminal wrapper exit receipt");
       }
-      linkSync(source, join(receiptDirectory(true), receipt));
+      linkSync(source, join(receiptDirectory(true, root), receipt));
       pinned = true;
       return receipt;
     },
@@ -131,43 +138,55 @@ export function observeTerminalWrapperExit(home: string, readOwner = readTermina
 /** Restart may retire an unstarted wrapper's scratch directory. Checkout retention is owned by the caller. */
 export async function restoredTerminalInactive(pending: PendingTerminalLaunch, stillOwned: () => boolean): Promise<boolean> {
   if (!TERMINAL_RECEIPT_NAME.test(pending.receipt) || !stillOwned()) return false;
-  const home = join(DISPOSABLE_STATE_ROOT, pending.receipt.split(".")[0]!);
-  try {
-    const path = join(receiptDirectory(), pending.receipt);
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const observation = observe(home, fd, readTerminalWrapperProcess, true);
+  for (const root of receiptRoots()) {
+    const home = join(root, pending.receipt.split(".")[0]!);
+    let fd: number;
     try {
-      const file = fstatSync(fd);
-      if (!file.isFile() || file.uid !== process.getuid?.() || (file.mode & 0o077) !== 0 || receiptName(home, file) !== pending.receipt) return false;
-      if (observation.confirmed()) return true;
-      const remaining = Math.min(RESUME_START_MS, pending.deadline - Date.now());
-      if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining).unref());
-      if (!stillOwned()) return false;
-      if (observation.confirmed()) return true;
+      const path = join(receiptDirectory(false, root), pending.receipt);
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      continue;
+    }
+    try {
+      const observation = observe(home, fd, readTerminalWrapperProcess, true);
       try {
-        if (observation.revokeUnstarted()) return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
-        if (finishInterruptedRevocation(home, fd)) return true;
-      }
-      return await observation.waitForExit(stillOwned);
-    } finally { observation.close(); }
-  } catch { return false; }
+        const file = fstatSync(fd);
+        if (!file.isFile() || file.uid !== process.getuid?.() || (file.mode & 0o077) !== 0 || receiptName(home, file) !== pending.receipt) return false;
+        if (observation.confirmed()) return true;
+        const remaining = Math.min(RESUME_START_MS, pending.deadline - Date.now());
+        if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining).unref());
+        if (!stillOwned()) return false;
+        if (observation.confirmed()) return true;
+        try {
+          if (observation.revokeUnstarted()) return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+          if (finishInterruptedRevocation(home, fd)) return true;
+        }
+        return await observation.waitForExit(stillOwned);
+      } finally { observation.close(); }
+    } catch { return false; }
+  }
+  return false;
 }
 
 export function discardTerminalReceipt(receipt: string): void {
-  try {
-    if (!TERMINAL_RECEIPT_NAME.test(receipt)) return;
-    const dir = receiptDirectory();
-    unlinkSync(join(dir, receipt));
-    rmdirSync(dir); // Only the last completed observation can remove the empty directory.
-  } catch { /* Another pending launch can still own the directory. */ }
+  if (!TERMINAL_RECEIPT_NAME.test(receipt)) return;
+  for (const root of receiptRoots()) {
+    try {
+      const dir = receiptDirectory(false, root);
+      unlinkSync(join(dir, receipt));
+      rmdirSync(dir); // Only the last completed observation can remove the empty directory.
+    } catch { /* Another pending launch can still own the directory, or the receipt lives in the other root. */ }
+  }
 }
 
 export function pruneTerminalReceipts(owned: ReadonlySet<string>): void {
-  try {
-    for (const name of readdirSync(receiptDirectory())) {
-      if (!owned.has(name)) discardTerminalReceipt(name);
-    }
-  } catch { /* No pending records on a fresh install. */ }
+  for (const root of receiptRoots()) {
+    try {
+      for (const name of readdirSync(receiptDirectory(false, root))) {
+        if (!owned.has(name)) discardTerminalReceipt(name);
+      }
+    } catch { /* No pending records on a fresh install. */ }
+  }
 }

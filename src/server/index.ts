@@ -110,7 +110,7 @@ import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
 import { recoverCleanupReceipts, unresolvedCleanup } from "./worktrees/cleanup-receipts.ts";
 import { createDaemonWorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { createDaemonWorktreeCleanupQa } from "./worktrees/inbox-cleanup-qa.ts";
-import { SdkSupervisor } from "./sdk/supervisor.ts";
+import { SdkSupervisor, startSdkLoopbackTokenMaintenance } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
 import { bindIntentNoticeOutbox } from "./intent/notice.ts";
@@ -585,6 +585,7 @@ const pauses: PauseManager = new PauseManager({
 });
 pauses.start();
 const sdkSessions: SdkSupervisor = new SdkSupervisor(registry, { pause: pauses });
+startSdkLoopbackTokenMaintenance(sdkSessions);
 const pendingTurns = new PendingTurnManager(registry, sdkSessions, {
   conversationDelivery: conversation,
   unseenReports: session => unseenReportsNote(reports.openReportsBy(reports.authorFor(session).key)),

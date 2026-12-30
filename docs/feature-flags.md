@@ -13,8 +13,9 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Herdr Desktop](harnesses-and-terminals.md#herdr-desktop) (`herdr-desktop`, opt-in),
 [Remote Control](sessions.md#remote-control) (`remote-control`),
 [Cost dashboard](sessions.md#cost-dashboard-preview) (`cost-dashboard`),
-[System alerts](attention-and-alerts.md#system-alerts-preview) (`system-notifications`) and
-[Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`) as previews.
+[System alerts](attention-and-alerts.md#system-alerts-preview) (`system-notifications`),
+[Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`) and
+[Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -748,6 +749,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
+| `scout-reader-layout` | preview | On the Scouts page, the reader's **Full reader** / **Show prompt** toggle and its <kbd>]</kbd> shortcut, the draggable divider under the prompt text, and the `ui.scoutHeaderCollapsed` and `ui.scoutPromptHeight` settings in session settings. Off, the reader is as it was and saved values are kept. Not gated: <kbd>↑</kbd> and <kbd>↓</kbd> scrolling a focused prompt trail instead of changing reports | [Scouts](archives.md#giving-the-report-more-room-preview) |
 | `repo-setup` | preview | The repository setup routes (`GET` and `POST /api/repos/setup`, `GET /api/repos/setup/never`), `POST /dispatch/repo-setup` and `POST /dispatch/repo-setup/pending` (also behind `headless-mode`), and the `repoSetup` block and `repoSetupPending` flag in a Claude Code registration answer. Off, the `/api` routes answer 404 with `feature: "repo-setup"`, both `/dispatch` routes answer the same once it passes the `headless-mode` gate (with headless mode off it answers that gate's 404, naming `headless-mode`; see [Routes](repo-setup.md#routes)), and no answer carries the block or the pending flag. Not gated: the schema 171 migration, the shared contract, the gatherer's `checkRepositorySetup` and the move of the tree readers to `src/server/util/git-tree.ts` | [Agent setup for a repository](repo-setup.md) |
 | `setup-tours` | default-on | An illustrated tour gallery with a Start button for each tour, in place of the Settings sidebar's Help & tours links | [Guided tours](ui.md#guided-tours) |
 | `achievements` | default-on | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |

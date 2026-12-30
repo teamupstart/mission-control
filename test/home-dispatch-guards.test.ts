@@ -398,11 +398,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Generic system alerts Phase 1 adds POST /api/system-notifications/:id/{acknowledge,fix,retry}
   // (404 with `system-notifications` off) and adds `system-alert` to POST /api/attention/snoozes' rules.
   // Phase 2 adds `inbox.categories.systemAlerts: true` and `alerts.notify.systemAlerts: false` to GET /api/ui/config.
+  // The Scouts reader layout adds `scoutHeaderCollapsed: false` and `scoutPromptHeight: null` to
+  // GET /api/ui/config.
   // Promoting eleven preview flags to default-on enables GET/DELETE /api/tasks/:id/source-close,
   // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
   // adds `brief` to GET /api/reports/guidance in the default build.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "fa6ca1f4f9401fbb33cf8459a06f8150dff2f04df2832f1f1af5d2b4a7f84f65");
+    "7a7b1ce9e8b0bb652e36db9afa5343fd29dfa39c9f2b8f0b7daaa7da2dbbd5a6");
 });
 
 function sourceFiles(dir: string): string[] {

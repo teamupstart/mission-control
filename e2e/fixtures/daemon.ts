@@ -569,6 +569,12 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // that exports them would point the fixture at another Mission Control's token.
     MISSION_API_TOKEN: undefined,
     MISSION_API_TOKEN_FILE: undefined,
+    // A session started by the installed app, or its background service, inherits these, and a daemon that
+    // has them takes itself for the packaged one: turning Headless mode off then removes the service, and the
+    // failed removal shows in Settings > Setup. CI has none of them. A spec that needs one passes `daemonEnv`.
+    MISSION_APP_ROOT: undefined,
+    MISSION_APP_EXECUTABLE: undefined,
+    MISSION_BACKGROUND_SERVICE: undefined,
     // A Codex session's private home passes an inherited value on rather than the fixture's Codex
     // home, so a runner that exports it would see another database location than the specs expect.
     CODEX_SQLITE_HOME: undefined,

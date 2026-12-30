@@ -147,6 +147,57 @@ test("capture work passes queued Persona work without exceeding the ceiling", as
   assert.deepEqual(order, ["persona-running", "capture", "persona-queued"]);
 });
 
+test("aborting a queued review waiter withdraws it without claiming a slot or blocking later waiters", async () => {
+  const schedule = createReviewScheduler(1);
+  const order: string[] = [];
+  let releaseFirst!: () => void;
+  const firstBlocked = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+
+  const first = schedule(async () => {
+    order.push("first");
+    markFirstStarted();
+    await firstBlocked;
+  });
+  await firstStarted;
+
+  const abort = new AbortController();
+  const reason = Symbol("withdrawn");
+  let withdrawnRan = false;
+  const withdrawn = schedule(async () => {
+    withdrawnRan = true;
+    order.push("withdrawn");
+  }, "normal", { signal: abort.signal });
+  const third = schedule(async () => {
+    order.push("third");
+  }, "normal");
+
+  abort.abort(reason);
+  await assert.rejects(withdrawn, (err) => err === reason);
+  assert.equal(withdrawnRan, false);
+
+  releaseFirst();
+  await Promise.all([first, third]);
+  assert.deepEqual(order, ["first", "third"]);
+});
+
+test("an already-aborted signal rejects without taking a free review slot", async () => {
+  const schedule = createReviewScheduler(1);
+  const abort = new AbortController();
+  const reason = Symbol("already-aborted");
+  abort.abort(reason);
+  let ran = false;
+  await assert.rejects(
+    schedule(async () => { ran = true; }, "normal", { signal: abort.signal }),
+    (err) => err === reason,
+  );
+  assert.equal(ran, false);
+  let nextRan = false;
+  await schedule(async () => { nextRan = true; });
+  assert.equal(nextRan, true);
+});
+
 test("an engine-level scheduler option cannot split the budget in two", async () => {
   // The manager passes its scheduler to the engine, so the two options name ONE budget. If
   // `engine.schedule` won for Persona attempts while compaction kept the manager's, a manager

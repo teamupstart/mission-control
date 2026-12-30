@@ -34,7 +34,7 @@ import { inboxCategoryAvailable } from "@shared/settings-controls.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, FOCUSED_INBOX_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SCOUT_READER_LAYOUT_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_CONSOLE_DOCKS, COPILOT_CONSOLE_SIZES } from "@shared/copilot-console.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -66,6 +66,7 @@ const costDashboardOn = () => featureEnabled(COST_DASHBOARD_FLAG_ID);
 const voiceEnabled = () => featureEnabled(VOICE_FLAG);
 const achievementsFlagOn = () => featureEnabled(ACHIEVEMENTS_FLAG_ID);
 const copilotFlagOn = () => featureEnabled(COPILOT_FLAG_ID);
+const scoutReaderFlagOn = () => featureEnabled(SCOUT_READER_LAYOUT_FLAG_ID);
 const serverTopbarContext = (): TopbarItemContext => ({
   flagOn: featureEnabled,
   achievementsEnabled: getUiConfig(false).achievementsEnabled,
@@ -192,6 +193,9 @@ const uiFields = [
   uiField("blockedFrameCollapsed", "dashboard-chrome", { label: "Collapse the blocked frame" }),
   uiField("sessionRailFolded", "dashboard-chrome", { label: "Fold the session rail" }),
   uiField("sessionRailWidth", "dashboard-chrome", { label: "Session rail width" }),
+  // The Scouts reader's layout, offered while the `scout-reader-layout` preview is on.
+  uiField("scoutHeaderCollapsed", "dashboard-chrome", { label: "Scouts full reader view", available: scoutReaderFlagOn }),
+  uiField("scoutPromptHeight", "dashboard-chrome", { label: "Scout prompt height", available: scoutReaderFlagOn }),
   ...boardColumns.map(id => membership("collapsedBoardColumns", id, "dashboard-chrome", `Collapse the ${id} column`)),
   ...(["notifications", "sound", "reportsInInbox"] as const).map(id =>
     uiField(`alerts.${id}`, "alert-preferences", {

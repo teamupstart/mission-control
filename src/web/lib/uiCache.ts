@@ -1,4 +1,5 @@
 import {
+  clampScoutPromptHeight,
   clampSessionRailWidth,
   CONVERSATION_VIEWS,
   LAYOUT_MODES,
@@ -324,6 +325,12 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     sessionRailWidth:
       typeof raw?.sessionRailWidth === "number" && Number.isFinite(raw.sessionRailWidth)
         ? clampSessionRailWidth(raw.sessionRailWidth)
+        : null,
+    // Only a stored `true` opens in reader view: anything else is the header every build drew.
+    scoutHeaderCollapsed: raw?.scoutHeaderCollapsed === true,
+    scoutPromptHeight:
+      typeof raw?.scoutPromptHeight === "number" && Number.isFinite(raw.scoutPromptHeight)
+        ? clampScoutPromptHeight(raw.scoutPromptHeight)
         : null,
     // Fresh arrays, for the reason above: the Top bar panel builds its next patch from what
     // it reads here, and a miss means the shipped bar - nothing hidden, nothing minimized.

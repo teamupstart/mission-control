@@ -10,7 +10,7 @@ import { LiveRunDraining } from "../live-run.ts";
 import { planLocalReview, SEVERITY_RANK } from "../inspector/verdict.ts";
 import { buildLocalReviewPrompt } from "../inspector/prompt.ts";
 import { renderLocalInspectorFindings } from "../inspector/findings-text.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets, scrubSecrets } from "../util/scrub-secrets.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA, resolveCapturedCommit } from "./commit-id.ts";
 import { reviewChangedPaths, type ReviewComparison } from "./review-comparison.ts";
@@ -56,7 +56,7 @@ export interface LocalInspectorInput extends InspectorGrants {
 
 /** Scrub before taking excerpts, including inherited logs and the opening ask. */
 function excerpt(text: string, limit: number) {
-  const clean = scrubSecrets(text);
+  const clean = scrubCodeSecrets(text);
   if (holdsSecretShape(clean)) return "[withheld]";
   if (clean.length <= limit) return clean;
   return clean.slice(0, limit / 2) + " [...] " + clean.slice(-limit / 2);
@@ -159,7 +159,7 @@ async function submittedDiff(root: string, mergeBase: string, head: string, mode
     if (error !== tooLarge) throw error;
     patch = await render(true);
   }
-  return { paths: safe, text: scrubSecrets(patch) };
+  return { paths: safe, text: scrubCodeSecrets(patch) };
 }
 
 function capacityRequest(reason: string) {

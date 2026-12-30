@@ -111,6 +111,8 @@ export function registerWorkflowMcpRoutes(
   app: Hono, registry: Registry, getManager: () => WorkflowManager | null,
   getCommands: () => WorkflowCommandManager | null = () => null,
   getReviews: () => ReviewManager | null = () => null,
+  /** A run that isn't in this store, from the engine that has it, with the conversation it belongs to. */
+  readElsewhere: (runId: string) => { noteKey: string; run: object } | null = () => null,
 ): void {
   app.post("/mcp/workflows/list", async (c) => {
     const auth = callerFor(c, registry);
@@ -150,6 +152,11 @@ export function registerWorkflowMcpRoutes(
     if (!parsed.ok) return parsed.res;
     const current = callerFor(c, registry);
     if (current.response) return current.response;
+    const elsewhere = readElsewhere(parsed.data.runId);
+    if (elsewhere) {
+      const own = elsewhere.noteKey === noteKeyFor(registry.getSession(current.caller!)!);
+      return own || registry.sessionControlEnabled(current.caller!, "read") ? c.json(elsewhere.run) : denied(c);
+    }
     const manager = getManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const allowed = () => registry.sessionControlEnabled(current.caller!, "read") || ownsBinding(registry, current.caller!,

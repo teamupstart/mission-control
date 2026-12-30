@@ -61,7 +61,7 @@ import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { WorkflowRecoveryNotifier, type RecoveryNoteOutbox } from "./recovery-notifier.ts";
 import type { ReviewManager } from "../reviews.ts";
-import { INSPECTOR_RECOVERY_FLAG_ID, ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { INSPECTOR_RECOVERY_FLAG_ID, ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { checkBlockedReason, checkRunBudgetSpent, defaultWorkflowCommandMaxRuns, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowEngineOf, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import {
   INTENT_PROPOSAL_OPEN_MESSAGE,
@@ -434,7 +434,8 @@ function evidenceReadinessOverrideRequestKey(runId: string, requestId: string): 
 export type WorkflowMutation =
   | { ok: true; workflow: WorkflowDefinition; summary: WorkflowSummary }
   | Exclude<WorkflowStoreWrite, { ok: true }>
-  | WorkflowKindDefaultRefusal;
+  | WorkflowKindDefaultRefusal
+  | { ok: false; reason: "engine_off"; current: null };
 
 /**
  * Archive or delete refused because the workflow is a task kind's dispatch default
@@ -1747,6 +1748,9 @@ export class WorkflowManager {
       Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">>,
     now = Date.now(),
   ): WorkflowMutation {
+    if (input.engine === "v2" && !featureEnabled(WORKFLOWS_V2_FLAG_ID)) {
+      return { ok: false, reason: "engine_off", current: null };
+    }
     const result = this.store.insertWorkflow({
       ...input,
       id: randomUUID(),

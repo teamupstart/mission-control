@@ -18,6 +18,10 @@ const ALLOWED_DIRECT_V1_FILES = new Map<string, string>([
     "V1's WorkflowEnginePort adapter (the sole bridge into WorkflowManager/WorkflowStore)",
   ],
   [
+    "workflows-v2/library.ts",
+    "V2's one door into V1's folder, held by the lint rule repository/workflow-engine-boundary",
+  ],
+  [
     "db.ts",
     "SQLite schema, migrations, and definitions of the shared workflow_owners/workflow_open_runs views",
   ],

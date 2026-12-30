@@ -12,7 +12,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Task, TaskKind } from "@shared/types.ts";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import type { AgentType, Task, TaskKind } from "@shared/types.ts";
 import { taskGrillsFirst } from "@shared/task.ts";
 import { MISSION_MCP_PROBE_ENV, MISSION_MCP_RESTRICTED_ONLY_TOOLS } from "@shared/mission-mcp-calls.ts";
 import { workflowLibraryCallTags } from "@shared/workflow-library-mcp.ts";
@@ -137,6 +138,7 @@ export const MISSION_MCP_TOOLS = [
   SUBMIT_ENSEMBLE_RESULT_TOOL,
   SUBMIT_SCOUT_ARTIFACTS_TOOL,
   SUBMIT_WORKFLOW_EVIDENCE_TOOL,
+  "submit_work",
   COMPLETE_RETRO_NO_CHANGE_TOOL,
   REPORT_RETRO_OUTCOME_TOOL,
   "schedule_next_iteration",
@@ -459,13 +461,24 @@ export function kindMissionMcpRequirement(
  * report tool beside them: any session can be given a retro, which asks with
  * `request_plan_decisions` and ends by calling `report_retro_outcome`. The report tool is not an
  * operator input tool, so the Codex input-routing check (`OPERATOR_INPUT_TOOLS`) does not require it.
+ *
+ * With `workflows-v2` on, `submit_work` comes with them: any session can be bound to a V2 workflow
+ * after it started, and it submits its work with that tool.
  */
 export function withOperatorInputTools(
   requirement: MissionMcpRequirement | null,
   mechanism: "mcp-client" | "installed-extension" | null | undefined,
+  submitsWork = false,
 ): MissionMcpRequirement | null {
   if (mechanism !== "mcp-client") return requirement;
-  return { tools: [...new Set([...OPERATOR_INPUT_TOOLS, REPORT_RETRO_OUTCOME_TOOL, ...(requirement?.tools ?? [])])] };
+  return { tools: [...new Set<MissionMcpTool>([
+    ...OPERATOR_INPUT_TOOLS, REPORT_RETRO_OUTCOME_TOOL, ...(submitsWork ? ["submit_work" as const] : []), ...(requirement?.tools ?? []),
+  ])] };
+}
+
+/** `submit_work` for a running session of `agent` while `workflows-v2` is on, as its launch had it. */
+export function submitWorkTools(agent: AgentType, enabled: boolean): MissionMcpTool[] {
+  return enabled && capabilitiesFor(agent).missionTools?.mechanism === "mcp-client" ? ["submit_work"] : [];
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 import { PipelineActions } from "../pipelines/PipelineActions.tsx";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import type { AttentionDismissalKey } from "@shared/protocol.ts";
+import { isWorkflowRunCard } from "@shared/workflow-v2/cards.ts";
 import {
   attentionDismissalKeys,
   reportDismissalKey,
@@ -114,7 +115,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   ensemble_decision: "Decisions",
   session_control_request: "Session control requests",
   session_reviews: "Questions from agents",
-  authoring_card: "Workflow library approvals",
+  authoring_card: "Workflow cards",
   session_dialog: "Parked on a menu",
   pipeline_halt: "Pipeline halts",
   workflow_run: "Workflow runs",
@@ -1010,9 +1011,11 @@ function inboxSubject(item: AttentionItem): string {
  * row would leave a screen reader, and a test, unable to tell the one that hides from the one
  * that answers. The visible word stays "Dismiss", so the accessible name still starts with it.
  */
-function DismissButton({ item, onDismiss }: { item: AttentionItem; onDismiss: () => void }): React.JSX.Element {
+function DismissButton({ item, onDismiss }: { item: AttentionItem; onDismiss: () => void }): React.JSX.Element | null {
   const paused = useContext(PausedResidentsContext);
   const subject = useInboxSubject(item);
+  // A row that holds only a V2 run's card has nothing to dismiss: the run waits for the answer.
+  if ((item.kind === "session_reviews" || item.kind === "authoring_card") && attentionDismissalKeys(item).length === 0) return null;
   // A row of message-mode questions never had its agent waiting inside a call: the
   // words follow whether that agent is still working or has stopped, as the cards below say.
   const tip =
@@ -1214,7 +1217,9 @@ function InboxItem({
             actions={dismissButton}
           />
           <p className="inbox-line">
-            The session that asked for this has ended. Approving it still makes the change.
+            {isWorkflowRunCard(item.review)
+              ? "The session this run is about has ended. Your answer still decides the run."
+              : "The session that asked for this has ended. Approving it still makes the change."}
           </p>
           <ReviewCard
             review={item.review}

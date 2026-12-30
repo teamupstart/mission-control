@@ -1,0 +1,231 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import type { DiscoveredSession } from "../../src/server/discovery/correlate.ts";
+import type { ResultRow } from "../../src/server/workflows-v2/store.ts";
+import type { MemberOutcome, RoundContext, StageMember } from "../../src/server/workflows-v2/members/member.ts";
+import type { WorkflowsV2, WorkflowsV2Options } from "../../src/server/workflows-v2/port.ts";
+import type { CreateWorkflowBinding } from "../../src/shared/protocol.ts";
+import type { ReviewItem } from "../../src/shared/types.ts";
+import type { V2CardChoice } from "../../src/shared/workflow-v2/cards.ts";
+import type { PersonaRepositoryAccess, WorkflowBindingDefaults, WorkflowDraftGraph } from "../../src/shared/workflow.ts";
+import { tempDir } from "../temp-root.mjs";
+import { seedGitRepo } from "./git-fixture.ts";
+import { stagedGraph } from "./workflow-v2-graph.ts";
+
+// A V2 engine over a real database, Registry, inbox and Git repository. Only the judge, and what
+// types into the session, are faked. Import this after the test has set its own MISSION_HOME.
+
+/** A judge that waits until the test answers for it. */
+export class FakeJudge implements StageMember {
+  readonly kind = "judge" as const;
+  /** Every call, in order, by the judge's name. */
+  readonly asked: string[] = [];
+  readonly rounds: RoundContext[] = [];
+  cancelled = 0;
+  private readonly waiting = new Map<string, { row: ResultRow; round: RoundContext }>();
+
+  start(row: ResultRow, round: RoundContext): void {
+    const name = round.run.members[row.nodeId]!.name;
+    this.asked.push(name);
+    this.rounds.push(round);
+    this.waiting.set(name, { row, round });
+  }
+  check(row: ResultRow, round: RoundContext): void {
+    if (row.state === "running" && ![...this.waiting.values()].some((call) => call.row.id === row.id)) this.start(row, round);
+  }
+  async cancel(row: ResultRow): Promise<void> {
+    this.cancelled += 1;
+    for (const [name, call] of this.waiting) if (call.row.id === row.id) this.waiting.delete(name);
+  }
+  get open(): string[] { return [...this.waiting.keys()]; }
+  answer(name: string, outcome: MemberOutcome): void {
+    const call = this.waiting.get(name);
+    if (!call) throw new Error(`${name} isn't being asked`);
+    this.waiting.delete(name);
+    call.round.settle(call.row, outcome);
+  }
+  pass(...names: string[]): void {
+    for (const name of names) this.answer(name, { is: "passed", summary: `${name} is happy.` });
+  }
+  fail(...names: string[]): void {
+    for (const name of names) {
+      this.answer(name, { is: "failed", summary: `${name} wants a change.`, findings: [{ title: `Fix ${name}`, detail: `${name} says why.`, path: "app.txt", line: 1 }] });
+    }
+  }
+}
+
+export interface V2FixtureOptions {
+  /** The judges, stage by stage. */
+  stages?: string[][];
+  defaults?: Partial<WorkflowBindingDefaults>;
+  repositoryAccess?: PersonaRepositoryAccess;
+  /** Repair rounds for the binding, 0 included, which the Library doesn't offer. */
+  repairRounds?: number;
+  parts?: WorkflowsV2Options["parts"];
+  /** Use the real judge, with whatever `parts` leaves out. */
+  realJudge?: (deps: { store: WorkflowsV2["run"]["store"]; files: WorkflowsV2["files"] }) => StageMember;
+}
+
+let last: { stop: () => Promise<void> } | null = null;
+
+/** One at a time: the engine looks after everything in the database, so the one before goes first. */
+export async function createV2Fixture(options: V2FixtureOptions = {}) {
+  await last?.stop();
+  const { WORKFLOWS_V2_FLAG_ID } = await import("../../src/shared/feature-flag-registry.ts");
+  const { applyFeatureFlagIntent } = await import("../../src/server/feature-flags/index.ts");
+  const { openDb } = await import("../../src/server/db.ts");
+  const { Registry, noteKeyFor } = await import("../../src/server/registry.ts");
+  const { ReviewManager } = await import("../../src/server/reviews.ts");
+  const { createReviewScheduler } = await import("../../src/server/llm/review-scheduler.ts");
+  const { patchWorkflowPolicy } = await import("../../src/server/workflows/config.ts");
+  const { WorkflowStore } = await import("../../src/server/workflows/store.ts");
+  const { createReviewResolver } = await import("../../src/server/resolve-review.ts");
+  const { submitWork } = await import("../../src/server/workflows-v2/submit.ts");
+  const { WorkflowsV2: Engine } = await import("../../src/server/workflows-v2/port.ts");
+
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOWS_V2_FLAG_ID, enabled: true });
+  for (const table of ["events", "messages", "evidence", "results", "rounds", "runs", "bindings"]) openDb().exec(`DELETE FROM workflow2_${table}`);
+  const id = randomUUID().slice(0, 8);
+  const repo = join(realpathSync(tempDir("workflow-v2-repo-")), "app");
+  mkdirSync(repo);
+  seedGitRepo(repo, { files: { "app.txt": "one\n" }, message: "base", branch: "main" });
+  patchWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repo] });
+
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const workflows = new WorkflowStore();
+  const discovered = (over: Partial<DiscoveredSession> = {}): DiscoveredSession => ({
+    syntheticId: `s-${id}`, agent: "claude", name: `work-${id}`, nameSource: "process", cwd: repo, gitBranch: "main",
+    gitRoot: repo, repoRoot: repo, pid: 4_000, tty: `ttys-${id}`, terminals: [], startedAt: 1, agentSessionId: `native-${id}`, ...over,
+  } as DiscoveredSession);
+  registry.applyDiscovery([discovered()]);
+  const session = registry.getSession(`s-${id}`)!;
+
+  const publish = (stages: string[][], name = `Reviews ${id}`) => {
+    const workflowId = `w-${randomUUID()}`;
+    const versionId = `v-${randomUUID()}`;
+    const plain = stagedGraph(stages);
+    const graph = {
+      edges: plain.edges,
+      nodes: plain.nodes.map((node) => ({
+        ...node, position: { x: 0, y: 0 },
+        ...(node.kind === "end" ? { outcome: "Complete" } : {}),
+        ...(node.kind === "persona" ? {
+          persona: {
+            sourcePersonaId: `p-${node.id}`, sourceRevision: 1, name: node.id, description: "", guidanceMarkdown: `Guidance of ${node.id}.`,
+            runner: null, model: null, ...(options.repositoryAccess ? { repositoryAccess: options.repositoryAccess } : {}),
+          },
+        } : {}),
+      })) as unknown as WorkflowDraftGraph["nodes"],
+    };
+    const defaults = JSON.stringify({ triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 3, ...options.defaults });
+    openDb().prepare(
+      `INSERT INTO workflow_definitions (id, engine, copied_from, name, normalized_name, description, draft_graph_json,
+         completion_policy_json, binding_defaults_json, draft_revision, current_version_id, archived_at, created_at, updated_at)
+       VALUES (?, 'v2', NULL, ?, ?, '', ?, '{"kind":"none"}', ?, 1, ?, NULL, 1, 1)`,
+    ).run(workflowId, name, workflowId, JSON.stringify({ nodes: graph.nodes.filter((node) => node.kind !== "persona"), edges: [] }), defaults, versionId);
+    openDb().prepare(
+      `INSERT INTO workflow_versions (id, workflow_id, version, source_draft_revision, graph_json, completion_policy_json, binding_defaults_json, published_at)
+       VALUES (?, ?, 1, 1, ?, '{"kind":"none"}', ?, 1)`,
+    ).run(versionId, workflowId, JSON.stringify(graph), defaults);
+    return { workflowId, versionId };
+  };
+  const workflow = publish(options.stages ?? [["Ann", "Bob"]]);
+
+  const typed: string[] = [];
+  const terminal = {
+    /** What the next attempt to type answers with. */
+    answer: { ok: true } as { ok: boolean; pasted?: boolean; error?: string },
+    /** What happens just before the next attempt reaches the terminal. */
+    before: null as (() => void) | null,
+    typed,
+  };
+  const inject = (async (_session: unknown, text: string, _options: unknown, guard?: (phase: string, receipt?: object) => string | null) => {
+    terminal.before?.();
+    terminal.before = null;
+    const refused = guard?.("preflight") ?? guard?.("write", {}) ?? null;
+    if (refused) return { ok: false, pasted: false, submitVerified: false, error: refused };
+    if (terminal.answer.pasted !== false) typed.push(text);
+    return { submitVerified: terminal.answer.ok, ...terminal.answer };
+  }) as unknown as WorkflowsV2Options["inject"];
+
+  let judges = new FakeJudge();
+  let ahead = 0;
+  const start = (): WorkflowsV2 => {
+    judges = new FakeJudge();
+    const engine: WorkflowsV2 = new Engine({
+      registry, reviews, workflows, schedule: createReviewScheduler(), inject,
+      pullRequests: {
+        read: async () => { throw new Error("not asked in these tests"); }, createProblem: () => null, editProblem: async () => null,
+      },
+      parts: { now: () => Date.now() + ahead, members: { judge: judges }, ...options.parts },
+    });
+    if (options.realJudge) engine.run.deps.members.judge = options.realJudge({ store: engine.run.store, files: engine.files });
+    engine.start();
+    return engine;
+  };
+  let v2 = start();
+
+  const resolve = createReviewResolver(registry, reviews, null, () => null, null, (...answer) => v2.run.resolveCard(...answer));
+  const live = () => registry.getSession(session.id)!;
+  const hook = (event: string, prompt?: string): void => registry.applyHook({
+    agent: "claude", event, sessionId: `native-${id}`, cwd: repo, transcriptPath: null, env: {},
+    ...(prompt === undefined ? {} : { prompt }),
+  } as Parameters<typeof registry.applyHook>[0]);
+  hook("Stop");
+
+  const fixture = {
+    registry, reviews, workflows, workflow, publish, repo, hook, typed, terminal, discovered, noteKey: noteKeyFor(session), session: live,
+    get v2() { return v2; },
+    get judges() { return judges; },
+    get store() { return v2.run.store; },
+    bind: (over: Partial<CreateWorkflowBinding> = {}) => {
+      const made = v2.bind({ sessionId: session.id, workflowVersionId: workflow.versionId, ...over } as CreateWorkflowBinding);
+      if (!made.ok) throw new Error(made.message);
+      if (options.repairRounds !== undefined) v2.run.store.bindings.update(made.value.id, { maxRepairRounds: options.repairRounds });
+      return made.value;
+    },
+    submit: async (summary = "Done.", evidence?: Parameters<typeof submitWork>[2]["evidence"]) => {
+      const reply = await submitWork(v2.run, live(), { summary, ...(evidence ? { evidence } : {}) }, () => "Not bound.");
+      await v2.run.settled();
+      return reply;
+    },
+    run: () => v2.run.store.allRuns()[0]!,
+    /** Let time pass, then do what the timers do. */
+    pass: async (ms = 60_000) => {
+      ahead += ms;
+      v2.run.sweep();
+      await v2.run.settled();
+    },
+    settled: () => v2.run.settled(),
+    /** The open card, as the inbox has it. */
+    card: (): ReviewItem | null => {
+      const reviewId = v2.run.store.allRuns()[0]?.cardReviewId;
+      return reviewId ? registry.getReview(reviewId) ?? null : null;
+    },
+    /** Answer the open card as the dashboard does. */
+    answer: (choice: V2CardChoice, note?: string, by: "human" | "foreman" = "human") => resolve(fixture.card()!.id, {
+      action: "answer", by, response: null, selections: [{ decisionId: "workflow-v2", selected: [choice], other: note ?? null }],
+    }, by),
+    choose: async (choice: V2CardChoice, note?: string) => {
+      const result = fixture.answer(choice, note);
+      if (result.kind !== "committed") throw new Error(result.error);
+      await v2.run.settled();
+    },
+    /** The daemon goes away without a word, and another one opens the same database. */
+    restart: async (gracefully = false) => {
+      if (gracefully) await v2.stop();
+      else for (const stop of (v2 as unknown as { stopWatching: Array<() => void> }).stopWatching.splice(0)) stop();
+      const { forgetInjections } = await import("../../src/server/injections.ts");
+      forgetInjections();
+      v2 = start();
+      await v2.run.settled();
+    },
+    stop: () => v2.stop(),
+  };
+  last = fixture;
+  return fixture;
+}
+
+export type V2Fixture = Awaited<ReturnType<typeof createV2Fixture>>;

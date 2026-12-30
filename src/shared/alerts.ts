@@ -26,7 +26,7 @@ import {
 } from "./session.ts";
 import { newWrapupAsk, wrapupAskCopy } from "./queue.ts";
 import { workflowOwnsNextMove, type Stall } from "./stall.ts";
-import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "./workflow.ts";
+import { workflowEngineOf, type WorkflowRunRepeatOffender, type WorkflowRunSummary } from "./workflow.ts";
 import { liveWorkflowAttention, type WorkflowAttention } from "./workflow-attention.ts";
 import type { WorkflowAlerts } from "./protocol.ts";
 import { systemAlertItemId, type SystemNotification } from "./system-notifications.ts";
@@ -234,6 +234,8 @@ export function workflowAttentionStops(scope: AlertScope): ReadonlyMap<string, {
   const sessions = new Map(scope.sessions.map(session => [session.id, session]));
   const stops = new Map<string, { run: WorkflowRunSummary; attention: WorkflowAttention }>();
   for (const run of scope.workflowRuns ?? []) {
+    // A V2 run that asks puts a card in the inbox, and that card has its own alert.
+    if (workflowEngineOf(run) === "v2") continue;
     const attention = liveWorkflowAttention(run, run.sessionId ? sessions.get(run.sessionId) : undefined);
     if (attention) stops.set(run.id, { run, attention });
   }
@@ -766,6 +768,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
   for (const run of next.workflowRuns ?? []) {
     // An explicit null verdict is authoritative. Only an omitted verdict uses the legacy path.
     if (next.liveWorkflowAttention && run.attention !== undefined) continue;
+    if (workflowEngineOf(run) === "v2" && run.status === "blocked") continue;
     const beforeRun = previousRuns.get(run.id);
     const attention = run.attention;
     if (attention && (attention.need === "owed" || attention.need === "stall")

@@ -2602,6 +2602,14 @@ button.wf-run-version:focus-visible {
   border-color: var(--border-strong);
 }
 
+/* The V2 run page. It uses the run pieces above, and adds only what they don't have. */
+.wf-v2-list { margin: 0; padding: 0; list-style: none; }
+.wf-v2-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.5; }
+.wf-v2-notes { display: grid; gap: 6px; margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.wf-v2-stages .wf-pipeline-stage { width: 300px; margin-right: 10px; }
+.wf-v2-said { color: var(--muted); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-v2-message :is(p, pre) { margin: 0; }
+
 /* This stylesheet has no global `:focus-visible`; every control declares its own. */
 .wf-run-disclose-go:focus-visible {
   outline: 2px solid var(--focus-ring);

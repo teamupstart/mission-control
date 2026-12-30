@@ -9,7 +9,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -39,7 +38,6 @@ import {
   workflowCommandEvidenceContent,
 } from "@shared/workflow.ts";
 import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
-import { sniffRasterImageMimeType } from "@shared/images.ts";
 import { checkoutDigest } from "./continuation-evidence.ts";
 import { STATE_DIR } from "../config.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
@@ -52,6 +50,16 @@ import {
 } from "../scouts/repos.ts";
 import { resolveImageUpload } from "../uploads.ts";
 import { validateLlmImages } from "../llm/images.ts";
+import {
+  assertOpenedInsideCheckout,
+  checkoutOpenFlags,
+  inspectCheckoutImage,
+  inspectCheckoutTextArtifact,
+  inspectOpenFile,
+  inspectOpenTextFile,
+  type InspectedImage,
+  type InspectedTextArtifact,
+} from "./evidence-files.ts";
 import { WorkflowImageEvidenceError, textAggregateError, withEvidenceItem } from "./evidence-error.ts";
 import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
@@ -75,134 +83,12 @@ const RETAINED_DIR = join(WORKFLOW_EVIDENCE_DIR, "retained");
 const TEMP_DIR = join(WORKFLOW_EVIDENCE_DIR, ".tmp");
 const TRASH_DIR = join(WORKFLOW_EVIDENCE_DIR, ".trash");
 
-interface InspectedImage {
-  path: string;
-  bytes: number;
-  mimeType: WorkflowEvidenceImage["mimeType"];
-  sha256: string;
-  data: Buffer;
-}
-
-interface InspectedTextArtifact {
-  path: string;
-  bytes: number;
-  mimeType: "text/plain";
-  sha256: string;
-  content: string;
-}
-
-// TextDecoder strips a leading BOM unless ignoreBOM is true. Evidence content must retain it
-// so its encoded bytes still match the immutable source byte count and digest.
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-// Darwin exposes this open(2) flag but Node does not currently publish it in fs.constants.
-// Unlike O_NOFOLLOW, it rejects a symlink in any path component atomically with the open.
-const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
-
-function checkoutOpenFlags(checkoutRoot: string | undefined): number {
-  const noFollow = checkoutRoot && process.platform === "darwin"
-    ? DARWIN_O_NOFOLLOW_ANY
-    : (constants.O_NOFOLLOW ?? 0);
-  return constants.O_RDONLY | noFollow;
-}
-
-function assertOpenedInsideCheckout(
-  fd: number,
-  path: string,
-  checkoutRoot: string,
-  kind: "image" | "artifact",
-): void {
-  const label = kind === "image" ? "Evidence image" : "Text evidence";
-  if (!isInside(checkoutRoot, path)) {
-    throw new WorkflowImageEvidenceError(`${kind}_path`, `${label} left its issued checkout`);
-  }
-  if (process.platform === "darwin") {
-    // O_NOFOLLOW_ANY already made path resolution and the open one atomic operation.
-    return;
-  }
-  if (process.platform === "linux") {
-    let openedPath: string;
-    try {
-      openedPath = realpathSync(`/proc/self/fd/${fd}`);
-    } catch {
-      throw new WorkflowImageEvidenceError(
-        `${kind}_path`,
-        `${label} opened without a verifiable checkout target`,
-      );
-    }
-    if (!isInside(checkoutRoot, openedPath)) {
-      throw new WorkflowImageEvidenceError(
-        `${kind}_path`,
-        `${label} escaped its issued checkout while it was opened`,
-      );
-    }
-    return;
-  }
-  throw new WorkflowImageEvidenceError(
-    `${kind}_path`,
-    `${label} cannot be opened safely on this platform`,
-  );
-}
-
 function cleanDisplayName(value: string): string {
   const printable = [...value].map((character) => {
     const code = character.charCodeAt(0);
     return code <= 0x1f || code === 0x7f ? " " : character;
   }).join("").trim();
   return (printable || "image").slice(0, WORKFLOW_IMAGE_LIMITS.displayNameChars);
-}
-
-function inspectOpenTextFile(path: string, expected?: {
-  bytes: number;
-  sha256: string;
-}, checkoutRoot?: string): InspectedTextArtifact {
-  let fd: number | null = null;
-  try {
-    if (lstatSync(path).isSymbolicLink()) {
-      throw new WorkflowImageEvidenceError("artifact_symlink", "Text evidence cannot be a symbolic link");
-    }
-    fd = openSync(path, checkoutOpenFlags(checkoutRoot));
-    const before = fstatSync(fd);
-    if (!before.isFile()) {
-      throw new WorkflowImageEvidenceError("artifact_not_file", "Text evidence is not an ordinary file");
-    }
-    if (checkoutRoot) assertOpenedInsideCheckout(fd, path, checkoutRoot, "artifact");
-    if (before.size <= 0 || before.size > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact) {
-      throw new WorkflowImageEvidenceError(
-        "artifact_size",
-        `Text evidence must be between 1 and ${WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact} bytes`,
-      );
-    }
-    const data = readFileSync(fd);
-    const after = fstatSync(fd);
-    if (
-      before.dev !== after.dev
-      || before.ino !== after.ino
-      || before.size !== after.size
-      || before.mtimeMs !== after.mtimeMs
-    ) {
-      throw new WorkflowImageEvidenceError("artifact_changed", "Text evidence changed while it was read");
-    }
-    let content: string;
-    try {
-      content = strictUtf8.decode(data);
-    } catch {
-      throw new WorkflowImageEvidenceError("artifact_encoding", "Text evidence must be valid UTF-8");
-    }
-    const sha256 = createHash("sha256").update(data).digest("hex");
-    if (expected && (expected.bytes !== data.byteLength || expected.sha256 !== sha256)) {
-      throw new WorkflowImageEvidenceError(
-        "artifact_changed",
-        "Text evidence changed after it was staged; register it again",
-      );
-    }
-    return { path, bytes: data.byteLength, mimeType: "text/plain", sha256, content };
-  } catch (error) {
-    if (error instanceof WorkflowImageEvidenceError) throw error;
-    throw new WorkflowImageEvidenceError("artifact_unreadable", "Text evidence could not be opened safely");
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
 }
 
 function extensionFor(mimeType: WorkflowEvidenceImage["mimeType"]): string {
@@ -212,98 +98,6 @@ function extensionFor(mimeType: WorkflowEvidenceImage["mimeType"]): string {
     case "image/gif": return "gif";
     case "image/webp": return "webp";
   }
-}
-
-function inspectOpenFile(path: string, expected?: {
-  bytes: number;
-  mimeType: WorkflowEvidenceImage["mimeType"];
-  sha256: string;
-}, checkoutRoot?: string): InspectedImage {
-  let fd: number | null = null;
-  try {
-    if (lstatSync(path).isSymbolicLink()) {
-      throw new WorkflowImageEvidenceError("image_symlink", "Evidence images cannot be symbolic links");
-    }
-    fd = openSync(path, checkoutOpenFlags(checkoutRoot));
-    const before = fstatSync(fd);
-    if (!before.isFile()) {
-      throw new WorkflowImageEvidenceError("image_not_file", "Evidence image is not an ordinary file");
-    }
-    if (checkoutRoot) assertOpenedInsideCheckout(fd, path, checkoutRoot, "image");
-    if (before.size <= 0 || before.size > WORKFLOW_IMAGE_LIMITS.maxBytesPerImage) {
-      throw new WorkflowImageEvidenceError(
-        "image_size",
-        `Evidence image must be between 1 and ${WORKFLOW_IMAGE_LIMITS.maxBytesPerImage} bytes`,
-      );
-    }
-    const data = readFileSync(fd);
-    const after = fstatSync(fd);
-    if (
-      before.dev !== after.dev
-      || before.ino !== after.ino
-      || before.size !== after.size
-      || before.mtimeMs !== after.mtimeMs
-    ) {
-      throw new WorkflowImageEvidenceError("image_changed", "Evidence image changed while it was read");
-    }
-    const mimeType = sniffRasterImageMimeType(data);
-    if (!mimeType) {
-      throw new WorkflowImageEvidenceError("image_mime", "Evidence is not a supported raster image");
-    }
-    const sha256 = createHash("sha256").update(data).digest("hex");
-    const descriptor: LlmImageInput = {
-      id: "staging-validation",
-      path,
-      mimeType,
-      bytes: data.byteLength,
-      sha256,
-    };
-    // Phase 1 remains the final format authority, including the static-GIF rule.
-    validateLlmImages([descriptor]);
-    if (
-      expected
-      && (
-        expected.bytes !== data.byteLength
-        || expected.mimeType !== mimeType
-        || expected.sha256 !== sha256
-      )
-    ) {
-      throw new WorkflowImageEvidenceError(
-        "image_changed",
-        "Evidence image changed after it was staged; register it again",
-      );
-    }
-    return { path, bytes: data.byteLength, mimeType, sha256, data };
-  } catch (error) {
-    if (error instanceof WorkflowImageEvidenceError) throw error;
-    throw new WorkflowImageEvidenceError("image_unreadable", "Evidence image could not be opened safely");
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
-}
-
-async function inspectCheckoutImage(root: string, locator: string): Promise<InspectedImage> {
-  const resolved = await resolveCheckoutFile(root, locator);
-  if (!resolved.ok) {
-    throw new WorkflowImageEvidenceError("image_path", `Evidence path ${resolved.reason}`);
-  }
-  const inspected = inspectOpenFile(resolved.path, undefined, root);
-  if (inspected.bytes !== resolved.bytes) {
-    throw new WorkflowImageEvidenceError("image_changed", "Evidence image changed while it was resolved");
-  }
-  return inspected;
-}
-
-export async function inspectCheckoutTextArtifact(root: string, locator: string): Promise<InspectedTextArtifact> {
-  const resolved = await resolveCheckoutFile(root, locator);
-  if (!resolved.ok) {
-    throw new WorkflowImageEvidenceError("artifact_path", `Text evidence path ${resolved.reason}`);
-  }
-  const inspected = inspectOpenTextFile(resolved.path, undefined, root);
-  if (inspected.bytes !== resolved.bytes) {
-    throw new WorkflowImageEvidenceError("artifact_changed", "Text evidence changed while it was resolved");
-  }
-  return inspected;
 }
 
 function rootForScope(

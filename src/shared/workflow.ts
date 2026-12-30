@@ -2437,6 +2437,7 @@ export const WORKFLOW_DIAGNOSTIC_CODES = [
   "check_command_unconfigured",
   "check_slot_not_offered",
   "published_snapshot_outdated",
+  "engine_unsupported_node",
   // APPEND-ONLY: a code reaches stored summaries, MCP results and bug reports. Add new codes
   // here, at the end, and never rename or reorder one.
 ] as const;
@@ -4413,6 +4414,8 @@ export interface WorkflowDuplicateBody {
   resumptionPolicy: WorkflowResumptionPolicy;
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
   bindingDefaults: WorkflowBindingDefaults;
+  /** Sent only for a copy that doesn't run on V1, so a V1 copy's body is what it always was. */
+  engine?: WorkflowEngine;
 }
 
 /**
@@ -4427,7 +4430,7 @@ export function workflowDuplicateInput(
   source: Pick<
     WorkflowDefinition,
     "description" | "draft" | "completionPolicy" | "resumptionPolicy" | "evidenceReadinessPolicy" | "bindingDefaults"
-  >,
+  > & { engine?: WorkflowEngine },
   name: string,
 ): { input: WorkflowDuplicateBody; evidenceReadinessReset: boolean } {
   return {
@@ -4443,6 +4446,7 @@ export function workflowDuplicateInput(
       // Copies start advisory. Their owners can opt in on the new draft.
       evidenceReadinessPolicy: "off",
       bindingDefaults: source.bindingDefaults,
+      ...(workflowEngineOf(source) === "v1" ? {} : { engine: workflowEngineOf(source) }),
     },
     evidenceReadinessReset: source.evidenceReadinessPolicy !== "off",
   };
@@ -5614,6 +5618,10 @@ export interface WorkflowRunRepeatOffender extends WorkflowRepeatOffender {
 
 export interface WorkflowRunSummary {
   id: WorkflowRunId;
+  /** Which engine runs it. Optional on the wire; missing means `v1`. */
+  engine?: WorkflowEngine;
+  /** V2's own words for where the run stands. The session chip prints them. V1 never sets it. */
+  label?: string;
   bindingId: WorkflowBindingId;
   workflowId: WorkflowId;
   workflowName: string;

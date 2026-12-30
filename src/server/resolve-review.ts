@@ -9,6 +9,7 @@ import type { Registry } from "./registry.ts";
 import { ReviewResolutionError, type RemoteAnswer, type ReviewManager } from "./reviews.ts";
 import type { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { AuthoringProposals } from "./workflows/authoring-proposals.ts";
+import type { CardResolution } from "./workflows-v2/cards.ts";
 
 type Refusal = { error: string; status: 400 | 403 | 404 | 409 };
 type Result = { kind: "committed"; review: ReviewItem } | ({ kind: "refused" | "missing" | "plan-failure" } & Refusal);
@@ -20,7 +21,8 @@ function planFailure(error: unknown): Result {
 
 /** Clicks and voice deadlines share a single synchronous review transaction. */
 export function createReviewResolver(registry: Registry, reviews: ReviewManager, residentInstructions: ResidentInstructionChanges | null,
-  refuse: (session: Session, by: ReviewActor) => Refusal | null, authoring: AuthoringProposals | null = null) {
+  refuse: (session: Session, by: ReviewActor) => Refusal | null, authoring: AuthoringProposals | null = null,
+  runCard: ((review: ReviewItem | undefined, action: string, by: ReviewActor, selections: ResolveReview["selections"] | null) => CardResolution | null) | null = null) {
   return (id: string, resolution: ResolveReview, by: ReviewActor,
     { desktopConfirmed = false, workflowDecisionVerified = false, intent = { operator: false, surface: "browser" }, remote }:
       {
@@ -94,7 +96,11 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
     if (grant && authoringChange) {
       return { kind: "refused", error: "A plan bundle grant cannot answer a workflow library card", status: 409 };
     }
-    const change = instructionChange ?? authoringChange;
+    // A V2 run's question: only a person's answer moves the run, in the answer's own transaction.
+    const runChange = instructionChange || authoringChange ? null
+      : runCard?.(registry.getReview(id), resolution.action, by, resolution.selections ?? null) ?? null;
+    if (runChange && "refusal" in runChange) return { kind: "refused", ...runChange.refusal };
+    const change = instructionChange ?? authoringChange ?? runChange;
     try {
       // An answer to the questions left beside an auto-approved bundle tells the agent the
       // bundle is already approved, because this form no longer asked about it.

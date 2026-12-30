@@ -191,6 +191,7 @@ function tick(over: {
   mayActLive?: boolean;
   now?: number;
   automaticBinding?: boolean;
+  workflowSubmits?: boolean;
 } = {}) {
   return decideQueueTick({
     session: mkSession(over.session),
@@ -201,6 +202,7 @@ function tick(over: {
     mayActLive: over.mayActLive ?? true,
     now: over.now ?? NOW,
     automaticBinding: over.automaticBinding ?? false,
+    workflowSubmits: over.workflowSubmits,
   });
 }
 
@@ -692,6 +694,11 @@ test("5. a drained queue asks about wrapping up exactly once", () => {
   assert.equal(tick({ items }).kind, "ask-wrapup");
   // Already asked: silent.
   assert.equal(tick({ items, queue: { wrapupAskedAt: NOW - 5 } }).kind, "none");
+});
+
+test("5. a V2 workflow's session gets its queued messages, and no wrap-up", () => {
+  assert.equal(tick({ items: [mkItem({ state: "verified" })], workflowSubmits: true }).kind, "none");
+  assert.equal(tick({ items: [mkItem()], workflowSubmits: true }).kind, "send");
 });
 
 test("5. an empty queue asks nothing", () => {

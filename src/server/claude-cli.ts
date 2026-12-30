@@ -223,6 +223,8 @@ export interface ClaudeRunOptions {
    * outside it, so the read fails instead.
    */
   cwd?: string;
+  /** Further directories a granted read may reach, beside `cwd`. */
+  additionalDirs?: readonly string[];
   /** A `--settings` JSON string - how a tool-granting caller passes permission rules. */
   settings?: string;
   /** Ordered native images. Omit or pass empty to retain the historical text input. */
@@ -315,6 +317,8 @@ async function runClaudeRaw(
     if (opts.settingSources?.length && !isolated) {
       args.push("--setting-sources", opts.settingSources.join(","));
     }
+    // `=` form: `--add-dir` is variadic, so a separate value could swallow a later argument.
+    if (!isolated) for (const dir of opts.additionalDirs ?? []) args.push(`--add-dir=${dir}`);
     if (opts.schema) args.push("--json-schema", opts.schema);
     if (opts.model) args.push("--model", opts.model);
     if (opts.effort) args.push(...(capabilitiesFor("claude").effort?.launchArgs(opts.effort) ?? []));

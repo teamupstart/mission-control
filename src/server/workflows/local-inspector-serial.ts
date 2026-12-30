@@ -31,7 +31,7 @@ import { InspectorWaitPersisted, nextStep, recoveryLimits, subject, verifiedDecl
 import { canSplitInspectorUnit, planLocalInspector, type ReviewUnit } from "./local-inspector-plan.ts";
 import { declarationsInRange } from "./local-inspector-edits.ts";
 import { InventoryGap, type Entry } from "./local-inspector-inventory.ts";
-import { workflowLog } from "./log.ts";
+import { workflowErrorCode, workflowLog } from "./log.ts";
 import { AssignmentGap, openInspectorLedger, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 import { contentItem, inspectorPromptJson, type Assignment, type Source, type ReviewCapacity } from "./local-inspector-assignment.ts";
 import { assignedSources, inspectorQueryEvidence, MissingConsumerGap, readPriorLocations, safeText, verifyInspectorUnit } from "./local-inspector-evidence.ts";
@@ -251,7 +251,8 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     };
     try {
       await review.confirmCancellations(runId, nodeId);
-    } catch {
+    } catch (error) {
+      workflowLog("warn", { event: "inspector_cancellation", run: runId, attempt: attemptId, error: workflowErrorCode(error) });
       throw new ReviewGap("cancellation_unconfirmed");
     }
     lease = await review.inspectorLease(submissionId, attemptId, signal, authorize);

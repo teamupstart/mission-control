@@ -6,7 +6,7 @@ import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape, PRIVATE_KEY_HEADER } from "@shared/secret-shapes.ts";
 import { guidanceReadsForPaths } from "../inspector/brief.ts";
 import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
-import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
+import { hadLegacyContextRedaction, scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { RepositoryGitOutputLimit } from "./persona-workload/git.ts";
 import { InventoryGap, type Inventory, type Pair, type Core, type Entry, type enumerate } from "./local-inspector-inventory.ts";
@@ -777,18 +777,13 @@ function entryChecks(pair: Pair, reviewer: boolean, gap: Entry["gap"]) {
   return checks;
 }
 
-// Before the shared redactor, short assignments in unchanged lines didn't
-// add a context label. This is a candidate for matching old hashes only.
-// Never use this historical pattern to decide which source bytes are safe.
-const oldAssignment = /\b(password|passwd|secret|token|api[-_]?key|access[-_]?key|client[-_]?secret)\b\s*[:=]\s*(["'][^"'\n]{8,}["']|[A-Za-z0-9+/=_-]{20,})/i;
-
 export async function restoreLegacyContextLabels(store: Inventory, signal: AbortSignal) {
   for (const { entry, save } of store.rows()) {
     // Only editsClearRedaction can produce "context". Keep the exact ranges
     // it allowed. No body, withheld edit, or unchanged line can be restored.
     if (entry.withheld !== "context") continue;
     const data = await bodies(store, entry, signal);
-    if ([data.old, data.new].some(bytes => oldAssignment.test(bytes.toString()))) continue;
+    if ([data.old, data.new].some(bytes => hadLegacyContextRedaction(bytes.toString()))) continue;
     delete entry.withheld;
     entry.checks = entryChecks(entry, true, null);
     save();

@@ -2589,6 +2589,20 @@ function interruptIntegration(request: ProviderLaunch["request"], returned: bool
   assert.equal(Boolean(db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(workloadId)), returned);
 }
 
+test("restart checkpoint logs a classified cancellation failure without exposing the message", async t => {
+  const { replay, requests } = await directReview("cleanup-failure", repository(), []);
+  const warnings = t.mock.method(console, "warn", () => {});
+  const failure = Object.assign(new Error("private provider reply"), { code: "EBUSY" });
+  t.mock.method(RepositoryReview.prototype, "confirmCancellations", async () => { throw failure; });
+  const result = await replay(true);
+  assert.equal(result.kind, "incomplete");
+  assert.equal(result.reason, "cancellation_unconfirmed");
+  assert.equal(requests.length, 0);
+  const log = warnings.mock.calls.map(call => call.arguments[0]).join("\n");
+  assert.match(log, /event=inspector_cancellation .*error=EBUSY/);
+  assert.doesNotMatch(log + JSON.stringify(result), /private provider reply/);
+});
+
 for (const mode of ["mid-call", "unsealed", "legacy-upgrade", "legacy-protected-edit", "copied", "corrupt", "changed", "twice"]) {
   test("restart checkpoint " + mode, async t => {
     process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "480";
@@ -2603,7 +2617,10 @@ for (const mode of ["mid-call", "unsealed", "legacy-upgrade", "legacy-protected-
       const change = (line: string) => {
         const value = mode === "legacy-protected-edit" && line === "after();" ? "updated" : "example";
         writeFileSync(join(source.repo, "context.ts"), "password=" + value + "\n" + line + "\n");
-        git("add", "context.ts");
+        // Both scanners withheld this file's unchanged token. Rebuilding
+        // the other file's label must preserve this one in the same manifest.
+        writeFileSync(join(source.repo, "provider.ts"), "// ghp_" + "a".repeat(24) + "\n" + line + "\n");
+        git("add", "context.ts", "provider.ts");
         return git("write-tree");
       };
       source.base = git("commit-tree", change("before();"), "-m", "base");
@@ -2651,6 +2668,7 @@ for (const mode of ["mid-call", "unsealed", "legacy-upgrade", "legacy-protected-
     assert.equal(operation().deadline, before.deadline);
     assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
     assert.ok(requests.every(r => !r.prompt.includes("password=example")));
+    assert.ok(requests.every(r => !r.prompt.includes("ghp_" + "a".repeat(24))));
     const decision = logs.mock.calls.map(c => String(c.arguments[0])).find(line => line.includes("state=resume"));
     assert.ok(decision && decision.includes("role=integration") && decision.includes("reused=" + (count - 1)));
     assert.match(decision, mode === "unsealed" ? /error=unsealed_return/ : /error=workload_interrupted/);

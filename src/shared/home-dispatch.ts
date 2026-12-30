@@ -289,7 +289,10 @@ function clauseOf(sentence: string, start: number, end: number): string {
  * Whether the clause's first request is to file work ("add this", "create a task") with no words that
  * say to run it. That could mean start or save, so the task is saved.
  */
-function onlyFiles(sentence: string, clause: string): boolean {
+function onlyFiles(sentence: string, aimed: string): boolean {
+  // "Run the tests locally and add a task to Mission Control": only the part that names it says what it is to do.
+  const clause = aimed.split(/\s+and\s+(?=(?:create|add|file|open|make|raise|log|put|set\s+up)\b)/i)
+    .find((part) => new RegExp(NAMES_MISSION_CONTROL.source, "i").test(part)) ?? aimed;
   const at = (pattern: RegExp) => pattern.exec(clause)?.index ?? Infinity;
   const filing = Math.min(at(FILES_THAT), TASK_NOUN.test(clause) ? at(CREATE_VERB) : Infinity);
   // What follows a colon is the task's brief: its words are the worker's instructions, not the operator's order.
@@ -304,27 +307,40 @@ const DEFERRED_ORDER = new RegExp(String.raw`\b(?:run|start|launch|dispatch)\s+(
 const DEFERRED_OPENING = /^\W*(?:after|once|when)\b[^,:]*,/i;
 
 /** Whether a sentence asks to run or to save for later: the first name that is a destination decides, whatever its distance from the verb. */
-function sentenceIntent(sentence: string, ordersARun: boolean): DispatchIntent | null {
+function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | null {
+  const found = new Set<DispatchIntent>();
+  let read: number | null = null;
   for (const name of sentence.matchAll(NAMES_MISSION_CONTROL)) {
     const start = name.index;
+    // After a colon comes the task's brief, which hands nothing more over.
+    if (read !== null && /:(?=\s|$)/.test(sentence.slice(read, start))) break;
     const end = start + name[0].length;
     const after = sentence.slice(end);
     if (!addressed(sentence, start, end) || APP_PART.test(after) || /^['\u2019]s\s+(?!backlog)/i.test(after)) continue;
     const clause = clauseOf(sentence, start, end);
     if (INSTRUCTION_QUESTION.test(clause)) continue;
     // "but don't start it" sits in its own clause, so the whole sentence is read for it.
-    if (asksBacklog(clause) || NOT_STARTED.test(sentence)) return "backlog";
+    if (asksBacklog(clause) || NOT_STARTED.test(sentence)) {
+      found.add("backlog");
+      read = end;
+      continue;
+    }
     // "after CI passes" puts the start off, so the task is saved.
     const deferred = DEFERRED_AFTER_NAME.test(after) || DEFERRED_OPENING.test(sentence) || DEFERRED_ORDER.test(clause);
     const asks = WORK_VERB.test(clause) || FILES_THAT.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
-    if (!ordersARun && onlyFiles(sentence, clause)) return "backlog";
+    read = end;
+    if (!ordersARun && onlyFiles(sentence, clause)) {
+      found.add("backlog");
+      continue;
+    }
     // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
     // instruction. Both are read in the clause that names Mission Control, so the task's own description
     // ("fix the error shown when the client reconnects later") cannot change when it starts.
-    return deferred || scheduledForLater(clause) || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now";
+    found.add(deferred || scheduledForLater(clause) || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now");
   }
-  return null;
+  if (found.size > 1) return "each";
+  return [...found][0] ?? null;
 }
 
 /**
@@ -365,7 +381,8 @@ export function startTimingFor(prompt: string): StartTiming | null {
     return false;
   };
   const found = sentences.map((sentence, at) => sentenceIntent(sentence, ordered(at)));
-  if (found.includes("backlog")) return found.includes("now") ? "each" : "backlog";
+  if (found.includes("each") || (found.includes("backlog") && found.includes("now"))) return "each";
+  if (found.includes("backlog")) return "backlog";
   return found.includes("now") ? "now" : null;
 }
 

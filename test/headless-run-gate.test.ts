@@ -734,3 +734,16 @@ test("asking for a change after a preview needs a fresh preview before any go-ah
   runGatePrompt(typed("go ahead"));
   assert.equal(runGateTaskRefusal(START), null);
 });
+
+test("timing comes from the action aimed at Mission Control, for each one a sentence names", () => {
+  for (const words of [
+    "Run the tests locally and add a task to Mission Control for the docs update",
+    "Start the dev server and file a task in Mission Control for the flaky test",
+  ]) assert.equal(startTimingFor(words), "backlog", words);
+  for (const words of [
+    "Run the flaky-test fix in Mission Control, then file a task in Mission Control for the docs update",
+    "File a task in Mission Control for the docs, then run the fix in Mission Control",
+  ]) assert.equal(startTimingFor(words), "each", words);
+  assert.equal(startTimingFor("Run this in Mission Control: then add a task in Mission Control to the menu"), "now", "a brief names nothing");
+  assert.equal(startTimingFor("Add this to Mission Control and run it"), "now");
+});

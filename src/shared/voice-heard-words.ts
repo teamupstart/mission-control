@@ -48,6 +48,30 @@ export function isPrefixFillerOrOpener(word: string): boolean {
 /** Function words a recognizer writes for a cough or a knock: "The. Cancel." */
 export const VOICE_PREFIX_NOISE_WORDS: ReadonlySet<string> = new Set(["the", "a", "an", "you", "i"]);
 
+/** A heard possessive, with any marks after it: “Steve's”. */
+export const POSSESSIVE = /[’']s[\p{P}]*$/u;
+export const SPOKEN_WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
+
+/** The spoken words of `text`, each with its offset, as the address window counts them. */
+export function spokenWords(text: string): { word: string; index: number }[] {
+  return Array.from(text.matchAll(SPOKEN_WORD), (match) => ({ word: match[0], index: match.index }));
+}
+
+/** Before a name in its own phrase these report or relay speech ("Tell Steve, check the build"): never an address. */
+const RELAY_WORDS: ReadonlySet<string> = new Set([
+  "tell", "told", "ask", "asked", "say", "said", "says", "let", "have", "get", "make", "ping", "message", "remind",
+  "call", "text", "email", "show", "give", "send", "thank", "thanks", "dear",
+]);
+
+/**
+ * A relay word earlier in the name's own phrase, which a comma or a sentence or clause mark ends:
+ * "Tell Steve", "I told Steve", "Tell Steve and Luna". "Let me think. Sidekick, ..." still addresses.
+ */
+export function relayedAt(text: string, at: number): boolean {
+  const phrase = text.slice(0, at).split(/[,\p{Sentence_Terminal};:…]/u).at(-1) ?? "";
+  return Array.from(phrase.matchAll(SPOKEN_WORD), (word) => heardForm(word[0])).some((word) => RELAY_WORDS.has(word));
+}
+
 /**
  * An identical spoken name identifies its sole running owner, else the owners that can take a message
  * (`canTakeSpokenMessage`), else all of them. Names that differ only by spacing (Anna, Ann A) sound

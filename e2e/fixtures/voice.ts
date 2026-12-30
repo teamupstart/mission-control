@@ -254,6 +254,8 @@ export async function startSpeech(daemon: VoiceDaemon, backend = LISTENER_HELLO.
   });
   if (!(await start.json()).accepted) throw new Error("Listener speech onset refused");
   return {
+    /** Names this phrase in a live transcript report. */
+    onset: speechStartUs,
     limit: () => fetch(daemon.baseURL + "/voice/listener/speech" + query, {
       method: "POST", headers, body: JSON.stringify({ speechStartUs, phase: "capture-limit" }),
     }),

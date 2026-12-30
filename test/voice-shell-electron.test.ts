@@ -15,7 +15,7 @@ import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
 import { voiceStateStore, wireVoiceStateEvents } from "../src/server/voice/state.ts";
 import { buildSync } from "esbuild";
-import { _electron } from "@playwright/test";
+import type { ElectronApplication } from "playwright";
 import {
   VOICE_LISTENER_PROTOCOL_VERSION, VOICE_SPEECH_STOP_UNCONFIRMED, voiceStateOff,
   type VoiceMode, type VoiceShellReport,
@@ -23,6 +23,7 @@ import {
 import { VOICE_LISTENER_UNCONFIRMED_GRACE_MS } from "../src/main/voice-listener.ts";
 import { createRequire } from "node:module";
 import { assertElectronGuiLaunchAllowed, electronGuiCommand } from "./helpers/electron-gui.ts";
+import { launchTestElectron } from "./helpers/electron-playwright.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 import { supervisorIssuer, VOICE_SUPERVISOR_PROOF_HEADER } from "../src/server/voice/supervisor-auth.ts";
@@ -52,13 +53,49 @@ function buildShortcutFixture(root: string) {
   return eventFixture;
 }
 
+/** Stop the fixture's voice service from the event loop, for the reason launchTestElectron's close() gives. */
+function stopShellVoice(shell: ElectronApplication) {
+  return shell.evaluate(() => new Promise<void>((resolve, reject) => {
+    const fixture = globalThis as unknown as { stopVoice?(): Promise<void>; voice?: { stop(): Promise<void> } };
+    setImmediate(() => {
+      Promise.resolve(fixture.stopVoice ? fixture.stopVoice() : fixture.voice?.stop()).then(() => resolve(), reject);
+    });
+  }));
+}
+
 function launchVoiceShellFixture(root: string, entry: string, overrides: NodeJS.ProcessEnv = {}) {
   const env = { ...process.env, ...overrides };
   delete env.MISSION_VOICE_SHELL_CREDENTIAL_FD;
   delete env.MISSION_VOICE_SHELL_PUBLIC_KEY;
-  return withElectronStartupSlot(() => _electron.launch({ args: [entry, "--user-data-dir=" + join(root, "profile")],
+  return withElectronStartupSlot(() => launchTestElectron({ args: [entry, "--user-data-dir=" + join(root, "profile")],
     env: { ...env, MISSION_HOME: root, MISSION_VOICE_LISTENER_INSTANCE: "inherited-fixture-instance" } }));
 }
+
+test("desktop fixtures quit and stop voice from the event loop, never inside an inspector command", {
+  skip: process.platform !== "darwin", timeout: 60_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const root = tempDir("voice-quit-turn-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const record = join(root, "teardown.json");
+  const entry = buildVoiceShellFixture(root, `
+    import { app } from "electron";
+    import { writeFileSync } from "node:fs";
+    Error.stackTraceLimit = 50;
+    let stopped;
+    globalThis.voice = { stop: async () => { stopped = new Error("stop").stack; } };
+    app.once("before-quit", () => writeFileSync(${JSON.stringify(record)},
+      JSON.stringify({ stopped, quit: new Error("quit").stack })));
+  `);
+  const shell = await launchVoiceShellFixture(root, entry);
+  try { await stopShellVoice(shell); }
+  finally { await shell.close(); }
+  // An event-loop turn starts at Node's own dispatcher. An inspector command has no such frame,
+  // because V8 runs it on top of whatever JavaScript it interrupted.
+  const { stopped, quit } = JSON.parse(readFileSync(record, "utf8")) as Record<"stopped" | "quit", string>;
+  assert.match(stopped, /at process\.processImmediate \(node:internal\/timers/);
+  assert.match(quit, /at process\.processImmediate \(node:internal\/timers/);
+});
 
 test("packaged shell reloads the same encrypted supervisor key on restart and supplies no verifier without protected storage", {
   skip: process.platform !== "darwin", timeout: 60_000,
@@ -312,7 +349,7 @@ for (const { title, startStatus, pendingRecovery } of [
     process.kill(finalPid, 0);
   } finally {
     if (announcement && !announcement.writableEnded) announcement.writeHead(startStatus).end();
-    try { await shell.evaluate(() => (globalThis as unknown as { stopVoice?(): Promise<void> }).stopVoice?.()); }
+    try { await stopShellVoice(shell); }
     finally { await shell.close(); }
   }
   assert.throws(() => process.kill(finalPid, 0), { code: "ESRCH" });
@@ -513,7 +550,7 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
       });
     ` }, bundle: true, platform: "node", format: "cjs", external: ["electron"], outfile: entry,
   });
-  const app = await withElectronStartupSlot(() => _electron.launch({ args: [entry, "--user-data-dir=" + root], env: {
+  const app = await withElectronStartupSlot(() => launchTestElectron({ args: [entry, "--user-data-dir=" + root], env: {
     ...process.env, MISSION_HOME: root, MISSION_PORT: String(address.port),
   } }));
   t.after(() => app.close());
@@ -1636,7 +1673,7 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
       assert.equal(utterances, beforeCancel);
     });
   } finally {
-    await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
+    await stopShellVoice(shell);
     await shell.close();
   }
 });
@@ -1833,7 +1870,7 @@ while IFS= read -r _; do :; done
     const log = existsSync(join(root, "daemon.log")) ? readFileSync(join(root, "daemon.log"), "utf8") : "";
     assert.equal(log.includes("Voice shell report failed"), false, "recovered shell report must not log a terminal failure");
   } finally {
-    await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
+    await stopShellVoice(shell);
     await shell.close();
   }
 });

@@ -4,6 +4,7 @@ import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VO
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "./voice-wake-word.ts";
 import { REPO_SETUP_FLAG_ID } from "./repo-setup.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
@@ -736,6 +737,17 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
+  },
+  {
+    id: VOICE_WAKE_WORD_FLAG,
+    label: "Voice wake word",
+    description:
+      "Adds Require a wake word to Settings > Voice > Listening. With it on, Always-on listening ignores speech until you say " +
+      "your wake word: \"Houston, Steve, check the build\" goes to Steve, and \"Steve, check the build\" does nothing. The " +
+      "switch starts off, and you can change the word. Requires Voice addressing. Push-to-talk is unaffected.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "wake word", "houston", "hotword", "always-on", "listening", "background talk", "microphone"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,

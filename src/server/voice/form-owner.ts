@@ -10,8 +10,9 @@ import {
   voiceForms, type VoiceLookup, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormRequestChannel,
   type FormState, type FormSubmissionNotice, type VoiceFormAction,
 } from "@shared/voice-form-targets.ts";
-import { fillerOnlyCapture } from "@shared/voice-routing.ts";
-import type { FormCaptureUpdate, FormDeadlineResult } from "./form-capture.ts";
+import { fillerOnlyCapture, spokenWords } from "@shared/voice-routing.ts";
+import { VOICE_WAKE_WORD_WINDOW } from "@shared/voice-wake-word.ts";
+import type { FormCaptureUpdate, FormDeadlineResult, FormWake } from "./form-capture.ts";
 import type { VoiceFormConversation, VoiceFormReceipt } from "./form-conversation.ts";
 
 interface Ports {
@@ -22,7 +23,7 @@ interface Ports {
   reserveReview?(id: string): boolean;
   current(): OpenCardsReport | undefined;
   confirm(windowId: string): Promise<boolean>;
-  protected(text: string, openingForm?: string): boolean;
+  protected(text: string, openingForm?: string, wake?: FormWake): boolean;
   editorClaimed(): boolean;
   open(scope: { formId: string; generation: number }): VoiceFormConversation | null;
   request(windowId: string, reference: string, channel?: FormRequestChannel): void;
@@ -91,6 +92,15 @@ function retractSegments(speech: VoiceFormSpeech[], segments: number[]) {
   segments.length = 0;
 }
 
+/**
+ * Whether the words heard so far could still turn out to open with the wake word: the first decode of
+ * “Houston, Steve” can be “Hous”. Claiming the phrase now would make the whole of it form text.
+ */
+function couldStillWake(frame: FormCaptureUpdate) {
+  return frame.wake === "none" && frame.phase !== "final" && frame.speech === "speaking" &&
+    spokenWords(frame.text ?? "").length <= VOICE_WAKE_WORD_WINDOW;
+}
+
 /** One foreground dashboard, one bounded exchange at a time. Only opaque, single-use
  * references travel over SSE. Retired capture identities outlive the draft so a
  * delayed final cannot be typed into a later editor or sent as a message. */
@@ -149,14 +159,14 @@ export class VoiceFormOwner {
     if (this.claimed(id) && !s?.captures.has(id)) return true;
     if (!this.ports.enabled()) return false;
     if (s && voiceForms.navigation(s.formId) && !this.claimed(id) && match && match.target.id !== s.formId &&
-        this.ports.current()?.formTargets?.includes(match.target.id) && !this.ports.protected(text, match.target.id)) {
+        this.ports.current()?.formTargets?.includes(match.target.id) && !this.ports.protected(text, match.target.id, frame.wake)) {
       this.dispose();
       s = undefined;
     }
     if (!s) {
       const current = this.ports.current();
       if (!match || !current?.formTargets?.includes(match.target.id) || current.dictationTarget ||
-          this.ports.editorClaimed() || this.ports.protected(text, match.target.id)) return false;
+          this.ports.editorClaimed() || this.ports.protected(text, match.target.id, frame.wake)) return false;
       const formId = match.target.id;
       const conversation = this.ports.open({ formId, generation: ++this.generation });
       if (!conversation) return false;
@@ -181,7 +191,8 @@ export class VoiceFormOwner {
     const chooser = id === s.opening ? null : s.formId === "inbox" && !s.draft
       ? /^choose form (.+)$/i.exec(text) : lookup?.choose.exec(text);
     const local = id !== s.opening && voiceForms.command(s.formId, text, s.draft?.actions ?? []);
-    const external = !this.claimed(id) && (!text || (!local && !chooser && this.ports.protected(text)));
+    const external = !this.claimed(id) && (!text || (!local && !chooser &&
+      (couldStillWake(frame) || this.ports.protected(text, undefined, frame.wake))));
     if (!previous && s.captures.size >= 64) {
       this.finish(s, "manual");
       return !external;
@@ -245,7 +256,8 @@ export class VoiceFormOwner {
       this.advance(s);
       return true;
     }
-    if (!suffix && id !== s.opening) {
+    // The wake word with nothing after it yet is a hesitation, not words taken back.
+    if (!suffix && id !== s.opening && frame.wake !== "heard") {
       this.finish(s, "restore", capture.index);
       return true;
     }

@@ -479,6 +479,24 @@ So the check in a mod pane's composer failed for the binding: the mod handles th
 
 The table is `src/shared/headless-shortcuts.ts` and the open, close and switch rules are `src/modv2/hooks/screens.ts`. `test/one-press-shortcuts.test.ts` and `src/modv2/engine-tests/one-press.test.ts` cover them.
 
+### Changing the shortcuts in Settings
+
+While Headless mode is on, Settings > Keyboard has a **Headless mode, in Claude Code** group, apart from the dashboard's own shortcuts. The two are separate key spaces, so a key can mean one thing in each. It has six rows, each with a reset: **Sessions**, **Inbox**, **Launcher**, **Workflows**, **Retro** and **Jump to**, the starting key (`ctrl+x`) of every jump chord. Click a row's key, then press one keystroke. The five screen rows need **One-press shortcuts** on; with it off the group says so and only **Jump to** can be changed.
+
+Claude Code's `keybindings.json` is the only place these are stored, and the group names the file it reads. The daemon reads it each time and writes it on each change, so a hand edit shows within a few seconds. An open session's docked pane, which matches its own keys, reads the file again every five seconds, so a saved chord works there without a restart. A write renames the one entry the row shows, in the `Chat` context, and carries everything else over, through a temporary file and a rename. A second chord you bound to the same screen stays and is listed on the row. A file that is not JSON, or whose shape is not a keybindings file, is reported and left byte for byte as it is.
+
+A key that the file binds to anything else, or unbinds with `null`, or that would start or sit under another chord, is refused and named. **Jump to** moves every chord a jump has, or none of them, and does not bring back a jump you unbound. A single key you added beside a jump's chord stays. A move that would put two commands on one chord is refused. Keys that cost something are handled by level:
+
+| Level | Keys | What happens |
+| --- | --- | --- |
+| Refused | `ctrl+c`, `ctrl+d`, `ctrl+h`, `ctrl+i`, `ctrl+m`, `ctrl+[`, and a key with neither ctrl nor alt | Not saved, with the reason. Function keys need no modifier |
+| Confirm and note | `ctrl+r`, `ctrl+o`, `ctrl+b`, `ctrl+j`, `ctrl+v`, `ctrl+a`, `ctrl+e`, `ctrl+k`, `ctrl+u`, `ctrl+w`, `ctrl+y` | Asks before saving, and the row says what it replaces |
+| Note only | Any other Claude Code default | The row says what it replaces, such as `Replaces Claude Code's "stash prompt"` |
+
+Many terminals send `ctrl+shift+<letter>` as `ctrl+<letter>`, unless they report extended keys, and the daemon cannot tell which terminal you use. Such a key is refused when the key without Shift is refused, and otherwise asks before saving, naming the risk that it never fires there.
+
+The list of Claude Code's defaults is `src/shared/claude-default-keys.ts`; recheck it at each Claude Code upgrade. `mission_settings` can find and get the six values (`headlessShortcuts.sessions` and the rest) and cannot set them. The file is the one in the daemon's `$CLAUDE_CONFIG_DIR`, else `~/.claude`, so a daemon started without a variable your shell sets reads a different file. The rules are `src/shared/headless-shortcut-settings.ts` and the routes `src/server/headless-keybindings.ts`; `test/headless-shortcut-settings.test.ts` and `e2e/specs/headless-shortcuts-settings.spec.ts` cover them.
+
 ## The v2 mod's launcher (preview)
 
 Headless mode gives the v2 mod one way to start Mission Control work that needs no command and no task vocabulary. With Headless mode off the mod draws no menu, registers no tool, and `/mission-control-dispatch` says the preview is off instead of opening the launcher.

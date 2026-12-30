@@ -7269,7 +7269,7 @@ test("too large for the Inspector blocks until a waiver for the current open hea
   const now = Date.now();
   updateInspectorPr(key, { observedHeadSha: head, observedState: "OPEN", observedAt: now, lastAttemptSha: head,
     lastError: "This change is too large for the Inspector.", lastFailKind: "too-large", failCount: 3 }, now);
-  signal(seeded, head);
+  signal(seeded, head, now);
   await waitFor(() => store.getRun(ids.run)?.status === "blocked", "expected a hard stop");
   assert.equal(store.getRun(ids.run)?.currentPhase, "inspector_review_too_large");
   assert.equal((await manager.waiveInspector(ids.run, "wrong", key, "b".repeat(40))).ok, false);

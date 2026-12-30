@@ -58,6 +58,7 @@ import type {
   TrustedRepositoryWriteResult,
 } from "@shared/trusted-folders.ts";
 import { BACKGROUND_SERVICE_ROUTES, type BackgroundServiceRead } from "@shared/background-service.ts";
+import { HEADLESS_KEYBINDINGS_ROUTE, type HeadlessKeybindingsView, type HeadlessKeybindingWrite } from "@shared/headless-shortcut-settings.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
@@ -680,6 +681,8 @@ export const installBackgroundService = (replaceLegacy: boolean) =>
 export const restartBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.restart, {});
 export const uninstallBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.uninstall, {});
 /** Write the `mctl` command shim. */
+export const fetchHeadlessKeybindings = (signal?: AbortSignal) => fetchJsonWithSignal<HeadlessKeybindingsView>(HEADLESS_KEYBINDINGS_ROUTE, signal);
+export const saveHeadlessKeybinding = (body: HeadlessKeybindingWrite) => put(HEADLESS_KEYBINDINGS_ROUTE, body);
 export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
 /** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
 export const runHeadlessSetupStep = (id: SetupStepId) =>

@@ -896,6 +896,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       return freshSections();
     },
     setChords: (next) => {
+      // Read on a timer too, so an unchanged file must not redraw.
+      if (next.size === chords.size && [...next].every(([command, chord]) => chords.get(command) === chord)) return;
       chords = next;
       deps.redraw();
     },

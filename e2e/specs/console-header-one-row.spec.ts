@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
 
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { displayItemsShowing } from "../fixtures/display-items.ts";
@@ -72,6 +73,7 @@ const QUESTION = {
 
 /** Launch one agent and wait for the fleet to have adopted its card. */
 async function dispatch(page: Page, daemon: DaemonHandle): Promise<void> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

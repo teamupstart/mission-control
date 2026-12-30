@@ -6,7 +6,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { seedRepo } from "../fixtures/daemon.ts";
 import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
-import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { expectDashboardReady, waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { test, expect } from "../fixtures/test.ts";
 
 // Agent setup in the new-task form (docs/repo-setup.md, "In the dashboard"). The daemon's view
@@ -25,6 +25,7 @@ async function shoot(target: Locator | Page, name: string): Promise<void> {
 }
 
 async function openForm(page: Page, repo: string, intent = "tighten the retry loop") {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

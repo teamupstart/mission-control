@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 const EVIDENCE = artifactsDir("kind-workflow-defaults");
@@ -71,6 +72,7 @@ test("each kind's dispatch default is chosen in Settings and preselected at disp
   await shoot(dashboard.locator('[data-anchor="tasks/kinds"]'), "01-settings-dispatch-defaults");
 
   await dashboard.goto(`${daemon.baseURL}/`);
+  await waitForDashboardReady(dashboard);
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   const kind = dialog.getByRole("combobox", { name: "Kind", exact: true });

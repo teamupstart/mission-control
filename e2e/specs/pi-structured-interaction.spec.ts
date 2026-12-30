@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import type { Page } from "@playwright/test";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -58,6 +59,7 @@ async function dispatch(page: Page, daemon: DaemonHandle, prompt: string) {
     return catalog.ok() && (await catalog.text()).includes("deepseek.v3.2");
   }, { timeout: 60_000, message: "Pi's model catalog never listed the Bedrock model" }).toBe(true);
   await page.goto(daemon.baseURL);
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const modal = page.getByRole("dialog", { name: "Dispatch an agent" });
   await modal.getByPlaceholder("search repos or type a path…").fill(daemon.repo);

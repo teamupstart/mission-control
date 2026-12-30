@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { displayItemsShowing } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { expectDashboardReady, waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -39,6 +39,7 @@ async function setUiConfig(daemon: DaemonHandle, patch: Record<string, unknown>)
 }
 
 async function dispatchFakeSession(page: Page, daemon: DaemonHandle, goal: string): Promise<void> {
+  await waitForDashboardReady(page);
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();

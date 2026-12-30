@@ -2173,10 +2173,29 @@ test("worktree evidence cleanup splits Everything else in every open window, and
   await openFeatureFlagsAdvanced(settings, daemon.baseURL);
   const flag = settings.getByRole("button", { name: /^Worktree evidence cleanup:/ });
   await expect(flag).toHaveAccessibleName("Worktree evidence cleanup: off");
+  // The page reads the route as the row appears. The daemon can answer that read before it has
+  // read what is held, and the answer can still reach the page after the stream has delivered
+  // the reading. Hold such an answer back until then.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const storageRead = /\/api\/storage$/;
+  await dashboard.route(storageRead, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as StorageView;
+    delete body.health.removedWorktrees;
+    await released;
+    await route.fulfill({ response, json: body });
+  });
   await flag.click();
   await expect(flag).toHaveAccessibleName("Worktree evidence cleanup: on");
   const removed = row("Removed worktrees");
   await expect(removed).toContainText("worktree-ignored-evidence, worktree-holding");
+  await expect(removed).toContainText("Keep 3 days");
+  const landed = dashboard.waitForResponse(storageRead);
+  release();
+  await (await landed).finished();
+  await dashboard.waitForTimeout(500);
+  await dashboard.unroute(storageRead);
   await expect(removed).toContainText("Keep 3 days");
   await expect(removed).toContainText("1 restorable, 1 ignored-file copy");
   await expect(removed).toContainText(/Next purge in (1d|2d|47h|48h)/);

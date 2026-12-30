@@ -48,7 +48,7 @@ before(async () => {
   const address = daemon.address();
   assert.ok(address && typeof address !== "string");
   // Where the child reads its credential (`sessionScoutCredentialPath`), for this port and locator.
-  const directory = join(childTmp, "mission-control-agent-capabilities", `scouts-${address.port}`);
+  const directory = join(home, "runtime", "agent-capabilities", `scouts-${address.port}`);
   mkdirSync(directory, { recursive: true });
   credentialPath = join(directory, createHash("sha256").update(`session:${locator}`).digest("hex"));
   await client.connect(new StdioClientTransport({

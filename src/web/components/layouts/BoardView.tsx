@@ -1089,10 +1089,10 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
           leadingPaneRef={railRef}
           className="session-rail-divider"
           label="Resize session rail"
-          widthProperty="--session-rail-width"
-          minLeadingWidth={SESSION_RAIL_WIDTH_MIN}
-          maxLeadingWidth={SESSION_RAIL_WIDTH_MAX}
-          minTrailingWidth={SESSION_RAIL_MIN_DETAIL_WIDTH}
+          sizeProperty="--session-rail-width"
+          minLeadingSize={SESSION_RAIL_WIDTH_MIN}
+          maxLeadingSize={SESSION_RAIL_WIDTH_MAX}
+          minTrailingSize={SESSION_RAIL_MIN_DETAIL_WIDTH}
           overlay
           value={railWidth}
           onCommit={setRailWidth}

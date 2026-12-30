@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync,
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -97,11 +97,21 @@ export function isResumeLeaseId(id: string): boolean {
 
 /**
  * Where `resumeLeaseRoot` puts this state directory's leases, computed without creating
- * anything. Discovery reads it on every sweep to recognize a running resume guard, and a
- * sweep must never mkdir; throws when either directory cannot be resolved.
+ * anything. Stored under `<stateDir>/runtime/resumes` so OS temp-directory cleanup
+ * never deletes active lease records or loopback tokens of long-running resumed sessions.
+ * Discovery reads it on every sweep to recognize a running resume guard, and a sweep must
+ * never mkdir; throws when `stateDir` cannot be resolved.
  */
 export function resumeLeaseRootPath(stateDir: string): string {
-  // Canonical daemon state identity partitions both control records and disposable homes.
+  return join(realpathSync(stateDir), "runtime", "resumes");
+}
+
+/**
+ * Previous temp-directory location for this state directory's resume leases, retained so
+ * discovery keeps recognizing pre-upgrade live resumed sessions and reconciliation finishes
+ * retiring any leases left there before the upgrade.
+ */
+export function legacyResumeLeaseRootPath(stateDir: string): string {
   const identity = createHash("sha256").update(realpathSync(stateDir)).digest("hex");
   return join(realpathSync(tmpdir()), "mission-control-resumes", identity);
 }
@@ -235,10 +245,19 @@ export function reconcileResumeLeases(root: string, now = Date.now(), preparing 
 // Only the state-home-owning daemon creates leases. Keep admission through publication and
 // preparing.add synchronous: concurrent requests cannot interleave before reserving a native
 // conversation. Guards arbitrate claim/revoke across processes, but never create leases.
-export function createResumeLease(root: string, conversation: string, preparing: Set<string>, sourceSessionId = ""): ResumeLease {
-  const current = reconcileResumeLeases(root, Date.now(), preparing).find((s) =>
-    s.lease.conversation === conversation && ["preparing", "pending", "claimed"].includes(s.state));
-  if (current) throw new Error(resumeLeaseDiagnostic(current));
+export function createResumeLease(
+  root: string,
+  conversation: string,
+  preparing: Set<string>,
+  sourceSessionId = "",
+  additionalRoots: readonly string[] = [],
+): ResumeLease {
+  const roots = [root, ...additionalRoots.filter((other) => other !== root && existsSync(join(other, "leases")))];
+  for (const checkRoot of roots) {
+    const current = reconcileResumeLeases(checkRoot, Date.now(), preparing).find((s) =>
+      s.lease.conversation === conversation && ["preparing", "pending", "claimed"].includes(s.state));
+    if (current) throw new Error(resumeLeaseDiagnostic(current));
+  }
   const id = randomUUID();
   const lease: ResumeLease = { version: 1, id, root, conversation, sourceSessionId,
     home: join(root, "homes", id), createdAt: Date.now() };

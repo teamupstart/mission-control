@@ -872,11 +872,37 @@ Two different things can be wrong with a key, and they are answered differently:
   below the title and remains readable. The primary report still opens by default in the same
   sandbox the Files tab uses: no scripts beyond the two hashed bridges, no network, and never
   `allow-same-origin`. A relative link inside a report resolves only to a verified companion
-  artifact in the same bundle; every unclaimed link stays inert.
+  artifact in the same bundle; every unclaimed link stays inert. With the
+  [Scout reader layout](#giving-the-report-more-room-preview) preview on, you can also size the
+  prompt text or hide everything above the report.
 - **The evidence spine** lists every artifact as a stop on one line, with its role, repository
   slot, original checkout path, media type, byte count and SHA-256, and offers preview,
   download and registered open. Below it sits the absolute bundle directory, copyable, so the
   files are reachable without the app.
+
+### Giving the report more room (preview)
+
+With **Scout reader layout** (`scout-reader-layout`) on in **Settings > Feature flags**, two
+controls share the reader between the question and the answer.
+
+- **Full reader** hides the header, the source session, the chips, any missing-evidence list and
+  the prompt context. What is left above the report is one row with the title and the archive
+  state. **Show prompt** in that row brings everything back (**Show details** on a bundle that
+  recorded no prompt). <kbd>]</kbd> does both, and can be rebound in Settings > Keyboard. An
+  archive with nothing to read keeps its header, which is where the reason is, and renaming
+  brings the header back until the name is saved or discarded.
+- **The divider under the prompt** drags down to give the prompt text more room and up to give the
+  report more. The text scrolls inside what you give it. The height is a ceiling, so a short
+  request takes only its own lines, and the report keeps a readable slice of the pane however far
+  you drag. Focus the divider and press <kbd>↑</kbd> or <kbd>↓</kbd> to step by 16px (hold
+  <kbd>⇧</kbd> for 48px), <kbd>Home</kbd> or <kbd>End</kbd> for the bounds, or double-click it to
+  return to the reader's own cap.
+
+Both choices are saved per machine (`app_config.ui.scoutHeaderCollapsed` and
+`ui.scoutPromptHeight`), so they hold while you move between reports and across a reload. Turning
+the flag off restores the reader as it was and keeps the saved values. With the prompt trail
+focused, <kbd>↑</kbd> and <kbd>↓</kbd> scroll it instead of opening the adjacent report, with or
+without the preview.
 
 ### It is honest about what it has
 

@@ -18,6 +18,9 @@ export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
+/** Preview for the Scouts reader's prompt divider and full reader view. */
+export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
+
 /** Preview for the fenced code block Copy button. */
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 
@@ -948,6 +951,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can enable or disable system alerts in Inbox.",
     keywords: ["system", "alerts", "notifications", "inbox", "daemon", "errors", "database", "backup", "backups"],
+  },
+  {
+    id: SCOUT_READER_LAYOUT_FLAG_ID,
+    label: "Scout reader layout",
+    description: "Size a scout's prompt or open a full reader.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["scouts", "scout", "report", "reader", "prompt", "divider", "resize", "collapse", "full screen"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

@@ -1,6 +1,6 @@
 import { formatChord, parseChord } from "./keyboard-chords.ts";
 import { CARD_SHORTCUT_CHORDS } from "./card-shortcut-chords.ts";
-import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "./feature-flag-registry.ts";
+import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SCOUT_READER_LAYOUT_FLAG_ID } from "./feature-flag-registry.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 
 export type ActionId =
@@ -47,7 +47,8 @@ export type ActionId =
   | "sessionRail"
   | "inbox"
   | "sessionIntent"
-  | "copilotConsole";
+  | "copilotConsole"
+  | "scoutReaderView";
 
 export interface ActionDef {
   id: ActionId;
@@ -138,6 +139,16 @@ export const ACTIONS: readonly ActionDef[] = [
       "Fold the session list beside an open session down to a strip, giving its width to the conversation and terminal, or unfold it.",
     defaultBinding: "[",
     group: "global",
+  },
+  {
+    // `]`, the other half of the session rail's `[`: both are bare keys that give a reader more
+    // room, and the bracket edits no text. Heard on Scouts only, by the page itself.
+    id: "scoutReaderView",
+    label: "Scouts full reader",
+    description: "On Scouts, hide or show the report header.",
+    defaultBinding: "]",
+    group: "global",
+    featureFlag: SCOUT_READER_LAYOUT_FLAG_ID,
   },
   {
     id: "dispatch",

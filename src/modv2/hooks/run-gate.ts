@@ -49,7 +49,7 @@ export function resetRunGate(): void {
 }
 
 /**
- * A prompt entered the session. Returns the timing the matcher found when the operator typed a new request,
+ * A prompt entered the session. Returns the timing now in force when the operator's prompt asks for work,
  * so the caller can attach the hint, or `null`.
  */
 export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): StartTiming | null {
@@ -70,7 +70,8 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Start
   const asked = asksPreview(prompt.text);
   const held = g.pending && g.previewFirst && (!g.previewShown || defersStart(prompt.text));
   g = { open: matched !== null || g.pending, pending: false, startMode, filed: false, previewFirst: asked || held, previewShown: !asked && held && g.previewShown, turn: g.turn + 1 };
-  return matched;
+  // The hint says what the gate will allow, which a clarification can leave different from the reply's own words.
+  return matched === null ? null : startMode;
 }
 
 /** The typed prompt a call is let through under, for `runGateFiled`. */

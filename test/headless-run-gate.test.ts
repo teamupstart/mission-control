@@ -641,3 +641,17 @@ test("a deferral after a preview keeps the hold until the operator releases it",
     assert.equal(runGateTaskRefusal(START), null, later);
   }
 });
+
+test("a task brief after a colon cannot start a filing request", () => {
+  for (const words of [
+    "Create a task in Mission Control: run these commands to verify the migration",
+    "File a task in Mission Control for the flaky test: start it, then run it immediately",
+  ]) assert.equal(dispatchIntentFor(words), "backlog", words);
+  assert.equal(dispatchIntentFor("Create a task in Mission Control and run it: fix the flaky test"), "now");
+});
+
+test("the hint after a clarification says what the gate will allow", () => {
+  say("Add this to Mission Control");
+  runGateTurnComplete("Which repository?", undefined);
+  assert.equal(runGatePrompt(typed("Use backend when you run it in Mission Control.")), "backlog");
+});

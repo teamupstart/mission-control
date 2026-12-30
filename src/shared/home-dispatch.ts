@@ -290,7 +290,9 @@ function clauseOf(sentence: string, start: number, end: number): string {
 function onlyFiles(sentence: string, clause: string): boolean {
   const at = (pattern: RegExp) => pattern.exec(clause)?.index ?? Infinity;
   const filing = Math.min(at(FILES_THAT), TASK_NOUN.test(clause) ? at(CREATE_VERB) : Infinity);
-  return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(sentence) && !ORDERS_NOW.test(sentence) && !NEGATED_BACKLOG.test(sentence);
+  // What follows a colon is the task's brief: its words are the worker's instructions, not the operator's order.
+  const order = sentence.split(/:(?=\s|$)/).find((part) => new RegExp(NAMES_MISSION_CONTROL.source, "i").test(part)) ?? sentence;
+  return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(order) && !ORDERS_NOW.test(order) && !NEGATED_BACKLOG.test(sentence);
 }
 
 /** Whether a sentence asks to run or to save for later: the first name that is a destination decides, whatever its distance from the verb. */

@@ -1172,7 +1172,7 @@ test("an hourly sweep retries publishing committed deletions before starting the
   insertRun("expired", "completed", 1);
   insertRun("healthy", "completed", 2);
   const registry = new Registry();
-  registry.initializeWorkflowRuns(store.listRunSummaries());
+  registry.initializeWorkflowRuns("v1", store.listRunSummaries());
   const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
   t.after(() => manager.stop());
   const publishRemoval = registry.removeWorkflowRun.bind(registry);
@@ -1205,7 +1205,7 @@ test("an hourly sweep republishes a committed inactivity cancellation without ca
   seedReusableCatalog();
   insertRun("inactive", "blocked", null);
   const registry = new Registry();
-  registry.initializeWorkflowRuns(store.listRunSummaries());
+  registry.initializeWorkflowRuns("v1", store.listRunSummaries());
   const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
   t.after(() => manager.stop());
   const cancel = t.mock.method(store, "cancelRun");
@@ -1234,7 +1234,7 @@ test("manager publishes committed run removals and isolates retention sweep fail
     insertRun(`sse-${String(index).padStart(3, "0")}`, "completed", index);
   }
   const registry = new Registry();
-  registry.initializeWorkflowRuns(store.listRunSummaries());
+  registry.initializeWorkflowRuns("v1", store.listRunSummaries());
   const manager = new WorkflowManager(registry, store, {
     retentionIntervalMs: 60 * 60 * 1_000,
   });

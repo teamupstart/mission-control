@@ -42,11 +42,12 @@ after(() => {
 });
 
 const CLICK = "0b9f2a52-31c4-4a8e-9a3e-6f1d2f9c3e11";
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflowRouter: createTestWorkflowRouter(),
   authorizeSessionControl: async (input) => input.requestId === CLICK && input.intentClick === true,
 });
 const operator = { host: "127.0.0.1:7317", "content-type": "application/json" };

@@ -2,7 +2,6 @@ import { GOAL_AMENDMENT_DECISION, isGoalAmendmentReview, resolvedSessionIntent, 
 import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { sameIntentWording } from "@shared/intent.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
-import { WorkflowStore } from "../workflows/store.ts";
 import { INTENT_MAX, type ResolveReview } from "@shared/protocol.ts";
 import type { ReviewActor, ReviewItem, Session } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
@@ -10,6 +9,7 @@ import type { RemoteAnswer, ReviewManager } from "../reviews.ts";
 import { loadAmendmentProposal, type GoalAmendmentProposal } from "./amendment-proposal.ts";
 import { openDb } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { workflowActiveBindingIds, workflowGoalAmendmentBlocked } from "../workflow-engines/index.ts";
 
 interface AmendmentDelivery {
   proposal: GoalAmendmentProposal;
@@ -32,9 +32,8 @@ export function proposeGoalAmendment(registry: Registry, target: Session, sender
   if (!identity || !task)
     return "The target must own a running implementation task.";
   if (!goal || !intent) return "The target needs a resolved Goal before proposing an amendment.";
-  const workflows = new WorkflowStore();
-  if (workflows.goalAmendmentBlockedByWorkflow(goal.noteKey)) return "The bound workflow has already started.";
-  const workflowBindingIds = workflows.activeBindingsForNote(goal.noteKey).map(binding => binding.id);
+  if (workflowGoalAmendmentBlocked(goal.noteKey)) return "The bound workflow has already started.";
+  const workflowBindingIds = workflowActiveBindingIds(goal.noteKey);
   if (intent.objective.indexOf(edit.replaces) < 0 || intent.objective.indexOf(edit.replaces) !== intent.objective.lastIndexOf(edit.replaces))
     return "The passage to amend must match exactly once in the current Goal.";
   const objective = intent.objective.replace(edit.replaces, () => edit.replacement);
@@ -61,10 +60,9 @@ function amendmentCurrent(registry: Registry, p: GoalAmendmentProposal, episode:
   if (!featureEnabled(RELAYED_GOAL_FLAG) || p.frozenByBindingId || !Array.isArray(p.workflowBindingIds)) return false;
   const task = currentImplementationTask(registry, registry.getSession(p.sessionId));
   const goal = registry.getGoal(p.sessionId);
-  const workflows = new WorkflowStore();
   return task?.id === p.taskId && goal?.noteKey === p.noteKey
     && registry.operatorReplyIdentity(p.sessionId, episode) === p.identity && sessionIntentMatches(goal, p.intent)
-    && !workflows.goalAmendmentBlockedByWorkflow(p.noteKey, p.workflowBindingIds);
+    && !workflowGoalAmendmentBlocked(p.noteKey, p.workflowBindingIds);
 }
 
 export function fileAmendment(reviews: ReviewManager, p: GoalAmendmentProposal, deliveryId: string) {

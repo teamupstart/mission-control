@@ -120,7 +120,7 @@ test("a hook the lookup refuses for a tracked transfer is not recorded and leave
   registry.applyDiscovery([mkDiscovered("src", "/xfer", "%1")]);
   const transfer = reserveSessionTransfer({ sourceSessionId: "src", noteKey: "agent-xfer", taskId: null,
     facts: { agent: "claude", nativeId: "agent-xfer", sourceName: "Transfer", sourceRuntime: "sdk", sourceEpisodeId: null,
-      cwd: "/xfer", repoRoot: null, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: "/unused",
+      cwd: "/xfer", repoRoot: null, taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: "/unused",
       leaseId: "unused", backend: null, home: null, sourceStopped: false, stopStarted: false, sourceProcess: null,
       launchAt: null, launchOutcome: "not_started", canEnd: false } });
   const lines = warnings(t, () => registry.applyHook(hook("agent-xfer", "/xfer")));

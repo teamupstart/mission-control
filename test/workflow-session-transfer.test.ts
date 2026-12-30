@@ -117,9 +117,10 @@ test("a coordinator refuses split database ownership before starting a transfer"
   const db = new DatabaseSync(join(home, "harness.db"));
   const { WorkflowStore } = await import("../src/server/workflows/store.ts");
   const { SessionTransferCoordinator } = await import("../src/server/session-transfers/coordinator.ts");
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
   const workflows = new WorkflowManager(f.registry, new WorkflowStore(db));
   try {
-    assert.throws(() => new SessionTransferCoordinator(f.registry, { workflows, settleTask: () => assert.fail("no settlement") }), /share the daemon database connection/);
+    assert.throws(() => new SessionTransferCoordinator(f.registry, { workflows: testRouterForManager(workflows, f.registry), settleTask: () => assert.fail("no settlement") }), /share the daemon database connection/);
     assert.equal(f.counts().stops, 0);
     assert.equal(f.counts().launches, 0);
   } finally { await workflows.stop(); db.close(); }
@@ -288,7 +289,8 @@ test("a conflicting sibling leaves all ownership unchanged, and transactional ad
   assert.equal((await f.transfers.recheck(result.transfer.id)).state, "recovery_required");
   assert.equal(f.registry.getTask(f.task!.id)?.sessionId, null);
   for (const id of f.bindings) assert.equal(f.store.getBinding(id)?.sessionId, f.source.id);
-  const expected = getSessionTransfer(result.transfer.id)!.facts.bindings[1]!;
+  const { decodeV1PinnedBindings } = await import("../src/server/workflow-engines/v1-pinned-binding.ts");
+  const expected = decodeV1PinnedBindings(getSessionTransfer(result.transfer.id)!.facts.pinnedBindings)![1]!;
   db.prepare("UPDATE workflow_bindings SET session_cwd=? WHERE id=?").run(expected.sessionCwd, expected.id);
   const original = f.store.transferRuntimeBindings.bind(f.store);
   const mocked = t.mock.method(f.store, "transferRuntimeBindings", (...args: Parameters<typeof original>) => { original(...args); throw new Error("fail after owner writes"); });
@@ -345,7 +347,8 @@ test("restart completes failure settlement interrupted after the durable decisio
   assert.ok(revokeResumeLease(f.prepared().lease));
   updateSessionTransfer(getSessionTransfer(result.transfer.id)!, { state: "failed" });
   const { SessionTransferCoordinator } = await import("../src/server/session-transfers/coordinator.ts");
-  const restarted = new SessionTransferCoordinator(f.registry, { workflows: f.workflows, reviews: f.reviews,
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+  const restarted = new SessionTransferCoordinator(f.registry, { workflows: testRouterForManager(f.workflows, f.registry), reviews: f.reviews,
     settleTask: (id) => f.tasks.settleAfterFailedHandoff(id) });
   restarted.start(); t.after(() => restarted.stop());
   assert.equal(f.registry.getTask(f.task!.id)?.status, "failed");

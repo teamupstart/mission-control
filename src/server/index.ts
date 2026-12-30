@@ -72,7 +72,7 @@ import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
-import { Registry, FLEET_COST_IDLE_INTERVAL_MS } from "./registry.ts";
+import { noteKeyFor, Registry, FLEET_COST_IDLE_INTERVAL_MS } from "./registry.ts";
 import { startAgyQuota } from "./harness/gemini/quota.ts";
 import { observeInjections, onAutomatedDelivery, onPersonDelivery } from "./injections.ts";
 import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
@@ -181,6 +181,8 @@ import { PersonaManager } from "./workflows/personas.ts";
 import { SessionActionManager } from "./workflows/session-actions.ts";
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import { WorkflowManager } from "./workflows/manager.ts";
+import { LocalPlanPublication } from "./plans/publication.ts";
+import { V1WorkflowEngineAdapter, WorkflowEngineRouter } from "./workflow-engines/index.ts";
 import { connectCatalogEffects } from "./workflows/catalog-effects.ts";
 import { EnsembleManager } from "./ensembles/manager.ts";
 import { TaskManagerGateway } from "./ensembles/member-launch.ts";
@@ -666,11 +668,15 @@ const queues = new QueueManager(registry);
 const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
   registry,
   outbox: pendingTurns,
-  // `workflows` is constructed below; this is read only when a prompt is written, long after.
-  workflowSkills: (sessionId): ReadonlySet<string> => workflows.sessionActionSkills(sessionId),
-  // Read at start and when task shaping is turned on again, after `workflows` exists.
-  owedSessions: () => workflows.afterWorkOwedSessions(),
-  unboundWrapup: (session) => workflows.afterWorkUnboundWrapup(session),
+  // `workflowRouter` is constructed below; this is read only when a prompt is written, long after.
+  workflowSkills: (sessionId): ReadonlySet<string> => {
+    const session = registry.getSession(sessionId);
+    const owner = session ? workflowRouter.ownership(noteKeyFor(session)) : null;
+    return new Set(owner?.state === "active" ? owner.ownSkillIds : []);
+  },
+  // Read at start and when task shaping is turned on again, after `workflowRouter` exists.
+  owedSessions: () => workflowRouter.submittedSessions(),
+  unboundWrapup: (session) => workflowRouter.unboundWrapup(session),
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
 const personas = new PersonaManager(registry);
@@ -843,6 +849,11 @@ const workflows = new WorkflowManager(registry, personas.store, {
   canBindSessionToWorkflow: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
   externalBindingEligibility: ({ sessionId }) => ensembles.canBindSessionToWorkflow(sessionId),
 });
+const workflowRouter = new WorkflowEngineRouter(
+  new V1WorkflowEngineAdapter(workflows),
+  null,
+  registry,
+);
 // Every Persona and Session Action write, through any surface, refreshes workflow summaries.
 connectCatalogEffects(workflows, personas, sessionActions);
 // The selected workflow's own graph decides this, and the task's KIND does not. Any kind can
@@ -852,9 +863,12 @@ connectCatalogEffects(workflows, personas, sessionActions);
 // dispatched with a Persona workflow got the binding, the run, and a Persona asking for
 // evidence, while its launch withheld the very tool that registers it.
 tasks.registerWorkflowEvidenceEligibility((task) =>
-  Boolean(task.workflowId && workflows.supportsImageEvidence(task.workflowId))
+  Boolean(task.workflowId && workflowRouter.facts(task.workflowId)?.acceptsEvidence)
 );
-tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
+tasks.registerWorkflowNames((workflowId) => workflowRouter.facts(workflowId)?.name ?? null);
+tasks.registerWorkflowPromptOwnership((prompt) => workflowRouter.ownsLastPrompt(prompt));
+tasks.registerLocalPlanStore((target) => workflowRouter.localPlanStore(target));
+const localPlanPublication = new LocalPlanPublication(registry, workflowRouter, tasks);
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
 tasks.registerPersonaLookup((id) => personas.store.getPersona(id));
 // Reports own durable Inbox notices, including a resident's harness switch.
@@ -888,7 +902,7 @@ const residentRecovery = new ResidentRecovery({
   reopen: (id, keepDeferred) => sdkSessions.reopenAfterExit(id, { keepDeferred }),
   afterReopen: (runId) => residents.rewatchGrantForReopen(runId),
   afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
-  complete: (id, expected, reason) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows), reason),
+  complete: (id, expected, reason) => tasks.completeManagedEpisode(id, expected, workflowRouter.cancel.bind(workflowRouter), reason),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
   replaceSystemResident: (profileId, runId) => copilot.restartSystemResident(profileId, "restart", { runId, sessionDeparted: true }),
 });
@@ -956,7 +970,7 @@ tasks.registerResidentLaunch(
 );
 // A resumed resident renders its MCP servers from its run's snapshot, through the same reader.
 sdkSessions.registerResidentMcp((task) => residents.mcpLaunchForTask(task));
-workflows.start();
+workflowRouter.start();
 // One logical snapshot owner, sharing the same WorkflowStore as every Library manager.
 // It starts only after the port is won, so the daemon remains the sole durable writer.
 const settingsBackups = new SettingsBackupService(personas.store, { registry });
@@ -1048,13 +1062,13 @@ ensembles = new EnsembleManager(registry, undefined, {
   finalize: createFinalizeDeps({
     registry,
     tasks,
-    workflows,
+    workflows: workflowRouter,
     sdk: sdkSessions,
     pendingTurns,
     pause: pauses,
   }),
   // Pin the selected Workflow version at creation and report any eligibility issue.
-  resolveWorkflowVersion: (...args) => resolveEnsembleWorkflowVersion(workflows, ...args),
+  resolveWorkflowVersion: (...args) => resolveEnsembleWorkflowVersion(workflowRouter, ...args),
   // Pause all with launches held, or a priority session: later member launches and the winner's
   // replacement Task wait it out.
   launchHold: () => pauses.launchHoldReason(),
@@ -1068,7 +1082,7 @@ registry.onSessionsObserved(() => {
   void ensembles.recoverDeletions();
 });
 const sessionTransfers = new SessionTransferCoordinator(registry, {
-  workflows, reviews, settleTask: (id) => tasks.settleAfterFailedHandoff(id),
+  workflows: workflowRouter, reviews, settleTask: (id) => tasks.settleAfterFailedHandoff(id),
   taskBlocked: (id) => tasks.taskCleanupIsReserved(id),
 });
 sessionTransfers.start(true);
@@ -1157,8 +1171,8 @@ const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObs
 const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
 const stopInspector = startInspector(registry, {
-  workflowGate: (prKey) => workflows.mergeGate(prKey),
-  localReview: (prKey, head) => workflows.inspectorLocalReview(prKey, head),
+  workflowGate: (prKey) => workflowRouter.mergeGate(prKey),
+  localReview: (prKey, head) => workflowRouter.localReview(prKey, head),
   afterSweep: sizeSettledPrs,
 });
 const stopCostSummaries = startCostSummaries((figure) => registry.setPerMergedPr(figure));
@@ -1193,12 +1207,12 @@ let stopSystemNotificationFixture: (() => void) | null = null;
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {
-  workflowRepeatOffenders: () => workflows.repeatOffenderSignals(),
+  workflowRepeatOffenders: () => workflowRouter.repeatOffenders(),
   // Same channel, same reason: resolving a run to the checkout it reviews means reading its
   // binding, which the watcher cannot do without importing this store. The observer keeps the
   // git read off the watcher's tick as well - see `unpushed-observer.ts`.
   unpushedObserver: createUnpushedObserver({
-    checkoutFor: (run) => workflows.bindingCheckout(run.bindingId),
+    checkoutFor: (run) => workflowRouter.checkout(run.bindingId),
   }),
   // Reports a return digest counted before they were announced stay quiet when they are.
   // `reports` is constructed further down; this runs only when an away window closes.
@@ -1210,7 +1224,7 @@ const away = startAwayWatcher(registry, undefined, {
   achievementAlerts: achievementAwayAlerts,
   // Bound sessions whose Foreman Complete workflow has not started, under the preview only.
   unstartedWorkflows: (sessions, now) => featureEnabled(WORKFLOW_AUTO_SUBMIT_FLAG_ID)
-    ? unstartedProjections({ registry, workflows }, sessions, now)
+    ? unstartedProjections({ registry, workflows, workflowRouter }, sessions, now)
     : new Map(),
 });
 // Achievements: inert in a demo daemon and while the `achievements` flag is off. It follows the
@@ -1429,7 +1443,9 @@ const app = buildApp({
   queues,
   away,
   personas,
+  workflowRouter,
   workflows,
+  localPlanPublication,
   schedules,
   residents,
   residentLoop,
@@ -1548,7 +1564,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   stopLiveRun = watchLiveRun(liveRun, () =>
     !registry.sessionsObserved()
       || sdkSessions.hasInFlightWork()
-      || workflows.engine.hasInFlightWork()
+      || workflowRouter.hasInFlightWork()
       || pendingTurns.hasInFlightTerminalWork()
       || registry.hasInFlightTerminalWork(),
   () => void shutdown("duration"));
@@ -1816,7 +1832,10 @@ async function shutdown(reason?: "duration"): Promise<void> {
   stopUiSkin();
   stopVoiceIndicators();
   stopVoiceNames();
-  const stoppingWorkflows = workflows.stop();
+  const stoppingWorkflows = Promise.all([
+    localPlanPublication.stop(),
+    workflowRouter.stop(),
+  ]);
   await stopDatabaseBackups();
   await databaseBackups.stop();
   await stopShaperSignIns();

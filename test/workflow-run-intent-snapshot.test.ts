@@ -119,6 +119,7 @@ function bindingFor(registry: InstanceType<typeof Registry>, id: string): {
 
 const { editIntent } = await import("../src/server/intent/edit.ts");
 const { readSessionIntent } = await import("../src/server/intent/read.ts");
+const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
 const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
 const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
 
@@ -2922,7 +2923,7 @@ test("a clicked edit applies the new intent to the run in progress, with the Goa
   assert.equal(editIntent(h.registry, "adopt-clicked-edit", { objective: ASK_V3, expectedObjectiveVersion: 2 }, human).ok, true);
   assert.equal(h.store.listRunIntentAdoptions(h.runId).length, 1);
   assert.equal(h.store.getRun(h.runId)?.intent?.rawGoal, ASK_V2);
-  const read = readSessionIntent(h.registry, "adopt-clicked-edit", h.store)!;
+  const read = readSessionIntent(h.registry, "adopt-clicked-edit", testRouterForManager(h.manager, h.registry))!;
   assert.partialDeepStrictEqual(read.runs, [{ runId: h.runId, reviewingVersion: 2, liveVersion: 3, behind: true, canApply: false }]);
   const refusedOff = h.manager.adoptIntent(h.runId, 3, human);
   assert.equal(refusedOff.ok, true, "the manager itself is not the flag gate: the route is");
@@ -2956,7 +2957,7 @@ test("a change made without the operator's click leaves the run behind until it 
   assert.deepEqual(h.store.listRunIntentAdoptions(h.runId), []);
   assert.equal(h.store.getRun(h.runId)?.intent?.rawGoal, ASK_V1, "the run reviews what it reviewed before");
   assert.equal(h.store.getRun(h.runId)?.intentAdoption, undefined);
-  const read = readSessionIntent(h.registry, "adopt-unclicked", h.store)!;
+  const read = readSessionIntent(h.registry, "adopt-unclicked", testRouterForManager(h.manager, h.registry))!;
   assert.partialDeepStrictEqual(read.runs, [{
     runId: h.runId, frozen: true, reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true, adoptions: 0,
   }]);
@@ -2971,7 +2972,7 @@ test("a change made without the operator's click leaves the run behind until it 
   });
   assert.equal(applied.run.intent?.rawGoal, ASK_V2);
   assert.deepEqual(h.manager.adoptIntent(h.runId, 2, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.current });
-  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-unclicked", h.store)!.runs,
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-unclicked", testRouterForManager(h.manager, h.registry))!.runs,
     [{ reviewingVersion: 2, liveVersion: 2, behind: false, canApply: false, adoptions: 1 }]);
   const round2 = await h.repair(2);
   assert.equal(round2.primaryGoal.rawPrompt, ASK_V2);
@@ -3015,7 +3016,7 @@ test("an intent is applied only to a live run that froze its own", async (t) => 
   const original = h.creation();
   db.prepare("UPDATE workflow_runs SET intent_json = NULL, run_criteria_json = NULL WHERE id = ?").run(h.runId);
   assert.equal(h.store.getRun(h.runId)?.intentState, "never_frozen");
-  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", h.store)!.runs,
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", testRouterForManager(h.manager, h.registry))!.runs,
     [{ runId: h.runId, frozen: false, intentState: "never_frozen" }]);
   assert.deepEqual(h.store.adoptRunIntent(h.runId, { intent: next, changeId: null, actor: "human", surface: null }),
     { ok: false, reason: "not_frozen" });
@@ -3033,7 +3034,7 @@ test("an intent is applied only to a live run that froze its own", async (t) => 
   assert.equal(h.store.getRun(h.runId)?.intentState, "unreadable");
   // A damaged run is neither a legacy run nor current: it says so, and refuses an adoption for its own reason.
   assert.deepEqual(h.manager.adoptIntent(h.runId, 2, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.unreadable });
-  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", h.store)!.runs,
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", testRouterForManager(h.manager, h.registry))!.runs,
     [{ runId: h.runId, frozen: false, intentState: "unreadable", behind: false, canApply: false }]);
   db.prepare("UPDATE workflow_run_intent_adoptions SET criteria_json = NULL WHERE run_id = ?").run(h.runId);
   assert.equal(h.store.getRun(h.runId)?.intentState, "frozen");
@@ -3145,7 +3146,7 @@ test("the intent read's runs satisfy the mctl read contract", async (t) => {
     patch: { objective: ASK_V2, text: ASK_V2, objectiveVersion: 2, relationship: "amend", pendingPrompts: [] },
     origin: "amend_auto", actor: "classifier",
   });
-  const read = HomeDispatchIntentReadSchema.parse(readSessionIntent(h.registry, "adopt-read-contract", h.store));
+  const read = HomeDispatchIntentReadSchema.parse(readSessionIntent(h.registry, "adopt-read-contract", testRouterForManager(h.manager, h.registry)));
   assert.deepEqual(read.runs, [{
     runId: h.runId, workflowName: "Intent workflow adopt-read-contract", status: "waiting_for_session",
     repoRoot: read.runs[0]!.repoRoot, frozen: true, intentState: "frozen", reviewingVersion: 1, liveVersion: 2, behind: true,

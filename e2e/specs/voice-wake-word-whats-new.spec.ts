@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { VOICE_WAKE_WORD_FLAG } from "../../src/shared/voice-wake-word.ts";
 import { WHATS_NEW_CARDS } from "../../src/server/whats-new-registry.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -33,7 +33,7 @@ test("the wake word announcement follows its preview and opens the setting's pag
   if (process.env.MC_E2E_EVIDENCE) {
     const dir = artifactsDir("voice-wake-word");
     mkdirSync(dir, { recursive: true });
-    await card.screenshot({ path: dir + "whats-new-card.png", animations: "disabled" });
+    await card.screenshot({ path: join(dir, "whats-new-card.png"), animations: "disabled" });
   }
 
   await card.getByRole("button", { name: "Open Voice settings" }).click();

@@ -42,7 +42,9 @@ const waiting = (taskId: string, changedAt: number) => ({
 });
 
 /** A started mod. `needsYou` is the daemon's order, oldest first; the items are listed the other way round. */
-async function start({ onePress = true, needsYou = [] as string[], denyFocus = "" } = {}) {
+async function start({ onePress = true, needsYou = [] as string[], denyFocus = "", bound = COMBOS as Record<string, string> } = {}) {
+  // What the keybindings file holds now; a test changes it as setup would.
+  const bindings = { ...bound };
   const shown = new Set<string>();
   const focused: unknown[] = [];
   const logs: string[] = [];
@@ -77,7 +79,7 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     "clock.now": () => 1_000,
     "clock.after": () => ({ cancel: () => undefined }),
     "store.get": () => undefined,
-    "fs.read": (path: unknown) => (path === "/home/test/.claude/keybindings.json" ? JSON.stringify({ bindings: [{ context: "Chat", bindings: COMBOS }] }) : "{}"),
+    "fs.read": (path: unknown) => (path === "/home/test/.claude/keybindings.json" ? JSON.stringify({ bindings: [{ context: "Chat", bindings }] }) : "{}"),
     "prompt.read": () => ({ text: "the retry test flakes", cursor: 0 }),
     "http.fetch": (url: unknown, options?: unknown) => {
       const path = String(url);
@@ -140,6 +142,7 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
   return {
     hidden: async (command: string) => ((await raise("command.describe", { command, isHidden: false })).handed as { isHidden: boolean }).isHidden,
     filed,
+    bindings,
     focused,
     logs,
     shown,
@@ -204,8 +207,20 @@ test("with the preview on the launcher's Prompt leaves ctrl+q to the Inbox bindi
   assert.deepEqual(mod.filed, []);
 });
 
-test("with the preview off the launcher's Prompt takes ctrl+q and saves to the backlog", async () => {
+test("ctrl+q still bound after the preview goes off is the binding's, until setup removes it", async () => {
   const mod = await start({ onePress: false });
+  await mod.command("mission-control-dispatch", "bugfix");
+
+  assert.equal((await mod.promptKey("q")).reachedEngine, true);
+  assert.deepEqual(mod.filed, [], "the draft is not saved under a key that opens the Inbox");
+
+  delete mod.bindings["ctrl+q"];
+  assert.equal((await mod.promptKey("q")).reachedEngine, false);
+  assert.equal(mod.filed.length, 1, "the same session takes its backlog key back");
+});
+
+test("with the preview off the launcher's Prompt takes ctrl+q and saves to the backlog", async () => {
+  const mod = await start({ onePress: false, bound: {} });
   await mod.command("mission-control-dispatch", "bugfix");
 
   assert.equal((await mod.promptKey("q")).reachedEngine, false);

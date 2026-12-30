@@ -32,6 +32,7 @@ import {
 import { RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
 import { resetRunGate, runGateBashRefusal, runGatePrompt, runGateTaskRefusal, runGateTaskResult, runGateTurnComplete } from "./run-gate.ts";
 import { ALL_SHORTCUTS, SCREEN_COMMANDS, type Screen, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
+import { LAUNCHER_BACKLOG_KEY } from "@shared/launcher-wording.ts";
 import { screenForKey, screenMove } from "./screens.ts";
 import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
@@ -442,6 +443,15 @@ async function pressScreenNow($: EngineInterface, screen: Screen): Promise<Recor
   return refused === null ? {} : toastRefusal($, refused);
 }
 
+/**
+ * Null where the launcher's Prompt may not take `ctrl+q`: the preview is on, or the key is still bound
+ * to the Inbox command until setup removes it, and that command is what says the preview is off.
+ * Otherwise undefined, the launcher's own default.
+ */
+function launcherBacklogKey(): null | undefined {
+  return onePressOn() || inboxChord(SCREEN_COMMANDS.inbox) === LAUNCHER_BACKLOG_KEY.label ? null : undefined;
+}
+
 /** Shows the inbox pane, remembering it shown, and puts the keyboard on it. */
 async function openInboxFocused($: EngineInterface): Promise<void> {
   if (!(await currentVisibility($)).inbox) {
@@ -737,7 +747,9 @@ export function register(on: On, options: PluginOptions): void {
   // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps. The launcher
   // answers first: with the workflow band open too, the arrows lent to the band are what the menu leaves.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
-    const taken = (await launcherKey($, e, onePressOn() ? null : undefined)) || (await retroBandPromptKey($, e)) || (await workflowBandPromptKey($, e));
+    // Read again on the press: setup may have taken the binding away since the session started.
+    if (!onePressOn() && e.ctrl && e.key === LAUNCHER_BACKLOG_KEY.key) await refreshInboxChords($);
+    const taken = (await launcherKey($, e, launcherBacklogKey())) || (await retroBandPromptKey($, e)) || (await workflowBandPromptKey($, e));
     return taken ? {} : next(e);
   });
 
@@ -821,7 +833,7 @@ export function register(on: On, options: PluginOptions): void {
     if (e.props.hasSurvey) return next(e);
     const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
     const els = $.ui.resolve(e);
-    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, e.props.bodyColumns, screenCap("launcher"), onePressOn() ? null : undefined);
+    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, e.props.bodyColumns, screenCap("launcher"), launcherBacklogKey());
     const model = visibility?.banner ? bannerModel(status, e.props.bodyColumns, e.props.maxRows) : null;
     const banner = model && bannerTree(model, {
       Box: els.Box,

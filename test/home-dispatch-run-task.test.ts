@@ -680,3 +680,13 @@ test("only this request's own run_task preview counts as shown", async () => {
     assert.match(await refusalOf({ ...real(), sessionId: id, toolUseId: `toolu_${id}` }), /asked for a preview first/, id);
   }
 });
+
+test("a reply that defers after a preview keeps the hold", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const shown = [previewFirst, ...dryRun("toolu_p"), said("Start it?")];
+  transcript("deferred", ...shown, "Yes, after CI passes", toolCall("toolu_d"));
+  assert.match(await refusalOf({ ...real(), sessionId: "deferred", toolUseId: "toolu_d" }), /asked for a preview first/);
+  transcript("released", ...shown, "Yes, after CI passes", said("I will wait."), "it passed, go ahead", toolCall("toolu_g"));
+  await startedId({ ...real(), sessionId: "released", toolUseId: "toolu_g" });
+});

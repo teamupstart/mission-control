@@ -377,6 +377,11 @@ export function asksPreview(message: string): boolean {
   return PREVIEW_FIRST.test(withoutQuotedText(message));
 }
 
+/** Whether a reply puts the start off: "yes, after CI passes", "not yet". */
+export function defersStart(reply: string): boolean {
+  return /\b(?:after|once|when|until|unless|before|if|later|tomorrow|tonight|wait|hold (?:off|on)|not yet)\b/i.test(withoutQuotedText(reply));
+}
+
 /** A reply that calls a request off. A substantive answer that also declines an option ("No, use backend", "don't run a review") is not one. */
 const OFF_WORDS = String.raw`cancel|never\s*mind|nevermind|forget (?:it|that)|abort|scrap (?:it|that)|call it off`;
 const NEGATED_RUN = String.raw`(?:don'?t|do not|never)\s+(?:run|start|file|dispatch|launch|send|do)\s+(?:it|that|this|these|them|anything|the task|a task)\b`;

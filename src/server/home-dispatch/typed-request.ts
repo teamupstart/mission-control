@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 
 import { join } from "node:path";
 import { claudeProjectDir, CLAUDE_PROJECTS_DIR } from "../harness/claude/project-dir.ts";
 import { asksToFinish, endsWithQuestion } from "@shared/headless-run-gate.ts";
-import { asksPreview, callsOff, startTimingFor } from "@shared/home-dispatch.ts";
+import { asksPreview, callsOff, defersStart, startTimingFor } from "@shared/home-dispatch.ts";
 import { assistantTurnOf, succeededCallsOf, typedPromptOf } from "../harness/claude/transcript.ts";
 
 // What the person typed in the Claude Code session that is calling `run_task`, read from that
@@ -119,18 +119,22 @@ export function typedConversation(call: CallingTranscript, projectsDir: string =
         retired = typed.length;
         standing = false;
       }
-      if (previewShown) previewOwed = previewShown = false;
+      if (previewShown && !defersStart(prompt)) previewOwed = previewShown = false;
       // A reply to a question continues the request; naming Mission Control otherwise starts another.
       const named = startTimingFor(prompt) !== null;
       const replying = standing && said !== null && endsWithQuestion(said);
       if (callsOff(prompt, standing)) {
-        standing = previewOwed = false;
+        standing = previewOwed = previewShown = false;
         request += 1;
       } else if (named && !replying) {
         standing = true;
         previewOwed = asksPreview(prompt);
+        previewShown = false;
         request += 1;
-      } else if (standing) previewOwed ||= asksPreview(prompt);
+      } else if (standing && asksPreview(prompt)) {
+        previewOwed = true;
+        previewShown = false;
+      }
       typed.push(prompt);
       ids.push(String((record as { uuid?: unknown }).uuid ?? typed.length));
       asked = said;

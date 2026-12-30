@@ -628,3 +628,16 @@ test("trust names one repository: a choice is not a yes, and an order covers onl
   assert.equal(approvesTrust("trust the backend", null, "backend", ["frontend"]), true);
   assert.equal(approvesTrust("trust the backend and frontend", null, "frontend", ["backend"]), true);
 });
+
+test("a deferral after a preview keeps the hold until the operator releases it", () => {
+  for (const later of ["Yes, after CI passes", "not yet", "wait until the freeze lifts", "yes, tomorrow"]) {
+    say("Run this in Mission Control, but show me a preview first");
+    runGatePreviewShown(runGateTurn());
+    runGateTurnComplete("Start it?", undefined);
+    runGatePrompt(typed(later));
+    assert.notEqual(runGateTaskRefusal(START), null, later);
+    runGateTurnComplete("I will wait.", undefined);
+    runGatePrompt(typed("go ahead"));
+    assert.equal(runGateTaskRefusal(START), null, later);
+  }
+});

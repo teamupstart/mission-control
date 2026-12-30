@@ -33,6 +33,7 @@ const { ScheduleManager } = await import("../src/server/schedules/manager.ts");
 const scheduleStore = await import("../src/server/schedules/store.ts");
 const { ingestSweep } = await import("../src/server/task-sources/ingest.ts");
 const { TaskManager, RESIDENT_LAUNCH_TASK_CREATE } = await import("./helpers/task-manager-fixture.ts");
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 const { TaskWorkStreamError } = await import("../src/server/tasks.ts");
 const { WorkStreamManager } = await import("../src/server/work-streams/index.ts");
 const { archiveWorkStreamRow, getWorkStreamRow } = await import("../src/server/work-streams/store.ts");
@@ -730,7 +731,7 @@ test("EnsembleEngine carries persisted workStreamId across waves, moved-member r
         super.create(request);
       }
     }
-    const productionFinalize = createFinalizeDeps({ registry, tasks, workflows: {} as never });
+    const productionFinalize = createFinalizeDeps({ registry, tasks, workflows: createTestWorkflowRouter() });
     class StoringFinalize extends FakeFinalize {
       override async materializeReplacement(request: ReplacementTaskRequest) {
         const stored = await productionFinalize.materializeReplacement(request);

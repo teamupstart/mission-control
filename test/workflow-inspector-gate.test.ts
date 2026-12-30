@@ -5614,7 +5614,7 @@ for (const race of ["return to the verified SHA", "conversation transfer hold"] 
         const binding = store.getBinding(store.getRun(ids.run)!.bindingId)!;
         reserveSessionTransfer({ sourceSessionId: ids.session, noteKey: binding.noteKey, taskId: null, facts: {
           agent: "claude", nativeId: binding.noteKey, sourceName: "Transfer", sourceRuntime: "sdk", sourceEpisodeId: null,
-          cwd: home, repoRoot: home, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: home,
+          cwd: home, repoRoot: home, taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: home,
           leaseId: "lease", backend: null, home: null, sourceStopped: false, stopStarted: false, sourceProcess: null,
           launchAt: null, launchOutcome: "not_started", canEnd: false,
         } });

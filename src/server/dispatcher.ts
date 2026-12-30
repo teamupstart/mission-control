@@ -151,7 +151,7 @@ import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type L
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { EDITABLE_INTENT_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, HEADLESS_MODE_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -697,6 +697,7 @@ export class Dispatcher {
         withOperatorInputTools(
           withGuidanceSetupTools(kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent), task.id),
           capabilitiesFor(task.agent).missionTools?.mechanism,
+          featureEnabled(WORKFLOWS_V2_FLAG_ID),
         ),
         task.kind === "resident" && isSystemResidentTask(task.id),
       );
@@ -2604,10 +2605,11 @@ export class Dispatcher {
       // The intent tools a judged task's launch pre-approves while the preview is on, as the
       // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
       // Decided with the requirement this launch already carries, so they cannot disagree.
-      // A setup task also pre-approves its guidance setup tools, decided with the same requirement.
+      // A setup task also pre-approves its guidance setup tools, decided with the same requirement,
+      // and so is `submit_work`: a session that hands in its work must not wait for a permission.
       preapprovedMissionTools: [
         ...intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
-        ...(missionMcp?.tools ?? []).filter((tool) => guidanceSetupLaunchTools(task.id).includes(tool)),
+        ...(missionMcp?.tools ?? []).filter((tool) => tool === "submit_work" || guidanceSetupLaunchTools(task.id).includes(tool)),
       ],
       residentMcp,
       extraDirs,

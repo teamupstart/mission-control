@@ -62,7 +62,7 @@ export const STORAGE_CATEGORIES = [
   {
     id: "evidence",
     label: "Workflow evidence and output",
-    roots: ["workflow-evidence", "workflow-command-output"],
+    roots: ["workflow-v2-evidence", "workflow-evidence", "workflow-command-output"],
     description: "Kept with the runs that produced it",
     policy: "Follows its run",
     cleanup: null,

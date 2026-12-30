@@ -1148,14 +1148,15 @@ test("a recorded launch that ended before Retry does not block it through its st
 
 test("a terminal Resume whose workflow bindings cannot move is undone, and the task stays hibernated for Retry", async (t) => {
   const announced: string[][] = [];
-  const workflows = (fail: boolean) => ({
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+  const workflows = (fail: boolean) => createTestWorkflowRouter({
     runs: () => [],
-    resumeNeedsEvidence: () => false,
-    followResumedConversation: () => {
-      if (fail) throw new Error("disk I/O error");
-      return ["binding-moved"];
+    move: {
+      move: () => {
+        if (fail) throw new Error("disk I/O error");
+        return () => announced.push(["binding-moved"]);
+      },
     },
-    announceBindings: (ids: readonly string[]) => announced.push([...ids]),
   });
 
   // The binding moves fail: nothing of the bind commits, and the launch is undone.
@@ -1182,14 +1183,15 @@ test("a terminal Resume whose workflow bindings cannot move is undone, and the t
 });
 
 test("a follow-up that fails after the bind commits is reported, and never stops the resumed agent", async (t) => {
-  const workflows = {
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+  const workflows = createTestWorkflowRouter({
     runs: () => [],
-    resumeNeedsEvidence: () => false,
-    followResumedConversation: () => ["binding-moved"],
-    announceBindings: () => {
-      throw new Error("event stream closed");
+    move: {
+      move: () => () => {
+        throw new Error("event stream closed");
+      },
     },
-  };
+  });
   const f = terminalFleet(checkout("terminal-after-commit"), { workflows });
   t.after(() => f.tasks.stopMissionSessionClosures());
   assert.equal((await f.hibernation.hibernate(f.old)).ok, true);
@@ -1949,7 +1951,8 @@ test("Hibernate is refused while a workflow run is open, leaving the agent, the 
   workflows.store.setRunState("run-open", "running", "persona_review", null, 3);
   assert.ok(workflows.runs().some((run) => run.sessionId === sessionId && run.status === "running"));
 
-  const hibernation = new HibernationManager(f.registry, f.supervisor, { workflows });
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+  const hibernation = new HibernationManager(f.registry, f.supervisor, { workflows: testRouterForManager(workflows, f.registry) });
   const refused = await hibernation.hibernate(sessionId);
   assert.deepEqual(refused.ok ? null : { status: refused.status, error: refused.error },
     { status: 409, error: "A workflow run is in progress for it. Let the run finish first." });

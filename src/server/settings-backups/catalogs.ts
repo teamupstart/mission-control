@@ -25,7 +25,7 @@ import {
 } from "@shared/settings-backups.ts";
 import type { SettingsBackupDomainId } from "@shared/settings-backup-domains.ts";
 import { THINKING_LEVELS } from "@shared/types.ts";
-import { WORKFLOW_CHECK_SLOTS, WORKFLOW_LIMITS } from "@shared/workflow.ts";
+import { WORKFLOW_CHECK_SLOTS, WORKFLOW_ENGINES, WORKFLOW_LIMITS } from "@shared/workflow.ts";
 import { boundedRecord } from "@shared/zod-shapes.ts";
 import { RESIDENT_LIMITS, ResidentProfileRevisionSchema } from "@shared/residents.ts";
 import type { WorkflowStore } from "../workflows/store.ts";
@@ -109,6 +109,8 @@ export const SettingsBackupWorkflowDefinitionSchema = z.object({
   name,
   normalizedName,
   description,
+  engine: z.enum(WORKFLOW_ENGINES).default("v1"),
+  copiedFrom: id.nullable().default(null),
   draft: WorkflowDraftGraphSchema,
   completionPolicy: WorkflowCompletionPolicySchema,
   resumptionPolicy: WorkflowResumptionPolicySchema,

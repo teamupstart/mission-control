@@ -1,0 +1,115 @@
+import { mkdirSync } from "node:fs";
+import { expect, type Locator, type Page } from "@playwright/test";
+import type { Session } from "../../src/shared/types.ts";
+import type { WorkflowV2RunDetails } from "../../src/shared/workflow-v2/details.ts";
+import { stagedGraph } from "../../test/helpers/workflow-v2-graph.ts";
+import { artifactsDir } from "./artifacts.ts";
+import type { DaemonHandle } from "./daemon.ts";
+import { setFeatureFlag } from "./feature-flags-advanced.ts";
+import { WORKFLOWS_V2_FLAG_ID } from "./feature-flag-registry.ts";
+import { api, dispatch } from "./session-control.ts";
+
+/** Every V2 wait, a hundred times shorter: the sweep runs every 50 ms, and an idle session settles in 100. */
+export const V2_FAST = { MISSION_WORKFLOWS_V2_TIME_SCALE: "0.01" };
+
+export interface V2Workflow {
+  name: string;
+  /** The judges, stage by stage: a name, and the marker the fake Claude answers it by. */
+  stages: Array<Array<{ name: string; marker: string }>>;
+  maxRepairRounds?: number;
+  judgeRepairPolicy?: { maxRounds: number; exhaustion: "skip" | "pause" };
+  deliveryMode?: "live" | "preview";
+}
+
+/** Turn the preview on and let this repository be typed into. */
+export async function allowV2(daemon: DaemonHandle): Promise<void> {
+  await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, true);
+  await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+}
+
+/** A published V2 workflow, made through the routes the Library uses. Answers with its version id. */
+export async function publishV2(daemon: DaemonHandle, input: V2Workflow): Promise<string> {
+  const judges = new Map<string, string>();
+  for (const { name, marker } of input.stages.flat()) {
+    const persona = await api(daemon, "/api/personas", { name, guidanceMarkdown: `# ${name}\n\n${marker}` }) as { id: string };
+    judges.set(name, persona.id);
+  }
+  const graph = stagedGraph(input.stages.map((stage) => stage.map((judge) => judge.name)));
+  const created = await api(daemon, "/api/workflows", {
+    name: input.name,
+    engine: "v2",
+    draft: {
+      nodes: graph.nodes.map((node, index) => ({
+        ...node,
+        position: { x: index * 220, y: 0 },
+        ...(node.kind === "persona" ? { personaId: judges.get(node.id) } : {}),
+        ...(node.kind === "end" ? { outcome: "Approved" } : {}),
+      })),
+      edges: graph.edges,
+    },
+    bindingDefaults: {
+      triggerMode: "foreman_complete",
+      deliveryMode: input.deliveryMode ?? "live",
+      maxRepairRounds: input.maxRepairRounds ?? 5,
+      ...(input.judgeRepairPolicy ? { judgeRepairPolicy: input.judgeRepairPolicy } : {}),
+    },
+  }) as { workflow: { id: string } };
+  const { version } = await api(daemon, `/api/workflows/${created.workflow.id}/publish`, { expectedDraftRevision: 1 }) as { version: { id: string } };
+  return version.id;
+}
+
+/** A session with a V2 workflow bound to it, before it has handed anything in. */
+export async function bindV2(daemon: DaemonHandle, name: string, workflow: V2Workflow): Promise<Session> {
+  const workflowVersionId = await publishV2(daemon, workflow);
+  const session = await dispatch(daemon, name);
+  await api(daemon, "/api/workflow-bindings", { workflowVersionId, sessionId: session.id });
+  return session;
+}
+
+/**
+ * Ask the session for its work. The fake agent writes a file and calls the real `submit_work`.
+ *
+ * `E2E_STEER_KEEP` has the fake classifier read this as steering. Without it the message opens an
+ * intent card, which rightly holds the findings until somebody answers it.
+ */
+export async function askForWork(daemon: DaemonHandle, session: Session): Promise<void> {
+  await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/send`, {
+    text: "Write work.txt and hand it in. E2E_SUBMIT_WORK E2E_STEER_KEEP", submit: true, origin: "human",
+  });
+}
+
+/** Open the newest run of a workflow the way a person does, from the list in Runs. */
+export async function openRun(page: Page, daemon: DaemonHandle, workflowName: string): Promise<Locator> {
+  await page.goto(`${daemon.baseURL}/#/runs`);
+  await page.getByRole("button", { name: new RegExp(`${workflowName} \\(V2\\)`) }).first().click();
+  const run = page.getByRole("article", { name: `${workflowName} run` });
+  await expect(run).toBeVisible();
+  return run;
+}
+
+/** What the daemon says about the run the page has open. */
+export async function detailsOf(page: Page, daemon: DaemonHandle): Promise<WorkflowV2RunDetails> {
+  const id = /#\/runs\/([^/?]+)/.exec(page.url())?.[1];
+  return api(daemon, `/api/workflows-v2/runs/${id}`) as Promise<WorkflowV2RunDetails>;
+}
+
+export async function openInbox(page: Page): Promise<Locator> {
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  const button = page.locator("button.pulse-seg", { hasText: "to answer" });
+  await expect(async () => {
+    if (!(await inbox.isVisible())) await button.click({ timeout: 3_000 });
+    await expect(inbox).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 45_000 });
+  return inbox;
+}
+
+/** Screenshots for the pull request, only when asked for. */
+export function capturer(topic: string): (page: Page, target: Locator | Page, name: string) => Promise<void> {
+  const folder = artifactsDir(topic);
+  return async (page, target, name) => {
+    if (!process.env.MC_E2E_EVIDENCE) return;
+    mkdirSync(folder, { recursive: true });
+    await page.mouse.move(0, 0);
+    await target.screenshot({ path: `${folder}${name}.png` });
+  };
+}

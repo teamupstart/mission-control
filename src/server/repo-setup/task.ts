@@ -16,7 +16,7 @@ import type { skillInvocationForAgent } from "../skills/invoke.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
 import type { TaskManager } from "../tasks.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
-import type { WorkflowManager } from "../workflows/manager.ts";
+import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { repoSetupSkillInvocation, withRepoSetupLock } from "./guards.ts";
 import { findPreviousSetupRun, type FindPreviousSetupRunOptions } from "./open-pr.ts";
 import type { RepoSetupRepo } from "./state.ts";
@@ -32,9 +32,11 @@ export type RepoSetupFilerOrigin =
   | { surface: "dashboard" }
   | { surface: "home-session"; repoRoot: string | null; sessionId: string };
 
+export type RepoSetupWorkflowReader = Pick<WorkflowEngineRouter, "facts" | "launchBlock">;
+
 export interface RepoSetupFilerDeps {
   tasks: Pick<TaskManager, "create" | "dispatch" | "prepareCreationPolicy">;
-  workflows?: Pick<WorkflowManager, "currentVersionHasPullRequestAction" | "dispatchWorkflowBlock" | "workflowSelectionBlock"> | undefined;
+  workflows?: RepoSetupWorkflowReader | undefined;
   /** Emits `repo_setup_changed` for the repository once a task is filed. */
   announce: (repoKey: string) => void;
   /** The pull request lookup's runner and deadline: the tests' fake `gh`. */
@@ -66,8 +68,9 @@ const refuse = (status: 409 | 503, refusal: RepoSetupRefusalKind, error: string,
  */
 export function repoSetupWorkflowId(workflows: RepoSetupFilerDeps["workflows"]): string {
   const configured = taskDefaultWorkflowId("ship", getWorkflowPolicy().kindWorkflowDefaults);
-  if (!configured || configured === NO_MISTAKES_REVIEW_WORKFLOW_ID || !workflows) return NO_MISTAKES_REVIEW_WORKFLOW_ID;
-  return workflows.currentVersionHasPullRequestAction(configured) ? configured : NO_MISTAKES_REVIEW_WORKFLOW_ID;
+  if (!configured || configured === NO_MISTAKES_REVIEW_WORKFLOW_ID) return NO_MISTAKES_REVIEW_WORKFLOW_ID;
+  if (!workflows) return NO_MISTAKES_REVIEW_WORKFLOW_ID;
+  return workflows.facts(configured)?.opensPullRequest ? configured : NO_MISTAKES_REVIEW_WORKFLOW_ID;
 }
 
 /**
@@ -114,9 +117,10 @@ async function fileUnderLock(
   if (!invocation.ok) return refuse(503, "unavailable", invocation.message);
   const workflowId = repoSetupWorkflowId(deps.workflows);
   if (!deps.workflows) return refuse(503, "unavailable", "the workflow manager is not running");
-  const workflowBlock = start
-    ? deps.workflows.dispatchWorkflowBlock(workflowId, agent, repo.path)
-    : deps.workflows.workflowSelectionBlock(workflowId);
+  const workflowBlock = deps.workflows.launchBlock(
+    workflowId,
+    start ? { agent, repoRoot: repo.path } : undefined,
+  );
   if (workflowBlock) return refuse(503, "unavailable", workflowBlock.message);
 
   const prepared = await prepareTaskRepositories({ primary: repo.path, extras: [], kind: "ship", agent, shortNameSelectors: "none" });

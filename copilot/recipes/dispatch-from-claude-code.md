@@ -3,6 +3,6 @@
 1. From a built checkout, run `node dist/cli/mctl.mjs setup`, or choose **Run full setup** under Headless mode in **Settings > Feature flags**.
 2. Check the result with `node dist/cli/mctl.mjs doctor`.
 3. Open a new Claude Code session.
-4. Under a task Claude starts, `Added by Mission Control` lists what its worker got at launch, problems first in amber. **Show what was added** opens each item. No line means nothing was read; the task is unaffected.
+4. When Claude starts a task for you, the line `Added by Mission Control` under its row names what was added to the worker at launch. Press **Show what was added** to read it.
 
 Source: docs/headless-mode.md#claude-session-control-preview

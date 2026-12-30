@@ -5,7 +5,6 @@ import {
   readdirSync,
   readlinkSync,
   readFileSync,
-  realpathSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -13,7 +12,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { SkillSelection } from "@shared/skills.ts";
-import { envVar, resolveStateDir } from "@shared/harness-runtime.mjs";
+import { envVar } from "@shared/harness-runtime.mjs";
 import { CLAUDE_SKILLS, HARNESS_CAPABILITIES, harnessAvailable } from "@shared/harness-capabilities.ts";
 import type { SkillsSpec, ExtensionsSpec } from "@shared/harness-capabilities.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
@@ -23,6 +22,7 @@ import { isManagedPiExtensionTarget } from "../extensions/pi-paths.ts";
 import { commitExtensionIntent, publishExtensionLink, removeExtensionLink, type ExtensionIntentCommit } from "../extensions/pi-link-publication.ts";
 import { carriesMissionMetadata, skillSourceDir } from "./catalog.ts";
 import { configuredHome } from "../util/configured-home.ts";
+import { canonicalDirectoryPath, directoryIdentity, isDefaultStateHome } from "../state/default-home.ts";
 import type { Catalog } from "./catalog.ts";
 
 // Sync `~/.claude/skills/mission-<id>` against the enabled set.
@@ -83,27 +83,6 @@ export function skillsDirFor(spec: Pick<SkillsSpec, "dirEnvVar" | "homeDir" | "h
   // The harness's own home rule, so a moved home installs where the harness will look.
   const moved = spec.homeVariable ? configuredHome(process.env[spec.homeVariable]) : null;
   return join(moved ?? homedir(), ...spec.homeDir);
-}
-
-/**
- * Whether an explicit state home is the one this account's daemon uses when nothing is set:
- * `resolveStateDir` with no override, so a state dir still under an older name counts, and a
- * stale older dir beside the current one does not.
- *
- * The filesystem decides, as in `sameDirectory`: one directory under two spellings (a trailing
- * slash, a symlinked path, the `realpath` the installer passes) is one home. Unlike there, case
- * is never folded. That guard folds it because a wrong "same" costs a refused test, but here a
- * wrong "same" points an isolated daemon at the operator's real skills folders, which is the
- * data loss this rule exists to prevent. When either path is absent the spellings must match
- * exactly once symlinks are resolved. The daemon creates its state dir before it reconciles
- * anything, so in practice both exist and the inode answers.
- */
-function isDefaultStateHome(home: string): boolean {
-  const standard = resolveStateDir({}, homedir());
-  const explicitId = directoryIdentity(home);
-  const standardId = directoryIdentity(standard);
-  if (explicitId !== null && standardId !== null) return explicitId === standardId;
-  return canonical(home) === canonical(standard);
 }
 
 /**
@@ -231,63 +210,9 @@ function operatorSkillsDirs(): string[] {
 }
 
 /**
- * One directory, spelled the single way the FILESYSTEM would spell it.
- *
- * `assertTestSkillIsolation` compares paths to decide whether a walk may proceed, and a
- * raw string comparison answers a question nobody asked: not "is this the operator's live
- * directory?" but "is this the same sequence of characters?". Those come apart constantly
- * and always in the unsafe direction - a trailing slash, a `..` segment, `TMPDIR` on macOS
- * living under `/var -> /private/var`, or a fixture that symlinks a scratch path at a real
- * one. Each spells the same directory differently, and each was enough to walk straight
- * past the guard and unlink the operator's live skills. Verified, both shapes, before this
- * existed.
- *
- * `resolve` fixes the spelling; `realpathSync` fixes the symlinks, which is the half that
- * matters, because a symlink makes two genuinely different paths one directory and no
- * amount of string normalisation will ever see it.
- *
- * The walk up is for the path that does not exist yet. `realpathSync` throws on a missing
- * leaf, and reconciling a directory we are about to `mkdir` is the ordinary case, not an
- * edge one - so this resolves the deepest ancestor that DOES exist and re-appends the rest.
- * That is not pedantry: the symlink that redirects a scratch path into a real skills
- * directory lives in the parent chain, which is exactly the part that exists.
- */
-function canonical(path: string): string {
-  let head = resolve(path);
-  const tail: string[] = [];
-  for (;;) {
-    try {
-      return join(realpathSync(head), ...tail);
-    } catch {
-      const parent = dirname(head);
-      // The root, and nothing along the way existed. Every symlink that could have been
-      // followed has been; the resolved spelling is the best answer available.
-      if (parent === head) return join(head, ...tail);
-      tail.unshift(basename(head));
-      head = parent;
-    }
-  }
-}
-
-/**
- * `dev:ino` for a directory that exists, or null when nothing is there to identify.
- *
- * `statSync` and not `lstatSync`: a symlink AT the path is a way of naming the directory
- * it points at, and naming it is what the guard is trying to catch.
- *
- * `bigint`, because an inode past `Number.MAX_SAFE_INTEGER` rounds as a number, and two
- * different directories could then share one identity. `isDefaultStateHome` would take that
- * for the default home and point an isolated daemon at the real skills folders.
- */
-function directoryIdentity(path: string): string | null {
-  const stat = statSync(path, { throwIfNoEntry: false, bigint: true });
-  return stat ? `${stat.dev}:${stat.ino}` : null;
-}
-
-/**
  * Whether two paths name the SAME directory - asked of the filesystem, not of the strings.
  *
- * `canonical` above gets the spellings and the symlinks, and that is most of it, but it
+ * `canonicalDirectoryPath` gets the spellings and the symlinks, and that is most of it, but it
  * still cannot answer case. `~/.AGENTS/skills` is the operator's live directory on macOS's
  * default case-insensitive APFS and a different directory on ext4, and `realpath` on macOS
  * reports back the casing it was handed - so a string comparison silently allows the walk on
@@ -315,8 +240,8 @@ function sameDirectory(a: string, b: string): boolean {
   const idA = directoryIdentity(a);
   const idB = directoryIdentity(b);
   if (idA !== null && idB !== null) return idA === idB;
-  const canonicalA = canonical(a);
-  const canonicalB = canonical(b);
+  const canonicalA = canonicalDirectoryPath(a);
+  const canonicalB = canonicalDirectoryPath(b);
   return canonicalA === canonicalB
     || canonicalA.toLowerCase() === canonicalB.toLowerCase();
 }

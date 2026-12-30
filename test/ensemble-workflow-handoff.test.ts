@@ -351,7 +351,8 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
     createdAt: 1, updatedAt: 1,
   }).ok);
   assert.ok(reviews.publishWorkflow(workflowId, 1, workflowVersionId, 2).ok);
-  const initial = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows }).workflow!;
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+  const initial = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows: testRouterForManager(workflows, registry) }).workflow!;
   const interruptFirst = scenario === "initial-interrupted" || scenario === "initial-skip" || scenario === "reserved-reconnect";
   const reserve = reviews.reserveInitialSubmission.bind(reviews);
   const crash = interruptFirst && t.mock.method(reviews, "reserveInitialSubmission", (...args: Parameters<typeof reserve>) => {
@@ -367,7 +368,7 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
         const noteKey = reviews.getBinding(input.bindingId)!.noteKey;
         const transfer = reserveSessionTransfer({ sourceSessionId: sessionId, noteKey, taskId: null, facts: {
           agent: "claude", nativeId: noteKey, sourceName: "Transfer", sourceRuntime: "sdk", sourceEpisodeId: null,
-          cwd, repoRoot: cwd, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: cwd,
+          cwd, repoRoot: cwd, taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: cwd,
           leaseId: "lease", backend: null, home: null, sourceStopped: false, stopStarted: false, sourceProcess: null,
           launchAt: null, launchOutcome: "not_started", canEnd: false,
         } });
@@ -437,7 +438,7 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
       readContextRaw,
       compactContext: async raw => fallbackWorkflowContext(raw, null),
     });
-    const production = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows: manager });
+    const production = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows: testRouterForManager(manager, registry) });
     finalize.workflow = production.workflow!;
     const submit = t.mock.method(finalize.workflow, "submit");
     const restore = t.mock.method(production, "restoreWinner");

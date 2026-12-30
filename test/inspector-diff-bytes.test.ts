@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
 // `fetchDiff` is the public path the byte cap actually has to hold on: the Inspector's
@@ -26,7 +26,8 @@ const diffPath = join(temp, "payload.diff");
 mkdirSync(binDir, { recursive: true });
 
 process.env.FAKE_DIFF_PATH = diffPath;
-process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+// Named outright: the server searches the login shell's PATH first, where the real `gh` may be.
+process.env.MISSION_GH_BIN = join(binDir, "gh");
 
 // The fake serves the payload file verbatim as bytes, so the test and the subprocess
 // cannot drift about what the diff "is".

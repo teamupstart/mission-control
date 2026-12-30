@@ -172,6 +172,8 @@ export function workflowRunTone(run: WorkflowRunSummary): WorkflowRunTone {
 }
 
 export function workflowRunLabel(run: WorkflowRunSummary): string {
+  // A V2 run brings its own words.
+  if (run.label) return run.label;
   const tone = workflowRunTone(run);
   if (tone === "passed") return "Approved";
   if (run.gate === "waiting_pr") return "Waiting for PR";

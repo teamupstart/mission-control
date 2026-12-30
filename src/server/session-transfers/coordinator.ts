@@ -19,18 +19,22 @@ import { listProcesses, listProcessesSnapshot } from "../discovery/processes.ts"
 import { homeRecord, type SpawnedHome } from "../terminal/home.ts";
 import { TerminalLaunchError } from "../terminal/launch-error.ts";
 import { sessionLabel } from "../dispatcher.ts";
+import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { noteSessionHandoff } from "../telemetry/sessions.ts";
-import { WorkflowStore } from "../workflows/store.ts";
 import type { ReviewManager } from "../reviews.ts";
-import type { WorkflowManager } from "../workflows/manager.ts";
 import type { HandoffDeps, HandoffResult } from "../sdk/handoff.ts";
+import {
+  defaultV1MoveSeam,
+  type WorkflowEngineRouter,
+  type WorkflowMovePort,
+} from "../workflow-engines/index.ts";
 import { getSessionTransfer, reserveSessionTransfer, updateSessionTransfer, unresolvedSessionTransfers, failedSessionTransfers,
-  transferForNote, transferForSource, transferForTask, transferBinding, transferTaskIdentity, transferScopeMatches,
+  transferForNote, transferForSource, transferForTask, transferPinnedBindings, transferTaskIdentity, transferScopeMatches,
   transferSummary, type SessionTransfer } from "./store.ts";
 
 /** The only adopter. Neither restart nor recheck has access to the launch callback. */
 export class SessionTransferCoordinator {
-  private readonly store: WorkflowStore;
+  private readonly move: WorkflowMovePort;
   private readonly executing = new Set<string>();
   private readonly checking = new Map<string, Promise<SessionTransfer>>();
   private readonly dirtyChecks = new Set<string>();
@@ -39,15 +43,22 @@ export class SessionTransferCoordinator {
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly registry: Registry, private readonly options: {
-    workflows?: WorkflowManager;
+    workflows?: Pick<WorkflowEngineRouter, "move" | "assertRuntimeTransferConnection">;
     reviews?: ReviewManager;
     settleTask: (taskId: string) => void;
     taskBlocked?: (taskId: string) => boolean;
     processes?: typeof listProcesses;
     processSnapshot?: typeof listProcessesSnapshot;
   }) {
-    this.store = options.workflows?.store ?? new WorkflowStore();
-    this.store.assertRuntimeTransferConnection(openDb());
+    const router = options.workflows ?? null;
+    if (router) {
+      this.move = router.move;
+      router.assertRuntimeTransferConnection(openDb());
+    } else {
+      const fallback = defaultV1MoveSeam();
+      this.move = fallback.move;
+      fallback.assertConnection(openDb());
+    }
   }
 
   start(periodic = false): void {
@@ -116,7 +127,7 @@ export class SessionTransferCoordinator {
     if (sessionWorkEpisodeFor(transfer.sourceSessionId)?.episodeId !== (facts.sourceEpisodeId ?? undefined)) return "Source work episode changed";
     const source = this.registry.getSession(transfer.sourceSessionId);
     if (source && !transferScopeMatches(facts, source)) return "Source conversation or checkout changed";
-    if (!this.store.runtimeTransferBindingsMatch(transfer.noteKey, facts.bindings)) return "Pinned workflow ownership changed";
+    if (!this.move.unchanged(transfer.noteKey, transferPinnedBindings(facts))) return "Pinned workflow ownership changed";
     if (transfer.taskId) {
       const task = getTask(transfer.taskId);
       if (!task || transferTaskIdentity(task) !== facts.taskIdentity
@@ -176,8 +187,12 @@ export class SessionTransferCoordinator {
       ?? (ownerTaskId ? (this.registry.getTask(ownerTaskId) ?? getTask(ownerTaskId))?.kind ?? null : null);
     const runtimeRefusal = ownerKind ? taskKindTerminalHandoffRefusal(ownerKind) : null;
     if (runtimeRefusal) return { ok: false, error: runtimeRefusal };
-    const bindings = this.store.activeBindingsForNote(noteKeyFor(source)).map(transferBinding);
-    if (bindings.some((b) => b.sessionId !== source.id)) return { ok: false, error: "The pinned workflow belongs to another session; resolve its ownership first" };
+    const pinnedBindings = this.move.pinned(noteKeyFor(source));
+    if (pinnedBindings.some((b) => b.sessionId !== undefined && b.sessionId !== source.id)) {
+      return { ok: false, error: "The pinned workflow belongs to another session; resolve its ownership first" };
+    }
+    const cannotMove = v2DoorClosed("move");
+    if (cannotMove && pinnedBindings.some((binding) => binding.engine === "v2")) return { ok: false, error: cannotMove };
     const expectedTask = task ? transferTaskIdentity(task) : null;
     const sourceEpisodeId = this.registry.workEpisodeForSession(source.id)?.episodeId ?? null;
     const inventory = await (this.options.processes ?? listProcesses)();
@@ -186,7 +201,7 @@ export class SessionTransferCoordinator {
         : source.startedAt !== null && source.startedAt > 0 ? { pid: source.pid, startMs: source.startedAt } : null;
     let prepared: PreparedResume;
     try {
-      prepared = await (deps.prepare ?? ((session) => prepareTerminalResume(session, resumeContext(session, task, bindings.length > 0, false))))(source);
+      prepared = await (deps.prepare ?? ((session) => prepareTerminalResume(session, resumeContext(session, task, pinnedBindings.length > 0, false))))(source);
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : "Could not prepare terminal" }; }
     let transfer: SessionTransfer;
     try {
@@ -197,20 +212,20 @@ export class SessionTransferCoordinator {
         if (!current || current.agentSessionId !== source.agentSessionId || current.cwd !== source.cwd
           || this.registry.sessionResetInProgress(source.id)
           || sessionWorkEpisodeFor(source.id)?.episodeId !== (sourceEpisodeId ?? undefined)
-          || !this.store.runtimeTransferBindingsMatch(noteKeyFor(source), bindings)
+          || !this.move.unchanged(noteKeyFor(source), pinnedBindings)
           || (task && (getTask(task.id)?.sessionId !== source.id || transferTaskIdentity(getTask(task.id)!) !== expectedTask || this.options.taskBlocked?.(task.id)))) {
           throw new Error("Ownership changed during preparation; try Continue in terminal again");
         }
         const db = openDb();
         if (db.prepare("SELECT id FROM pending_turns WHERE note_key = ? AND state = 'sending'").get(noteKeyFor(source))
-          || db.prepare("SELECT id FROM workflow_deliveries WHERE note_key = ? AND state = 'sending'").get(noteKeyFor(source))) {
+          || this.move.messageInFlight(noteKeyFor(source))) {
           throw new Error("A message is being delivered. Wait for its outcome before continuing in terminal");
         }
         return reserveSessionTransfer({ sourceSessionId: source.id, noteKey: noteKeyFor(source), taskId: task?.id ?? null,
           facts: { agent: source.agent, nativeId: source.agentSessionId!, sourceName: source.name, sourceRuntime: source.runtime,
             sourceEpisodeId, cwd: canonicalWorktreePath(source.cwd!), repoRoot: source.repoRoot === null ? null : canonicalWorktreePath(source.repoRoot),
             taskIdentity: expectedTask, taskEpisodeId: task ? taskWorkEpisodeForTask(task.id)?.episodeId ?? null : null,
-            bindings, leaseRoot: prepared.lease.root, leaseId: prepared.lease.id, backend: deps.backend ?? null,
+            pinnedBindings, leaseRoot: prepared.lease.root, leaseId: prepared.lease.id, backend: deps.backend ?? null,
             home: null, sourceStopped: false, stopStarted: false,
             sourceProcess: sourceProcess ? { pid: sourceProcess.pid, startMs: sourceProcess.startMs } : null, launchAt: null, launchOutcome: "not_started", canEnd: false } });
       });
@@ -219,7 +234,7 @@ export class SessionTransferCoordinator {
       return { ok: false, error: error instanceof Error ? error.message : "Could not reserve terminal transfer" };
     }
     this.executing.add(transfer.id);
-    const capturedBoundary = this.options.workflows?.runtimeTransferCaptureBoundary(transfer.noteKey);
+    const capturedBoundary = this.move.beforeMove(transfer.noteKey);
     this.registry.publishSessionTransfers(transfer);
     let cancelTelemetry = () => {};
     let unbound = false;
@@ -326,11 +341,7 @@ export class SessionTransferCoordinator {
   private settleFailedOwners(transfer: SessionTransfer): void {
     const task = transfer.taskId ? getTask(transfer.taskId) : null;
     if (task && task.sessionId === null && transferTaskIdentity(task) === transfer.facts.taskIdentity) this.options.settleTask(task.id);
-    const bindings = transfer.facts.bindings.filter((expected) => {
-      const current = this.store.getBinding(expected.id);
-      return current?.state === "active" && JSON.stringify(transferBinding(current)) === JSON.stringify(expected);
-    });
-    this.options.workflows?.settleRuntimeTransfer(bindings.map((binding) => binding.id));
+    this.move.abandon(transferPinnedBindings(transfer.facts));
     if ((sessionWorkEpisodeFor(transfer.sourceSessionId)?.episodeId ?? null) === transfer.facts.sourceEpisodeId) {
       this.options.reviews?.settleRuntimeTransfer?.(transfer.sourceSessionId);
     }
@@ -425,6 +436,7 @@ export class SessionTransferCoordinator {
           const successorEpisodeId = this.registry.workEpisodeForSession(live.id)?.episodeId ?? null;
           let persisted: { task: Task; displaced: string[] } | null = null;
           let requests: ReviewItem[] = [];
+          let publishWorkflowMove: () => void = () => {};
           const {adopted, dependents} = inTransaction(() => {
             const latest = getSessionTransfer(id)!;
             const changed = this.ownershipChanged(latest);
@@ -432,7 +444,11 @@ export class SessionTransferCoordinator {
             const prior = latest.taskId ? taskWorkEpisodeForTask(latest.taskId) : null;
             const dependents = adoptManagedTransfer(latest, live);
             if (latest.taskId) persisted = this.registry.persistRuntimeTransferTask(getTask(latest.taskId)!, live, home, prior);
-            this.store.transferRuntimeBindings(latest.noteKey, latest.sourceSessionId, live.id, latest.facts.bindings);
+            publishWorkflowMove = this.move.move(
+              { sessionId: latest.sourceSessionId, noteKey: latest.noteKey },
+              live,
+              transferPinnedBindings(latest.facts),
+            );
             requests = this.options.reviews?.persistRuntimeTransfer?.(latest.sourceSessionId, live.id) ?? [];
             rebindQueuedOperatorTurns(latest.noteKey, latest.sourceSessionId, live.id);
             speakerStore.adoptSession(latest.sourceSessionId, live.id);
@@ -442,7 +458,7 @@ export class SessionTransferCoordinator {
             return {adopted, dependents};
           });
           this.options.reviews?.publishRuntimeTransfer?.(requests);
-          this.options.workflows?.publishRuntimeTransfer(adopted.facts.bindings.map((b) => b.id));
+          publishWorkflowMove();
           for (const change of dependents) this.registry.publishPersistedTask(change.updated, change.displaced);
           if (persisted) {
             const { task, displaced } = persisted as { task: Task; displaced: string[] };

@@ -264,7 +264,7 @@ export async function liveRunFacts(deps: HomeDispatchDeps): Promise<RunFacts> {
     defaultModel: (agent, kind) => resolveDispatchModel(agent, null, null, kind),
     defaultEffort: (agent, kind, model) => resolveDispatchEffort(agent, null, kind, model),
     agentUnavailable: (agent) => harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID)),
-    workflowNeedsLive: (id) => deps.workflows?.requiresLiveDelivery(id) ?? false,
+    workflowNeedsLive: (id) => Boolean(deps.workflowRouter?.facts(id)?.needsLiveDelivery),
     persona: (id) => deps.personas?.list().find((persona) => persona.id === id) ?? null,
     taskName: (id) => {
       const task = deps.registry.getTask(id);

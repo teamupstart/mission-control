@@ -120,6 +120,11 @@ export interface QueueTickInput {
    * (`AutomaticWrapupInput.automaticBinding`). Required for the same reason that field is.
    */
   automaticBinding: boolean;
+  /**
+   * Whether a V2 workflow owns this session, whose session submits its own work. Only the wrap-up
+   * stops for it: the messages in this queue are still sent.
+   */
+  workflowSubmits?: boolean;
 }
 
 /**
@@ -405,6 +410,8 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
   const head = nextSendable(items);
   if (!head) {
     if (!queueDrained(items) || queue.wrapupAskedAt !== null) return { kind: "none" };
+    // Not consumed, so it is asked once the workflow has finished.
+    if (input.workflowSubmits) return { kind: "none" };
 
     // The drain trigger is unticked: a drained queue is simply the end of the batch,
     // and the human ships it themselves. Note this returns before `markWrapupAsked` is

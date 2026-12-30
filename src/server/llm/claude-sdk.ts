@@ -308,6 +308,9 @@ export async function runClaudeSdkOneShot(
         // from here.
         ...(grant ? {} : { maxTurns: opts.schema || opts.role === "workflow:persona" ? 3 : 1 }),
         cwd,
+        ...(grant?.additionalDirs?.length
+          ? { additionalDirectories: grant.additionalDirs.map((dir) => realpathSync(dir)) }
+          : {}),
         pathToClaudeCodeExecutable: executable,
         // A headless Claude run fires the same machine-installed hooks as an interactive
         // one. Strip every inherited pane identity and add the independent marker that

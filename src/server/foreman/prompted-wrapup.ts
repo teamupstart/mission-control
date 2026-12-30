@@ -107,6 +107,8 @@ export interface PromptedInput {
    * automatic workflow run.
    */
   completedWorkflowPr?: boolean;
+  /** Whether a V2 workflow owns this session, whose session submits its own work (`workflowSubmitsFor`). */
+  workflowSubmits?: boolean;
 }
 
 /** Step 1's answer: spend a model call on this session, or say why not. */
@@ -232,6 +234,10 @@ export function decidePromptedWrapup(input: PromptedInput): PromptedCandidate {
   if (queue && queue.items.length > 0) {
     return { kind: "skip", why: "this checkout has a work queue - the drain trigger owns it" };
   }
+
+  // 3b. A V2 workflow's session submits its own work, so there is nothing for Foreman to judge or
+  //     ship. A skip, so the generation is still there once the workflow has finished.
+  if (input.workflowSubmits) return { kind: "skip", why: "its V2 workflow has the work reviewed" };
 
   // 4. Something needs a human. `needs-you` means an unanswered question, and an agent
   //    waiting on an answer is stopped, not finished. Triage owns this session until it doesn't.

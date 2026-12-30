@@ -480,6 +480,11 @@ test("restore defers an unreadable persisted SDK checkout grant", async (t) => {
 
 test("a system resident launches and resumes with only tool search among its built-ins; other tasks keep the default set", async t => {
   const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+  // With Workflows V2 on, other sessions get `submit_work` approved. A system resident never does.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOWS_V2_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOWS_V2_FLAG_ID, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: WORKFLOWS_V2_FLAG_ID, enabled: false }); });
   seedResidentRun("copilot-builtins-task");
   const first = fakeHandle();
   const handles = [first, fakeHandle(), fakeHandle()];
@@ -508,6 +513,7 @@ test("a system resident launches and resumes with only tool search among its bui
   for (const tool of ["request_input", "copilot_record_learning", "copilot_get_learner"]) {
     assert.ok(preapproved.includes(tool), tool);
   }
+  assert.ok(!preapproved.includes("submit_work"));
   // Its connectors are refused on a wake turn, read at call time; Mission Control's own tools are the gate's.
   const refuse = fake.calls[0]?.refuseToolCall;
   assert.ok(refuse);
@@ -4144,12 +4150,24 @@ test("bound winner restore waits for an SDK send and keeps later turns out of th
     }
     return "started";
   };
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
   const deps = createFinalizeDeps({
     registry, sdk, pendingTurns, tasks: new TaskManager(registry, undefined, sdk),
-    workflows: { externalRestoreIssue: () => {
-      nextTurn = sdk.send(id, { text: "next" });
-      return null;
-    } } as never,
+    workflows: createTestWorkflowRouter({
+      externalHandoff: {
+        acceptedExternalReceipt: () => null,
+        skipExternalHandoff: () => ({ ok: true, value: null }),
+        ensureExternalBinding: () => ({ ok: false, reason: "not_found", message: "unused" }),
+        submitExternal: async () => ({ ok: false, reason: "not_found", message: "unused" }),
+        externalRestoreIssue: () => {
+          nextTurn = sdk.send(id, { text: "next" });
+          return null;
+        },
+        version: () => null,
+        externalBindingIssue: () => null,
+        workflowName: () => null,
+      },
+    }),
   });
   const restore = () => deps.restoreWinner({ sessionId: id, retryBindingId: "winner", snapshotSha, ref: "HEAD" });
   const first = sdk.send(id, { text: "first" });

@@ -47,6 +47,8 @@ export function registerRepoSetupRoutes(
  * The filer's dependencies from the route deps: the task and workflow managers, with any test
  * seams (`RouteDeps.repoSetupFiler`, the fake `gh` and hooks) laid over them.
  */
-export function repoSetupFilerDeps(deps: Pick<RouteDeps, "tasks" | "workflows" | "repoSetupFiler">): RepoSetupStartContext["deps"] {
-  return { tasks: deps.tasks, workflows: deps.workflows, ...deps.repoSetupFiler };
+export function repoSetupFilerDeps(
+  deps: Pick<RouteDeps, "tasks" | "workflowRouter" | "repoSetupFiler">,
+): RepoSetupStartContext["deps"] {
+  return { tasks: deps.tasks, workflows: deps.workflowRouter, ...deps.repoSetupFiler };
 }

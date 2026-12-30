@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import { inspectorRetry } from "@shared/workflow-recovery-moves.ts";
 import { useNow } from "../useNow.ts";
 import { isRecordedCodeRabbitError, queuedCheckFate } from "@shared/workflow-stage-status.ts";
@@ -824,7 +825,8 @@ export function WorkflowLadderPanel({
   );
   // A null run id is what tells the hook not to fetch, so `"summary"` costs no request at
   // all rather than firing one and ignoring its answer.
-  const summaryOnly = stageDetail === "summary";
+  const v2 = isWorkflowV2Id(run.id);
+  const summaryOnly = stageDetail === "summary" || v2;
   const state = useWorkflowRunDetail(
     summaryOnly ? null : run.id,
     run.updatedAt + refreshRevision,
@@ -859,6 +861,9 @@ export function WorkflowLadderPanel({
     // button whose second press sends a second retro. It is filtered by session id at the
     // render site instead, which is the honest form of the same intent.
   }, [run.id]);
+
+  // A V2 run has its own page and its own details, so it shows where it stands and a link there.
+  if (v2) return <WorkflowLadderPeekPlaceholder summary={run} onOpenRun={onOpenRun} />;
 
   // `summaryOnly` lands here too - the hook reports `loading` forever for a null id - and
   // takes the same shape with the placeholder's settled wording rather than a spinner that

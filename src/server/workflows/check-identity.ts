@@ -83,7 +83,7 @@ export function processStartIdentity(pid: number): string | null {
   // containerised Linux daemon as a platform that cannot run checks at all.
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (process.platform === "linux") return linuxIdentity(pid);
-  if (process.platform === "darwin") return darwinIdentity(pid);
+  if (process.platform === "darwin") return darwinSnapshot(pid).identity;
   return null;
 }
 
@@ -116,13 +116,21 @@ function linuxIdentity(pid: number): string | null {
   return `${process.platform}${HALF}${start}${HALF}${condense(cmdline)}`;
 }
 
-/** One synchronous read of both halves through process inspection. */
-function darwinIdentity(pid: number): string | null {
-  const read = processInspector().readStartAndCommandSync(pid);
-  if (!read) return null;
+/** Sample the supervisor before releasing the gate. An unsupported ps field must not block a check. */
+export function checkLaunchSnapshot(pid: number): { identity: string | null; priority?: number } {
+  if (process.platform === "darwin" && Number.isInteger(pid) && pid > 0) {
+    const snapshot = darwinSnapshot(pid, true);
+    if (snapshot.identity) return snapshot;
+  }
+  return { identity: processStartIdentity(pid) };
+}
+
+function darwinSnapshot(pid: number, includePriority = false) {
+  const read = processInspector().readStartAndCommandSync(pid, { includePriority });
+  if (!read) return { identity: null };
   // Formatted by the update helper's own function, so the identity the daemon persists and
   // the one the detached helper computes for the same process cannot drift apart.
-  return darwinCheckIdentity(`${read.start} ${read.command}`);
+  return { identity: darwinCheckIdentity(`${read.start} ${read.command}`), priority: read.priority };
 }
 
 export interface CheckRuntimeSupport {

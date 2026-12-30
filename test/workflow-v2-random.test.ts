@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, test } from "node:test";
 import type { V2CardChoice } from "../src/shared/workflow-v2/cards.ts";
-import type { V2MemberKind } from "../src/shared/workflow-v2/lists.ts";
 import type { MemberOutcome, RoundContext, StageMember } from "../src/server/workflows-v2/members/member.ts";
+import type { RepoLook } from "../src/server/workflows-v2/pull-requests.ts";
 import type { ResultRow } from "../src/server/workflows-v2/store.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { OPEN_PR } from "./helpers/workflow-v2-steps.ts";
 import { createV2Fixture } from "./helpers/workflow-v2.ts";
 import { tempDir } from "./temp-root.mjs";
 
-// A thousand orders of submissions, results, failures, restarts and answers, over the real engine
-// and the real database. After every event the run has something to wait for, and once everything
+// A thousand orders of submissions, results, pull requests, failures, restarts and answers, over the
+// real engine and the real database. After every event the run has something to wait for, and once everything
 // around it works again, it ends. The seed is fixed. A failure prints the order that led to it.
 
 const ORDERS = 1_000;
@@ -44,13 +46,14 @@ function numbers(seed: number): () => number {
   };
 }
 
-/** A judge or a step that waits until the test answers for it, and is asked again when it is due. */
+/** A judge that waits until the test answers for it, and is asked again when it is due. */
 class Member implements StageMember {
+  readonly kind = "judge" as const;
   readonly calls = new Map<string, { row: ResultRow; round: RoundContext }>();
-  constructor(readonly kind: V2MemberKind, private readonly due: (row: ResultRow) => boolean, private readonly started: (row: ResultRow, round: RoundContext) => void) {}
+  constructor(private readonly due: (row: ResultRow) => boolean, private readonly started: (row: ResultRow) => void) {}
   start(row: ResultRow, round: RoundContext): void {
     if (this.calls.has(row.id)) return;
-    this.started(row, round);
+    this.started(row);
     this.calls.set(row.id, { row, round });
   }
   check(row: ResultRow, round: RoundContext): void { if (this.due(row)) this.start(row, round); }
@@ -62,7 +65,9 @@ class Member implements StageMember {
   }
 }
 
-test("a thousand random orders: a run always waits for something, and always ends", async () => {
+// Every step reads the repository with Git, so a thousand orders take longer than a test's usual two
+// minutes on a busy CI machine.
+test("a thousand random orders: a run always waits for something, and always ends", { timeout: 300_000 }, async () => {
   const random = numbers(20_261_229);
   const below = (count: number): number => Math.floor(random() * count);
   const pick = <T>(items: readonly T[]): T => items[below(items.length)]!;
@@ -70,26 +75,35 @@ test("a thousand random orders: a run always waits for something, and always end
   let copies = true;
   let work = true;
   const isDue = (row: ResultRow): boolean => row.state === "running" || (row.state === "retry" && (row.nextAt ?? 0) <= Date.now());
-  const judge = new Member("judge", isDue, (row) => { f.store.results.update(row.id, { state: "running", nextAt: null }); });
-  const step = new Member("step", isDue, (_row, round) => {
-    if (round.run.acceptedAt !== null) return;
-    const objecting = f.store.resultsOf(round.run.id).filter((item) => item.round === round.run.round && item.kind === "judge"
-      && item.outcome !== "passed" && item.outcome !== "skipped" && !round.run.members[item.nodeId]!.off);
-    assert.deepEqual(objecting.map((item) => item.nodeId), [], "a step started while a judge still wanted changes");
-  });
+  /** The work's pull request, and whether GitHub answers. */
+  const github = { pr: "missing" as "missing" | "open" | "merged", down: false, pausedUntil: null as number | null };
+  const look = async (): Promise<RepoLook[]> => {
+    const at = { slot: "repo-01", name: "app", root: f.repo, branch: "main" };
+    const pausedUntil = github.pausedUntil !== null && github.pausedUntil > Date.now() ? github.pausedUntil : null;
+    if (github.down || pausedUntil !== null) return [{ ...at, is: "unknown", pausedUntil }];
+    if (github.pr === "missing") return [{ ...at, is: "missing" }];
+    return [{ ...at, is: "found", pr: { repoSlot: "repo-01", number: 7, url: "https://github.com/acme/app/pull/7", state: github.pr } }];
+  };
+  const judge = new Member(isDue, (row) => { f.store.results.update(row.id, { state: "running", nextAt: null }); });
   const fixture = () => createV2Fixture({
     frozen: true,
     parts: {
-      members: { judge, step },
+      members: { judge },
+      steps: { look, followCi: () => false, adopt: async () => {} },
       takeCopy: async ({ after: afterStep }) => {
         if (!copies) throw new Error("disk is full");
         return { after: afterStep, takenAt: Date.now(), repos: [] };
       },
       tend: { hasWork: async () => work },
+      leftovers: async () => [],
     },
   });
-  const pr = { id: "Open", kind: "session_action" } as const;
-  let f = await fixture();
+  const fresh = async () => {
+    const made = await fixture();
+    writeFileSync(join(made.repo, "app.txt"), "two\n");
+    return made;
+  };
+  let f = await fresh();
   let workflows: Array<{ versionId: string }> = [];
   openDb().exec("PRAGMA synchronous = OFF");
   const ended: Record<string, number> = {};
@@ -99,9 +113,10 @@ test("a thousand random orders: a run always waits for something, and always end
     if (order % 25 === 0) {
       // Everything a session leaves behind slows the next one down, so now and then it starts over.
       openDb().exec("DELETE FROM tasks");
-      f = await fixture();
+      f = await fresh();
       workflows = [
-        f.publish([["Ann"]], `One ${order}`), f.publish([["Ann", "Bob"], ["Cy"]], `Two ${order}`), f.publish([["Ann", "Bob"], [pr], ["Cy"]], `Three ${order}`),
+        f.publish([["Ann"]], `One ${order}`), f.publish([["Ann", "Bob"], ["Cy"]], `Two ${order}`), f.publish([["Ann", "Bob"], [OPEN_PR], ["Cy"]], `Three ${order}`),
+        f.publish([["Ann"], [OPEN_PR]], `Four ${order}`),
       ];
     }
     const { registry } = f;
@@ -112,6 +127,7 @@ test("a thousand random orders: a run always waits for something, and always end
     const started = Date.now();
     copies = true;
     work = true;
+    Object.assign(github, { pr: "missing", down: false, pausedUntil: null });
     f.said.end = { failure: null, stopped: false, at: 1 };
     f.terminal.answer = { ok: true };
     f.terminal.log.length = 0;
@@ -141,7 +157,6 @@ test("a thousand random orders: a run always waits for something, and always end
     const binding = () => f.store.bindings.get(bindingId)!;
     const run = () => f.store.latestRunOf(bindingId);
     const open = () => f.store.openRunOf(bindingId);
-    const calls = (): Array<[Member, string]> => [judge, step].flatMap((member) => [...member.calls.keys()].map((id): [Member, string] => [member, id]));
     const goneFor = (): void => { registry.applyDiscovery([]); f.v2.bound.left(sessionId); };
 
     /** The session has a turn. It does what it was told, or forgets to submit. */
@@ -171,14 +186,13 @@ test("a thousand random orders: a run always waits for something, and always end
       comesBack: () => arrive(sessionId),
       replaced: nextSession,
       judge: () => {
-        const [member, id] = calls().length > 0 ? pick(calls()) : [null, ""];
-        if (!member) return;
-        const row = f.store.results.get(id)!;
-        const tries = row.tries + 1;
+        if (judge.calls.size === 0) return;
+        const id = pick([...judge.calls.keys()]);
+        const tries = f.store.results.get(id)!.tries + 1;
         const at = retryAt(tries, Date.now());
-        const kind = member === step ? "passed" : pick(["passed", "failed", "failed", "down"] as const);
+        const kind = pick(["passed", "failed", "failed", "down"] as const);
         if (kind === "down") f.store.results.update(id, { tries });
-        member.answer(id, kind === "passed" ? { is: "passed", summary: "Fine." }
+        judge.answer(id, kind === "passed" ? { is: "passed", summary: "Fine." }
           : kind === "failed" ? { is: "failed", summary: "No.", findings: [{ title: `Fix ${below(99)}`, detail: "Why." }] }
             : at === null ? { is: "skipped", note: "It couldn't run.", unavailable: true } : { is: "retry", at, error: "down" });
       },
@@ -186,11 +200,14 @@ test("a thousand random orders: a run always waits for something, and always end
         const asked = [...judge.calls.keys()];
         for (const id of asked) judge.answer(id, { is: "skipped", note: "It couldn't run.", unavailable: true });
       },
+      pullRequest: () => { github.pr = pick(["missing", "open", "open", "merged"]); },
+      github: () => { github.down = !github.down; },
+      githubPauses: () => { github.pausedUntil = Date.now() + below(3) * HOUR; },
       copies: () => { copies = !copies; },
       work: () => { work = !work; },
       terminal: () => { f.terminal.answer = pick([{ ok: true }, { ok: false, pasted: false, error: "busy" }, { ok: false, pasted: true, error: "no answer" }]); },
       card: async () => {
-        const reviewId = open()?.cardReviewId;
+        const reviewId = run()?.cardReviewId;
         const review = reviewId ? registry.getReview(reviewId) : null;
         if (!review) return;
         const result = f.answerCard(review.id, pick(review.decisions![0]!.options).id as V2CardChoice);
@@ -203,7 +220,6 @@ test("a thousand random orders: a run always waits for something, and always end
       rounds: () => { const current = open(); if (current) f.v2.run.addRounds(current, 1, null); },
       restart: async () => {
         judge.calls.clear();
-        step.calls.clear();
         await f.restart(random() < 0.3);
       },
       diesTyping: async () => {
@@ -213,7 +229,6 @@ test("a thousand random orders: a run always waits for something, and always end
         await new Promise(setImmediate);
         f.terminal.hangs = false;
         judge.calls.clear();
-        step.calls.clear();
         await f.restart();
       },
       seconds: () => f.pass(below(30) * SECOND),
@@ -223,9 +238,16 @@ test("a thousand random orders: a run always waits for something, and always end
     /** Most orders are mostly ordinary: the session works, judges answer, time passes. */
     const often = ["submit", "turnStarts", "turnEnds", "judge", "judge", "judge", "seconds", "minutes", "minutes", "card"];
 
+    const steps = new Set<string>();
     const check = (): void => {
       const current = run();
       if (current) assert.ok(current.round <= 1 + binding().maxRepairRounds + current.extraRounds, "more rounds than allowed");
+      const round = current ? f.store.resultsOf(current.id).filter((row) => row.round === current.round) : [];
+      for (const row of round.filter((item) => item.kind === "step" && !steps.has(item.id))) {
+        steps.add(row.id);
+        const objecting = round.filter((item) => item.kind === "judge" && item.outcome !== "passed" && item.outcome !== "skipped" && !current!.members[item.nodeId]!.off);
+        if (current!.acceptedAt === null) assert.deepEqual(objecting.map((item) => item.nodeId), [], "a step started while a judge still wanted changes");
+      }
       // Typed again to the same session only after a copy that may not have arrived.
       const last = new Map<string, boolean>();
       for (const { sessionId: to, text, ok } of f.terminal.log) {
@@ -234,7 +256,7 @@ test("a thousand random orders: a run always waits for something, and always end
         last.set(key, ok);
       }
       if (!current || current.state === "finished" || current.state === "stopped" || binding().state !== "active") return;
-      const rows = f.store.resultsOf(current.id).filter((row) => row.round === current.round && row.state !== "done");
+      const rows = round.filter((row) => row.state !== "done");
       if (current.state === "asking") {
         assert.equal(registry.getReview(current.cardReviewId!)?.status, "pending", "a run that asks has its card");
         seen.add(`card ${current.cardKind}`);
@@ -242,10 +264,14 @@ test("a thousand random orders: a run always waits for something, and always end
       }
       const wait = f.v2.run.details(current.id)!.waiting;
       seen.add(wait?.for ?? "judge");
-      if (current.state === "judging" || current.state === "step") {
+      if (current.state === "step") {
+        assert.equal(rows.length, 1, "one step at a time");
+        if (rows[0]!.state === "retry") return assert.ok(rows[0]!.nextAt !== null, "GitHub is asked again");
+      }
+      if (current.state === "judging") {
         if (rows.length === 0) return assert.ok(current.waitKind === "copy" && current.nextAt !== null, "a copy that failed has its next try");
         for (const row of rows) {
-          assert.ok(row.state === "retry" ? row.nextAt !== null : judge.calls.has(row.id) || step.calls.has(row.id), `nobody is working on ${row.nodeId}`);
+          assert.ok(row.state === "retry" ? row.nextAt !== null : judge.calls.has(row.id), `nobody is working on ${row.nodeId}`);
         }
         return;
       }
@@ -255,6 +281,8 @@ test("a thousand random orders: a run always waits for something, and always end
       const reasons: Record<string, () => boolean> = {
         session_work: () => session?.state === "working",
         message: () => f.v2.run.messages.open(binding()) !== null && session?.state === "idle",
+        // The session has stopped, and the next sweep looks.
+        step: () => current.state === "step" && session?.state === "idle",
         failed_turn: () => f.v2.run.messages.open(binding())?.kind === "continue",
         session_blocker: () => session?.blocker != null,
         // You see these: in the inbox, or because you chose them.
@@ -276,6 +304,7 @@ test("a thousand random orders: a run always waits for something, and always end
       copies = true;
       work = true;
       f.terminal.answer = { ok: true };
+      Object.assign(github, { down: false, pausedUntil: null });
       if (!present()) nextSession();
       registry.setSessionPause(sessionId, null);
       registry.clearBlocker(sessionId, "human");
@@ -283,7 +312,8 @@ test("a thousand random orders: a run always waits for something, and always end
       f.said.end = { failure: null, stopped: false, at: Date.now() };
       for (let count = 0; count < 40 && (!run() || open()); count += 1) {
         said.push("calm");
-        for (const [member, id] of calls()) member.answer(id, { is: "passed", summary: "Fine." });
+        const asked = [...judge.calls.keys()];
+        for (const id of asked) judge.answer(id, { is: "passed", summary: "Fine." });
         const reviewId = open()?.cardReviewId;
         if (reviewId) f.answerCard(reviewId, run()!.cardKind === "judge_limit" ? "switch_off" : run()!.cardKind === "no_judge" ? "continue" : "accept");
         await f.settled();
@@ -299,7 +329,6 @@ test("a thousand random orders: a run always waits for something, and always end
       throw new Error(`order ${order}: ${said.join(", ")}\n${story.join("\n")}\n${JSON.stringify(run())}`, { cause: error });
     }
     judge.calls.clear();
-    step.calls.clear();
     f.v2.reset(binding().noteKey, "apply");
     registry.upsertTask(task("cancelled"));
   }
@@ -308,6 +337,6 @@ test("a thousand random orders: a run always waits for something, and always end
   for (const outcome of ["passed", "passed_with_notes", "accepted", "not_reviewed", "stopped"]) assert.ok(ended[outcome]! > 5, `${outcome}: ${JSON.stringify(ended)}`);
   for (const wait of [
     "copy", "judge", "message", "failed_turn", "no_session", "session_work", "session_wait", "session_blocker", "session_paused",
-    "conversation_too_long", "card rounds_used_up", "card no_judge",
+    "conversation_too_long", "card rounds_used_up", "card no_judge", "step", "github",
   ]) assert.ok(seen.has(wait), `${wait}: ${[...seen].join(", ")}`);
 });

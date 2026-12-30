@@ -1541,6 +1541,41 @@ test("an assignment verifies every submission tool the task needs", async () => 
   assert.equal(r.getTask("t1")?.status, "backlog");
 });
 
+test("a task whose session submits its own work needs submit_work, and is told about it", async () => {
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-submit-work-");
+  gitIn(clone, "checkout", "-qb", "feature/mine");
+  r.upsertTask(mkTask({ repoRoot: clone, kind: "ship", workflowId: "w-v2" }));
+  tasks.registerSubmitWorkText((task) => (task.workflowId === "w-v2" ? "Hand it in with submit_work." : null));
+  let publishes = false;
+  let asked: readonly string[] = [];
+  let typed = "";
+  const assign = () => tasks.assign("t1", sessionId, {
+    paneReady,
+    confirmReset: true,
+    missionMcpDescriptor: async () => ({ serverName: "mission-control", command: "node", args: ["server.mjs"], env: {} }),
+    verifyMissionMcpToolsForRunningSession: async (required) => {
+      asked = required;
+      return publishes ? { ok: true as const } : { ok: false as const, reason: "it does not publish submit_work" };
+    },
+    reset: async () => cleanReset(),
+    inject: async (_session, text) => {
+      typed = text;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+
+  const refused = await assign();
+  assert.equal(refused.ok, false);
+  assert.match(refused.error ?? "", /takes the work through submit_work/);
+  assert.deepEqual([...asked], ["submit_work"]);
+  assert.equal(typed, "");
+
+  publishes = true;
+  assert.equal((await assign()).ok, true);
+  assert.match(typed, /Hand it in with submit_work\./);
+  assert.doesNotMatch(typed, /submit_workflow_evidence/);
+});
+
 test("a grill-first task is refused before the reset when the MCP bundle cannot be launched", async () => {
   const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-grill-nomcp-");
   gitIn(clone, "checkout", "-qb", "feature/mine");

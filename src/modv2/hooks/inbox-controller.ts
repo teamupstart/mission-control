@@ -166,6 +166,11 @@ export interface InboxController {
    * the pane as `/mission-control-inbox` does.
    */
   toList: () => boolean;
+  /**
+   * Esc under one-press shortcuts: back one level in the pane (the sheet, a followed conversation, or
+   * a field a card opened), keeping what was typed. False on the list itself, where Esc closes the pane.
+   */
+  stepBack: () => boolean;
   /** Session (or resident) `slot`, from 1, to follow, from a list read fresh for the keypress. */
   slot: (kind: "session" | "resident", slot: number) => Promise<JumpOutcome>;
   /**
@@ -896,6 +901,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       return freshSections();
     },
     setChords: (next) => {
+      // Read again on a timer and on every status poll, so only a change draws.
+      if (next.size === chords.size && [...next].every(([command, chord]) => chords.get(command) === chord)) return;
       chords = next;
       deps.redraw();
     },
@@ -903,6 +910,24 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       sheet = !sheet;
       deps.redraw();
       return sheet;
+    },
+    stepBack: () => {
+      if (sheet) sheet = false;
+      else if (chat) {
+        leaveChat();
+        notice = null;
+      } else if (tab !== "needs-you") return false;
+      else if (fixConfirming !== null) {
+        fixConfirming = null;
+        fixPhrase = "";
+      } else if (changing !== null) changing = null;
+      else {
+        const writing = [...forms.values()].find((progress) => progress.rewriting);
+        if (!writing) return false;
+        writing.rewriting = false;
+      }
+      deps.redraw();
+      return true;
     },
     toList: () => {
       if (!shortcuts || (chat === null && !sheet)) return false;

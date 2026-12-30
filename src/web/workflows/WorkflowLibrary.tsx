@@ -174,14 +174,13 @@ function usePublishedVersion(metadata: WorkflowVersionMetadata | null): Workflow
 export function workflowDraftValidation(
   input: Omit<WorkflowGraphValidationInput, "graph"> & {
     graph: WorkflowGraphValidationInput["graph"] | undefined;
-    engine?: WorkflowEngine;
   },
 ): ReturnType<typeof validateWorkflowGraph> | null {
-  const { graph, engine, ...rest } = input;
+  const { graph, ...rest } = input;
   if (!graph) return null;
   const result = validateWorkflowGraph({ ...rest, graph });
   // What V2 can't run yet, which the daemon refuses at Publish with the same words.
-  const unsupported = engine === "v2" ? v2DraftDiagnostics(graph) : [];
+  const unsupported = input.engine === "v2" ? v2DraftDiagnostics(graph) : [];
   return unsupported.length === 0 ? result : { valid: false, diagnostics: [...result.diagnostics, ...unsupported] };
 }
 
@@ -386,7 +385,7 @@ export function WorkflowLibrary({
     selectedWorkflowRemoved,
   );
   const workflow = draft.workflow;
-  // The graph memos below key on these two fields, not on the workflow object, so a rename
+  // The graph memos below key on these fields, not on the workflow object, so a rename
   // or description edit does not re-walk the graph.
   const workflowGraph = workflow?.draft;
   const workflowCompletionPolicy = workflow?.completionPolicy;
@@ -454,8 +453,8 @@ export function WorkflowLibrary({
   // while one of them is still in flight.
   const capabilities = useSessionActionCapabilities();
   const addableActions = useMemo(
-    () => addableSessionActions(sessionActions, capabilities.available),
-    [capabilities.available, sessionActions],
+    () => addableSessionActions(sessionActions, capabilities.available, engine),
+    [capabilities.available, engine, sessionActions],
   );
   // One walk answers both questions: the sentences the Graph-view banner shows, and whether
   // the Pipeline can draw this graph at all. Passing the live Personas is what keeps a draft

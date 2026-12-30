@@ -2482,6 +2482,16 @@ const FORGET_TO_SUBMIT_TURN = "E2E_FORGETS_TO_SUBMIT";
 const FAIL_ON_FINDINGS_TURN = "E2E_FAILS_ON_FINDINGS";
 const V2_CONTINUE = /^\[Mission Control continue \S+\]/;
 const FAILED_TURN_ERROR = "API Error: 500 Internal server error";
+/** The daemon asks for the pull request. The session commits, pushes and opens one in every repository it names. */
+const V2_STEP = /^(?:\/\S+\s+)?\[Mission Control step \S+\]/;
+const V2_STEP_REPOSITORY = /^- repo-\d+: \S+, branch (\S+), in (.+)$/gm;
+/** The first turn changes every repository the task attached, and not only its own. */
+const CHANGE_EVERY_REPOSITORY = "E2E_CHANGE_EVERY_REPOSITORY";
+/** The step's turn ends without a pull request, however often it is asked. */
+const WITHOUT_PULL_REQUEST_TURN = "E2E_WITHOUT_PULL_REQUEST";
+/** The step's turn never ends. */
+const HOLD_STEP_TURN = "E2E_HOLDS_ITS_STEP";
+let atStep = null;
 let failsOnFindings = false;
 let failedFindings = null;
 
@@ -2675,6 +2685,12 @@ async function runSubmitWork(prompt) {
   writeFileSync(file, round ? `${REPAIRED_TEXT} after round ${round}\n` : "first try\n");
   const picture = prompt.includes(SCREENSHOT_TURN) ? [{ path: "page.png", caption: "The page as it looks now" }] : [];
   if (picture.length > 0) writeFileSync(join(process.cwd(), "page.png"), Buffer.from(SCREENSHOT, "base64"));
+  if (prompt.includes(CHANGE_EVERY_REPOSITORY)) {
+    const roots = process.argv.flatMap((value, index) => (value.startsWith("--add-dir=") ? [value.slice(10)] : value === "--add-dir" ? [process.argv[index + 1]] : []));
+    for (const root of roots) {
+      if (existsSync(join(root, ".git"))) writeFileSync(join(root, "work.txt"), "first try\n");
+    }
+  }
   return withMissionMcp(async (request) => {
     const called = await request("tools/call", { name: "submit_work", arguments: {
       summary: round ? `I made the changes round ${round} asked for.` : "I wrote work.txt.",
@@ -2683,6 +2699,28 @@ async function runSubmitWork(prompt) {
     const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
     return `submit_work answered: ${text}`;
   });
+}
+
+/** Commit and push each repository the step names, and open its pull request at the fake GitHub this daemon asks. */
+function runPullRequestStep(prompt) {
+  const listed = [...prompt.matchAll(V2_STEP_REPOSITORY)].map(([, branch, root]) => ({ branch, root }));
+  const path = process.env.MC_E2E_GH_PRS;
+  const prs = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
+  const opened = listed.map(({ branch, root }) => {
+    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    git("add", "-A");
+    git("-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "commit", "-qm", "the work");
+    git("push", "-qu", "origin", branch);
+    const repository = git("config", "--get", "remote.origin.url").replace(/\.git$/, "");
+    const pr = {
+      cwd: root, headRefName: branch, url: `${repository}/pull/${prs.length + 41}`, number: prs.length + 41, state: "OPEN",
+      createdAt: new Date().toISOString(), mergedAt: null, headRefOid: git("rev-parse", "HEAD"),
+    };
+    prs.push(pr);
+    return pr.url;
+  });
+  writeFileSync(path, JSON.stringify(prs));
+  return `Opened ${opened.join(" and ")}`;
 }
 
 /** A resident records its pacing, then waits inside the real review tool. */
@@ -3400,6 +3438,14 @@ rl.on("line", (line) => {
       beginHeldTurn(runSubmitWork(failedFindings));
       failedFindings = null;
       return;
+    }
+    if (prompt.includes(WITHOUT_PULL_REQUEST_TURN)) atStep = "nothing";
+    if (prompt.includes(HOLD_STEP_TURN)) atStep = "hold";
+    if (V2_STEP.test(prompt)) {
+      if (atStep !== "nothing") {
+        beginHeldTurn(atStep === "hold" ? new Promise(() => {}) : Promise.resolve(runPullRequestStep(prompt)));
+        return;
+      }
     }
     if (prompt.includes(FORGET_TO_SUBMIT_TURN)) writeFileSync(join(process.cwd(), "work.txt"), "never handed in\n");
     if (prompt.includes(SUBMIT_WORK_TURN) || V2_FINDINGS.test(prompt)) {

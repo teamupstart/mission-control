@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { awaitsOperator, settledIdle } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import type { Finding } from "@shared/workflow-v2/details.ts";
-import { v2RunIsOpen, type V2MessageKind, type V2ResultOutcome, type V2Wait } from "@shared/workflow-v2/lists.ts";
+import { askedAfterEnd, v2RunIsOpen, type V2MessageKind, type V2ResultOutcome, type V2Wait } from "@shared/workflow-v2/lists.ts";
 import { liveDeliveryLaunchBlock } from "@shared/workflow.ts";
 import type { injectPrompt } from "../actions.ts";
 import { workflowV2Ledger } from "../delivery-ledgers.ts";
@@ -174,7 +174,12 @@ export class V2Messages {
     if (message.kind === "continue" && store.bindings.get(message.bindingId)?.turnFailure == null) return false;
     if (!message.runId) return store.latestRunOf(message.bindingId) === null;
     const run = store.runs.get(message.runId);
-    return run !== null && run.round === message.round && (run.state === "working" || run.state === "step");
+    if (run === null || run.round !== message.round) return false;
+    if (message.nodeId === null) return run.state === "working" || run.state === "step";
+    // A step's message counts while the step is open, and once more when you ask for it afterwards.
+    if (askedAfterEnd(run, message)) return store.latestRunOf(message.bindingId)?.id === run.id;
+    const row = store.resultOf(run.id, run.round, message.nodeId);
+    return v2RunIsOpen(run.state) && row !== null && row.state !== "done";
   }
 
   /**
@@ -255,7 +260,7 @@ export class V2Messages {
 
   private runIsOver(message: MessageRow): boolean {
     const run = message.runId ? this.deps.store.runs.get(message.runId) : null;
-    return run !== null && !v2RunIsOpen(run.state);
+    return run !== null && !v2RunIsOpen(run.state) && !askedAfterEnd(run, message);
   }
 
   private update(message: MessageRow, patch: Partial<MessageRow>): void {

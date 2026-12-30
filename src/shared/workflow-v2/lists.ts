@@ -76,6 +76,11 @@ export function v2RunIsOpen(state: V2RunState): boolean {
   return state !== "finished" && state !== "stopped";
 }
 
+/** You asked a finished run's session for its pull request again. The run stays finished. */
+export function askedAfterEnd(run: { state: V2RunState; endedAt: number | null }, message: { kind: V2MessageKind; createdAt: number }): boolean {
+  return message.kind === "step" && run.state === "finished" && run.endedAt !== null && message.createdAt >= run.endedAt;
+}
+
 /** V2 binding and run ids carry their engine, so a link alone says which page it opens. */
 export const V2_ID_PREFIX = "v2-";
 

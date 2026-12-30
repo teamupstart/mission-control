@@ -1233,6 +1233,7 @@ function actionFields(action: SessionAction, available: ReadonlySet<string>) {
     completion: action.completion,
     requiredSkillId: action.requiredSkillId,
     addableAsStage: action.archivedAt === null && available.has(action.completion.kind) && sessionActionIsStage(action),
+    ...(action.workflowEngine ? { workflowEngine: action.workflowEngine } : {}),
     editable: !action.builtin || action.editable === true,
   };
 }

@@ -4,9 +4,11 @@ import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
 import { v2RunIsOpen, type V2CardKind, type V2MemberKind, type V2RoundStarter } from "@shared/workflow-v2/lists.ts";
 import { memberKindOf } from "@shared/workflow-v2/walk.ts";
 import { WORKFLOW_COMMAND_INTERPRETERS, WORKFLOW_LIMITS, type WorkflowRunSummary, type WorkflowVersion } from "@shared/workflow.ts";
+import { parsePrUrl } from "../inspector/github.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
 import { V2Cards, type CardResolution, type CardText } from "./cards.ts";
+import { slotOfRepoRoot } from "./checkouts.ts";
 import { commandMemberName } from "./command-rows.ts";
 import { dropCopies, type TakeCopy } from "./copy.ts";
 import { decide, objections, type Action, type DecideFacts } from "./decide.ts";
@@ -14,12 +16,15 @@ import type { V2Evidence } from "./evidence.ts";
 import type { V2Files } from "./files.ts";
 import { afterCommit, getWorkflowPolicy, type WorkflowLibrary } from "./library.ts";
 import type { MemberOutcome, RoundContext, StageMember } from "./members/member.ts";
+import { progressOf, type V2Step } from "./members/step.ts";
+import { askedAgain } from "./instructions.ts";
 import { V2Messages, findingsMessage, fullFindings, type FindingsInput, type Inject } from "./messages.ts";
 import { outageForNextRound, outageOf } from "./outage.ts";
 import type { ReadRequest, RoundRequest } from "./request.ts";
-import type { BindingRow, MemberState, ResultRow, RunRow, V2Store } from "./store.ts";
+import type { BindingRow, CopyRepo, MemberState, ResultRow, RunPullRequest, RunRow, V2Store } from "./store.ts";
 import { V2Tend, type TendParts } from "./tend.ts";
 import { V2_TIMES } from "./times.ts";
+import { leftovers, type Leftovers } from "./leftovers.ts";
 import { notesOf, openFindings, runDetails, runSummary, type Named } from "./view.ts";
 
 // The loop. Read what is stored, ask `decide`, write the next action down, and carry it out. Every
@@ -35,9 +40,15 @@ export interface EngineDeps {
   takeCopy: TakeCopy;
   readRequest: ReadRequest;
   members: Partial<Record<V2MemberKind, StageMember>>;
+  /** Steps also hear when the session submits, and look out for a late pull request. */
+  steps?: V2Step;
   inject: Inject;
   now?: () => number;
   skipPassedJudges?: () => boolean;
+  /** A run's first round started, so the work is there for the skills that follow it. */
+  workSubmitted?: (sessionId: string) => void;
+  /** Notes about the checkouts as they are when a run has finished. Tests replace it. */
+  leftovers?: Leftovers;
   /** What reads transcripts, checkouts and the account's usage. Tests replace it. */
   tend?: TendParts;
 }
@@ -52,6 +63,7 @@ export class V2Engine {
   readonly store: V2Store;
   readonly now: () => number;
   private readonly copying = new Map<string, Promise<void>>();
+  private readonly lookingAfter = new Set<Promise<void>>();
   private readonly deciding = new Set<string>();
   private readonly again = new Set<string>();
   private readonly published = new Map<string, string>();
@@ -66,6 +78,7 @@ export class V2Engine {
     });
     this.cards = new V2Cards({
       store: deps.store, reviews: deps.reviews, now: this.now, answered: (runId) => this.answered(runId),
+      askAgain: (run) => this.askAgain(run),
     });
     this.tend = new V2Tend(this, deps.tend);
   }
@@ -121,6 +134,7 @@ export class V2Engine {
   startRound(binding: BindingRow, by: V2RoundStarter, summary: string): RunRow {
     const session = this.sessionOf(binding);
     const open = this.store.openRunOf(binding.id);
+    const earlier = open ? null : this.store.latestRunOf(binding.id);
     const before = open && this.store.roundOf(open.id, open.round);
     // Read before anything is written. A change to the request counts from this round on.
     const request = this.request(binding, session) ?? {
@@ -147,6 +161,11 @@ export class V2Engine {
       this.store.event(binding.id, current.id, "round_started", `Round ${round} started. ${STARTED_BY[by]}`, at, { round });
       return this.store.runs.get(current.id)!;
     });
+    if (!open) {
+      // A new run looks for its own pull request.
+      if (earlier?.cardReviewId) this.closeCard(earlier);
+      if (session) this.deps.workSubmitted?.(session.id);
+    }
     this.advance(run.id);
     return this.store.runs.get(run.id) ?? run;
   }
@@ -165,6 +184,11 @@ export class V2Engine {
   tellAgain(bindingId: string): void {
     const binding = this.store.bindings.get(bindingId);
     const run = this.store.openRunOf(bindingId);
+    if (run?.state === "step") {
+      for (const row of this.store.resultsOf(run.id)) {
+        if (row.kind === "step" && row.state !== "done") this.store.results.update(row.id, { parts: { ...progressOf(row), again: true }, updatedAt: this.now() });
+      }
+    }
     if (!binding || run?.state !== "working") return;
     const findings = this.store.messagesOf(run.id).filter((message) => message.kind === "findings" && message.round === run.round).at(-1);
     if (!findings || findings.state === "waiting" || findings.state === "preview") return;
@@ -224,7 +248,12 @@ export class V2Engine {
 
   private answered(runId: string): void {
     const run = this.store.runs.get(runId);
-    if (run && !v2RunIsOpen(run.state)) return this.afterEnd(runId);
+    // The answer to a finished run's card. It may have left a message to send.
+    if (run?.state === "finished") {
+      this.publish(runId);
+      return this.messages.pump();
+    }
+    if (run?.state === "stopped") return this.afterEnd(runId);
     // Going on without a review leaves no judge at work.
     if (run?.result === "not_reviewed") for (const row of this.store.resultsOf(runId)) if (row.kind === "judge") void this.cancel(row);
     this.advance(runId);
@@ -343,7 +372,8 @@ export class V2Engine {
         this.copy(run, binding, action.after);
         return false;
       case "wait":
-        if (run.state !== action.state || run.waitKind !== action.for) {
+        // During a step `tend` says what the run waits for, because the work is with the session.
+        if (run.state !== action.state || (run.waitKind !== action.for && action.state !== "step")) {
           this.store.runs.update(run.id, { state: action.state, waitKind: action.for, nextAt: null, updatedAt: at });
         }
         return false;
@@ -464,20 +494,21 @@ export class V2Engine {
       switch (outcome.is) {
         case "passed":
           this.store.results.update(row.id, { ...done, outcome: "passed", summary: outcome.summary ?? null, note: outcome.note ?? null });
-          return say(`${name} passed round ${row.round}.`);
+          return say(row.kind === "step" ? `${name} is done.` : `${name} passed round ${row.round}.`);
         case "failed":
           this.store.results.update(row.id, { ...done, outcome: "failed", summary: outcome.summary, findings: outcome.findings });
           return say(`${name} wants changes in round ${row.round}.`);
         case "skipped":
           this.store.results.update(row.id, {
             ...done, outcome: "skipped", note: outcome.note, firstFailedAt: outcome.unavailable ? live.firstFailedAt ?? at : null,
+            ...(outcome.tell ? { parts: { ...progressOf(live), tell: outcome.tell } } : {}),
           });
-          return say(`${name} was skipped. ${outcome.note}`);
+          return say(`${name} was ${row.kind === "step" ? "left" : "skipped"}. ${outcome.note}`);
         case "retry":
           this.store.results.update(row.id, {
             state: "retry", nextAt: outcome.at, error: outcome.error, firstFailedAt: live.firstFailedAt ?? at, updatedAt: at,
           });
-          return say(`${name} couldn't run: ${outcome.error}`);
+          return say(row.kind === "step" ? `GitHub couldn't be asked about the pull request: ${outcome.error}.` : `${name} couldn't run: ${outcome.error}`);
         case "ask":
           this.store.results.update(row.id, { state: "asking", nextAt: null, error: outcome.reason, updatedAt: at });
           return say(`${name} can't go on without you: ${outcome.reason}`);
@@ -556,23 +587,149 @@ export class V2Engine {
   private finish(run: RunRow, binding: BindingRow, result: NonNullable<RunRow["result"]>, note: string | null): void {
     const at = this.now();
     const closing = this.cards.close(run);
+    const rows = this.store.resultsOf(run.id);
     const repos = this.store.roundOf(run.id, run.round)?.copies.at(-1)?.repos ?? [];
-    this.store.write(() => {
+    const persist = (): void => {
       closing.persist();
       this.closeRound(run, "passed", at);
       this.store.runs.update(run.id, {
-        state: "finished", result, notes: [...(note ? [note] : []), ...notesOf(run, this.store.resultsOf(run.id), repos)],
+        state: "finished", result, notes: [...(note ? [note] : []), ...notesOf(run, rows, repos)],
         waitKind: null, nextAt: null, endedAt: at, updatedAt: at,
       });
       this.store.event(binding.id, run.id, "finished", `The run finished after round ${run.round}.`, at, { result });
-    });
+    };
+    const missing = rows.find((row) => row.round === run.round && progressOf(row).tell === "no_pull_request");
+    // The card and the end of the run are one write, so you are always told.
+    if (missing) this.cards.tell(run, binding, this.missingCard(run, missing), persist);
+    else this.store.write(persist);
     closing.publish();
     this.afterEnd(run.id);
+    this.lookAfter(run, binding, repos);
+  }
+
+  /** Commits and files the judges never saw, and commits that weren't pushed. They hold nothing up. */
+  private lookAfter(run: RunRow, binding: BindingRow, repos: readonly CopyRepo[]): void {
+    const cwd = this.sessionOf(binding)?.cwd ?? binding.sessionCwd;
+    const done = (this.deps.leftovers ?? leftovers)({ cwd, task: this.taskOf(binding), copies: repos }).then((found) => {
+      const current = this.store.runs.get(run.id);
+      if (!current || found.length === 0) return;
+      this.store.runs.update(run.id, { notes: [...new Set([...current.notes, ...found])], updatedAt: this.now() });
+      this.publish(run.id);
+    }).catch((error: unknown) => {
+      console.error("workflows v2: the checkouts could not be read after a run", error);
+    }).finally(() => this.lookingAfter.delete(done));
+    this.lookingAfter.add(done);
   }
 
   private closeRound(run: RunRow, outcome: "passed" | "failed", at: number): void {
     const round = this.store.roundOf(run.id, run.round);
     if (round) this.store.rounds.update(round.id, { outcome, updatedAt: at });
+  }
+
+  private missingCard(run: RunRow, row: ResultRow): CardText {
+    return {
+      kind: "no_pull_request", nodeId: row.nodeId, question: "Should the session be asked for it again?",
+      body: [
+        `${this.named(run.workflowVersionId).name} has finished, but no pull request is open. ${row.note ?? ""}${progressOf(row).reminders > 0 ? " The session was reminded twice." : ""}`,
+        run.prs.length > 0 ? `**There already**\n\n${run.prs.map((pr) => `- [${pr.repoSlot}, #${pr.number}](${pr.url}) is ${pr.state}`).join("\n")}` : "",
+        "This card closes by itself when the pull request appears.",
+        `[Open the run](#/runs/${run.id})`,
+      ].filter(Boolean).join("\n\n"),
+    };
+  }
+
+  // ---- steps and pull requests ----
+
+  private openSteps(run: RunRow): ResultRow[] {
+    return this.store.resultsOf(run.id).filter((row) => row.round === run.round && row.kind === "step" && row.state !== "done");
+  }
+
+  /** The session called `submit_work` during a step. */
+  stepSubmitted(run: RunRow): void {
+    const round = this.context(run.id);
+    if (round) for (const row of this.openSteps(run)) this.deps.steps?.submitted(row, round);
+  }
+
+  /** You pressed **Skip this step**. False when no step is open. */
+  skipStep(run: RunRow): boolean {
+    const [row] = this.openSteps(run);
+    if (row) this.settle(row, { is: "skipped", note: "You skipped it." });
+    return row !== undefined;
+  }
+
+  /** What was found on GitHub or by the Registry. A pull request is never forgotten, only updated. */
+  setPullRequests(runId: string, found: readonly RunPullRequest[]): void {
+    const run = this.store.runs.get(runId);
+    if (!run || found.length === 0) return;
+    const prs = new Map(run.prs.map((pr) => [pr.url, pr]));
+    for (const pr of found) prs.set(pr.url, pr);
+    const next = [...prs.values()].sort((a, b) => a.repoSlot.localeCompare(b.repoSlot) || a.number - b.number);
+    if (JSON.stringify(next) === JSON.stringify(run.prs)) return;
+    this.store.runs.update(runId, { prs: next, updatedAt: this.now() });
+    this.publish(runId);
+  }
+
+  /** What Mission Control's own poller knows, so a merge is noticed without asking GitHub again. */
+  private readPullRequests(run: RunRow, binding: BindingRow): void {
+    const session = this.sessionOf(binding);
+    if (!session) return;
+    const task = this.taskOf(binding);
+    const known = (session.task?.repoPrs ?? []).map((repo) => ({
+      slot: slotOfRepoRoot(task, repo.repoRoot), url: repo.prUrl, state: repo.prState,
+    }));
+    if (session.prUrl && !known.some((pr) => pr.url === session.prUrl)) known.push({ slot: "repo-01", url: session.prUrl, state: session.prState });
+    this.setPullRequests(run.id, known.flatMap(({ slot, url, state }): RunPullRequest[] => {
+      const number = url ? parsePrUrl(url)?.number : undefined;
+      if (!url || number === undefined || (state !== "open" && state !== "merged" && state !== "closed")) return [];
+      const before = run.prs.find((pr) => pr.url === url);
+      // One that was over before this run saw it open belongs to earlier work.
+      if (!before && (state !== "open" || !v2RunIsOpen(run.state))) return [];
+      const repoSlot = before?.repoSlot ?? slot;
+      // A repository the task doesn't have isn't part of this run.
+      return repoSlot ? [{ repoSlot, url, number, state }] : [];
+    }));
+  }
+
+  /** Runs that finished keep their pull requests current, and look out for one that never came. */
+  private watchFinished(): void {
+    for (const binding of this.store.activeBindings()) {
+      const run = this.store.latestRunOf(binding.id);
+      if (run?.state !== "finished") continue;
+      this.readPullRequests(run, binding);
+      this.deps.steps?.watch(run, binding);
+    }
+  }
+
+  /** The pull request a finished run went without is there now. */
+  pullRequestAppeared(runId: string): void {
+    const run = this.store.runs.get(runId);
+    if (!run) return;
+    this.closeCard(run);
+    this.store.event(run.bindingId, runId, "pull_request", "The pull request is there now.", this.now());
+    this.publish(runId);
+  }
+
+  /** Close the card a finished run left you. */
+  closeCard(run: RunRow): void {
+    if (!run.cardReviewId) return;
+    const closing = this.cards.close(run);
+    this.store.write(closing.persist);
+    closing.publish();
+    this.publish(run.id);
+  }
+
+  /** Ask for the pull request once more. The run stays finished. Answers with why it can't. */
+  private askAgain(run: RunRow): string | (() => void) {
+    const binding = this.store.bindings.get(run.bindingId);
+    const asked = this.store.messagesOf(run.id).filter((message) => message.kind === "step" && message.nodeId === run.cardNodeId).at(-1);
+    if (binding?.state !== "active" || !this.sessionOf(binding) || !asked) {
+      return "The session is gone, so it can't be asked again. Close this card instead.";
+    }
+    return () => {
+      this.messages.add({
+        binding, runId: run.id, round: asked.round, nodeId: asked.nodeId, kind: "step", text: askedAgain(asked.text, randomUUID().slice(0, 8)),
+      });
+    };
   }
 
   private cardText(action: Extract<Action, { do: "open_card" }>, run: RunRow, facts: DecideFacts): CardText {
@@ -621,6 +778,8 @@ export class V2Engine {
     for (const run of this.store.openRuns()) {
       try {
         this.probe(run);
+        const bound = this.store.bindings.get(run.bindingId);
+        if (bound) this.readPullRequests(run, bound);
         for (const row of this.store.resultsOf(run.id)) {
           if (row.state === "done" || row.round !== run.round) continue;
           const round = this.context(run.id);
@@ -632,6 +791,7 @@ export class V2Engine {
       }
     }
     this.tend.attend();
+    this.watchFinished();
     this.messages.pump();
   }
 
@@ -681,7 +841,8 @@ export class V2Engine {
     // Command starts again. Waited for, so that a Command's processes end before the daemon does.
     const running = this.store.openRuns().flatMap((run) => this.store.resultsOf(run.id)).filter((row) => row.state === "running");
     await Promise.all(running.map((row) => this.cancel(row)));
-    await Promise.all(this.copying.values());
+    await Promise.all([...this.copying.values(), ...this.lookingAfter]);
+    await this.deps.members.step?.settled?.();
     await this.tend.settled();
     await this.messages.stop();
   }
@@ -690,7 +851,9 @@ export class V2Engine {
   async settled(): Promise<void> {
     await this.tend.settled();
     await Promise.all(this.copying.values());
+    await this.deps.members.step?.settled?.();
     await this.messages.settled();
+    await Promise.all(this.lookingAfter);
   }
 }
 

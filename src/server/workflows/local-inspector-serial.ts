@@ -31,7 +31,8 @@ import { InspectorWaitPersisted, nextStep, recoveryLimits, subject, verifiedDecl
 import { canSplitInspectorUnit, planLocalInspector, type ReviewUnit } from "./local-inspector-plan.ts";
 import { declarationsInRange } from "./local-inspector-edits.ts";
 import { InventoryGap, type Entry } from "./local-inspector-inventory.ts";
-import { openInspectorLedger, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
+import { workflowErrorCode, workflowLog } from "./log.ts";
+import { AssignmentGap, openInspectorLedger, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 import { contentItem, inspectorPromptJson, type Assignment, type Source, type ReviewCapacity } from "./local-inspector-assignment.ts";
 import { assignedSources, inspectorQueryEvidence, MissingConsumerGap, readPriorLocations, safeText, verifyInspectorUnit } from "./local-inspector-evidence.ts";
 import type { RepositoryViewLease } from "./persona-workload/contracts.ts";
@@ -56,6 +57,7 @@ interface Runtime extends SerialInspectorOptions {
   credentials?: ReviewCredentialMemory;
   waitForLogin?: (callId: string, timeoutMs: number, deadline: number) => void;
   automatic?: boolean;
+  legacy?: boolean;
   changed?: () => void;
   /** The review clock started. Automatic recovery can extend it past the configured timeout. */
   onReviewStart?: (limitMs: number) => void;
@@ -247,10 +249,20 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
       effort: resolved.effort,
       ...(transport ? { transport } : {}),
     };
-    await review.confirmCancellations(runId, nodeId);
+    try {
+      await review.confirmCancellations(runId, nodeId);
+    } catch (error) {
+      workflowLog("warn", { event: "inspector_cancellation", run: runId, attempt: attemptId, error: workflowErrorCode(error) });
+      throw new ReviewGap("cancellation_unconfirmed");
+    }
     lease = await review.inspectorLease(submissionId, attemptId, signal, authorize);
     snapshot = lease.identity.digest;
+    const resumable = runtime.automatic && !runtime.legacy;
     const inventory = await planLocalInspector({
+      resumable,
+      legacyPages: runtime.legacy ? store.transact(db => db.prepare(
+        "SELECT input_digest FROM workflow_inspector_units WHERE attempt_id=? AND role='page' ORDER BY ordinal"
+      ).all(attemptId).map(row => String(row.input_digest))) : undefined,
       lease, submissionId, artifactDigest: snapshot, comparison, publicationTree, reviewedCommit: comparison.head,
       snapshotCommit: comparison.head === lease.descriptor.head ? undefined : await syntheticCommit(repoRoot, comparison.head),
       goal, open, round, signal, reviewerEvidence: input.reviewerEvidence, model: execution.model, context, serial: true, capacity: runtime.capacity,
@@ -262,11 +274,15 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
         if (entry.gap) throw new ReviewGap(entry.gap, entry.id);
       throw new ReviewGap("inventory");
     }
-    const identity = digest({ version: 1, prompt: input.reviewerEvidence !== undefined ? 15 : runtime.automatic ? 13 : 12, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
+    // Version 1 needs the exact original property order for restart. For
+    // version 2 the ledger binds the writer and prefix separately from inputs.
+    const key = digest({ version: resumable ? 2 : 1, prompt: input.reviewerEvidence !== undefined ? 15 : runtime.automatic ? 13 : 12,
+      repoRoot, runId, nodeId, ...(!resumable && { attemptId, submissionId, round, segment }),
       snapshot, comparison, publicationTree, inventory: plan.root, policy: lease.descriptor.policyVersion,
       goal: digest(goal), prior: digest(open), execution, threshold, timeoutMs, context });
     ledger = openInspectorLedger(store, {
-      attempt: attemptId, identity, root: plan.root, snapshot, deadline, workLimit: plan.unitCount * 2 + 1,
+      scope: resumable ? { runId, nodeId, submissionId, round, segment } : undefined,
+      attempt: attemptId, identity: key, root: plan.root, snapshot, deadline, workLimit: plan.unitCount * 2 + 1,
       ...(runtime.automatic && { ...recoveryLimits(plan.unitCount, timeoutMs, Date.now()),
         recovery: { total: plan.unitCount, bytes: plan.bytes, tokenBound: plan.tokenBound } }),
       authorize,
@@ -286,7 +302,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
       }
     }
     if (plan.gaps || changed.size !== plan.count || !plan.unitCount || !changed.size) throw new ReviewGap("inventory");
-    const driver = serialDriver(runtime, input, ledger, identity, execution, lease, changed, signal, plan);
+    const driver = serialDriver(runtime, input, ledger, key, execution, lease, changed, signal, plan);
     const root = await driver.reduce();
     plan.close();
     plan = undefined;
@@ -319,6 +335,11 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     }
     const gap = outer.signal.aborted ? new ReviewGap("deadline") : error instanceof ReviewGap ? error : error instanceof InventoryGap ? new ReviewGap(error.reason, error.entryId)
       : new ReviewGap(signal.aborted ? "interrupted" : "unverified");
+    if (gap instanceof AssignmentGap && (gap.check === "missing_edit" || gap.check === "duplicate_source"))
+      workflowLog("warn", { event: "inspector_unit", role: "inventory", state: "stop", error: gap.code,
+        check: gap.check, expected: gap.expected, received: gap.received, reused: ledger?.reused ?? 0, retried: ledger?.retried ?? 0 });
+    else if (runtime.automatic && !ledger)
+      workflowLog("warn", { event: "inspector_unit", run: runId, role: "inventory", state: "stop", error: gap.code, reused: 0 });
     const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
     const repair = (gap.code === "authentication" || gap.code === "capability" || gap.code === "token_exhausted")
       && typeof gap.detail === "string"
@@ -351,7 +372,11 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   const credentials = runtime.credentials ?? new ReviewCredentialMemory();
   const callerDeclarations = new Map<string, ReturnType<typeof indexCallerDeclarations>>();
   const dispositions = new Map<string, Edge[]>();
+  const raised = new Set<string>();
+  const closed = new Set<string>();
+  const reopened = new Set<string>();
   let findingCount = 0, findingBytes = 0, reviewed = 0, synthesis = 0;
+  let loggedResume = false;
   class Redirect extends Error {
     constructor(readonly step: FollowUp) { super(step.code); }
   }
@@ -366,6 +391,12 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     const unit = digest([identity, role, sha256(frame), items]);
     const redirect = runtime.automatic && ledger.step(unit);
     if (redirect) throw new Redirect(redirect);
+    const held = ledger.held(unit);
+    if (held.length) {
+      if (!correction) throw new ReviewGap("receipt", unit);
+      correction = { ...correction, findings: [...correction.findings ?? [], ...held.flatMap(h => h.findings ?? [])],
+        gaps: distinctObligations([...correction.gaps, ...held.flatMap(h => h.gaps)]) };
+    }
     const rendered = plan.assignmentFor(frame, role, display(items), unit);
     if (rendered.gap) throw new ReviewGap(rendered.gap, unit);
     // Stable input for replay. Call-specific evidence IDs are bound by the
@@ -379,10 +410,10 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     const hash = sha256(basePrompt);
     let accepted: Child | undefined;
     let candidate: InspectorUnit | undefined;
-    function accept(call: string, raw: string, replay?: string) {
+    function accept(call: string, raw: string, replay?: string, origin = attemptId) {
       const audits = store.inspectorAudits(call);
       const { reply, edges, resolutions } = verifyInspectorUnit({
-        unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open, queryBytes: plan.queryBytes, reviewer,
+        unit, call, attempt: origin, snapshot, raw, items, audits, changed, prior: open, queryBytes: plan.queryBytes, reviewer,
         onParsed: parsed => { candidate = parsed; },
       });
       // Repeating the original assignment cannot discharge an unidentified gap.
@@ -407,8 +438,24 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
         prior.push(edge);
         staged.set(key, prior);
       }
-      for (const [key, edges] of staged) dispositions.set(key, edges);
       const findings = [...correction?.findings ?? [], ...reply.findings];
+      // Detect contradictions while the introducing call can still be rejected
+      // atomically. A later finding can only reopen a closure, never erase it.
+      if (runtime.automatic) {
+        // A correction can confirm a retained finding, including one held
+        // on Resubmit after a different rejection triggered the correction.
+        const carried = new Set(correction?.findings?.map(f => fingerprint(f.path, f.title)));
+        const keys = [...carried, ...reply.findings.map(f => fingerprint(f.path, f.title))];
+        if (resolutions.some(r => raised.has(r.fingerprint) || keys.includes(r.fingerprint)) ||
+            keys.some(key => closed.has(key) && !carried.has(key)))
+          throw new ReviewGap("resolution_conflict", unit);
+        for (const key of keys) {
+          raised.add(key);
+          if (closed.delete(key)) reopened.add(key);
+        }
+        for (const r of resolutions) closed.add(r.fingerprint);
+      }
+      for (const [key, edges] of staged) dispositions.set(key, edges);
       for (const finding of findings) {
         findingBytes += Buffer.byteLength(JSON.stringify(finding));
         if (++findingCount > 2000 || findingBytes > maxFindingsBytes) throw new ReviewGap("findings_quota", unit);
@@ -449,8 +496,13 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     }
     const saved = ledger.lookup(unit, role, hash);
     if (saved?.call_id) {
-      accept(saved.call_id, JSON.stringify(JSON.parse(saved.receipt_json).reply), saved.receipt_json);
+      accept(saved.call_id, JSON.stringify(JSON.parse(saved.receipt_json).reply), saved.receipt_json, saved.origin);
     } else {
+      if (!loggedResume && (ledger.restartReason || ledger.reused)) {
+        workflowLog("info", { event: "inspector_unit", run: runId, role, state: "resume",
+          error: ledger.restartReason ?? correction?.code ?? "missing", reused: ledger.reused, retried: ledger.retried });
+        loggedResume = true;
+      }
       // The one copied-login reread must share the original step deadline,
       // including the time it spends requeued for a model slot.
       let stepDeadline: number | undefined;
@@ -520,10 +572,15 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             }
             const reason = error instanceof ReviewGap ? error.code : error instanceof ProviderFailure
               ? error.kind : error instanceof RepositoryWorkloadFailure ? error.code : "workload";
+            // The reply can fail before assignment validation or be ineligible
+            // for any next step. Keep each independently attributable issue.
+            const findings = correction && candidate?.findings.filter(f => changed.has(f.path));
+            const gaps = correction && candidate?.gaps.filter(g => items.some(item => item.id === g.item));
+            const heldIssues = findings?.length || gaps?.length ? { unit, findings, gaps: gaps ?? [] } : undefined;
             const transport = error instanceof ProviderFailure && error.kind === "retryable" ? error : undefined;
             if (signal.aborted || !runtime.authorized()) {
               const failure = new SettledFailure(reason, unit, gap.detail);
-              const outcome = ledger.interrupt(id, failure, code, transport);
+              const outcome = ledger.interrupt(id, failure, code, transport, heldIssues);
               if (outcome === "waiting") return new InspectorWaitPersisted();
               if (outcome === "stopped") return failure;
               return new ReviewGap("authorization", unit);
@@ -537,17 +594,26 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
               return new InspectorWaitPersisted();
             const missing = gap instanceof MissingConsumerGap ? gap.missing : [];
             const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id), queryBytes: plan.queryBytes, reviewer });
-            // A failed closure correction cannot start another review branch
+            // A failed correction cannot start another review branch
             // that would discard its retained findings or questions.
-            const step = evidence instanceof ReviewGap || correction?.code === "resolution" ? undefined
-              : nextStep(error, reason, missing, evidence, candidate, Date.now() >= deadline, assignedSources(items), reviewer);
+            const carrying = correction && (correction.findings?.length || correction.gaps.length ||
+              correction.code === "resolution" || correction.code === "resolution_conflict");
+            const step = evidence instanceof ReviewGap || gap.detail === "obligations" ||
+              (error instanceof RepositoryWorkloadFailure && error.unverifiedObligations) ||
+              (error instanceof AssignmentGap && error.check === "duplicate_source") ? undefined
+              : nextStep(error, reason, missing, evidence, candidate, Date.now() >= deadline, assignedSources(items), items, changed, reviewer);
             const stop = step && refusalFor(step);
-            if (step && !stop && ledger.recover(id, gap, step)) return new Redirect(step);
+            const retry = step && !carrying && !stop && ledger.recover(id, gap, step);
+            workflowLog("info", { event: "inspector_unit", run: runId, role, error: reason, state: retry ? step.kind : "stop",
+              ...(error instanceof AssignmentGap && { check: error.check, expected: error.expected, received: error.received }),
+              findings: candidate?.findings.length, gaps: candidate?.gaps.length, resolutions: candidate?.resolved.length,
+              interactions: candidate?.interactions.length, reused: ledger.reused, retried: ledger.retried });
+            if (retry) return new Redirect(step);
             const refusal = stop ? new ReviewGap(stop, unit)
               : error instanceof ReviewGap ? error
               : (auth || capabilityFailure || quotaFailure) ? gap
               : new ReviewGap(reason, unit);
-            ledger.failed(id, refusal, code, false);
+            ledger.failed(id, refusal, code, false, heldIssues);
             return refusal;
           }
           let decision: ReturnType<typeof reject> | undefined;
@@ -557,7 +623,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
               accounting: { runId, callId: id, attempt: number, purpose },
               ...(runtime.spendContext && { spendContext: { ...runtime.spendContext(), callId: id } }),
               priorReads: reads?.audits, queryBytes: reads?.remaining ?? plan.queryBytes,
-              inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: identity, generation: ledger.generation, unitId: unit, role, oldRanges: oldRanges?.length ? oldRanges : undefined },
+              inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: ledger.identity, generation: ledger.generation, unitId: unit, role, oldRanges: oldRanges?.length ? oldRanges : undefined },
               commitUnit: raw => accept(id, raw),
               rejectUnit: runtime.automatic ? error => { decision = reject(error); } : undefined,
             }, signal, credentials);
@@ -572,7 +638,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     return accepted!;
   }
 
-  const synthesisFrame = buildInspectorUnitPrompt({ goal, round, open, diff: "", changedPaths: [], reviewerEvidence: input.reviewerEvidence });
+  const synthesisFrame = buildInspectorUnitPrompt({ goal, round: runtime.automatic && !runtime.legacy ? "current" : round, open, diff: "", changedPaths: [], reviewerEvidence: input.reviewerEvidence });
 
   // A failed call records its branch before yielding. Reconstruct the very
   // same branch on replay, including its mandatory searches and evidence.
@@ -629,7 +695,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       if (step.kind === "split") return !split || proof || corrected ? "unsplittable" : undefined;
       if (step.kind === "correct") {
         if (!corrected) return;
-        return step.code === "resolution" ? "resolution" : "invalid_verdict";
+        return step.code;
       }
       if (pass < 2) return;
       if (proof?.kind === "clarify") return "unclarified";
@@ -673,7 +739,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
           corrected = true;
           correction = step;
           const additional = distinctObligations(step.targets, focus ? proof?.targets : undefined);
-          prompt += step.code === "resolution"
+          prompt += step.code === "resolution" || step.code === "resolution_conflict"
             ? "\nCorrect the rejected resolution. Use only this call's audited proof for each exact prior fingerprint. Omit any unverified closure from resolved."
             : "\nCorrection required. Return the exact assigned schema and IDs with fresh evidence.";
           if (additional.length) prompt += " Reopen and account for each previously discovered target in the untrusted list " +
@@ -806,7 +872,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       // The root carries every child finding in review order, followed by its own.
       const { findings } = root;
       if (findings.length !== findingCount) throw new ReviewGap("hole", root.id);
-      const resolved = new Set(root.resolved.map(link => link.fingerprint));
+      const resolved = new Set(root.resolved.map(link => link.fingerprint).filter(key => !reopened.has(key)));
       for (const finding of findings)
         if (resolved.has(fingerprint(finding.path, finding.title))) throw new ReviewGap("resolution_conflict");
       const plan = planLocalReview({ verdict: { summary: root.summary, findings, resolved: [...resolved] },

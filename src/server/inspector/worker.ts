@@ -730,6 +730,22 @@ function prObservationPatch(s: PrSnapshot, now: number) {
   };
 }
 
+/** A read of an existing publication must honor the same intervening observations as adoption. */
+export function publicationObservationConflict(adopted: InspectorPr, snapshot: PrSnapshot, observationStartedAt: number,
+  lineage: LineageSource | null): string | null {
+  if (adopted.state !== "open") return "Inspector has retired this PR. Recheck its open state.";
+  if (adopted.observedAt != null && adopted.observedAt >= observationStartedAt
+    && (adopted.observedHeadSha !== snapshot.headSha || adopted.observedState !== snapshot.state
+      || adopted.observedHeadRepository?.toLowerCase() !== snapshot.headRepository?.toLowerCase()
+      || adopted.headRefName !== snapshot.headRefName || adopted.baseRefName !== snapshot.baseRefName)) {
+    return "Inspector observed a different PR state, head or base during verification. Retry the read.";
+  }
+  if (adopted.stack && (adopted.stack.taskId !== lineage?.task?.id || adopted.stack.episode !== lineage?.episodeId)) {
+    return "The stacked PR belongs to another task or work episode. Check the workflow binding.";
+  }
+  return null;
+}
+
 /** Persist an already verified workflow target and its GitHub observation together. */
 export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: PrSnapshot, observationStartedAt: number,
   lineage: LineageSource | null): boolean {
@@ -740,21 +756,14 @@ export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: P
   try {
     return inTransaction(() => {
       let adopted = getInspectorPrForTarget(repository, target.number);
-      if (adopted && adopted.state !== "open") return false;
-      // A sweep can record a different publication while workflow verification awaits Git.
-      // Leave the newer observation intact even when it confirms the same publication.
+      // Preserve newer observations even when they confirm the same publication.
       const newerObservation = adopted?.observedAt != null && adopted.observedAt >= observationStartedAt;
-      if (adopted && newerObservation && (adopted.observedHeadSha !== snapshot.headSha || adopted.observedState !== snapshot.state
-        || adopted.observedHeadRepository?.toLowerCase() !== snapshot.headRepository?.toLowerCase()
-        || adopted.headRefName !== snapshot.headRefName || adopted.baseRefName !== snapshot.baseRefName)) return false;
       if (!adopted) {
         if (!adoptPr(url, ctx, "workflow", now)) return false;
         adopted = getInspectorPrForTarget(repository, target.number);
         if (!adopted) throw new Error("Verified pull request adoption is ambiguous in the Inspector ledger.");
       }
-      if (adopted.stack && (adopted.stack.taskId !== lineage?.task?.id || adopted.stack.episode !== lineage?.episodeId)) {
-        return false;
-      }
+      if (publicationObservationConflict(adopted, snapshot, observationStartedAt, lineage)) return false;
       if (lineage && !adopted.stack && !adoptStackLineage(adopted.key, lineage, now)) {
         throw new Error("Could not record lineage for the verified stacked pull request.");
       }

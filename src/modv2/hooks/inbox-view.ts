@@ -614,8 +614,8 @@ export function sheetNodes(shortcuts: ShortcutsSnapshot, columns: number, action
     out.push(text([span((chord ?? "not bound").padEnd(width + 2), chord ? "strong" : "meta"), span(clip(row.label, Math.max(8, columns - width - 2)), chord ? "plain" : "meta")]));
   }
   if (rows.some(({ chord }) => chord === null)) out.push(text([span(`Run \`${SETUP_COMMAND}\` to bind the missing ones.`, "waiting")]));
-  out.push(text([span("Esc returns to your prompt. A session you open keeps its chat here.", "meta")]));
+  out.push(text([span(wide ? "Esc goes back one level, and closes the pane from the list. What you typed is kept." : "Esc returns to your prompt. A session you open keeps its chat here.", "meta")]));
   // Claude Code runs no chord while a text field holds the keyboard, and a jump lands in one.
-  out.push(text([span(wide ? "While you type here, press Esc or Shift+Tab before a ⌃x chord. In a full-width conversation, press Esc before any shortcut." : "While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
+  out.push(text([span(wide ? "While you type here, press Shift+Tab before a ⌃x chord. In a full-width conversation, press Esc before any shortcut." : "While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
   return out;
 }

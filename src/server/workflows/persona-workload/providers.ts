@@ -14,6 +14,8 @@ import {
 import { providerJsonSchema } from "../../llm/json-schema.ts";
 import { validateLlmImages } from "../../llm/images.ts";
 import {
+  inspectorRefusal,
+  providerVerdict,
   GEMINI_LOCAL_INSPECTOR_READY,
   isGeminiLocalInspectorActive,
   ProviderTelemetryError,
@@ -102,11 +104,6 @@ export function repositoryOutputSchema(request: PersonaWorkloadRequest) {
     outputSchemas.set(providerSchema, schema);
   }
   return schema;
-}
-
-function providerVerdict(request: PersonaWorkloadRequest, value: unknown): unknown {
-  const parsed = repositoryResultContract(request).providerSchema.safeParse(value);
-  return parsed.success ? parsed.data.result.verdict : undefined;
 }
 
 /** One capability declaration translated into each provider's transport, never a general grant. */
@@ -275,7 +272,7 @@ export async function runCodexRepositoryWorkload(
     reply = undefined;
   }
   return {
-    verdict: providerVerdict(launch.request, reply),
+    ...providerVerdict(launch.request, reply),
     ...(thread.id ? { providerRunId: thread.id } : {}),
     usage: result.usage ?? {},
   };
@@ -365,7 +362,7 @@ export const runClaudeRepositoryWorkload: RepositoryProvider = async (
           throw Error("Invalid provider result");
         // A successful result without structured output is a returned reply with no verdict.
         return {
-          verdict: frame.structured_output === undefined ? undefined : providerVerdict(launch.request, frame.structured_output),
+          ...providerVerdict(launch.request, frame.structured_output),
           providerRunId: frame.session_id,
           usage: {
             input_tokens: frame.usage.input_tokens,
@@ -409,10 +406,12 @@ export function repositoryWorkerResult(request: PersonaWorkloadRequest, output: 
     ...(output.actualModel ? { actualModel: output.actualModel } : {}),
     ...(output.billing ? { billing: output.billing } : {}),
   };
+  const refusal = output.unverifiedObligations || inspectorRefusal(request, output.verdict)
+    ? { unverifiedObligations: true as const } : {};
   const reported = PersonaWorkloadResultSchema.safeParse(verdict.success
     ? { status: "completed", result: verdict.data, ...accounting }
-    : { status: "failed", code: "invalid_verdict", ...accounting });
-  return reported.success ? reported.data : { status: "failed", code: "invalid_verdict" };
+    : { status: "failed", code: "invalid_verdict", ...refusal, ...accounting });
+  return reported.success ? reported.data : { status: "failed", code: "invalid_verdict", ...refusal };
 }
 
 export const REPOSITORY_PROVIDERS: Record<WorkloadProvider, RepositoryProvider> = {

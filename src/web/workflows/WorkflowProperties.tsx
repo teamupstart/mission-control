@@ -580,6 +580,7 @@ export function WorkflowProperties({
     sessionActions,
     selectedActionId === null ? [] : [selectedActionId],
     availableCompletions,
+    workflowEngineOf(workflow),
   );
   const selectedActionListed = selectedActionId === null
     || actionChoices.some(({ action }) => action.id === selectedActionId);

@@ -66,7 +66,8 @@ export async function submitWork(engine: V2Engine, session: Session, input: Subm
     }
     case "step":
       store.write(() => attached.write({ runId: run.id, round: run.round }));
-      return reply("Your evidence was added to this round, for the judges that come after this step.");
+      engine.stepSubmitted(run);
+      return reply(`Your evidence was added to this round, for the judges that come after this step. ${END_TURN}`);
     case "asking":
       keep();
       return reply(`This review is waiting for the operator's decision. Your evidence is kept for the next round. ${END_TURN}`);

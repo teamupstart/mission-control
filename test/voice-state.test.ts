@@ -105,6 +105,8 @@ test("the config schema holds every contract A field with its default", () => {
     captureSeconds: 300,
     endOfSpeechMs: 2000,
     separatorWord: "bagel",
+    wakeWordRequired: false,
+    wakeWord: "Houston",
     showTranscript: true, transcriptWords: 50, transcriptStyle: "capsule", transcriptCorner: "bottom-right",
     cancelWindow: { enabled: true, seconds: 4 },
     whenUnsure: "show", speech: { voice: null, playback: true, speedIncrease: 25 },

@@ -13,7 +13,7 @@ import {
 import { guidanceReadsForPaths } from "../inspector/brief.ts";
 import type { Core, Entry } from "./local-inspector-inventory.ts";
 import { requiredSearches } from "./local-inspector-edits.ts";
-import { digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
+import { AssignmentGap, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 
 export interface ReviewCapacity { window: number }
 
@@ -79,7 +79,7 @@ export function contentItem(unit: ContentUnit, entry: Entry, reviewer = false) {
     id: digest([unit.root, unit.n, entry.id, ranges]), anchor, ...(reviewer ? { searches: [] as string[] } : requiredSearches(entry.path, entry, ranges)),
     group: entry.group, checks: entry.checks, modes: [entry.oldMode, entry.newMode],
     ranges: ranges.map(r => {
-      if (r.edit === undefined) throw new ReviewGap("assignment", entry.id);
+      if (r.edit === undefined) throw new AssignmentGap(entry.id, "missing_edit", 1, 0);
       return [r.side, r.start, r.end, r.digest, r.edit] as const;
     }),
   };

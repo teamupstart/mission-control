@@ -71,7 +71,8 @@ export interface WorkflowEngineRouterOptions {
   resolveWorkflowEngine?: (workflowId: string) => WorkflowEngine | null;
 }
 
-function defaultResolveWorkflowEngine(workflowId: string): WorkflowEngine | null {
+/** Which engine a workflow id belongs to, whether or not that engine is running. */
+export function workflowEngineOfId(workflowId: string): WorkflowEngine | null {
   if (workflowId.startsWith("builtin-workflow-v2:")) return "v2";
   if (workflowId.startsWith("builtin-workflow:")) return "v1";
   try {
@@ -131,7 +132,7 @@ export class WorkflowEngineRouter {
     options: WorkflowEngineRouterOptions = {},
   ) {
     this.resolveVersionEngine = options.resolveVersionEngine ?? defaultResolveVersionEngine;
-    this.resolveWorkflowEngine = options.resolveWorkflowEngine ?? defaultResolveWorkflowEngine;
+    this.resolveWorkflowEngine = options.resolveWorkflowEngine ?? workflowEngineOfId;
 
     // Ensure no engine binds or reattaches a conversation that another engine already owns.
     v1.setOtherEngineOwnershipCheck?.((noteKey) => this.engineOwnsConversation(this.v2, noteKey));
@@ -288,6 +289,11 @@ export class WorkflowEngineRouter {
       return target.launchBlock(workflowId, launch);
     }
     return this.v1.launchBlock(workflowId, launch);
+  }
+
+  /** Null for a workflow whose sessions don't submit their work themselves. */
+  launchInstructions(workflowId: string): string | null {
+    return this.engineForWorkflow(workflowId)?.launchInstructions?.(workflowId) ?? null;
   }
 
   // ---- by binding ----

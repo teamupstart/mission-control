@@ -11,7 +11,7 @@ import { continueAt } from "./continue.ts";
 import type { V2Engine } from "./engine.ts";
 import { NO_SUMMARY, continueMessage, reminderMessage } from "./instructions.ts";
 import { deliveryBlocked } from "./messages.ts";
-import { quiet, type Quiet } from "./quiet.ts";
+import { holding, quiet, type Quiet } from "./quiet.ts";
 import type { BindingRow, MessageRow, RunRow } from "./store.ts";
 import { V2_TIMES } from "./times.ts";
 import { hasWork, type HasWork } from "./work.ts";
@@ -21,6 +21,18 @@ import { hasWork, type HasWork } from "./work.ts";
 // for, and one whose turn failed is told to go on (plan sections 3.2 and 5).
 
 export interface Waiting { for: V2Wait; until: number | null; text: string }
+
+/** What a session has done since a message to it, as a step reads it. */
+export interface Standing {
+  /** A turn began after the message. */
+  began: boolean;
+  /** That turn has ended, and nothing of it is still open. */
+  over: boolean;
+  /** The session has stopped for long enough to be reminded. */
+  quiet: boolean;
+  /** Its turns can't be seen, so only what they leave behind tells. */
+  unseen: boolean;
+}
 
 /** Tests replace what reads a transcript, Git or the account's usage. */
 export interface TendParts {
@@ -222,10 +234,17 @@ export class V2Tend {
     const own = this.engine.messages.open(binding);
     const onlyShows = deliveryBlocked(binding, session);
     if (run && session && onlyShows) {
-      const findings = this.store.messagesOf(run.id).filter((item) => item.kind === "findings" && item.round === run.round).at(-1);
-      if (findings?.state === "preview") {
+      const shown = this.store.messagesOf(run.id).filter((item) => (item.kind === "findings" || item.kind === "step") && item.round === run.round).at(-1);
+      if (shown?.state === "preview" && run.state === "step") {
+        return wait("preview_delivery", `${this.stepName(run)} is ready. Nothing is typed into the session, so copy it from the run's page. You can also skip this step.`);
+      }
+      if (shown?.kind === "findings" && shown.state === "preview") {
         return wait("preview_delivery", "The findings are ready. Nothing is typed into the session, so copy them from the run's page.");
       }
+    }
+    const step = run?.state === "step" ? this.store.resultsOf(run.id).find((row) => row.kind === "step" && row.state === "retry" && (row.nextAt ?? 0) > this.engine.now()) : undefined;
+    if (step) {
+      return wait("github", `GitHub couldn't be asked about the pull request: ${step.error}. If it still can't be asked after the last try, the run goes on with a note.`, step.nextAt);
     }
     const verdict = quiet(this.facts(binding, run, session, own));
     if (!verdict.quiet) {
@@ -236,7 +255,7 @@ export class V2Tend {
       const due = verdict.for === "failed_turn" && verdict.until !== null && verdict.until <= this.engine.now() && own === null;
       return { act: due ? "continue" : null, waiting: { for: verdict.for, until: verdict.until, text: this.sentence(verdict, binding, run, own, onlyShows) } };
     }
-    if (run?.state === "step") return wait("step", "The session has stopped before the step was done.");
+    if (run?.state === "step") return wait("step", `The session has stopped. Mission Control is checking whether ${this.stepName(run)} is done.`);
     if (run && onlyShows) {
       return wait("preview_delivery", "The session has stopped. Nothing is typed into it, so it submits when you tell it to, or you submit for it.");
     }
@@ -277,6 +296,7 @@ export class V2Tend {
   /** The reason the session isn't quiet, and what follows from it. */
   private sentence(verdict: Exclude<Quiet, { quiet: true }>, binding: BindingRow, run: RunRow | null, own: MessageRow | null, onlyShows: boolean): string {
     const { text } = verdict;
+    if (run?.state === "step") return this.stepSentence(verdict, run);
     const messageWaits = own?.kind === "findings" ? "The findings wait until then." : "";
     const add = (...more: string[]): string => [text, ...more].filter(Boolean).join(" ");
     switch (verdict.for) {
@@ -291,6 +311,41 @@ export class V2Tend {
       case "no_session": return add(run ? "The run goes on in the task's next session." : "The workflow waits for the task's next session.");
       default: return add(messageWaits);
     }
+  }
+
+  private stepName(run: RunRow): string {
+    const row = this.store.resultsOf(run.id).find((item) => item.round === run.round && item.kind === "step" && item.state !== "done");
+    return `the step ${(row && run.members[row.nodeId]?.name) ?? "it was given"}`;
+  }
+
+  private stepSentence(verdict: Exclude<Quiet, { quiet: true }>, run: RunRow): string {
+    const { text } = verdict;
+    switch (verdict.for) {
+      case "session_work": return verdict.until === null ? `The session is doing ${this.stepName(run)}.` : text;
+      case "session_unseen": return `Mission Control can't see how this session's turns end. This goes on when what ${this.stepName(run)} asks for is there, when the session submits, or when you skip the step.`;
+      case "message": return `The session gets ${this.stepName(run)} as soon as it is idle.`;
+      case "failed_turn": return `${text} It is told to go on.`;
+      case "no_session": return `${text} The run goes on in the task's next session.`;
+      default: return text;
+    }
+  }
+
+  /** What the bound session did since `since`, for a step that waits for it. */
+  standing(binding: BindingRow, since: number): Standing {
+    const session = this.engine.sessionOf(binding);
+    const run = this.store.openRunOf(binding.id);
+    const facts = this.facts(binding, run, session, this.engine.messages.open(binding));
+    const held = holding(facts);
+    const now = this.engine.now();
+    const last = session?.lastActivity ?? 0;
+    const began = last > since;
+    const stopped = quiet(facts);
+    return {
+      began,
+      over: began && held === null && now - last >= V2_TIMES.settle(),
+      quiet: stopped.quiet,
+      unseen: !stopped.quiet && stopped.for === "session_unseen",
+    };
   }
 
   // ---- whether there is something to review ----

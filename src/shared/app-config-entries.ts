@@ -377,6 +377,8 @@ const voiceFields = {
   captureSeconds: "setting",
   endOfSpeechMs: "setting",
   separatorWord: "setting",
+  wakeWordRequired: "setting",
+  wakeWord: "setting",
   showTranscript: "setting",
   transcriptStyle: "setting",
   transcriptCorner: "setting",

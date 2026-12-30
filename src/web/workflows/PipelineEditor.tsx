@@ -468,7 +468,7 @@ export function PipelineEditor({
    * Its switches live in the settings rail, which is exactly what the footer says.
    */
   completionPolicy?: WorkflowCompletionPolicy;
-  /** Which engine runs the workflow. V2 has no recovery from an execution error to configure. */
+  /** Which engine runs the workflow. V2 has no recovery from an execution error to configure, and some actions are V2's alone. */
   engine?: WorkflowEngine;
   readOnly?: boolean;
   onChange: (graph: WorkflowDraftGraph) => void;
@@ -484,8 +484,8 @@ export function PipelineEditor({
     [personas],
   );
   const addableActions = useMemo(
-    () => addableSessionActions(sessionActions, availableCompletions),
-    [availableCompletions, sessionActions],
+    () => addableSessionActions(sessionActions, availableCompletions, engine),
+    [availableCompletions, engine, sessionActions],
   );
   const [focusKey, setFocusKey] = useState("session");
   const [insertAt, setInsertAt] = useState<number | null>(null);
@@ -873,6 +873,7 @@ export function PipelineEditor({
       sessionActions,
       [sessionActionId],
       availableCompletions,
+      engine,
     );
     const label = `Choose the session action ${stageRef} sends`;
     return (

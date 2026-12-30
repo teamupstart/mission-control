@@ -9,7 +9,7 @@ import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { cleanCrlf } from "./repository-artifact/line-endings.ts";
 import { enumerate, InventoryGap, openInventory, type Inventory, type Subject, type Core, type Entry } from "./local-inspector-inventory.ts";
-import { bodies, core, indexEdits } from "./local-inspector-edits.ts";
+import { bodies, core, indexEdits, restoreLegacyContextLabels } from "./local-inspector-edits.ts";
 import { contentItem, renderAssignment, serialCapacity, sizingDigest, type ReviewCapacity } from "./local-inspector-assignment.ts";
 
 interface PlanInput extends Subject {
@@ -19,6 +19,8 @@ interface PlanInput extends Subject {
   open: readonly LocalInspectorFinding[];
   context?: 0 | 3;
   reviewerEvidence?: string;
+  resumable?: boolean;
+  legacyPages?: readonly string[];
 }
 
 // Serial dispatch fixes the tool and reply limits. Only the trusted context
@@ -47,7 +49,7 @@ function framing(input: Options) {
   }
   const prior = { goal: input.goal, round: input.round, open: input.open.map(f => ({ ...f })) };
   const render = (diff: string, changedPaths: string[]) => input.serial
-    ? buildInspectorUnitPrompt({ ...prior, diff, changedPaths, reviewerEvidence: input.reviewerEvidence })
+    ? buildInspectorUnitPrompt({ ...prior, round: input.resumable ? "current" : prior.round, diff, changedPaths, reviewerEvidence: input.reviewerEvidence })
     : buildLocalReviewPrompt({ ...prior, diff, changedPaths }).prompt;
   const frame = render("", []);
   const budget = Math.min(available - Buffer.byteLength(frame), PERSONA_WORKLOAD_PROMPT_CHARS - frame.length);
@@ -308,12 +310,23 @@ export async function planLocalInspector(input: Options) {
     signal.throwIfAborted();
     const index = store = openInventory(input);
     const context = input.context ?? 3;
-    const hash = createHash("sha256").update(JSON.stringify([1, input.submissionId, input.artifactDigest,
+    const hash = createHash("sha256").update(JSON.stringify([input.resumable ? 2 : 1, input.resumable ? null : input.submissionId, input.artifactDigest,
       input.comparison.baseRef, input.comparison.baseTip, input.comparison.mergeBase, input.reviewedCommit,
       input.publicationTree, input.lease.descriptor.policyVersion, input.model, frame.capacity, frame.cap,
-      context, frame.prior.goal, frame.prior.round, frame.frame, frame.prior.open]));
+      context, frame.prior.goal, input.resumable ? null : frame.prior.round, frame.frame, frame.prior.open]));
     const source = await enumerate({ ...input, signal }, index);
     const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial, input.lease.descriptor.worktree, input.reviewerEvidence !== undefined);
+    // Some version 1 operations already used the new labels. Prefer the
+    // current inventory. The ledger still requires the full root and identity.
+    if (input.legacyPages?.length && input.reviewerEvidence !== undefined && context === 0 && !input.resumable) {
+      let n = 0;
+      for (const page of pages(index)) {
+        if (sha256(JSON.stringify(page)) !== input.legacyPages[n++]) {
+          await restoreLegacyContextLabels(index, signal);
+          break;
+        }
+      }
+    }
     const view = input.lease.descriptor;
     const raw = frame.serial && view.worktreeTree !== input.publicationTree
       ? new Map(view.worktree.map(file => [file.path, file.blob])) : undefined;

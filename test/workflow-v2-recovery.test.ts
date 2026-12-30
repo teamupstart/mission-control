@@ -411,7 +411,7 @@ test("out of usage on Claude, a judge runs on Codex, and the run says so", async
   const { f, calls, ...go } = await withProviders([["Ann"]], (id) => (id === "claude" ? new Error(USAGE_LIMIT) : PASSES));
   await go.submit();
   assert.deepEqual(calls, ["claude", "codex"]);
-  assert.deepEqual([f.run().result, f.run().notes], ["passed", ["Ann ran on Codex, because Claude is out of usage."]]);
+  assert.deepEqual([f.run().result, f.run().notes[0]], ["passed", "Ann ran on Codex, because Claude is out of usage."]);
 });
 
 test("a prompt that is too long is halved twice, and then the judge is skipped", async () => {

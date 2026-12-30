@@ -37,7 +37,7 @@ function details(state: V2RunState, over: Partial<WorkflowV2RunDetails> = {}): W
     activePersonaNames: [], failedPersonaCount: 0, gate: "none",
   } as unknown as WorkflowRunSummary;
   return {
-    summary, state, result: ended, sentence: "This is where it stands.", waiting: null, stages: [], rounds: [], findings: [],
+    summary, state, result: ended, endedAt: ended ? 1 : null, sentence: "This is where it stands.", waiting: null, stages: [], rounds: [], findings: [],
     evidence: [], messages: [], notes: [], pullRequests: [], events: [], card: null, actions: ["download"],
     binding: { id: "v2-b", sessionId: null, sessionName: "worker", deliveryMode: "live" }, limits: { maxRepairRounds: 3, extraRounds: 0 },
     ...over,
@@ -64,7 +64,7 @@ test("the emptiest run shows its state in every state, and no empty section", ()
 test("a button is there exactly when the daemon lists its action", () => {
   const stages = [[member("Ann")]];
   const names: Partial<Record<V2RunAction, string>> = {
-    submit: "Submit now", stop: "Stop", rounds: "Give more rounds", members: "Switch off", feedback: "Critical feedback",
+    submit: "Submit now", "skip-step": "Skip this step", stop: "Stop", rounds: "Give more rounds", members: "Switch off", feedback: "Critical feedback",
     "review-again": "Review again", download: "Download run",
   };
   for (const [action, name] of Object.entries(names)) {
@@ -172,6 +172,8 @@ test("a Command reads as a Command on the page, in its round and in the ladder",
   });
   const command = (over: Partial<V2ResultView> = {}) => member("Test Command", { kind: "command", result: { ...failed, ...over } });
   assert.equal(memberStatus(command({ state: "running", outcome: null }), true).label, "Running");
+  const step = (over: Partial<V2ResultView>) => memberStatus(member("pr", { kind: "step", result: result("pr", { kind: "step", ...over }) }), true).label;
+  assert.deepEqual([step({ state: "running", outcome: null }), step({}), step({ outcome: "skipped" })], ["In progress", "Done", "Skipped"]);
   const of = details("working", {
     stages: [[command()]],
     findings: [{ ...failed.findings[0]!, nodeId: "Test Command", judge: "Test Command", round: 1 }],

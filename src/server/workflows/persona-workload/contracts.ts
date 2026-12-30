@@ -1,3 +1,5 @@
+import { repositoryResultContract } from "@shared/repository-access.ts";
+import { hasInspectorObligations } from "@shared/inspector-review.ts";
 import type {
   PersonaWorkloadRequest,
   PersonaWorkloadEvent,
@@ -25,7 +27,21 @@ export interface RepositoryProviderLaunch {
   signal: AbortSignal;
 }
 
+export function inspectorRefusal(request: PersonaWorkloadRequest, reply: unknown) {
+  if (!request.inspectorUnit) return false;
+  const envelope = reply as { result?: { verdict?: unknown }; verdict?: unknown } | null;
+  return hasInspectorObligations(envelope?.result?.verdict) || hasInspectorObligations(envelope?.verdict) ||
+    hasInspectorObligations(reply);
+}
+
+export function providerVerdict(request: PersonaWorkloadRequest, value: unknown) {
+  const parsed = repositoryResultContract(request).providerSchema.safeParse(value);
+  return parsed.success ? { verdict: parsed.data.result.verdict } :
+    { verdict: undefined, ...(inspectorRefusal(request, value) && { unverifiedObligations: true as const }) };
+}
+
 export interface RepositoryProviderResult {
+  unverifiedObligations?: true;
   verdict: unknown;
   /**
    * The provider's own usage report, unvalidated. A provider that has its reply never throws

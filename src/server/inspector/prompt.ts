@@ -534,7 +534,7 @@ export function buildReplyPrompt(input: ReplyPromptInput): string {
 // Serial prompts share the local policy and brief, never the legacy verdict instructions.
 // A length-delimited JSON envelope keeps provider summaries and repository text data.
 export function buildInspectorUnitPrompt(input: {
-  goal: string; round: number; open: readonly LocalInspectorFinding[]; diff: string; changedPaths: readonly string[];
+  goal: string; round: number | "current"; open: readonly LocalInspectorFinding[]; diff: string; changedPaths: readonly string[];
   reviewerEvidence?: string;
 }) {
   const { diff, reviewerEvidence, ...context } = input;

@@ -39,6 +39,14 @@ export function pickableWorkflows<T extends Pickable>(
     && (workflowEngineOf(workflow) === "v1" || offerV2 || workflow.id === chosenId));
 }
 
+/**
+ * Whether a launch with this workflow needs Foreman, who tells a V1 workflow that the work is
+ * complete. A V2 session submits its own work.
+ */
+export function workflowNeedsForeman(workflows: readonly Pick<WorkflowSummary, "id" | "engine">[], workflowId: string | null): boolean {
+  return workflowId !== null && workflowEngineOf(workflows.find((workflow) => workflow.id === workflowId)) === "v1";
+}
+
 /** One option's text. Most pickers are native selects, so the engine has to fit in it. */
 export function workflowOptionLabel(workflow: Pick<Pickable, "name" | "engine" | "publishedVersion">): string {
   return `${workflowDisplayName(workflow)} · v${workflow.publishedVersion}`;

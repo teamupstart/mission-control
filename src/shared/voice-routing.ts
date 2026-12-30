@@ -1,10 +1,14 @@
 import { z } from "zod";
 import { VOICE_BACKENDS } from "./voice.ts";
 import { canTakeSpokenMessage, normalizeSpokenName, type SpokenName } from "./voice-names.ts";
-import { exactHeardLength, heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames, preferRunningName, sameHeardName, VOICE_PREFIX_NOISE_WORDS } from "./voice-heard-words.ts";
+import {
+  exactHeardLength, heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames, POSSESSIVE, preferRunningName,
+  relayedAt, sameHeardName, SPOKEN_WORD, spokenWords, VOICE_PREFIX_NOISE_WORDS,
+} from "./voice-heard-words.ts";
 import { matchesVoiceInboxCommand } from "./voice-inbox-command.ts";
 import { recognizeResend, type HeardMessage, type ResendOf, type ResendRecipient, type ResentBy, type VoiceCardResend } from "./voice-resend.ts";
 
+export { relayedAt, spokenWords };
 
 const WordTiming = z.object({
   text: z.string().min(1),
@@ -540,21 +544,8 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
 export const VOICE_ADDRESS_WINDOW_WORDS = 5;
 
 // The filler, opener and noise word lists are in `voice-heard-words.ts`, shared with the resend grammar.
-/** Before a name in its own phrase these report or relay speech ("Tell Steve, check the build"): never an address. */
-const RELAY_WORDS: ReadonlySet<string> = new Set([
-  "tell", "told", "ask", "asked", "say", "said", "says", "let", "have", "get", "make", "ping", "message", "remind",
-  "call", "text", "email", "show", "give", "send", "thank", "thanks", "dear",
-]);
-
 /** Punctuation a recognizer can write between a noise word and the name with no space: "Mm.Sidekick". */
 const GLUE = /(?<=[\p{L}\p{N}])[.!?;:…\-‐‑–—]+(?=[\p{L}\p{N}])/gu;
-const POSSESSIVE = /[’']s[\p{P}]*$/u;
-const SPOKEN_WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
-
-/** The spoken words of `text`, each with its offset, as the address window counts them. */
-export function spokenWords(text: string): { word: string; index: number }[] {
-  return Array.from(text.matchAll(SPOKEN_WORD), (match) => ({ word: match[0], index: match.index }));
-}
 
 /** The most words a capture of nothing but known fillers or openers can have and still hold nothing to route. */
 export const VOICE_FILLER_ONLY_WORDS = 2;
@@ -597,15 +588,6 @@ function startsWithin(token: Token): Token[] {
     starts.push({ raw: token.raw.slice(offset), index: token.index + offset });
   }
   return starts;
-}
-
-/**
- * A relay word earlier in the name's own phrase, which a comma or a sentence or clause mark ends:
- * "Tell Steve", "I told Steve", "Tell Steve and Luna". "Let me think. Sidekick, ..." still addresses.
- */
-export function relayedAt(text: string, at: number): boolean {
-  const phrase = text.slice(0, at).split(/[,\p{Sentence_Terminal};:…]/u).at(-1) ?? "";
-  return Array.from(phrase.matchAll(SPOKEN_WORD), (word) => normalized(word[0])).some((word) => RELAY_WORDS.has(word));
 }
 
 /** The roster entry spelled exactly from `start`, longest first, preferring a sole running owner. A possessive is flagged. */

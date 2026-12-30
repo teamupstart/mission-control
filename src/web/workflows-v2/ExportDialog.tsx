@@ -52,10 +52,12 @@ export function ExportDialog({ workflow, versions, onClose }: {
       </p>
       <label className="wf-v2-field">
         What to export
-        <select className="field-input" value={version} disabled={saving} onChange={(event) => setVersion(event.target.value)}>
-          <option value="">The draft as it is now</option>
-          {versions.map((item) => <option key={item.id} value={item.version}>Published version {item.version}</option>)}
-        </select>
+        <Tooltip label="Save the draft, or a version you published earlier">
+          <select className="field-input" value={version} disabled={saving} onChange={(event) => setVersion(event.target.value)}>
+            <option value="">The draft as it is now</option>
+            {versions.map((item) => <option key={item.id} value={item.version}>Published version {item.version}</option>)}
+          </select>
+        </Tooltip>
       </label>
       {error && <p className="wf-run-error" role="alert">{error}</p>}
       <footer className="modal-foot">

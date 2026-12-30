@@ -231,7 +231,9 @@ function Item({ item, text, children }: {
       {item.description && <p className="wf-v2-text">{item.description}</p>}
       {children}
       <details open>
-        <summary>Full text</summary>
+        <Tooltip label="Show or hide the full text">
+          <summary>Full text</summary>
+        </Tooltip>
         <pre>{text}</pre>
       </details>
     </article>

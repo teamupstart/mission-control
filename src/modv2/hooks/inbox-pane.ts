@@ -67,7 +67,10 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
-    modeChanged: session.modeChanged,
+    modeChanged: () => {
+      session.modeChanged();
+      if (controller?.following()) seat($, true).catch(logFailure($, "updating what Esc does"));
+    },
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   void refreshInboxChords($);
@@ -338,13 +341,13 @@ export function renderInbox($: EngineInterface, ui: InboxElements, bodyColumns: 
 }
 
 /**
- * The pane is closing. A person's Esc while following (under one-press shortcuts, on any level below
- * the list) goes back a level and keeps the pane (`"back"`, answered without `next`); any other close
+ * The pane is closing. A person's Esc while following goes back a level (under one-press shortcuts,
+ * one level at a time) and keeps the pane (`"back"`, answered without `next`); any other close
  * stands (`"closed"`), and the poll stops. A full-width conversation raises no `ui.key`, so this is
  * the only way Esc reaches the mod there.
  */
 export function closeInbox($: EngineInterface, by: "plugin" | "person" | "unload"): "back" | "closed" {
-  if (by === "person" && onePressOn() && inboxStepBack($)) return "back";
+  if (by === "person" && onePressOn() && controller?.following() && inboxStepBack($)) return "back";
   if (by === "person" && !onePressOn() && controller?.following()) {
     controller.back();
     seat($, false).catch(logFailure($, "going back to the list"));

@@ -40,10 +40,10 @@ export interface HintInput {
 /**
  * The line in `columns`. A narrow terminal loses the dots between screens, then whole screens, rather
  * than wrapping or cutting a name: those with nothing waiting go first, from the right. A screen with no key bound is named
- * with `mctl setup`, which binds it.
+ * with `mctl setup`, which binds it. The line never exceeds `columns`, and is empty where nothing fits.
  */
 export function hintLine({ chords, counts, columns }: HintInput): string {
-  const entries: { text: string; waiting: boolean }[] = [];
+  const entries: { text: string; name: string; counted: string; waiting: boolean }[] = [];
   const unbound: string[] = [];
   for (const shortcut of SCREEN_SHORTCUTS) {
     if (shortcut.target.kind !== "screen") continue;
@@ -54,11 +54,13 @@ export function hintLine({ chords, counts, columns }: HintInput): string {
       continue;
     }
     const count = counts[screen] ?? 0;
-    entries.push({ text: `${spelledChord(chord)} ${LABELS[screen]}${count > 0 ? ` (${count})` : ""}`, waiting: count > 0 });
+    const name = LABELS[screen];
+    const counted = count > 0 ? `${name} (${count})` : name;
+    entries.push({ text: `${spelledChord(chord)} ${counted}`, name, counted, waiting: count > 0 });
   }
   if (entries.length === 0) {
     const long = `Run ${SETUP} to bind Mission Control keys`;
-    return long.length <= columns ? long : SETUP;
+    return fitting([long, SETUP], columns);
   }
   let note = unbound.length > 0 ? `${SETUP} binds ${unbound.join(", ")}` : null;
   // The note keeps its dot when the screens close up, so it never reads as part of the last name.
@@ -69,5 +71,12 @@ export function hintLine({ chords, counts, columns }: HintInput): string {
     const quiet = entries.findLastIndex((entry) => !entry.waiting);
     entries.splice(quiet < 0 ? entries.length - 1 : quiet, 1);
   }
-  return line();
+  // One screen is left and it may still be too wide: lose the note, then the key, then the count.
+  const [last] = entries;
+  return fitting([line(), last!.text, last!.counted, last!.name], columns);
+}
+
+/** The first form that fits, or nothing: the line is never cut. */
+function fitting(forms: readonly string[], columns: number): string {
+  return forms.find((form) => form.length <= columns) ?? "";
 }

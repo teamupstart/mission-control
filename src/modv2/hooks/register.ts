@@ -169,6 +169,8 @@ let headlessOn = false;
 let answerOffered = false;
 let sessionsOffered = false;
 let hintsOffered = false;
+/** Whether this session draws in a terminal, the one surface with the line of screen keys. */
+let inTerminal = true;
 /** One screen press at a time, so two quick ones never open over each other. */
 let screenTurn: Promise<unknown> = Promise.resolve();
 /**
@@ -482,11 +484,19 @@ async function applyEscape($: EngineInterface, target: EscTarget): Promise<void>
  * the key goes on, so this only reads what is up and the move runs after it.
  */
 async function takeEscape($: EngineInterface): Promise<boolean> {
-  const [pane, workflows, retro, reader] = await Promise.all([paneScreen($), workflowBandOpen($), retroBandOpen($), retroReaderUp($)]);
-  const target = escTarget({ filing: launcherFiling(), reader, retro, workflows, pane: pane !== null });
-  if (target === null) return false;
-  void inTurn($, () => applyEscape($, target)).catch(() => undefined);
+  if ((await currentEscTarget($)) === null) return false;
+  // Read again when its turn comes: a move still running ahead of this one may change what is up.
+  void inTurn($, async () => {
+    const target = await currentEscTarget($);
+    if (target !== null) await applyEscape($, target);
+  }).catch(() => undefined);
   return true;
+}
+
+/** What Esc would act on right now. */
+async function currentEscTarget($: EngineInterface): Promise<EscTarget | null> {
+  const [pane, workflows, retro, reader] = await Promise.all([paneScreen($), workflowBandOpen($), retroBandOpen($), retroReaderUp($)]);
+  return escTarget({ filing: launcherFiling(), reader, retro, workflows, pane: pane !== null });
 }
 
 /** A screen's combination, from its command or from a key in the mod's own pane (`screens.ts`). */
@@ -758,6 +768,7 @@ export function register(on: On, options: PluginOptions): void {
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
     resetRunGate();
+    inTerminal = e.surface === "terminal";
     launch = { cwd: e.cwd, isInteractive: e.isInteractive };
     await startWiring($, launch);
     return next(e);
@@ -882,8 +893,8 @@ export function register(on: On, options: PluginOptions): void {
 
   on("command.run", { command: ALL_COMMAND.name }, async ($, e) => {
     const shown = await currentVisibility($);
-    // Without one-press shortcuts the line of screen keys is never drawn, so it does not count as showing.
-    const parsed = parseAllCommand(e.args, { ...shown, hints: shown.hints && onePressOn() });
+    // The line of screen keys is drawn only under one-press shortcuts in a terminal; elsewhere it does not count as showing.
+    const parsed = parseAllCommand(e.args, { ...shown, hints: shown.hints && onePressOn() && inTerminal });
     switch (parsed.kind) {
       case "invalid":
         return { text: `Usage: /${ALL_COMMAND.name} ${ALL_COMMAND.argumentHint}`, exitCode: 2 };
@@ -927,13 +938,14 @@ export function register(on: On, options: PluginOptions): void {
     const retros = await renderRetroBand($, els as unknown as RetroBandElements, e.props.bodyColumns, e.surface === "terminal", screenCap("retro"));
     // The agent setup row, last: under the banner and the bands, and never while the start dialog is open.
     const repoSetup = "Button" in els ? await renderRepoSetupRow($, els as unknown as RepoSetupRowElements, { dialogOpen: launcherOpen(), columns: e.props.bodyColumns }) : null;
-    const hints = e.surface === "terminal" && onePressOn() && visibility?.hints
-      ? els.Box({ key: "hints", paddingLeft: 1, children: [els.Text({ dimColor: true, wrap: "truncate-end", children: hintLine({
+    const keys = e.surface === "terminal" && onePressOn() && visibility?.hints
+      ? hintLine({
         chords: boundScreenChords(),
         counts: { inbox: status.health === "healthy" ? status.counts.needsYou : 0, retro: retroBandCount() },
         columns: e.props.bodyColumns - 1,
-      }) })] })
-      : null;
+      })
+      : "";
+    const hints = keys ? els.Box({ key: "hints", paddingLeft: 1, children: [els.Text({ dimColor: true, wrap: "truncate-end", children: keys })] }) : null;
     const drawn = [banner, launcher, workflows, retros, repoSetup, hints].filter((tree) => tree !== null && tree !== undefined);
     if (drawn.length === 0) return next(e);
     if (drawn.length === 1) return drawn[0]!;
@@ -968,8 +980,7 @@ export function register(on: On, options: PluginOptions): void {
   on("ui.key", { component: "Pane" }, async ($, e, next) => {
     // Taken, a docked pane keeps the keyboard, so the next Esc is heard here too.
     if (onePressOn() && isPlainEscape(e) && (e.requestId === INBOX_PANE_ID || e.requestId === RETRO_READER_PANE)) {
-      void inTurn($, () => (e.requestId === INBOX_PANE_ID ? stepBackPane($) : retroReaderStepBack($))).catch(() => undefined);
-      return {};
+      return (await takeEscape($)) ? {} : next(e);
     }
     const screen = onePressOn() && (e.requestId === INBOX_PANE_ID || e.requestId === RETRO_READER_PANE) ? screenForKey(e, inboxChord) : null;
     if (!screen) return next(e);

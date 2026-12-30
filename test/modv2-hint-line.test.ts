@@ -22,6 +22,19 @@ test("a narrow terminal loses whole screens, the ones with nothing waiting first
   assert.equal(hintLine({ chords, counts: { inbox: 1 }, columns: 70 }), "Ctrl+S Sessions · Ctrl+Q Inbox (1) · Ctrl+L Launch · Ctrl+F Flows");
 });
 
+test("no width makes the line overflow or cut a name", () => {
+  const long = new Map(chords).set("mission-key-waiting", "ctrl+x ctrl+q");
+  const unbound = new Map(chords);
+  unbound.delete("mission-key-workflows");
+  for (const bound of [chords, long, unbound, new Map<string, string>()]) {
+    for (let columns = 0; columns <= 90; columns += 1) {
+      const line = hintLine({ chords: bound, counts: { inbox: 1 }, columns });
+      assert.ok(line.length <= columns, `${columns}: ${line}`);
+    }
+  }
+  assert.equal(hintLine({ chords: long, counts: { inbox: 1 }, columns: 20 }), "Inbox (1)", "the count outlives a long chord");
+});
+
 test("it shows the keys as bound, and a screen with none points to mctl setup", () => {
   const moved = new Map(chords);
   moved.set("mission-key-sessions", "ctrl+x s");

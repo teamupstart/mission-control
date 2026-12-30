@@ -2,7 +2,7 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, RenderElement, UiFocusOrigin } from "claude-code";
 import type { HomeDispatchInbox, HomeDispatchReceipt, HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { HOME_DISPATCH_ALREADY_SETTLED } from "@shared/home-dispatch-inbox.ts";
-import { RETRO_BAND_HISTORY_DEFAULT, type HomeDispatchRetroBand } from "@shared/home-dispatch-retro-band.ts";
+import { RETRO_BAND_HISTORY_DEFAULT, type HomeDispatchRetroBand, type HomeDispatchRetroBandRetro } from "@shared/home-dispatch-retro-band.ts";
 import { fetchRetroBand, postRetro, type DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import { plain } from "../../mod/pane/text.ts";
@@ -130,7 +130,9 @@ let again = false;
 let ringOnBand = false;
 /** What was typed in the reader's editor and not used yet, by retro and memory, under one-press shortcuts. */
 const rewriteDrafts = new Map<string, string>();
-const draftKey = (reader: { retroId: string; memoryId: string }): string => `${reader.retroId}:${reader.memoryId}`;
+/** Scoped to the review's revision, as held answers are: a revised memory never opens on the old one's words. */
+const draftKey = (retro: HomeDispatchRetroBandRetro, memoryId: string): string =>
+  `${retro.review ? answerKey(retro.review.reviewId, retro.review.form.revisionHash) : retro.id}:${memoryId}`;
 /** Whether this surface can hand a child the terminal: only the terminal can, and not every terminal session. */
 let surfaceHasTerminal = false;
 /** The retros and tasks a start is on its way for, and the reviews being sent: a second press is not a second send. */
@@ -385,6 +387,7 @@ async function openInEditor($: EngineInterface): Promise<void> {
   const words = editorText(saved);
   await removeFile();
   if (!words || words === textOf(memory).trim()) return noteOnReader($, `Closed ${name} without changes.`);
+  rewriteDrafts.delete(draftKey(retro, memory.id));
   await update($, choiceAtom, (choice) => rewrite(choice, retro, memory.id, words, name));
   $.ui.toast(`Rewritten from ${name}: "${memory.title}"`);
   await closeReader($);
@@ -649,19 +652,19 @@ export async function renderRetroReader($: EngineInterface, ui: RetroReaderEleme
   const { reader, retro, memory, index, memories } = subject;
   const offer = editorOffer(await read($, editorAtom), surfaceHasTerminal);
   const decided = (change: (choice: RetroBandChoice) => RetroBandChoice) => {
-    rewriteDrafts.delete(draftKey(reader));
+    rewriteDrafts.delete(draftKey(retro, memory.id));
     void update($, choiceAtom, change).then(() => closeReader($));
   };
-  const draft = rewriteDrafts.get(draftKey(reader));
+  const draft = rewriteDrafts.get(draftKey(retro, memory.id));
   return drawRetroReader(ui, { rows, editing: reader.editing, ...(draft === undefined ? {} : { draft }), editor: offer.editor, note: reader.note ?? (offer.editor ? null : offer.why) }, { task: retro.title, index, count: memories.length, memory }, {
     commit: () => decided((choice) => decide(choice, retro, memory.id, "commit")),
     skip: () => decided((choice) => decide(choice, retro, memory.id, "skip")),
     edit: () => void update($, readerAtom, (current) => (current ? { ...current, editing: true, note: null } : current)),
     stopEditing: () => {
-      rewriteDrafts.delete(draftKey(reader));
+      rewriteDrafts.delete(draftKey(retro, memory.id));
       void update($, readerAtom, (current) => (current ? { ...current, editing: false } : current));
     },
-    ...(onePressOn() ? { draft: (text: string) => void rewriteDrafts.set(draftKey(reader), text) } : {}),
+    ...(onePressOn() ? { draft: (text: string) => void rewriteDrafts.set(draftKey(retro, memory.id), text) } : {}),
     rewrite: (words) => decided((choice) => rewrite(choice, retro, memory.id, words, "here")),
     openEditor: () => void openInEditor($),
   }) as RenderElement;

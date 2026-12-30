@@ -44,7 +44,7 @@ const waiting = (taskId: string, changedAt: number) => ({
 });
 
 /** A started mod. `needsYou` is the daemon's order, oldest first; the items are listed the other way round. */
-async function start({ onePress = true, needsYou = [] as string[], denyFocus = "", bound = COMBOS as Record<string, string>, needsLive = false, choosable = false } = {}) {
+async function start({ onePress = true, needsYou = [] as string[], denyFocus = "", bound = COMBOS as Record<string, string>, needsLive = false, choosable = false, surface = "terminal" } = {}) {
   // The words the mod put back in the prompt box.
   const refilled: unknown[] = [];
   // What the keybindings file holds now; a test changes it as setup would.
@@ -179,7 +179,7 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     return { reachedEngine, handed, result };
   };
 
-  await raise("session.start", { cwd: "/repo", surface: "terminal", isInteractive: true }, { cwd: "/repo" });
+  await raise("session.start", { cwd: "/repo", surface, isInteractive: true }, { cwd: "/repo" });
   // What the band above the prompt draws now, as plain data.
   const band = async (columns = 100, surface = "terminal") =>
     (await raise("ui.render", { component: "AbovePrompt", surface, props: { hasSurvey: false, bodyColumns: columns, maxRows: 30 } }, null)).result;
@@ -189,6 +189,10 @@ async function start({ onePress = true, needsYou = [] as string[], denyFocus = "
     raise("ui.key", { component, requestId, plugin: "mission-controller", key: "escape", ctrl: false, shift: false, meta: false });
 
   return {
+    /** The daemon's flag flips; the next registration says so. */
+    turnPreviewOn: () => void Object.assign(registration, { onePressShortcuts: true }),
+    /** The review is revised in place, keeping its memory's id. */
+    reviseReview: () => void (retroBand.retros[0]!.review.form.revisionHash = "h2"),
     /** Every repeating timer comes due once. */
     tick: async () => {
       for (const run of timers) run();
@@ -290,6 +294,48 @@ test("Esc on the Live delivery question answers it no: nothing is filed and Clau
   assert.equal(await mod.escPrompt(), true);
   assert.ok(mod.refilled.length > 0, "the words are back in the box");
   assert.deepEqual(mod.filed, []);
+});
+
+test("Esc in the docked pane takes the band above the prompt first", async () => {
+  const mod = await start();
+  await mod.command("mission-control-sessions");
+  await mod.command("mission-control-workflows");
+
+  assert.equal(await mod.escPane(), true);
+  assert.equal(mod.shown.has(PANE), true, "the band went first");
+  assert.doesNotMatch(words(await mod.band()), /Workflows ⌃f/);
+  assert.equal(await mod.escPane(), true);
+  assert.equal(mod.shown.has(PANE), false);
+});
+
+test("Esc pressed behind a screen switch still waiting acts on the screen it lands on", async () => {
+  const mod = await start();
+  await mod.command("mission-key-workflows");
+  const release = mod.holdRegistration();
+  const switching = mod.command("mission-key-retro");
+
+  assert.equal(await mod.escPrompt(), true);
+  release();
+  await switching;
+  assert.doesNotMatch(words(await mod.band()), /Retro ⌃g|Workflows ⌃f/);
+  assert.equal(await mod.escPrompt(), false);
+});
+
+test("the docked pane's close button closes it, sheet and all", async () => {
+  const mod = await start();
+  await mod.command("mission-control-sessions");
+  await mod.command("mission-keys");
+
+  assert.equal(await mod.closePane(), false, "not kept");
+  assert.equal(mod.shown.has(PANE), false);
+});
+
+test("on a surface with no key line, /mission-control does not count it as showing", async () => {
+  const mod = await start({ surface: "desktop" });
+  await mod.command("mission-control-banner");
+
+  const { result } = await mod.command("mission-control");
+  assert.match(JSON.stringify(result), /components shown/);
 });
 
 for (const pane of [PANE, "retro-memory"]) {
@@ -538,6 +584,44 @@ test("with the preview off Esc is left as it was, at the prompt, in the pane and
   assert.equal(await mod.escPane(), false);
   assert.equal(mod.shown.has(PANE), true);
   assert.equal(keyed(await mod.band(), "hints"), undefined);
+});
+
+test("a chat already full width takes Esc back to the list once the preview goes on", async () => {
+  const mod = await start({ onePress: false, needsYou: ["older"] });
+  await mod.command("mission-next");
+  assert.equal(mod.panes.at(-1)?.closeOnEscape, undefined);
+
+  mod.turnPreviewOn();
+  await mod.command("mission-control-dispatch", "bugfix");
+
+  assert.equal(mod.panes.at(-1)?.closeOnEscape, true);
+  assert.equal(mod.panes.at(-1)?.placement, "full");
+});
+
+test("a revised review does not open its editor on the old revision's words", async () => {
+  const mod = await start();
+  await mod.command("mission-key-retro");
+  const press = async (tree: unknown, match: (key: string) => boolean) => {
+    const button = elements(tree).find((element) => element.type === "Button" && match(String(element.key)));
+    assert.ok(button, "the button is drawn");
+    await (button.onPress as () => unknown)();
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((done) => setImmediate(done));
+  };
+  const editor = async () => elements(await mod.paneTree("retro-memory")).find((element) => element.type === "Input");
+  const open = async () => {
+    await press(await mod.band(), (key) => key.startsWith("retro-band:memory:"));
+    await press(await mod.paneTree("retro-memory"), (key) => key.endsWith(":edit"));
+  };
+
+  await open();
+  ((await editor())!.onInput as (text: string) => void)("words for the old text");
+  await mod.escPane("retro-memory");
+  await mod.escPane("retro-memory");
+  mod.reviseReview();
+  await mod.tick();
+  await open();
+
+  assert.notEqual((await editor())?.value, "words for the old text");
 });
 
 test("the line of screen keys names what is bound and what waits, and draws only in a terminal", async () => {

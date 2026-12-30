@@ -23,8 +23,18 @@ export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "in
  * loses the click. The mark leaving is the visible proof that the stored offs are in force.
  */
 export async function waitForSeededFlags(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: /^Inbox, / })).toHaveCount(0);
+  await expect(defaultInboxMark(page)).toHaveCount(0);
 }
+
+/**
+ * The same wait with no deadline of its own, only the test's, for one that stands in front of a
+ * press on a page `waitForDashboardReady` cannot serve: its stream never reads as live.
+ */
+export async function waitForSeededFlagsBeforePress(page: Page): Promise<void> {
+  await defaultInboxMark(page).waitFor({ state: "detached" });
+}
+
+const defaultInboxMark = (page: Page) => page.getByRole("button", { name: /^Inbox, / });
 
 function fixtureFlagSeed(shippedFlagDefaults: boolean, legacyInbox: boolean): string {
   if (shippedFlagDefaults) return "";

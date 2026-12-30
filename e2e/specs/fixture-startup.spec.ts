@@ -1,5 +1,5 @@
 import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
-import { expect, test as base } from "../fixtures/test.ts";
+import { expect, test as base, waitForSeededFlagsBeforePress } from "../fixtures/test.ts";
 
 // Observe before dashboard setup, so the measurement includes fixture navigation.
 const test = base.extend<{ dashboardBoots: () => number }>({
@@ -37,6 +37,36 @@ test("the readiness wait in front of a press holds until the first snapshot has 
   await ready;
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Dispatch an agent" })).toBeVisible();
+});
+
+test("the closed-stream wait in front of a press holds until the stored flags have arrived", async ({ page, daemon }) => {
+  await page.goto(daemon.baseURL);
+  const frame = await page.evaluate(() => new Promise<string>((resolve, reject) => {
+    const source = new EventSource("/events");
+    source.onmessage = (event) => { source.close(); resolve(event.data); };
+    source.onerror = () => { source.close(); reject(new Error("Missing dashboard snapshot")); };
+  }));
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  // One frame and then closed, so the bar never reads as live.
+  await page.route("**/events", async (route) => {
+    await held;
+    await route.fulfill({ contentType: "text/event-stream", body: `data: ${frame}\n\n` });
+  });
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+  // The fixture seed turns the title bar Inbox off; it is drawn until the frame says so.
+  await expect(page.getByRole("button", { name: /^Inbox, / })).toBeVisible();
+
+  let finished = false;
+  const ready = waitForSeededFlagsBeforePress(page).then(() => { finished = true; });
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  expect(finished, "the wait returned on a bar that had not applied the stored flags").toBe(false);
+
+  release();
+  await ready;
+  await page.getByRole("button", { name: /^Settings(?:$| -)/ }).click();
+  await expect(page.getByRole("tab", { name: /Telemetry/ })).toBeVisible();
 });
 
 // The first snapshot is held until the bar is drawn and then past the suite's 20s expect timeout,

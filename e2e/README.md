@@ -154,8 +154,9 @@ deadline of its own, only the test's, like the press behind it, so a snapshot th
 loaded machine does not fail the test. `expectDashboardReady` is for asserting readiness within
 the expect timeout. A spec that
 serves `/events` as a single closed frame never reads as live, so it waits with
-`waitForSeededFlags` once the bar is drawn. `fixture-startup.spec.ts` holds the first snapshot
-to check that neither `waitForDashboardReady` nor the `dashboard` fixture moves on before it.
+`waitForSeededFlagsBeforePress` once the bar is drawn, which also has no deadline of its own.
+`fixture-startup.spec.ts` holds the first snapshot to check that neither `waitForDashboardReady`,
+`waitForSeededFlagsBeforePress` nor the `dashboard` fixture moves on before it.
 Under its own flag seed the fixture keeps the expect timeout on the stored flags. Under a spec's
 own seed it waits on the test's budget, so a snapshot later than the expect timeout still passes.
 

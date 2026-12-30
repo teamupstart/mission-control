@@ -153,6 +153,7 @@ test("killed: it runs once more, and then it failed", async () => {
   assert.equal(readFileSync(join(f.repo, "ran.log"), "utf8"), "ran\nran\n");
   assert.match(findings(f), /couldn't run to its end/);
   assert.match(findings(f), /killed by SIGKILL/);
+  assert.doesNotMatch(findings(f), /\.\./, "on a Mac the reason is whole sentences already");
 });
 
 test("killed once: the second try counts, and both together are one run", async () => {

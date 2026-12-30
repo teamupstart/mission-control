@@ -4,7 +4,7 @@ import {
   codeRabbitUnverifiedWarning, effectiveWorkflowCommandTimeoutMs, formatCheckCommand, type CodeRabbitSeverity, type WorkflowPolicy,
 } from "@shared/workflow.ts";
 import { commandCheckoutsOf, type CommandCheckout } from "../checkouts.ts";
-import { OUTPUT_BYTES, plainOutput, type CommandParts } from "../command-rows.ts";
+import { OUTPUT_BYTES, plainOutput, sentence, type CommandParts } from "../command-rows.ts";
 import type { V2Files } from "../files.ts";
 import {
   CodeRabbitResultParser, captureCodeRabbitConfig, getWorkflowPolicy, probeCodeRabbit, resolveReviewComparison,
@@ -88,7 +88,7 @@ export function createCodeRabbit(deps: CodeRabbitDeps): RunSlot {
       ms = Math.round(performance.now() - startedAt);
       // Its checkout is removed next, so nothing of it may still be writing there.
       if (emptiness !== "empty") await unlessStopped(processes.gone(row.id), signal);
-      if (result.kind === "infrastructure") return skipped(`It didn't finish: ${result.reason}.`);
+      if (result.kind === "infrastructure") return skipped(`It didn't finish: ${sentence(result.reason)}`);
       if (result.kind !== "exited") return skipped("It didn't answer.");
 
       const answer = parser.finish(result.exitCode, paths.allowed.length === 0);

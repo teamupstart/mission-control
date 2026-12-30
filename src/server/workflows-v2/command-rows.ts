@@ -66,6 +66,9 @@ export function plainOutput(text: string): string {
   return scrubSecrets(plain.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ""));
 }
 
+/** A reason from the shared Command code, ended once. On a Mac some already end in a full stop. */
+export const sentence = (reason: string): string => (reason.endsWith(".") ? reason : `${reason}.`);
+
 /** What a finished Command says about itself, for the judges and `get_workflow_run`. */
 export function outputTail(files: V2Files, row: Pick<ResultRow, "outputRef">): string {
   return tailOf(files.read(row.outputRef)?.toString("utf8") ?? "").trim();

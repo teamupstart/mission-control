@@ -63,6 +63,7 @@ const left = (f: V2Fixture): string[] => [
 function skipped(f: V2Fixture, note: RegExp): void {
   assert.deepEqual([f.row("rabbit").outcome, f.judges.open, f.run().cardKind], ["skipped", ["Ann"], null]);
   assert.match(f.row("rabbit").note!, note);
+  assert.doesNotMatch(f.row("rabbit").note!, /\.\.$/, "on a Mac the reason is whole sentences already");
   assert.deepEqual(left(f), []);
 }
 

@@ -7,7 +7,7 @@ import { formatBytes } from "@shared/format-bytes.ts";
 import { LiveRunDraining } from "../../live-run.ts";
 import { commandCheckoutsOf, type CommandCheckout } from "../checkouts.ts";
 import {
-  OUTPUT_BYTES, OUTPUT_TAIL, partsOf, plainOutput, runsUsed, slotOfNode, tailOf, times, type CommandParts,
+  OUTPUT_BYTES, OUTPUT_TAIL, partsOf, plainOutput, runsUsed, sentence, slotOfNode, tailOf, times, type CommandParts,
 } from "../command-rows.ts";
 import type { V2Files } from "../files.ts";
 import { TailRing, getWorkflowPolicy, runCheck, runSupervisedCheck, type CheckExecutor, type CheckScheduler } from "../library.ts";
@@ -196,7 +196,7 @@ function createExitCode(deps: CommandDeps): RunSlot {
         return result.commandTimeoutMs
           ? failed(`${shown} didn't finish within ${lasting(result.commandTimeoutMs)}`,
             "It was stopped there. If it waits for something or never ends, fix that. If it only needs longer, say so in your summary.")
-          : failed(`${shown} couldn't run to its end`, `It was tried twice. The last time: ${result.reason}.`);
+          : failed(`${shown} couldn't run to its end`, `It was tried twice. The last time: ${sentence(result.reason)}`);
       case "outcome": {
         const { outcome } = result;
         if (outcome.status === "passed") return { is: "passed", part: part("passed", null, 0), output, ran };

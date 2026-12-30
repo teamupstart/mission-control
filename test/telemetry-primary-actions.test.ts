@@ -176,7 +176,7 @@ test("every mutating HTTP/MCP operation has exactly one phase owner or explicit 
   assert.equal(new Set(accounted).size, accounted.length, "no route may count in two phases");
   // Route groups registered from their own module are part of the same surface.
   const source = ["routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "copilot/routes.ts",
-    "workflows/routes.ts", "workflows/library-mcp.ts", "cost-summary/routes.ts"]
+    "workflows/routes.ts", "workflows/library-mcp.ts", "workflows-v2/routes.ts", "cost-summary/routes.ts"]
     .map((file) => readFileSync(new URL(`../src/server/${file}`, import.meta.url), "utf8")).join("\n");
   const routes = [...source.matchAll(/app\.(post|put|patch|delete)\(\s*"([^"]+)"/g)].map((m) => canonical(m[1]!, m[2]!));
   const recovery = [...source.matchAll(/postRecovery\(app, "([^"]+)"/g)].map(match => match[1]!);

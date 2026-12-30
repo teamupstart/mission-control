@@ -3,6 +3,7 @@ import { Clock } from "lucide-react";
 import { Icon } from "./Icon.tsx";
 import { agentKeepsWorking } from "@shared/async-input.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
+import { isWorkflowRunCard } from "@shared/workflow-v2/cards.ts";
 import {
   DEFAULT_REVIEW_SNOOZE_DELAY,
   KEEP_DOING_WHAT_IT_SAID,
@@ -21,7 +22,7 @@ import { api } from "../lib/api.ts";
 import { untilTime } from "../lib/format.ts";
 import { reminderClock } from "../lib/review-snooze.ts";
 import { useNow } from "../useNow.ts";
-import { PLAN_FORM_SNOOZE_COPY, QUESTION_ACTION_COPY, type QuestionWait } from "../lib/async-questions.ts";
+import { PLAN_FORM_SNOOZE_COPY, QUESTION_ACTION_COPY, RUN_CARD_SNOOZE_COPY, type QuestionWait } from "../lib/async-questions.ts";
 import { AgentDot } from "./session-bits.tsx";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { ReviewDeliveryNote, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
@@ -45,21 +46,23 @@ export function ClockGlyph(): React.JSX.Element {
  * The footer button that opens the sheet, beside Dismiss on the question's card. `wait`: how the
  * agent waits right now. A message-mode question never held a call, so a snooze
  * releases no one: its words say whether the agent is still working or has stopped on it.
- * `plan`: the card is a filed plan form, whose words say it stays unapproved.
+ * `plan`: the card is a filed plan form, whose words say it stays unapproved. `run`: a V2 run's card.
  */
 export function RemindLaterButton({
   disabled,
   onClick,
   wait = "call",
   plan = false,
+  run = false,
 }: {
   disabled: boolean;
   onClick: () => void;
   wait?: QuestionWait;
   plan?: boolean;
+  run?: boolean;
 }): React.JSX.Element {
   return (
-    <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.remindLater : QUESTION_ACTION_COPY[wait].remindLater}>
+    <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.remindLater : run ? RUN_CARD_SNOOZE_COPY.remindLater : QUESTION_ACTION_COPY[wait].remindLater}>
       <button
         type="button"
         className="btn btn-ghost btn-later"
@@ -112,6 +115,7 @@ export function SnoozeSheet({
   const now = useNow(true);
   const [delay, setDelay] = useState<ReviewSnoozeDelayId>(DEFAULT_REVIEW_SNOOZE_DELAY);
   const plan = snoozesPlan(review);
+  const run = isWorkflowRunCard(review);
   const [choice, setChoice] = useState<MeanwhileChoice>(plan ? "hold" : "judgment");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -166,6 +170,8 @@ export function SnoozeSheet({
           Meanwhile, the agent should {lowerFirst(PLAN_SNOOZE_MEANWHILE)}. It is told so, and that
           nothing is approved.
         </p>
+      ) : run ? (
+        <p className="snooze-sheet-note">Meanwhile, the run waits for your answer. The session isn't told anything.</p>
       ) : earlier ? (
         <p className="snooze-sheet-note">
           The agent keeps doing what you chose last time: {lowerFirst(snoozeMeanwhileLabel(review, earlier))}.
@@ -214,7 +220,7 @@ export function SnoozeSheet({
             Back
           </button>
         </Tooltip>
-        <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.snooze : QUESTION_ACTION_COPY[wait].snooze}>
+        <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.snooze : run ? RUN_CARD_SNOOZE_COPY.snooze : QUESTION_ACTION_COPY[wait].snooze}>
           <button type="button" className="btn btn-primary btn-snooze" data-dialog-default disabled={busy} onClick={() => void submit()}>
             <ClockGlyph />
             {/* "at 3:30 PM" for today; "tomorrow 2:30 PM" or "Mon 12:30 AM" stand on their own. */}
@@ -274,7 +280,7 @@ export function ReminderBanner({ review }: { review: ReviewItem }): React.JSX.El
       <ClockGlyph />
       <span>
         <strong>You snoozed this at {reminderClock(snooze.at, snooze.remindedAt)}.</strong>{" "}
-        {snoozeMeanwhileSince(review, snooze)} Your answer reaches it as a message.
+        {snoozeMeanwhileSince(review, snooze)}{isWorkflowRunCard(review) ? "" : " Your answer reaches it as a message."}
       </span>
     </p>
   );

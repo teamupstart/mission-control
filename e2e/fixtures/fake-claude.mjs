@@ -450,6 +450,9 @@ const MANY_BACKGROUND_AGENTS = Array.from({ length: 5 }, (_, i) => ({
 const ADVISOR_MODEL = "claude-opus-5-5";
 const ADVISOR_TEXT = "E2E advisor guidance: check the empty input before the loop.";
 
+/** What a session with a V2 workflow writes when it repairs its work, and what the judge looks for. */
+const REPAIRED_TEXT = "e2e repaired this";
+
 const recordDir = process.env.MC_E2E_RECORD_DIR;
 if (process.env.MC_E2E_RESUME_TOOLS === "1" && RESUME_ID && !process.argv.includes("--output-format")) {
   const configPath = argvValue("--mcp-config");
@@ -1063,7 +1066,15 @@ function headlessAnswer(prompt) {
     }
     return JSON.stringify({ verdict: "fail", summary: "Registration objection", requestedChanges: [{ basis: "coverage_registration", title: "Register coverage", rationale: "Missing coverage declaration", evidence: [{ kind: "goal", quote: "E2E coverage" }] }], confidence: 1 });
   }
-  if (prompt.includes("E2E_FAIL_VERDICT")) {
+  // Passes once the session's repair is in the work it is shown, so a spec that sees it pass has
+  // seen a copy of the repaired checkout reach the judge.
+  if (prompt.includes("E2E_PASS_WHEN_REPAIRED") && prompt.includes(REPAIRED_TEXT)) {
+    return JSON.stringify({
+      verdict: "pass", summary: "The repair is in the work",
+      approvalDetails: { reason: "The file says it was repaired", evidence: [] }, confidence: 0.9,
+    });
+  }
+  if (prompt.includes("E2E_FAIL_VERDICT") || prompt.includes("E2E_PASS_WHEN_REPAIRED")) {
     return JSON.stringify({
       verdict: "fail",
       summary: "Deterministic e2e objection",
@@ -2445,6 +2456,10 @@ function beginScoutTurn(prompt) {
  */
 const REPORT_BUG_MARKER = "The operator pressed Report bug on a Mission Control dispatch that did not start.";
 
+/** The turn that hands work in for the first time, and the first line of the findings that follow. */
+const SUBMIT_WORK_TURN = "E2E_SUBMIT_WORK";
+const V2_FINDINGS = /^\[Mission Control review \S+, round (\d+)\]/;
+
 /** This session's Mission Control MCP descriptor: inline JSON from the SDK, a file path from a terminal. */
 function missionMcpDescriptor() {
   const raw = argvValue("--mcp-config");
@@ -2614,6 +2629,25 @@ async function runConfigureCommand(prompt) {
     const resubmitted = await request("tools/call", { name: "trigger_workflow_action", arguments: { request: {
       action: "resubmit", runId, parameters: { requestId: `e2e-configured-${runId}`, resubmitUnchanged: true } } } });
     return `configure_workflow_command answered: ${text(configured)}; resubmit answered: ${text(resubmitted)}`;
+  });
+}
+
+/**
+ * A session with a V2 workflow: it does some work and hands it in with the real `submit_work`,
+ * once when a spec asks and again for every findings message the DAEMON types, recognised by that
+ * message's own first line.
+ */
+async function runSubmitWork(prompt) {
+  const round = V2_FINDINGS.exec(prompt)?.[1];
+  const file = join(process.cwd(), "work.txt");
+  writeFileSync(file, round ? `${REPAIRED_TEXT} after round ${round}\n` : "first try\n");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name: "submit_work", arguments: {
+      summary: round ? `I made the changes round ${round} asked for.` : "I wrote work.txt.",
+      evidence: [{ command: "cat work.txt", exitCode: 0, output: readFileSync(file, "utf8"), caption: "What the file says now" }],
+    } });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `submit_work answered: ${text}`;
   });
 }
 
@@ -3318,6 +3352,11 @@ rl.on("line", (line) => {
 
     if (prompt.includes("E2E_CHAT_SCHEDULE_TASKS")) {
       beginHeldTurn(runChatTaskScheduling());
+      return;
+    }
+
+    if (prompt.includes(SUBMIT_WORK_TURN) || V2_FINDINGS.test(prompt)) {
+      beginHeldTurn(runSubmitWork(prompt));
       return;
     }
 

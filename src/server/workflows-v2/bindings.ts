@@ -1,0 +1,231 @@
+import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { CreateWorkflowBinding, UpdateWorkflowBinding } from "@shared/protocol.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
+import type { Session, Task } from "@shared/types.ts";
+import {
+  DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY, liveDeliveryLaunchBlock, workflowEngineOf, type WorkflowBinding,
+} from "@shared/workflow.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { noteKeyFor } from "../registry.ts";
+import type { WorkflowRuntimeMutation } from "../workflow-engines/port.ts";
+import { dropCopies } from "./copy.ts";
+import type { V2Engine } from "./engine.ts";
+import { afterCommit, getWorkflowPolicy } from "./library.ts";
+import { newV2Id, type BindingRow } from "./store.ts";
+import { bindingSummary, wireBinding } from "./view.ts";
+
+// Which session a workflow is bound to, from the moment you bind it until its task ends.
+
+type Refusal = Extract<WorkflowRuntimeMutation<never>, { ok: false }>;
+const refuse = (reason: Refusal["reason"], message: string, current?: unknown): Refusal =>
+  ({ ok: false, reason, message, ...(current ? { current } : {}) });
+
+export interface BindingsDeps {
+  engine: V2Engine;
+  /** An active ensemble member owns its session. Answers with why it can't be bound, or null. */
+  canBindSession?: (sessionId: string) => string | null | undefined;
+}
+
+export class V2Bindings {
+  /** Set by the router: whether V1 owns this conversation. */
+  ownedElsewhere: (noteKey: string) => boolean = () => false;
+
+  constructor(private readonly deps: BindingsDeps) {}
+
+  private get engine(): V2Engine { return this.deps.engine; }
+  private get store() { return this.deps.engine.store; }
+
+  wire(binding: BindingRow): WorkflowBinding {
+    return wireBinding(binding, this.store.latestRunOf(binding.id), this.engine.sessionOf(binding));
+  }
+
+  publish(bindingId: string): void {
+    const binding = this.store.bindings.get(bindingId);
+    if (!binding) return;
+    this.engine.deps.registry.upsertWorkflowBinding(
+      bindingSummary(binding, this.store.latestRunOf(bindingId), this.engine.named(binding.workflowVersionId)), "v2",
+    );
+  }
+
+  create(input: CreateWorkflowBinding): WorkflowRuntimeMutation<WorkflowBinding> {
+    const { version } = this.engine.named(input.workflowVersionId);
+    const workflow = version && this.engine.deps.workflows.getWorkflow(version.workflowId);
+    if (!version || !workflow || workflowEngineOf(workflow) !== "v2") return refuse("not_found", "No such immutable workflow version");
+    if (!featureEnabled(WORKFLOWS_V2_FLAG_ID)) {
+      return refuse("unsupported_mode", "Turn on Workflows V2 in Settings > Feature flags to bind this workflow.");
+    }
+    if (workflow.archivedAt !== null) return refuse("unsupported_mode", "This workflow is archived.");
+    const session = this.engine.deps.registry.getSession(input.sessionId);
+    if (!session || session.state === "exited") return refuse("session_unavailable", "The selected session is not live");
+    const blocked = this.deps.canBindSession?.(session.id);
+    if (blocked) return refuse("ineligible_session", blocked);
+    if (!session.cwd) return refuse("session_unavailable", "This session has no folder, so there is no work to copy.");
+    const cwd = session.cwd;
+    const deliveryMode = input.deliveryMode ?? version.bindingDefaults.deliveryMode;
+    const delivery = deliveryIssue(deliveryMode, session);
+    if (delivery) return refuse("unsupported_mode", delivery);
+    const noteKey = noteKeyFor(session);
+    const task = this.engine.deps.registry.taskForSession(session.id, session.cwd) ?? null;
+    const current = this.store.activeBindingFor(noteKey) ?? (task ? this.store.activeBindingForTask(task.id) : null);
+    const taken = refuse("conflict", "This conversation already has an active workflow binding", current ? this.wire(current) : undefined);
+    if (this.ownedElsewhere(noteKey)) return taken;
+    if (input.replaceBindingId ? current?.id !== input.replaceBindingId : current !== null) return taken;
+    const policy = version.bindingDefaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
+    const at = this.engine.now();
+    const created = this.store.write(() => {
+      if (current) this.archive(current, "It was bound to another workflow.");
+      return this.store.bindings.insert({
+        id: newV2Id(),
+        workflowVersionId: version.id,
+        taskId: task?.id ?? null,
+        noteKey,
+        sessionId: session.id,
+        sessionAgent: session.agent,
+        sessionName: session.name,
+        sessionCwd: cwd,
+        triggerMode: input.triggerMode ?? version.bindingDefaults.triggerMode,
+        deliveryMode,
+        maxRepairRounds: input.maxRepairRounds ?? version.bindingDefaults.maxRepairRounds,
+        judgeLimitRounds: policy.maxRounds,
+        judgeLimitThen: policy.exhaustion,
+        state: "active",
+        pendingSubmission: null,
+        remindedAt: null,
+        turnFailure: null,
+        turnFailureAt: null,
+        continueTries: 0,
+        nextAt: null,
+        sessionLeftAt: null,
+        createdAt: at,
+        updatedAt: at,
+      });
+    });
+    afterCommit(() => this.publish(created.id));
+    return { ok: true, value: this.wire(created) };
+  }
+
+  update(id: string, input: UpdateWorkflowBinding): WorkflowRuntimeMutation<WorkflowBinding> {
+    const binding = this.store.bindings.get(id);
+    if (!binding) return refuse("not_found", "No such workflow binding");
+    if (binding.state === "archived") return refuse("inactive_binding", "This workflow is no longer bound.", this.wire(binding));
+    if (input.state === "archived") return this.remove(id);
+    if (input.state !== undefined || input.checkDefault !== undefined) {
+      return refuse("unsupported_mode", "A V2 workflow doesn't have this setting. You can change its start, its delivery and its rounds, or unbind it.");
+    }
+    const session = this.engine.sessionOf(binding);
+    const delivery = input.deliveryMode && session ? deliveryIssue(input.deliveryMode, session) : null;
+    if (delivery) return refuse("unsupported_mode", delivery);
+    this.store.bindings.update(id, {
+      ...(input.triggerMode ? { triggerMode: input.triggerMode } : {}),
+      ...(input.deliveryMode ? { deliveryMode: input.deliveryMode } : {}),
+      ...(input.maxRepairRounds !== undefined ? { maxRepairRounds: input.maxRepairRounds } : {}),
+      updatedAt: this.engine.now(),
+    });
+    this.publish(id);
+    const run = this.store.openRunOf(id);
+    if (run) this.engine.advance(run.id);
+    return { ok: true, value: this.wire(this.store.bindings.get(id)!) };
+  }
+
+  /** Unbind. The open run stops, and what it found stays readable. */
+  remove(id: string): WorkflowRuntimeMutation<WorkflowBinding> {
+    const binding = this.store.bindings.get(id);
+    if (!binding) return refuse("not_found", "No such workflow binding");
+    if (binding.state !== "archived") this.archive(binding, "The workflow was unbound.");
+    return { ok: true, value: this.wire(this.store.bindings.get(id)!) };
+  }
+
+  private archive(binding: BindingRow, reason: string): void {
+    const run = this.store.openRunOf(binding.id);
+    if (run) this.engine.stopRun(run.id, reason);
+    this.store.messages.remove("binding_id = ? AND state = 'waiting'", binding.id);
+    this.store.bindings.update(binding.id, { state: "archived", pendingSubmission: null, updatedAt: this.engine.now() });
+    afterCommit(() => this.publish(binding.id));
+  }
+
+  // ---- following the session and the task ----
+
+  /** Keep a binding's session current. A conversation can come back in another process. */
+  follow(session: Session): void {
+    const noteKey = noteKeyFor(session);
+    let binding = this.store.activeBindingFor(noteKey);
+    if (!binding && noteKey !== session.id) {
+      // It was bound before its conversation had an id of its own.
+      const early = this.store.activeBindingFor(session.id);
+      if (early) {
+        this.store.bindings.update(early.id, { noteKey, updatedAt: this.engine.now() });
+        binding = this.store.bindings.get(early.id);
+      }
+    }
+    if (!binding || session.state === "exited") return;
+    const task = binding.taskId ? null : this.engine.deps.registry.taskForSession(session.id, session.cwd);
+    const patch = {
+      sessionId: session.id, sessionName: session.name, sessionCwd: session.cwd ?? binding.sessionCwd, sessionAgent: session.agent, sessionLeftAt: null,
+      ...(task && !this.store.activeBindingForTask(task.id) ? { taskId: task.id } : {}),
+    };
+    if (Object.entries(patch).every(([key, value]) => binding[key as keyof BindingRow] === value)) return;
+    this.store.bindings.update(binding.id, { ...patch, updatedAt: this.engine.now() });
+    this.changed(binding.id);
+  }
+
+  /** The session is gone. Its run and its card stay as they are until you act. */
+  left(sessionId: string): void {
+    for (const binding of this.store.activeBindings()) {
+      if (binding.sessionId !== sessionId || binding.sessionLeftAt !== null) continue;
+      this.store.bindings.update(binding.id, { sessionLeftAt: this.engine.now(), updatedAt: this.engine.now() });
+      this.changed(binding.id);
+    }
+  }
+
+  private changed(bindingId: string): void {
+    this.publish(bindingId);
+    const run = this.store.latestRunOf(bindingId);
+    if (run) this.engine.publish(run.id);
+  }
+
+  /** A task that ended takes its workflow with it. */
+  taskEnded(task: Pick<Task, "id" | "status">): void {
+    if (!isTerminalTask(task.status)) return;
+    const binding = this.store.activeBindingForTask(task.id);
+    if (binding) this.archive(binding, "Its task ended.");
+  }
+
+  /** What happened while the daemon was down. */
+  reconcile(): void {
+    const { registry } = this.engine.deps;
+    for (const session of registry.sessionList()) this.follow(session);
+    for (const binding of this.store.activeBindings()) {
+      const task = binding.taskId ? registry.getTask(binding.taskId) : undefined;
+      if (binding.taskId && (!task || isTerminalTask(task.status))) this.archive(binding, "Its task ended.");
+      else if (binding.sessionId && !registry.getSession(binding.sessionId)) this.left(binding.sessionId);
+    }
+  }
+
+  /** A reset session starts from nothing, so everything about its old conversation goes. */
+  reset(noteKey: string): void {
+    const bindings = this.store.bindings.all("note_key = ?", noteKey);
+    for (const binding of bindings) {
+      const runs = this.store.runs.all("binding_id = ?", binding.id);
+      const copies = runs.flatMap((run) => this.store.roundsOf(run.id)).flatMap((round) => round.copies).flatMap((copy) => copy.repos);
+      for (const run of runs) this.engine.stopRun(run.id, "The session was reset.");
+      this.store.write(() => {
+        for (const run of runs) this.store.removeRun(run.id);
+        this.store.bindings.remove("id = ?", binding.id);
+      });
+      afterCommit(() => {
+        for (const run of runs) this.engine.forget(run.id);
+        this.engine.deps.registry.removeWorkflowBinding(binding.id);
+        void dropCopies(copies);
+      });
+    }
+  }
+}
+
+function deliveryIssue(mode: BindingRow["deliveryMode"], session: Session): string | null {
+  if (mode !== "live") return null;
+  const block = liveDeliveryLaunchBlock(getWorkflowPolicy(), session.cwd, session.repoRoot);
+  if (!block) return null;
+  return block.fix === "workflow-live-delivery"
+    ? "Enable Live delivery in Settings → Workflows, then retry."
+    : "Grant Workflows act for this repository in Settings → Trust, then retry.";
+}

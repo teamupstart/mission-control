@@ -117,6 +117,8 @@ import {
 } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
+import { SUBMIT_WORK_DESCRIPTION, submitWorkToDaemon } from "./submit-work.ts";
+import { SubmitWorkInputSchema } from "@shared/workflow-v2/requests.ts";
 import { PlanPublicationContextSchema } from "@shared/plan-publication.ts";
 import { PlanContextInputSchema, SavePlanInputSchema, ReadPlanInputSchema } from "@shared/managed-plans.ts";
 import { GuidanceSetupReadInputSchema, GuidanceSetupSaveInputSchema } from "@shared/guidance-matching.ts";
@@ -3058,6 +3060,17 @@ server.registerTool(
     return textResult(result.text, result.isError);
   },
 );
+
+// Submit work to the V2 workflow bound to this session (docs/workflows-v2.md). The daemon finds the
+// session from the launch environment, so the caller names nothing but its work.
+server.registerTool("submit_work", {
+  title: "Submit work for review",
+  description: SUBMIT_WORK_DESCRIPTION,
+  inputSchema: SubmitWorkInputSchema.shape,
+}, async (input) => {
+  const result = await submitWorkToDaemon(input, { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, http);
+  return textResult(result.text, result.isError);
+});
 
 // Submit this scout's finished report and the evidence worth keeping. The scout NEVER names
 // itself or its destination: the daemon verifies the signed checkout credential this bridge

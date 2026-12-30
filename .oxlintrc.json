@@ -107,6 +107,15 @@
       "rules": { "repository/tree-removal": "error" }
     },
     {
+      // The two workflow engines stay apart, so V1 can be deleted later.
+      "files": ["src/server/workflows/**/*", "src/server/workflows-v2/**/*"],
+      "rules": { "repository/workflow-engine-boundary": "error" }
+    },
+    {
+      "files": ["src/server/workflows-v2/library.ts"],
+      "rules": { "repository/workflow-engine-boundary": "off" }
+    },
+    {
       "files": ["src/server/http-body.ts"],
       "rules": { "repository/parse-request-body": "off" }
     },

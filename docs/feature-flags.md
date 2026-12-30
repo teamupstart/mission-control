@@ -22,7 +22,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [System alerts](attention-and-alerts.md#system-alerts-preview) (`system-notifications`),
 [Report briefs](#report-briefs) (`report-briefs`),
 [Reply briefs](#reply-briefs) (`reply-briefs`),
-[Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`) and
+[Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`),
+[Workflows V2](workflows-v2.md) (`workflows-v2`, opt-in) and
 [Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
@@ -810,6 +811,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `inbox-settings-hub` | preview | Splits **Settings > Inbox** into an overview of cards that show current values and up to four pages. Setting keys, saved values, search and links are unchanged. Needs `focused-inbox`. Off, the page is the single scroll it was | [Focused Inbox](attention-and-alerts.md#focused-inbox) |
 | `report-briefs` | preview | The required `brief` on new sessions' `post_report`, and the Inbox cards and list rows that show it, or the text as written, in place of the extracted Caveats and References. Needs `focused-inbox`. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in replies and follow-ups | [Report briefs](#report-briefs) |
 | `reply-briefs` | preview | The optional `brief` on new sessions' `spoken_reply`, and the Inbox Reply cards, conversation cards and list rows that show it. Also stops automatic summaries. Needs `focused-inbox`, and Replies filed in the inbox. Off, new sessions get the earlier tool and the cards draw the earlier preview. Not gated: storing a brief a running session still sends, and restating it in answers and follow-ups | [Reply briefs](#reply-briefs) |
+| `workflows-v2` | preview, opt-in | Creating workflows that run on the V2 engine, binding them to sessions, and the `submit_work` tool on new sessions. Off, both are refused, and runs that are already open go on to their end. V1 workflows are the same either way | [Workflows V2](workflows-v2.md) |
 
 Before making the stage ledger default-on, compare the same command timeout and judge provider
 error across the dashboard, registered pane and session tool. Inspect the redacted receipts,

@@ -170,6 +170,7 @@ import { HARNESS_MODEL_INPUT_MODES } from "./model.ts";
 import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } from "./inspector.ts";
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+  WORKFLOW_ENGINES,
   DEFAULT_WORKFLOW_POLICY,
   WORKFLOW_CHECK_CONCURRENCY_LIMITS,
   DEFAULT_WORKFLOW_CONFIG,
@@ -8893,6 +8894,8 @@ export const CreateWorkflowSchema = z.object({
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicySchema
     .prefault(DEFAULT_WORKFLOW_EVIDENCE_READINESS_POLICY),
   bindingDefaults: WorkflowBindingDefaultsSchema.prefault(DEFAULT_WORKFLOW_BINDING_DEFAULTS),
+  /** Which engine runs it, for good. Missing means V1. `v2` needs the `workflows-v2` flag. */
+  engine: z.enum(WORKFLOW_ENGINES).optional(),
 });
 export type CreateWorkflow = z.infer<typeof CreateWorkflowSchema>;
 

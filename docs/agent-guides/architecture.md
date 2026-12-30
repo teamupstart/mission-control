@@ -13,7 +13,7 @@ This guide expands the architecture rules referenced by the root `AGENTS.md`. Re
 | MCP server | `src/mcp/server.ts` | Stdio child that reaches the daemon over HTTP |
 | Foreman | `src/server/foreman/worker.ts` | Separate auto-responder process, HTTP only, never SQLite |
 | Session intent | `src/server/goal/` | Daemon-owned objective and focus reconciliation; only the daemon persists it |
-| Workflow engine router | `src/server/workflow-engines/` | Single workflow query and lifecycle router (`WorkflowEngineRouter`) over `WorkflowEnginePort` implementations (currently `V1WorkflowEngineAdapter`) |
+| Workflow engine router | `src/server/workflow-engines/` | Single workflow query and lifecycle router (`WorkflowEngineRouter`) over `WorkflowEnginePort` implementations (`V1WorkflowEngineAdapter` and V2's `WorkflowsV2`) |
 | GitHub Inspector | `src/server/inspector/worker.ts` | Daemon-owned PR review state |
 | Resident loop | `src/server/residents/loop.ts` | Sole coordinator of resident loop turns, timers and driver calls |
 | Resident loop store | `src/server/residents/loop-store.ts` | Durable loop transitions, wake claims and pacing transactions |
@@ -732,7 +732,10 @@ Every subsystem outside `src/server/workflows/` that asks about a workflow defin
 conversation ownership, completion claim, evidence, reset, conversation move, pull request policy,
 or merge gate goes through `WorkflowEngineRouter` (`src/server/workflow-engines/router.ts`).
 Each workflow engine implements `WorkflowEnginePort` (`src/server/workflow-engines/port.ts`);
-V1 is wired through `V1WorkflowEngineAdapter` (`src/server/workflow-engines/v1-adapter.ts`).
+V1 is wired through `V1WorkflowEngineAdapter` (`src/server/workflow-engines/v1-adapter.ts`), and V2 is `WorkflowsV2`
+(`src/server/workflows-v2/port.ts`, see [Workflows V2](../workflows-v2.md#for-developers)). Neither
+engine imports the other. V2 reads shared workflow code through `src/server/workflows-v2/library.ts`
+alone, which Oxlint enforces (`repository/workflow-engine-boundary`).
 
 Routing follows one rule: a workflow id goes to the engine that owns that workflow; a binding or
 run id goes to the engine that owns it; a conversation question goes to the engine that owns the

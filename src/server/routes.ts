@@ -903,6 +903,8 @@ import { PersonaImportError } from "./workflows/persona-import.ts";
 import type { SessionActionManager, SessionActionMutation } from "./workflows/session-actions.ts";
 import { sessionActionCapabilities } from "./workflows/session-action-adapters.ts";
 import type { WorkflowManager } from "./workflows/manager.ts";
+import type { WorkflowsV2 } from "./workflows-v2/port.ts";
+import { registerWorkflowV2Routes } from "./workflows-v2/routes.ts";
 import { IntentProposalOpenError } from "./workflow-engines/index.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
@@ -1532,6 +1534,8 @@ export interface RouteDeps {
   away?: AwayWatcher;
   personas?: PersonaManager;
   workflowRouter?: WorkflowEngineRouter;
+  /** V2's own surface: its run pages, `submit_work` and its cards. */
+  workflowsV2?: WorkflowsV2;
   workflows?: WorkflowManager;
   localPlanPublication?: LocalPlanPublication;
   sessionTransfers?: SessionTransferCoordinator;
@@ -1706,6 +1710,7 @@ export const ROUTE_DEP_NAMES = [
   "away",
   "personas",
   "workflowRouter",
+  "workflowsV2",
   "workflows",
   "localPlanPublication",
   "sessionTransfers",
@@ -2069,6 +2074,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     away,
     personas,
     workflowRouter: suppliedWorkflowRouter,
+    workflowsV2,
     workflows: suppliedWorkflows,
     localPlanPublication,
     schedules,
@@ -2972,7 +2978,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const personaManager = (): PersonaManager | null => personas ?? null;
   const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
-  registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews);
+  registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
+    (runId) => workflowsV2?.readForSession(runId) ?? null);
+  registerWorkflowV2Routes(app, {
+    registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
+    authed: (c) => checkToken(c.req.header("x-harness-token")),
+  });
   registerWorkflowLibraryMcpRoute(app, {
     registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
     proposals: () => authoringProposals,
@@ -6520,7 +6531,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   const resolveReview = createReviewResolver(registry, reviews, residentInstructions,
-    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals);
+    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals,
+    (...answer) => workflowsV2?.run.resolveCard(...answer) ?? null);
   app.post("/api/reviews/:id/resolve", async (c) => {
     const parsed = await parseBody(c, ResolveReviewSchema);
     if (!parsed.ok) return parsed.res;

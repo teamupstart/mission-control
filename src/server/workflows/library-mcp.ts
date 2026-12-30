@@ -615,7 +615,11 @@ function managerRefusal(kind: WorkflowLibraryTargetKind, id: string | null, resu
     }
     case "flag_disabled":
       return refuse(403, workflowLibraryFailure("flag_disabled", "Persona repository access is turned off.", {
-        hint: "Only the operator can turn on the Persona repository access preview, in Settings > Advanced.",
+        hint: "Only the operator can turn on the Persona repository access preview, in Settings > Feature flags.",
+      }));
+    case "engine_off":
+      return refuse(403, workflowLibraryFailure("flag_disabled", "Workflows V2 is turned off.", {
+        hint: "Only the operator can turn on the Workflows V2 preview, in Settings > Feature flags.",
       }));
     case "unsupported_effort":
       return refuse(400, workflowLibraryFailure("unsupported_effort", "This provider and model do not offer that reasoning effort.", {
@@ -1188,7 +1192,7 @@ const WRITE_OPERATIONS: ReadonlySet<string> = new Set(Object.keys(WORKFLOW_LIBRA
 function authoringOff(c: Context): Response | null {
   if (featureEnabled(WORKFLOW_MCP_AUTHORING_FLAG_ID)) return null;
   return c.json(workflowLibraryFailure("flag_disabled", "Workflow authoring through MCP is off.", {
-    hint: "Only the operator can turn on the Workflow authoring through MCP preview, in Settings > Advanced.",
+    hint: "Only the operator can turn on the Workflow authoring through MCP preview, in Settings > Feature flags.",
   }), 403);
 }
 

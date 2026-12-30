@@ -1,5 +1,12 @@
 /** Audited operations owned by earlier phases or explicitly excluded from action counts. */
 export const ACTION_EXCLUSIONS = [
+  ["POST", "/mcp/submit-work", "Flagged (workflows-v2) submission of a session's work to its V2 workflow (submit_work). The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows-v2/bindings/:id/start", "Flagged (workflows-v2) operator start of a V2 review, or Review again. The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows-v2/runs/:id/submit", "Flagged (workflows-v2) operator Submit now on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows-v2/runs/:id/stop", "Flagged (workflows-v2) operator stop of a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows-v2/runs/:id/rounds", "Flagged (workflows-v2) operator grant of more repair rounds on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows-v2/runs/:id/members", "Flagged (workflows-v2) operator switch of one judge on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows-v2/runs/:id/feedback", "Flagged (workflows-v2) operator feedback for one judge on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["PUT", "/api/ui/name-prompt", "One-time onboarding acknowledgement. Keep the operator's personal name and dismissal choice out of action telemetry."],
   ["PUT", "/api/skills/pull-request-writing", "Operator settings change in the Pull Request writing preview. Instruction text stays private."],
   ["POST", "/mcp/pull-request-writing", "Scoped writing lookup and optional workflow adoption verification. Writing stays private."],

@@ -13,6 +13,21 @@ export interface Finding {
   detail: string;
   path?: string;
   line?: number;
+  /** The end of what a Command printed. */
+  output?: string;
+}
+
+/** What a Command did in one repository. */
+export interface V2CommandPart {
+  repoSlot: string;
+  repoName: string;
+  outcome: V2ResultOutcome;
+  /** The command line, or null when it never got that far. */
+  command: string | null;
+  exitCode: number | null;
+  /** How long it ran. */
+  ms: number | null;
+  note: string | null;
 }
 
 /** A button's name. The daemon lists only the ones that work right now. */
@@ -22,6 +37,7 @@ export const V2_RUN_ACTIONS = [
 export type V2RunAction = (typeof V2_RUN_ACTIONS)[number];
 
 export interface V2ResultView {
+  id: string;
   nodeId: string;
   kind: V2MemberKind;
   name: string;
@@ -40,6 +56,8 @@ export interface V2ResultView {
   exitCode: number | null;
   /** The key of a Command's full output, for the files route. */
   outputKey: string | null;
+  /** What a Command did, one entry for each repository it ran in. */
+  parts: V2CommandPart[];
   startedAt: number;
   finishedAt: number | null;
 }
@@ -135,6 +153,7 @@ export interface WorkflowV2RunDetails {
   sentence: string;
   waiting: { for: V2Wait; until: number | null; text: string } | null;
   stages: V2MemberView[][];
+  /** The newest first. */
   rounds: V2RoundView[];
   findings: V2FindingView[];
   evidence: V2EvidenceView[];

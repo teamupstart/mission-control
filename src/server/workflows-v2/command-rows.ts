@@ -1,0 +1,72 @@
+import { stripVTControlCharacters } from "node:util";
+import type { V2CommandPart } from "@shared/workflow-v2/details.ts";
+import type { LocalInspectorFinding } from "@shared/inspector-review.ts";
+import { workflowCommandName, type WorkflowCheckSlot, type PublishedWorkflowGraph } from "@shared/workflow.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
+import type { V2Files } from "./files.ts";
+import type { ResultRow } from "./store.ts";
+
+// What a Command's row remembers beside its outcome (`parts_json`), and how runs are counted.
+
+export interface CommandParts {
+  /** It really ran, so it used one of the runs the Command is allowed. */
+  ran?: true;
+  /** You chose Try again on its card, which allows this one more. */
+  again?: true;
+  /** The command it ran, when this repository turned out not to have what that needs. */
+  misfit?: string[];
+  /** The session has since set another command, so that run doesn't count. */
+  forgiven?: true;
+  /** One entry for each repository it ran in. */
+  repos?: V2CommandPart[];
+  /** Local Inspector's open findings, for its next round. */
+  open?: LocalInspectorFinding[];
+}
+
+export const partsOf = (row: Pick<ResultRow, "parts">): CommandParts => (row.parts as CommandParts | null) ?? {};
+
+export function slotOfNode(graph: PublishedWorkflowGraph, nodeId: string): WorkflowCheckSlot | null {
+  const node = graph.nodes.find((item) => item.id === nodeId);
+  return node?.kind === "check" ? node.slot : null;
+}
+
+/** How often a slot's Command ran in this run, not counting `row` itself. All rounds share it. */
+export function runsUsed(rows: readonly ResultRow[], graph: PublishedWorkflowGraph, slot: WorkflowCheckSlot, row: Pick<ResultRow, "id">): number {
+  return rows.filter((other) => {
+    const { ran, forgiven } = partsOf(other);
+    return other.id !== row.id && ran && !forgiven && slotOfNode(graph, other.nodeId) === slot;
+  }).length;
+}
+
+/** What a run calls a Command, on its page and in what the session reads. */
+export function commandMemberName(slot: WorkflowCheckSlot): string {
+  if (slot === "coderabbit") return "CodeRabbit";
+  const name = workflowCommandName(slot);
+  return slot === "inspector" ? name : `${name[0]!.toUpperCase()}${name.slice(1)} Command`;
+}
+
+export const times = (count: number): string => (count === 1 ? "once" : count === 2 ? "twice" : `${count} times`);
+
+/** How much of a Command's output is kept, and how much of its end the session and the judges get. */
+export const OUTPUT_BYTES = 64 * 1_024;
+export const OUTPUT_TAIL = 4_000;
+
+/** The end of a text, from the start of a line where there is one. */
+export function tailOf(text: string, most = OUTPUT_TAIL): string {
+  if (text.length <= most) return text;
+  const cut = text.slice(-most);
+  const line = cut.indexOf("\n");
+  return line >= 0 && line < most / 4 ? cut.slice(line + 1) : cut.replace(/^[\udc00-\udfff]/, "");
+}
+
+/** Printed text without colours, other control characters and secrets, so it can be typed and shown. */
+export function plainOutput(text: string): string {
+  const plain = stripVTControlCharacters(text).replace(/\r\n?/g, "\n");
+  // oxlint-disable-next-line no-control-regex
+  return scrubSecrets(plain.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ""));
+}
+
+/** What a finished Command says about itself, for the judges and `get_workflow_run`. */
+export function outputTail(files: V2Files, row: Pick<ResultRow, "outputRef">): string {
+  return tailOf(files.read(row.outputRef)?.toString("utf8") ?? "").trim();
+}

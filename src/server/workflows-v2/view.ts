@@ -8,6 +8,7 @@ import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import { V2_SUMMARY_STATUS } from "@shared/workflow-v2/summary.ts";
 import { workflowStages } from "@shared/workflow-v2/walk.ts";
 import type { WorkflowBinding, WorkflowBindingSummary, WorkflowRunSummary, WorkflowVersion } from "@shared/workflow.ts";
+import { partsOf } from "./command-rows.ts";
 import type { V2Evidence } from "./evidence.ts";
 import { outageOf } from "./outage.ts";
 import type { BindingRow, EvidenceRow, ResultRow, RunRow, V2Store } from "./store.ts";
@@ -121,10 +122,10 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
   const messages = store.messagesOf(run.id);
   const nameOf = (nodeId: string): string => run.members[nodeId]?.name ?? "A member that was removed";
   const viewOf = (row: ResultRow): V2ResultView => ({
-    nodeId: row.nodeId, kind: row.kind, name: nameOf(row.nodeId), state: row.state, outcome: row.outcome,
+    id: row.id, nodeId: row.nodeId, kind: row.kind, name: nameOf(row.nodeId), state: row.state, outcome: row.outcome,
     note: row.note, summary: row.summary, findings: row.findings, reusedRound: row.reusedRound, tries: row.tries,
     nextAt: row.nextAt, error: row.error, runner: row.runner, model: row.model, exitCode: row.exitCode,
-    outputKey: row.outputRef, startedAt: row.createdAt, finishedAt: row.finishedAt,
+    outputKey: row.outputRef, parts: partsOf(row).repos ?? [], startedAt: row.createdAt, finishedAt: row.finishedAt,
   });
   const now = rows.filter((row) => row.round === run.round);
   const stages: V2MemberView[][] = named.version
@@ -229,15 +230,22 @@ const list = (names: readonly string[]): string =>
 function sentenceOf(run: RunRow, now: readonly ResultRow[], waiting: string | null, nameOf: (id: string) => string): string {
   switch (run.state) {
     case "judging": {
-      const running = now.filter((row) => row.state === "running").map((row) => nameOf(row.nodeId));
-      return running.length > 0 ? `Round ${run.round} is being reviewed by ${list(running)}.` : waiting ?? `Round ${run.round} is being reviewed.`;
+      const running = (command: boolean): string[] =>
+        now.filter((row) => row.state === "running" && (row.kind === "command") === command).map((row) => nameOf(row.nodeId));
+      const judges = running(false);
+      const commands = running(true);
+      const said = [
+        judges.length > 0 ? `Round ${run.round} is being reviewed by ${list(judges)}.` : "",
+        commands.length > 0 ? `${list(commands)} ${commands.length === 1 ? "is" : "are"} running${judges.length > 0 ? "" : ` in round ${run.round}`}.` : "",
+      ].filter(Boolean).join(" ");
+      return said || (waiting ?? `Round ${run.round} is being reviewed.`);
     }
     case "working":
     case "step":
     case "asking":
       return waiting ?? v2RunLabel(run);
     case "finished":
-      return run.result === "passed" ? `Every judge passed the work in round ${run.round}.`
+      return run.result === "passed" ? now.some((row) => row.kind === "command") ? `Every check passed in round ${run.round}.` : `Every judge passed the work in round ${run.round}.`
         : `${run.result ? V2_RESULT_LABELS[run.result] : "Finished"} after round ${run.round}.`;
     case "stopped":
       return `The run was stopped. ${run.endedReason ?? ""}`.trim();
@@ -262,5 +270,5 @@ function waitingOf({ run, inHand }: DetailsInput, now: readonly ResultRow[]): Wa
   const retry = now.filter((row) => row.state === "retry");
   if (retry.length === 0 || now.some((row) => row.state === "running")) return null;
   const until = Math.min(...retry.map((row) => row.nextAt ?? 0));
-  return { for: "judge", until, text: `${list(retry.map((row) => name(row.nodeId)))} couldn't run: ${retry[0]!.error ?? "no reason was given"}. After about an hour of tries it is skipped with a note.` };
+  return { for: retry.every((row) => row.kind === "command") ? "command" : "judge", until, text: `${list(retry.map((row) => name(row.nodeId)))} couldn't run: ${retry[0]!.error ?? "no reason was given"}. After about an hour of tries it is skipped with a note.` };
 }

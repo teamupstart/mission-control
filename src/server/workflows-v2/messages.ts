@@ -10,6 +10,7 @@ import { workflowV2Ledger } from "../delivery-ledgers.ts";
 import { sessionMessages } from "../harness/index.ts";
 import { confirmReservedInjection, injectionFingerprint, releaseInjection, reserveInjection } from "../injections.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
+import { tailOf } from "./command-rows.ts";
 import { REPEATED } from "./instructions.ts";
 import { getWorkflowPolicy } from "./library.ts";
 import type { BindingRow, MessageRow, V2Store } from "./store.ts";
@@ -392,6 +393,13 @@ function render(input: FindingsInput, detail: number): string {
     shortened = true;
     return detail === 0 ? "" : `${text.slice(0, detail).trimEnd()}...`;
   };
+  /** The end of an output is where it says what went wrong. */
+  const end = (text: string): string => {
+    if (text.length <= detail) return text;
+    shortened = true;
+    return detail === 0 ? "" : `...${tailOf(text, detail)}`;
+  };
+  const indented = (text: string): string => `\n   ${text.replaceAll("\n", "\n   ")}`;
   // The first line names the run and the round, so this text is recognised as ours for good.
   const parts = [
     `[Mission Control review ${input.runId}, round ${input.round}]`,
@@ -402,9 +410,11 @@ function render(input: FindingsInput, detail: number): string {
     const findings = line.findings.map((finding, index) => {
       const place = finding.path ? ` (${finding.path}${finding.line ? `:${finding.line}` : ""})` : "";
       const text = finding.detail === finding.title ? "" : cut(finding.detail);
-      return `${index + 1}. ${finding.title}${place}${text ? `\n   ${text.replaceAll("\n", "\n   ")}` : ""}`;
+      const output = finding.output ? end(finding.output) : "";
+      return `${index + 1}. ${finding.title}${place}${text ? indented(text) : ""}${output ? `\n   It printed:${indented(output)}` : ""}`;
     });
-    const summary = line.summary && line.summary !== line.findings[0]?.detail ? cut(line.summary) : "";
+    const said = [line.findings[0]?.detail, `${line.findings.map((finding) => finding.title).join(". ")}.`];
+    const summary = line.summary && !said.includes(line.summary) ? cut(line.summary) : "";
     const feedback = line.feedback ? `The operator told this judge: ${line.feedback}` : "";
     parts.push([`## ${line.name}`, summary, ...findings, feedback].filter(Boolean).join("\n"));
   }

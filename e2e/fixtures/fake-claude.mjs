@@ -1069,6 +1069,17 @@ function headlessAnswer(prompt) {
     }
     return JSON.stringify({ verdict: "fail", summary: "Registration objection", requestedChanges: [{ basis: "coverage_registration", title: "Register coverage", rationale: "Missing coverage declaration", evidence: [{ kind: "goal", quote: "E2E coverage" }] }], confidence: 1 });
   }
+  // Local Inspector in a V2 run, recognised by the daemon's own words. It has a finding until the
+  // repair is in the diff, and then says by its fingerprint that the finding is gone.
+  if (prompt.includes("Reply with only one JSON object. It takes these fields:")) {
+    if (!prompt.includes(REPAIRED_TEXT)) {
+      return JSON.stringify({ summary: "One thing to fix", resolved: [], findings: [
+        { path: "work.txt", line: 1, severity: "major", title: "The file is only a first try", body: "It says so itself." },
+      ] });
+    }
+    const open = [...prompt.matchAll(/^- ([a-f0-9]+) - work\.txt:/gm)].map((match) => match[1]);
+    return JSON.stringify({ summary: "The finding is gone", findings: [], resolved: open });
+  }
   // Passes once the session's repair is in the work it is shown, so a spec that sees it pass has
   // seen a copy of the repaired checkout reach the judge.
   if (prompt.includes("E2E_PASS_WHEN_REPAIRED") && prompt.includes(REPAIRED_TEXT)) {

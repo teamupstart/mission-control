@@ -1,6 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Session } from "../../src/shared/types.ts";
+import type { UpdateWorkflowCommand } from "../../src/shared/protocol.ts";
+import type { WorkflowCheckSlot, WorkflowCommandView } from "../../src/shared/workflow.ts";
 import type { WorkflowV2RunDetails } from "../../src/shared/workflow-v2/details.ts";
 import { stagedGraph } from "../../test/helpers/workflow-v2-graph.ts";
 import { artifactsDir } from "./artifacts.ts";
@@ -14,27 +16,36 @@ export const V2_FAST = { MISSION_WORKFLOWS_V2_TIME_SCALE: "0.01" };
 
 export interface V2Workflow {
   name: string;
-  /** The judges, stage by stage: a name, and the marker the fake Claude answers it by. */
-  stages: Array<Array<{ name: string; marker: string }>>;
+  /** The members, stage by stage: a judge by its name and the marker the fake Claude answers it by, or a Command. */
+  stages: Array<Array<{ name: string; marker: string } | { slot: WorkflowCheckSlot }>>;
   maxRepairRounds?: number;
   judgeRepairPolicy?: { maxRounds: number; exhaustion: "skip" | "pause" };
   deliveryMode?: "live" | "preview";
 }
 
-/** Turn the preview on and let this repository be typed into. */
+/** Turn the preview on, let this repository be typed into, and let Commands run in it. */
 export async function allowV2(daemon: DaemonHandle): Promise<void> {
   await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, true);
-  await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+  await api(daemon, "/api/workflows/config", { liveEnabled: true, checksEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+}
+
+/** What the Library has for a Command, with these changes. */
+export async function setCommand(daemon: DaemonHandle, slot: WorkflowCheckSlot, change: Partial<UpdateWorkflowCommand>): Promise<void> {
+  const path = `/api/workflow-commands/${slot}`;
+  const command = await api(daemon, path) as WorkflowCommandView;
+  await api(daemon, path, { ...command, expectedRevision: command.revision, ...change }, "PUT");
 }
 
 /** A published V2 workflow, made through the routes the Library uses. Answers with its version id. */
 export async function publishV2(daemon: DaemonHandle, input: V2Workflow): Promise<string> {
   const judges = new Map<string, string>();
-  for (const { name, marker } of input.stages.flat()) {
+  for (const member of input.stages.flat()) {
+    if ("slot" in member) continue;
+    const { name, marker } = member;
     const persona = await api(daemon, "/api/personas", { name, guidanceMarkdown: `# ${name}\n\n${marker}` }) as { id: string };
     judges.set(name, persona.id);
   }
-  const graph = stagedGraph(input.stages.map((stage) => stage.map((judge) => judge.name)));
+  const graph = stagedGraph(input.stages.map((stage) => stage.map((member) => ("slot" in member ? { id: member.slot, kind: "check" as const, slot: member.slot } : member.name))));
   const created = await api(daemon, "/api/workflows", {
     name: input.name,
     engine: "v2",

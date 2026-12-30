@@ -1,12 +1,12 @@
-import type { WorkflowEdge } from "../../src/shared/workflow.ts";
+import type { WorkflowCheckSlot, WorkflowEdge } from "../../src/shared/workflow.ts";
 import type { WalkGraph } from "../../src/shared/workflow-v2/walk.ts";
 
 type Kind = WalkGraph["nodes"][number]["kind"];
-export type GraphMember = string | { id: string; kind: "persona" | "check" | "session_action" };
+export type GraphMember = string | { id: string; kind: "persona" | "check" | "session_action"; slot?: WorkflowCheckSlot };
 
 /** A workflow as the Library builds it: a stage of several shares a group, and a stage that fails returns to the Session. */
 export function stagedGraph(stages: GraphMember[][]): WalkGraph {
-  const nodes: Array<{ id: string; kind: Kind }> = [{ id: "session", kind: "session" }];
+  const nodes: Array<{ id: string; kind: Kind; slot?: WorkflowCheckSlot }> = [{ id: "session", kind: "session" }];
   const edges: WorkflowEdge[] = [];
   const edge = (source: string, sourcePort: WorkflowEdge["sourcePort"], target: string, targetPort: WorkflowEdge["targetPort"]): void => {
     edges.push({ id: `${source}-${sourcePort}-${target}`, source, sourcePort, target, targetPort });

@@ -1,7 +1,9 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
-import type { Handler } from "hono";
+import type { Context, Handler } from "hono";
 import { HOST, PORT } from "../config.ts";
+import { missionMcpCredential } from "../copilot/caller.ts";
+import { verifyScoutSubmissionCredential } from "../scouts/submission-auth.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { parseBody } from "../http-body.ts";
 import { resolveRepoRoot } from "../repos.ts";
@@ -143,6 +145,29 @@ export function workerRefusal(
     }
   }
   return null;
+}
+
+/**
+ * `workerRefusal` for a route an unregistered session calls, where the caller says who it is. A
+ * managed MCP caller also carries a signed credential. One that is present but does not verify is
+ * refused, never read as "no credential"; one that verifies and names a task is a worker; one that
+ * names only a session is that session, checked as any other. Only a request with no credential at
+ * all (a hand-started session, `mctl`) is judged by the `sessionId` and `cwd` it claims.
+ */
+export function callerWorkerRefusal(
+  deps: Pick<HomeDispatchDeps, "registry">,
+  c: Context,
+  claimed: { sessionId: string; cwd: string | undefined },
+): HomeSessionRefusal | null {
+  const credential = missionMcpCredential(c);
+  if (credential) {
+    const authority = verifyScoutSubmissionCredential(credential);
+    if (!authority) return deny("the caller's session credential did not verify");
+    if (authority.taskId) return workerDeny("this session's credential is bound to a Mission Control task");
+    const refused = authority.sessionId ? workerRefusal(deps, authority.sessionId, authority.cwd) : null;
+    if (refused) return refused;
+  }
+  return workerRefusal(deps, claimed.sessionId, claimed.cwd);
 }
 
 interface HomeSessionDbRow {

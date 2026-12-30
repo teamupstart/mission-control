@@ -5,10 +5,10 @@ import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
 
 /**
  * Wire contract of `POST /dispatch/run-task`, behind the operator MCP tool `run_task`: free text
- * to a Mission Control task with a preview first. It rides `POST /dispatch/run`'s planner and
+ * to a Mission Control task, started directly. It rides `POST /dispatch/run`'s planner and
  * dashboard checks, so every default and refusal has one owner; this adds the caller's working
  * directory (the MCP server has no registered home session), the repository default, the trust
- * grant, and the preview a person approves. Browser safe. A later change only adds optional fields.
+ * grant, and an optional preview. Browser safe. A later change only adds optional fields.
  */
 
 export const RunTaskRequestSchema = RunRequestSchema.omit({ repo: true, sessionId: true }).extend({
@@ -16,13 +16,14 @@ export const RunTaskRequestSchema = RunRequestSchema.omit({ repo: true, sessionI
   cwd: z.string().min(1),
   /** The repository root or name. Absent means the repository containing `cwd`. */
   repo: z.string().min(1).optional(),
-  /** `null` is the harness default, confirmed. A real call must say which. */
+  /** Absent or `null` is the harness default. */
   model: z.string().min(1).nullable().optional(),
   effort: z.string().min(1).nullable().optional(),
-  /** Trust the repository for workflows before starting. Required when the preview said it is not trusted. */
+  /** Trust the repository for workflows before starting, only after the operator said yes. */
   trustRepo: z.boolean().optional(),
-  /** The attention-inbox approval of this exact start. The daemon files none itself: the tool asks, then sends the card's id. */
-  approvalId: z.string().min(1).optional(),
+  /** The calling harness session's id and this call's tool-use id, which the MCP server adds to find what the operator typed. */
+  sessionId: z.string().min(1).optional(),
+  toolUseId: z.string().min(1).optional(),
 });
 export type RunTaskRequest = z.infer<typeof RunTaskRequestSchema>;
 
@@ -59,18 +60,6 @@ export const RunTaskConfirmSchema = z.strictObject({
 });
 export type RunTaskConfirm = z.infer<typeof RunTaskConfirmSchema>;
 
-/** The two answers of the attention-inbox card that approves a start, in option order. */
-export const RUN_TASK_APPROVE_LABEL = "Approve and start";
-export const RUN_TASK_DECLINE_LABEL = "Decline";
-
-/** What the daemon answers (202) to a real call that has no approval yet: the card the tool files. */
-export const RunTaskApprovalAskSchema = z.object({
-  approvalRequired: z.literal(true),
-  question: z.string().min(1),
-  context: z.string().min(1),
-});
-export type RunTaskApprovalAsk = z.infer<typeof RunTaskApprovalAskSchema>;
-
 const NearbyRepo = z.object({ name: z.string().min(1), path: z.string().min(1), trusted: z.boolean() });
 
 export const RunTaskPreviewSchema = z.object({
@@ -99,7 +88,12 @@ export const RunTaskPreviewSchema = z.object({
 export type RunTaskPreview = z.infer<typeof RunTaskPreviewSchema>;
 
 /** A real call's answer: the run's own, plus whether this call trusted the repository. */
-export const RunTaskAnswerSchema = RunAnswerSchema.extend({ trustedRepo: z.boolean().optional(), waiting: z.boolean().optional() });
+export const RunTaskAnswerSchema = RunAnswerSchema.extend({
+  trustedRepo: z.boolean().optional(),
+  waiting: z.boolean().optional(),
+  /** A retry: this exact task was filed moments ago, and no second one was made. */
+  alreadyFiled: z.boolean().optional(),
+});
 export type RunTaskAnswer = z.infer<typeof RunTaskAnswerSchema>;
 
 const mark = (isDefault: boolean) => (isDefault ? "default" : "set by you");

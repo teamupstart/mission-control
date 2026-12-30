@@ -1318,7 +1318,7 @@ see one. The daemon then refuses `POST /api/tasks/:id/dispatch` and `/assign` fo
 item **unless the request explicitly claims an override** - which the dashboard's own
 buttons do, and Foreman never does.
 
-`run_task` is the operator door for free text: it previews, then starts a task through the same planner as the command line. See [the `run_task` MCP tool](headless-mode.md#the-run_task-mcp-tool).
+`run_task` is the operator door for free text: it starts a task through the same planner as the command line. See [the `run_task` MCP tool](headless-mode.md#the-run_task-mcp-tool).
 
 An agent calling Mission MCP's `dispatch_task` can also explicitly set `overrideDisabled: true`
 to launch a parked task. Chat pre-approves this tool, including that option: the disabled switch

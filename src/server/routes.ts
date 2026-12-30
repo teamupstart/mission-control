@@ -6939,7 +6939,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, McpPlanPublicationSchema.merge(PlanContextInputSchema));
     if (!parsed.ok) return parsed.res;
     const session = registry.findSessionByEnv(parsed.data.env, parsed.data.sessionId, parsed.data.cwd);
-    if (!session) return c.json({ error: "Managed plans require a registered Mission Control session; launch or register this session first" }, 403);
+    if (!session) return c.json({ error: "Managed plans are available to sessions Mission Control launched or tracks" }, 403);
     try { return c.json(await planContext(planAuthority(registry, session, parsed.data.repoSlot))); }
     catch (error) { return planFailure(c, error); }
   });

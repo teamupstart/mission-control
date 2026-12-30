@@ -157,6 +157,12 @@ const CREATE_VERB = /\b(?:create|add|file|open|make|raise|log|set\s+up)\b/i;
 const TASK_NOUN = /\b(?:tasks?|tickets?|jobs?|to-?dos?|sub-?agents?)\b(?!\s+(?:view|list|page|tab|column|card|panel|filter|detail|row|menu|field|button|table|board|sidebar|drawer|modal))/i;
 /** `ship` and `scout` also ask for a task, but only said as an order: "Ship this in Mission Control", never a question about shipping. */
 const ORDER_VERB = /\b(?:ship|scout)\b/i;
+/** A filing verb that points at work already on the table: "add this", "create them". */
+const FILES_THAT = /\b(?:create|add|file|log|raise|put)\s+(?:this|that|these|those|it|them)\b/i;
+/** Words that say to run the work, not only to file it: "and start it", "run these". With the start-now phrases, they outrank a filing verb. */
+const RUNS_THAT = /\b(?:run|start|launch|kick\s+off|fire\s+off|dispatch)\s+(?:it|this|that|these|those|them)\b/i;
+/** A sentence that is nothing but the order to run it, which may follow the sentence that filed it: "Run it now." */
+const ONLY_A_RUN_ORDER = /^\W*(?:(?:and|then|please|also)\s+)*(?:run|start|launch)\s+(?:it|this|that|these|those|them)(?:\s+(?:now|immediately|please))*\W*$/i;
 /** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
 const ASKS = /\?\s*$|^\W*(?:what|when|where|why|how|which|who|does|do|did|is|are|was|were|can|could|will|would|should|if|whether|explain|tell me|describe)\b|\b(?:when|if|whether|what happens)\b/i;
 const WORD = /[\p{L}\p{N}_'-]+/gu;
@@ -165,9 +171,12 @@ const WORD = /[\p{L}\p{N}_'-]+/gu;
 const BACKLOG_NAMED = new RegExp(
   // A preposition after a state word is a report, not a destination: "nothing is in the backlog".
   String.raw`(?<!\b(?:is|are|was|were|nothing|not|already)\s)\b(?:to|in|into|on|onto)\s+(?:(?:the|my|our)\s+)?(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b(?!\s+(?:view|page|tab|column|ui|screen|code|logic|bugs?|issues?|filters?|list|panel))` +
-    String.raw`|\bbacklog\s+(?:tasks?|items?|tickets?|it|this|that)\b|\bsave\b[^.!?]*\bfor\s+later\b|\bshelv(?:e|es|ed|ing)\b|\b(?:queue|park)\s+(?:it|this|that|these|them|up|a|an|the|my)\b`,
+    String.raw`|\bbacklog\s+(?:tasks?|items?|tickets?|it|this|that)\b|\bsave\b[^.!?]*\bfor\s+later\b|\bshelv(?:e|es|ed|ing)\b|\b(?:queue|park)\s+(?:it|this|that|these|them|up|a|an|the|my)\b` +
+    String.raw`|(?<!\b(?:not|don'?t|never)\s+)\bsave\s+(?:it|this|that|these|them)\b`,
   "i",
 );
+/** "Add this but don't start it": the operator ruled the start out. */
+const NOT_STARTED = /\b(?:don'?t|do not)\s+(?:start|run|launch)\s+(?:it|this|that|these|them|anything)\b/i;
 /** A backlog phrase the operator rules out: "instead of saving it to the backlog", "not the backlog", "don't shelve it". */
 const NEGATED_BACKLOG = /\b(?:instead of|rather than)\b[^.!?,;]*\bbacklog\b|\bnot\s+(?:(?:to|in|into|on|onto)\s+)?(?:the|my|our)\s+(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b|\b(?:don'?t|do not)\s+(?:shelve|save|queue|park)\b(?![^.!?]*\b(?:yet|for now)\b)/i;
 /** A reply that asks to start now, or to leave the backlog. "No need to start it now" declines the start, so a negation before the verb does not count. */
@@ -222,9 +231,14 @@ function withoutQuotedText(prompt: string): string {
     }
     if (!/^\s*>/.test(line)) kept.push(line);
   }
+  // Pasted blocks are not the operator's words.
+  const own = kept.join("\n").replace(/<pasted_content\b[^>]*>[\s\S]*?(?:<\/pasted_content\b[^>]*>|$)/g, " ");
   // Inline code opens and closes with backtick runs of equal length; an unmatched run stays as text.
-  return kept.join("\n").replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, " ");
+  return own.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, " ");
 }
+
+/** Whether the person's own words mention Mission Control at all, quoted, fenced and pasted text aside. */
+export const mentionsMissionControl = (prompt: string): boolean => new RegExp(NAMES_MISSION_CONTROL.source, "i").test(withoutQuotedText(prompt));
 
 /** Whether a name is handed work: it follows in/into/to/via/through (and an article), an ask-style verb, or it opens the sentence as an address. */
 function addressed(sentence: string, start: number, end: number): boolean {
@@ -254,8 +268,18 @@ function clauseOf(sentence: string, start: number, end: number): string {
   return sentence.slice(from, to);
 }
 
+/**
+ * Whether the clause's first request is to file work ("add this", "create a task") with no words that
+ * say to run it. That could mean start or save, so the task is saved.
+ */
+function onlyFiles(sentence: string, clause: string): boolean {
+  const at = (pattern: RegExp) => pattern.exec(clause)?.index ?? Infinity;
+  const filing = Math.min(at(FILES_THAT), TASK_NOUN.test(clause) ? at(CREATE_VERB) : Infinity);
+  return filing < Math.min(at(WORK_VERB), at(ORDER_VERB)) && !RUNS_THAT.test(sentence) && !START_NOW.test(sentence);
+}
+
 /** Whether a sentence asks to run or to save for later: the first name that is a destination decides, whatever its distance from the verb. */
-function sentenceIntent(sentence: string): DispatchIntent | null {
+function sentenceIntent(sentence: string, ordersARun: boolean): DispatchIntent | null {
   for (const name of sentence.matchAll(NAMES_MISSION_CONTROL)) {
     const start = name.index;
     const end = start + name[0].length;
@@ -263,9 +287,11 @@ function sentenceIntent(sentence: string): DispatchIntent | null {
     if (!addressed(sentence, start, end) || APP_PART.test(after) || /^['\u2019]s\s+(?!backlog)/i.test(after)) continue;
     const clause = clauseOf(sentence, start, end);
     if (INSTRUCTION_QUESTION.test(clause)) continue;
-    if (asksBacklog(clause)) return "backlog";
-    const asks = WORK_VERB.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
+    // "but don't start it" sits in its own clause, so the whole sentence is read for it.
+    if (asksBacklog(clause) || NOT_STARTED.test(sentence)) return "backlog";
+    const asks = WORK_VERB.test(clause) || FILES_THAT.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
+    if (!ordersARun && onlyFiles(sentence, clause)) return "backlog";
     // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
     // instruction. Both are read in the clause that names Mission Control, so the task's own description
     // ("fix the error shown when the client reconnects later") cannot change when it starts.
@@ -293,9 +319,25 @@ function sentenceIntent(sentence: string): DispatchIntent | null {
  * home-session rules in `src/server/home-dispatch/sessions.ts` re-export it.
  */
 export function dispatchIntentFor(prompt: string): DispatchIntent | null {
-  const found = withoutQuotedText(prompt).split(/(?<=[.!?])(?=\s)|\n+/).map(sentenceIntent);
+  const sentences = withoutQuotedText(prompt).split(/(?<=[.!?])(?=\s)|\n+/);
+  const ordersARun = sentences.some((sentence) => ONLY_A_RUN_ORDER.test(sentence));
+  const found = sentences.map((sentence) => sentenceIntent(sentence, ordersARun));
   if (found.includes("backlog")) return "backlog";
   return found.includes("now") ? "now" : null;
+}
+
+/**
+ * When the typed messages, oldest first, ask for the work to start, or `null` when none of them says.
+ * A message naming Mission Control sets it; a later reply can change the timing. The daemon reads this
+ * so a save cannot start a task in a session that has no mod.
+ */
+export function requestedStartIn(messages: readonly string[]): DispatchIntent | null {
+  let mode: DispatchIntent | null = null;
+  for (const message of messages) {
+    const named = mentionsMissionControl(message) ? dispatchIntentFor(message) : null;
+    mode = named ?? (mode === null ? null : (startModeIn(withoutQuotedText(message)) ?? mode));
+  }
+  return mode;
 }
 
 /* -------------------------------------------------------------------- inbox (7.7) */

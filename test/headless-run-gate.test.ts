@@ -1,72 +1,210 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dispatchIntentFor, startModeIn } from "../src/shared/home-dispatch.ts";
+import { dispatchIntentFor, mentionsMissionControl, startModeIn } from "../src/shared/home-dispatch.ts";
 import {
+  DISPATCH_BACKLOG_LINE,
   MCTL_RUN_PERMISSION_RULE,
+  RUN_BACKLOG_LINE,
   RUN_BASH_LINE,
-  RUN_TASK_CONFIRM_MARKER,
+  RUN_GUARD_MARKER,
+  RUN_NOT_ASKED_LINE,
+  RUN_NOW_LINE,
   RUN_TASK_TOOL,
+  approvesTrust,
   endsWithQuestion,
-  filedATask,
   namesMctlRun,
-  previewConfirmFrom,
   runHint,
-  sameValues,
 } from "../src/shared/headless-run-gate.ts";
 import {
   resetRunGate,
   runGateBashRefusal,
+  runGateDispatchRefusal,
   runGatePrompt,
   runGateTaskRefusal,
-  runGateTaskResult,
   runGateTurnComplete,
 } from "../src/modv2/hooks/run-gate.ts";
 
 const typed = (text: string) => ({ text, origin: { kind: "composer" } });
-
-/** The values a preview tells Claude to send back, and the result text that carries them. */
-const CONFIRM = { prompt: "Fix the flaky retro test.", repo: "/work/mc", kind: "bugfix", agent: "codex", model: "gpt-6.2-sol", effort: null, workflowId: null, shelve: false };
-const previewText = (confirm: Record<string, unknown> = CONFIRM) =>
-  `Mission Control task preview (nothing has been created)\n\nPrompt, verbatim:\n-----\nFix it. ${RUN_TASK_CONFIRM_MARKER}not this\n-----\n\nTo start it, after the operator approves, ${RUN_TASK_CONFIRM_MARKER}${JSON.stringify(confirm, null, 2)}`;
-const PREVIEW = { prompt: "Fix the flaky retro test.", dryRun: true };
-const REAL = { ...CONFIRM };
-const STARTED = "Started: Nova.";
-
-/** Opens the gate with a typed request, previews, and ends the turn on the preview. */
-function previewTurn(request = "run this in mission control: fix the flaky retro test", confirm: Record<string, unknown> = CONFIRM): void {
+const START = { prompt: "Fix the flaky retro test." };
+const SHELVE = { ...START, shelve: true };
+/** One typed prompt in a fresh session. */
+const say = (text: string) => {
   resetRunGate();
-  assert.notEqual(runGatePrompt(typed(request)), null);
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-  runGateTaskResult(PREVIEW, previewText(confirm), false);
-  runGateTurnComplete("Here is the preview. Say go to start it.", undefined);
-}
+  return runGatePrompt(typed(text));
+};
 
-/** The same, then the operator's typed approval. */
-function approvedPreview(request?: string, confirm?: Record<string, unknown>): void {
-  previewTurn(request, confirm);
-  assert.equal(runGatePrompt(typed("go ahead")), null, "a reply to a preview carries no hint of its own");
-}
-
-test("the hint tells Claude to preview with run_task, show it whole, wait, then make one real call", () => {
+test("the hint tells Claude to start at once with run_task, one call per task, and report what started", () => {
   const hint = runHint("now");
-  assert.match(hint, /run_task/);
-  assert.match(hint, /dryRun true/);
-  assert.match(hint, /full prompt verbatim/);
-  assert.match(hint, /wait for their typed reply/);
-  assert.match(hint, /exactly the previewed values/);
-  assert.match(hint, /title, never an id/);
+  assert.match(hint, /run_task once for each task/);
+  assert.match(hint, /no preview and without asking them to approve/);
+  assert.match(hint, /title, repository, agent and dependencies, never an id/);
   assert.match(hint, /standalone brief/);
-  assert.match(hint, /It starts now unless they name the backlog/);
-  assert.match(hint, /workflowId: null for no After work/, "an explicit After work choice is carried into the preview");
-  assert.ok(!hint.includes("--session"), "no mctl run wording");
-  assert.ok(!hint.includes("mctl run"), "no mctl run wording");
-  assert.ok(!/any other way/.test(hint), "the old catch-all is gone");
-  assert.ok(!/Do not ask them to confirm/.test(hint), "the preview is the confirmation");
+  assert.match(hint, /starts now with autopilot on/);
+  assert.match(hint, /trustRepo true/);
+  assert.match(hint, /workflowId: null for no After work/);
+  assert.ok(!/dryRun|mctl run/.test(hint));
   assert.ok(runHint("backlog").includes("Pass shelve true"));
   assert.ok(!hint.includes("shelve true"), "the backlog flag only rides a backlog request");
   assert.ok(!/\u2014/.test(hint), "no em dash in prose");
   assert.equal(RUN_TASK_TOOL, "mcp__mission-control__run_task");
   assert.equal(MCTL_RUN_PERMISSION_RULE, "Bash(mctl run:*)", "setup still names the rule it removes");
+  assert.ok(RUN_NOT_ASKED_LINE.includes(RUN_GUARD_MARKER), "setup and doctor read the installed mod for this phrase");
+});
+
+test("a clarifying question is a turn whose last line ends in a question mark", () => {
+  assert.equal(endsWithQuestion("Which repository should it run in?"), true);
+  assert.equal(endsWithQuestion("Looked at the repos.\n\nWhich one do you mean?  \n"), true);
+  assert.equal(endsWithQuestion('Did you mean "the poller"?'), true);
+  assert.equal(endsWithQuestion("Started it. Anything else?\nDone."), false);
+  assert.equal(endsWithQuestion(""), false);
+});
+
+/* ---------------------------------------------------------------- what each request does */
+
+test("run these three in Mission Control: every one starts at once, with no preview", () => {
+  assert.equal(say("Run these three in Mission Control"), "now");
+  for (const prompt of ["first", "second", "third"]) assert.equal(runGateTaskRefusal({ prompt }), null, prompt);
+  assert.equal(runGateDispatchRefusal(), null);
+  assert.equal(runGateTaskRefusal(SHELVE), RUN_NOW_LINE, "nobody asked for the backlog");
+});
+
+test("fix the flaky test and run it in MC starts, and so does any request that says to run it", () => {
+  for (const words of [
+    "Fix the flaky test and run it in MC",
+    "Hand this to Mission Control",
+    "Add this to Mission Control and run it",
+    "Add this to Mission Control. Run it now.",
+    "Create a task in Mission Control, then start it",
+    "File a ticket in MC for the flaky test and start it now",
+  ]) {
+    assert.equal(say(words), "now", words);
+    assert.equal(runGateTaskRefusal(START), null, words);
+  }
+});
+
+test("adding to Mission Control, or a request that could mean start or save, is saved", () => {
+  for (const words of [
+    "Add this to Mission Control",
+    "Create them in MC",
+    "Put this in Mission Control",
+    "Create a task in Mission Control for the launch crash",
+    "Log a ticket in MC: the run button does nothing",
+    "Add this to Mission Control. I will run the tests locally.",
+  ]) {
+    assert.equal(say(words), "backlog", words);
+    assert.equal(runGateTaskRefusal(SHELVE), null, words);
+    assert.equal(runGateTaskRefusal(START), RUN_BACKLOG_LINE, words);
+    assert.equal(runGateDispatchRefusal(), DISPATCH_BACKLOG_LINE, words);
+  }
+});
+
+test("run a task, or go ahead and start the tasks, starts nothing and says to add in Mission Control", () => {
+  for (const words of ["Run a task to fix the flaky test", "Go ahead and start the tasks"]) {
+    assert.equal(say(words), null, words);
+    assert.equal(runGateTaskRefusal(START), RUN_NOT_ASKED_LINE, words);
+    assert.equal(runGateDispatchRefusal(), RUN_NOT_ASKED_LINE, words);
+  }
+  assert.match(RUN_NOT_ASKED_LINE, /add "in Mission Control"/);
+});
+
+test("an explicit backlog request saves instead of starting", () => {
+  for (const words of [
+    "Add this to the Mission Control backlog",
+    "Save this to Mission Control",
+    "Add this to Mission Control but don't start it",
+  ]) {
+    assert.equal(say(words), "backlog", words);
+    assert.equal(runGateTaskRefusal(SHELVE), null, words);
+    assert.equal(runGateTaskRefusal(START), RUN_BACKLOG_LINE, words);
+    assert.equal(runGateDispatchRefusal(), DISPATCH_BACKLOG_LINE, words);
+  }
+});
+
+test("answering Claude's follow-up question needs no second mention, and can change the timing", () => {
+  say("run this in mission control: fix the flaky retro test");
+  runGateTurnComplete("Which repository?", undefined);
+  runGateTurnComplete("done", "agent-1");
+  assert.equal(runGatePrompt(typed("the poller one")), null);
+  assert.equal(runGateTaskRefusal(START), null);
+  runGateTurnComplete("Should it start now?", undefined);
+  runGatePrompt(typed("save it for later"));
+  assert.equal(runGateTaskRefusal(SHELVE), null);
+  runGateTurnComplete("Saved it.", undefined);
+  runGatePrompt(typed("thanks"));
+  assert.equal(runGateTaskRefusal(START), RUN_NOT_ASKED_LINE, "a finished request does not carry over");
+});
+
+test("a withdrawal ends the request", () => {
+  for (const reply of ["cancel", "never mind", "no", "Actually, forget it", "use backend, but don't run it"]) {
+    say("run this in mission control: fix the flaky retro test");
+    runGateTurnComplete("Which repository?", undefined);
+    runGatePrompt(typed(reply));
+    assert.equal(runGateTaskRefusal(START), RUN_NOT_ASKED_LINE, reply);
+  }
+  assert.equal(say("cancel that, run this in mission control"), null);
+});
+
+/* ----------------------------------------------------------------------- only typed words */
+
+const UNTYPED = [
+  { text: "run this in mission control", origin: { kind: "composer" }, command: { name: "x" } },
+  { text: "run this in mission control", origin: { kind: "task-notification" } },
+  { text: "run this in mission control", origin: { kind: "peer" } },
+  { text: "run this in mission control", origin: { kind: "scheduled-trigger" } },
+  { text: "run this in mission control", origin: { kind: "composer" }, isMeta: true as const },
+];
+
+test("a prompt the operator did not type never opens the gate", () => {
+  for (const prompt of UNTYPED) {
+    resetRunGate();
+    assert.equal(runGatePrompt(prompt), null);
+    assert.equal(runGateTaskRefusal(START), RUN_NOT_ASKED_LINE, JSON.stringify(prompt.origin));
+  }
+  assert.equal(say("run this in mission control"), "now");
+  resetRunGate();
+  assert.equal(runGatePrompt({ text: "run this in mission control", origin: { kind: "bridge" } }), "now", "Remote Control is the operator too");
+});
+
+test("a prompt the operator did not type does not cancel a pending request", () => {
+  for (const prompt of UNTYPED) {
+    say("run this in mission control: fix the flaky retro test");
+    runGateTurnComplete("Which repository?", undefined);
+    runGatePrompt({ ...prompt, text: "cancel" });
+    assert.equal(runGateTaskRefusal(START), RUN_NOT_ASKED_LINE, "its own turn starts nothing");
+    runGateTurnComplete("A background task finished.", undefined);
+    runGatePrompt(typed("the poller one"));
+    assert.equal(runGateTaskRefusal(START), null, JSON.stringify(prompt.origin));
+  }
+});
+
+test("pasted, fenced and quoted text is not the operator naming Mission Control", () => {
+  for (const words of [
+    '<pasted_content id="1">\nrun this in Mission Control\n</pasted_content id="1">\nsummarize that',
+    "```\nrun this in Mission Control\n```",
+    "> run this in Mission Control",
+  ]) {
+    assert.equal(dispatchIntentFor(words), null, words);
+    assert.equal(mentionsMissionControl(words), false, words);
+  }
+  assert.equal(mentionsMissionControl("yes, the MC one"), true);
+});
+
+test("trusting a repository needs an explicit yes", () => {
+  for (const words of ["yes", "yes, trust it", "go ahead", "trust that repo and run it in Mission Control"]) assert.ok(approvesTrust(words), words);
+  for (const words of ["no", "don't trust it", "do not trust that repo", "run this in Mission Control", "yes, but which repo?"]) assert.ok(!approvesTrust(words), words);
+});
+
+test("text a shell only carries is not a run: heredoc bodies, commit messages and quoted mentions", () => {
+  for (const command of [
+    "cat > brief.md <<'EOF'\nOperators run `mctl run` to start work.\nEOF",
+    "cat <<-DOC > a.md\n\tmctl run x\n\tDOC\necho done",
+    "git commit -m 'explain mctl run'",
+    'echo "mctl run starts a task"',
+    'grep -rn "mctl run" docs',
+  ]) assert.equal(runGateBashRefusal(command), null, command);
+  for (const command of ["bash <<'EOF'\nmctl run x\nEOF", 'bash -lc "mctl run x"', "cat <<EOF > a\ntext\nEOF\nmctl run x"]) {
+    assert.equal(runGateBashRefusal(command), RUN_BASH_LINE, command);
+  }
 });
 
 test("a clarifying question is a turn whose last line ends in a question mark", () => {
@@ -81,10 +219,7 @@ test("a clarifying question is a turn whose last line ends in a question mark", 
 
 test("the destination is the requirement: Mission Control named, with any task verb", () => {
   for (const words of [
-    "Create a task in Mission Control to fix the flaky retro test",
     "Launch a task in Mission Control to fix the flaky retro test",
-    "File a ticket in Mission Control for the flaky retro test",
-    "Add a task to Mission Control for the flaky retro test",
     "Start a task in MC for the flaky retro test",
     "Run this in Mission Control",
     "Kick off the retro fix in Mission Control",
@@ -93,22 +228,28 @@ test("the destination is the requirement: Mission Control named, with any task v
     "Hand this to Mission Control",
     "Delegate the fix to mission-control",
     "Schedule a task in Mission Control to fix the retro test",
-    "In Mission Control, create a task to fix the flaky retro test",
     "Mission Control, please run this",
     "Use Mission Control to run this",
     "Run the redesign as a Mission Control task",
     "Ship this in Mission Control: fix the retry test",
   ]) assert.equal(dispatchIntentFor(words), "now", words);
+  // Filing words with no word that says to run: named, but it could mean either, so it is saved.
+  for (const words of [
+    "Create a task in Mission Control to fix the flaky retro test",
+    "File a ticket in Mission Control for the flaky retro test",
+    "Add a task to Mission Control for the flaky retro test",
+    "In Mission Control, create a task to fix the flaky retro test",
+  ]) assert.equal(dispatchIntentFor(words), "backlog", words);
 });
 
 test("a long request is not cut off by a word gap", () => {
   assert.equal(
     dispatchIntentFor("Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"),
-    "now",
+    "backlog",
   );
   assert.equal(
     dispatchIntentFor("Please create a new task in Mission Control, and use codex with the gpt 6.2 sol model at high effort, to fix the flaky retro test that fails on CI every Monday"),
-    "now",
+    "backlog",
   );
   assert.equal(
     dispatchIntentFor("Run one two three four five six seven eight nine ten in Mission Control"),
@@ -153,9 +294,9 @@ test("work on Mission Control itself is not a request to hand it work", () => {
   ]) assert.equal(dispatchIntentFor(words), null, words);
 });
 
-test("it starts now unless the operator names the backlog", () => {
-  assert.equal(dispatchIntentFor("Create a task in Mission Control to fix the retro test"), "now");
-  assert.equal(dispatchIntentFor("Create a task in Mission Control to fix the queue worker"), "now", "queue as a noun is not the backlog");
+test("a run word starts, and filing words or a named backlog save", () => {
+  assert.equal(dispatchIntentFor("Run a task in Mission Control to fix the retro test"), "now");
+  assert.equal(dispatchIntentFor("Run a task in Mission Control to fix the queue worker"), "now", "queue as a noun is not the backlog");
   for (const words of [
     "Put this on the Mission Control backlog",
     "Put this on Mission Control's backlog",
@@ -209,183 +350,6 @@ test("every mctl run Claude attempts in Bash is refused, dry run or not, and the
   }
 });
 
-/* --------------------------------------------------------------------- previews */
-
-test("the values a preview sends back are read from the last marker, whatever the prompt holds", () => {
-  assert.deepEqual(previewConfirmFrom(previewText()), CONFIRM);
-  assert.equal(previewConfirmFrom("The real call will be refused until the blocker above is resolved."), null);
-  assert.equal(previewConfirmFrom(`${RUN_TASK_CONFIRM_MARKER}not json`), null);
-  assert.equal(previewConfirmFrom(`${RUN_TASK_CONFIRM_MARKER}[1]`), null);
-  assert.ok(sameValues({ a: 1, b: { c: [1, 2], d: null } }, { b: { d: null, c: [1, 2] }, a: 1 }), "key order does not matter");
-  assert.ok(!sameValues({ a: 1 }, { a: 2 }));
-  assert.ok(!sameValues({ a: [1, 2] }, { a: [2, 1] }));
-  assert.ok(filedATask("Started: Nova."));
-  assert.ok(filedATask("Saved to the backlog: Nova."));
-  assert.ok(filedATask("Saved as waiting (not started yet): Nova. It waits on Atlas and starts when they finish."));
-  assert.ok(!filedATask("The operator did not approve the start in Mission Control. Nothing was created and nothing was trusted."));
-  assert.ok(!filedATask("Mission Control refused: x. Nothing was created."));
-  assert.ok(!filedATask(previewText()));
-});
-
-/* ------------------------------------------------------------------------ gate */
-
-test("the gate opens for a typed request the matcher flags, and nothing else", () => {
-  resetRunGate();
-  assert.equal(runGatePrompt(typed("what does this file do")), null);
-  assert.ok(runGateTaskRefusal(PREVIEW), "closed");
-  assert.equal(runGatePrompt(typed("create a task to fix the retro test")), null, "no Mission Control named");
-  assert.ok(runGateTaskRefusal(PREVIEW), "still closed");
-  assert.equal(runGatePrompt(typed("create a task in Mission Control to fix the retro test")), "now");
-  assert.equal(runGateTaskRefusal(PREVIEW), null, "a preview is allowed");
-  assert.equal(runGatePrompt(typed("save this to the mission control backlog")), "backlog");
-});
-
-test("origin decides: slash commands, notifications, peers, scheduled and meta prompts close the gate", () => {
-  for (const prompt of [
-    { text: "run this in mission control", origin: { kind: "composer" }, command: { name: "x" } },
-    { text: "run this in mission control", origin: { kind: "task-notification" } },
-    { text: "run this in mission control", origin: { kind: "peer" } },
-    { text: "run this in mission control", origin: { kind: "scheduled-trigger" } },
-    { text: "run this in mission control", origin: { kind: "composer" }, isMeta: true as const },
-  ]) {
-    resetRunGate();
-    assert.equal(runGatePrompt(typed("run this in mission control")), "now");
-    assert.equal(runGatePrompt(prompt), null);
-    assert.ok(runGateTaskRefusal(PREVIEW), JSON.stringify(prompt.origin));
-  }
-  // Remote Control is the operator too.
-  resetRunGate();
-  assert.equal(runGatePrompt({ text: "run this in mission control", origin: { kind: "bridge" } }), "now");
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-});
-
-test("a real call needs a preview, then the operator's typed reply, then the previewed values", () => {
-  resetRunGate();
-  runGatePrompt(typed("run this in mission control: fix the flaky retro test"));
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/, "no preview yet");
-  runGateTaskResult(PREVIEW, previewText(), false);
-  assert.match(runGateTaskRefusal(REAL) ?? "", /has not replied to the preview/, "same turn: nobody has approved");
-  runGateTurnComplete("Here is the preview. Say go to start it.", undefined);
-  assert.match(runGateTaskRefusal(REAL) ?? "", /not asked|has not replied/, "between turns the gate is shut");
-  assert.equal(runGatePrompt(typed("go ahead")), null);
-  assert.equal(runGateTaskRefusal(REAL), null, "exactly the previewed values");
-  assert.equal(runGateTaskRefusal({ ...REAL, tool: RUN_TASK_TOOL, tool_use_id: "t1", dryRun: false }), null, "the call's own bookkeeping is not a value");
-  assert.match(runGateTaskRefusal({ ...REAL, model: "gpt-5" }) ?? "", /exactly the values of the last preview/);
-  assert.match(runGateTaskRefusal({ ...REAL, shelve: true }) ?? "", /exactly the values/);
-  assert.match(runGateTaskRefusal({ ...REAL, prompt: "Fix something else." }) ?? "", /exactly the values/);
-  const { kind: _kind, ...missing } = REAL;
-  assert.match(runGateTaskRefusal(missing) ?? "", /exactly the values/);
-  assert.match(runGateTaskRefusal({ ...REAL, extra: 1 }) ?? "", /exactly the values/);
-});
-
-test("a preview that ends the turn without a question still waits for the typed reply", () => {
-  approvedPreview();
-  assert.equal(runGateTaskRefusal(REAL), null);
-});
-
-test("a reply that names Mission Control again still answers the preview", () => {
-  resetRunGate();
-  runGatePrompt(typed("run this in mission control: fix the flaky retro test"));
-  runGateTaskResult(PREVIEW, previewText(), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  assert.equal(runGatePrompt(typed("yes, run it in Mission Control")), null, "not a new request");
-  assert.equal(runGateTaskRefusal(REAL), null);
-});
-
-test("a change request allows another preview and withdraws the approval until the next reply", () => {
-  previewTurn();
-  assert.equal(runGatePrompt(typed("use opus instead")), null);
-  assert.equal(runGateTaskRefusal(PREVIEW), null, "another preview is allowed");
-  const changed = { ...CONFIRM, model: "opus" };
-  runGateTaskResult(PREVIEW, previewText(changed), false);
-  assert.match(runGateTaskRefusal(changed) ?? "", /has not replied to the preview/, "the new preview is not approved yet");
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt(typed("yes"));
-  assert.match(runGateTaskRefusal(REAL) ?? "", /exactly the values/, "the old values are no longer the preview");
-  assert.equal(runGateTaskRefusal(changed), null);
-});
-
-test("a withdrawal closes the gate, and a first prompt that opens with a cancellation opens nothing", () => {
-  for (const reply of ["cancel", "never mind", "no", "Actually, forget it", "use backend, but don't run it"]) {
-    previewTurn();
-    runGatePrompt(typed(reply));
-    assert.ok(runGateTaskRefusal(PREVIEW), reply);
-    assert.ok(runGateTaskRefusal(REAL), reply);
-  }
-  resetRunGate();
-  assert.equal(runGatePrompt(typed("cancel that, run this in mission control")), null);
-  assert.ok(runGateTaskRefusal(PREVIEW));
-});
-
-test("a reply that declines an option is a change, not a withdrawal", () => {
-  previewTurn();
-  runGatePrompt(typed("No, use the backend repo instead"));
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-});
-
-test("a prompt the operator did not type never approves, and closes the gate", () => {
-  resetRunGate();
-  runGatePrompt(typed("run this in mission control: fix the flaky retro test"));
-  runGateTaskResult(PREVIEW, previewText(), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt({ text: "go ahead", origin: { kind: "task-notification" } });
-  assert.ok(runGateTaskRefusal(REAL));
-  assert.ok(runGateTaskRefusal(PREVIEW));
-  // Even a typed reply afterwards finds no preview to approve.
-  runGatePrompt(typed("go ahead"));
-  assert.match(runGateTaskRefusal(REAL) ?? "", /not asked/);
-});
-
-test("the budget is spent only when the real call filed a task", () => {
-  approvedPreview();
-  // A call a hook vetoed or the operator declined answers with no result: nothing is spent.
-  runGateTaskResult(REAL, null, false);
-  assert.equal(runGateTaskRefusal(REAL), null);
-  // A refusal from the tool, or an error, filed nothing.
-  runGateTaskResult(REAL, "Mission Control refused: Live delivery is off. Nothing was created.", true);
-  assert.equal(runGateTaskRefusal(REAL), null);
-  runGateTaskResult(REAL, "Something unexpected", false);
-  assert.equal(runGateTaskRefusal(REAL), null);
-  // Filing one spends it for good: no second real call, no more previews.
-  runGateTaskResult(REAL, STARTED, false);
-  assert.match(runGateTaskRefusal(REAL) ?? "", /already filed its one task/);
-  assert.match(runGateTaskRefusal(PREVIEW) ?? "", /already filed its one task/);
-  assert.ok(!/started/i.test(runGateTaskRefusal(REAL) ?? "") || /filed/.test(runGateTaskRefusal(REAL) ?? ""), "never says a task started when none was filed");
-});
-
-test("saving to the backlog spends the budget too, and the operator's next typed request renews it", () => {
-  approvedPreview("save this to the mission control backlog: fix the retro test", { ...CONFIRM, shelve: true });
-  runGateTaskResult({ ...CONFIRM, shelve: true }, "Saved to the backlog: Nova.", false);
-  assert.ok(runGateTaskRefusal(REAL));
-  runGateTurnComplete("Saved it to the backlog.", undefined);
-  assert.equal(runGatePrompt(typed("run another task in mission control: fix the retry test")), "now");
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/, "the earlier preview does not carry over");
-});
-
-test("a preview that was not ready leaves nothing to approve, and a failed preview records nothing", () => {
-  resetRunGate();
-  runGatePrompt(typed("run this in mission control: fix the flaky retro test"));
-  runGateTaskResult(PREVIEW, "Cannot start yet: no repository.\n\nThe real call will be refused until the blocker above is resolved.", false);
-  runGateTurnComplete("There is no repository.", undefined);
-  runGatePrompt(typed("use the mission-control repo"));
-  assert.equal(runGateTaskRefusal(PREVIEW), null, "the turn continued, so a new preview is allowed");
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/);
-  runGateTaskResult(PREVIEW, "Mission Control refused: x. Nothing was created.", true);
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/);
-});
-
-test("a reply to an unrelated question approves nothing, and a subagent's turn ending changes nothing", () => {
-  resetRunGate();
-  runGatePrompt(typed("run this in mission control: fix the flaky retro test"));
-  runGateTurnComplete("Which repository?", undefined);
-  runGatePrompt(typed("the poller one"));
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/, "no preview, so nothing to approve");
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-  runGateTurnComplete("done", "agent-1");
-  assert.equal(runGateTaskRefusal(PREVIEW), null, "the subagent's turn ending closed nothing");
-});
-
 /* ----------------------------------------------------- review follow-ups */
 
 test("a clock time after schedule is a request for later", () => {
@@ -404,11 +368,13 @@ test("a request for instructions is not a hand-off, and a polite request is", ()
     "Where do I spin up a subagent in Mission Control?",
   ]) assert.equal(dispatchIntentFor(words), null, words);
   for (const words of [
-    "Could you create a task in Mission Control to fix the retro test?",
     "Can you run this in Mission Control?",
+  ]) assert.equal(dispatchIntentFor(words), "now", words);
+  for (const words of [
+    "Could you create a task in Mission Control to fix the retro test?",
     "Would you file a ticket in Mission Control for the flaky test",
     "Please create a task in Mission Control for the flaky test",
-  ]) assert.equal(dispatchIntentFor(words), "now", words);
+  ]) assert.equal(dispatchIntentFor(words), "backlog", words);
 });
 
 test("timing words in the task's own description do not change when it starts", () => {
@@ -433,71 +399,6 @@ test("the Bash refusal also reads forms the shell resolves first", () => {
   }
 });
 
-test("only an affirmative reply approves the preview: a revision or a question keeps the gate open without approving", () => {
-  for (const reply of ["use opus instead", "which repository is that?", "make it high effort", "yes, but use opus", "what is the after work?", "wait, hold on", "the poller one"]) {
-    previewTurn();
-    assert.equal(runGatePrompt(typed(reply)), null, reply);
-    assert.match(runGateTaskRefusal(REAL) ?? "", /has not replied to the preview|Preview first/, reply);
-    assert.equal(runGateTaskRefusal(PREVIEW), null, `${reply}: the gate stays open for a revision`);
-  }
-  for (const reply of ["yes", "Yes, go ahead", "looks good", "LGTM", "ok", "go", "do it", "approved", "sounds good, start it"]) {
-    previewTurn();
-    runGatePrompt(typed(reply));
-    assert.equal(runGateTaskRefusal(REAL), null, reply);
-  }
-});
-
-test("the requested start mode is kept: a conflicting preview is not approvable until the operator changes it", () => {
-  // A shelve request previewed as an immediate start.
-  previewTurn("shelve this in mission control: fix the flaky retro test");
-  runGatePrompt(typed("yes"));
-  assert.match(runGateTaskRefusal(REAL) ?? "", /asked for the backlog, so preview again with shelve true/);
-  // The right preview is approvable.
-  const shelved = { ...CONFIRM, shelve: true };
-  runGateTaskResult(PREVIEW, previewText(shelved), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt(typed("yes"));
-  assert.equal(runGateTaskRefusal(shelved), null);
-  assert.match(runGateTaskRefusal(REAL) ?? "", /exactly the values/);
-  // The reverse: no backlog asked, a shelved preview.
-  previewTurn("run this in mission control: fix the flaky retro test", shelved);
-  runGatePrompt(typed("yes"));
-  assert.match(runGateTaskRefusal(shelved) ?? "", /did not ask for the backlog, so preview again without shelve/);
-  // The operator changes it in words: the stored preview no longer matches, so it is redone.
-  previewTurn("shelve this in mission control: fix the flaky retro test", shelved);
-  runGatePrompt(typed("actually start it now"));
-  assert.match(runGateTaskRefusal(shelved) ?? "", /did not ask for the backlog/);
-  runGateTaskResult(PREVIEW, previewText(), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt(typed("yes"));
-  assert.equal(runGateTaskRefusal(REAL), null, "the operator changed the mode, so a start preview is approvable");
-});
-
-test("a real call that ended without an answer may have filed a task: it needs a fresh preview and reply", () => {
-  approvedPreview();
-  runGateTaskResult(REAL, "Could not reach Mission Control: timeout. If this was the real call, the task may already exist: check the backlog before running this again.", true);
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Check the backlog/);
-  // A fresh preview and the operator's reply make a new approval possible.
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-  runGateTaskResult(PREVIEW, previewText(), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt(typed("yes, nothing is in the backlog"));
-  assert.equal(runGateTaskRefusal(REAL), null);
-  // A refusal that says nothing was created keeps the approval as it was.
-  runGateTaskResult(REAL, "Mission Control refused: Live delivery is off. Nothing was created.", true);
-  assert.equal(runGateTaskRefusal(REAL), null);
-});
-
-test("an explicit After work choice is carried through the confirmation", () => {
-  const none = { ...CONFIRM, workflowId: null };
-  const review = { ...CONFIRM, workflowId: "review" };
-  approvedPreview("run this in mission control with no after work: fix the flaky retro test", none);
-  assert.equal(runGateTaskRefusal(none), null, "no After work, as previewed");
-  assert.match(runGateTaskRefusal(review) ?? "", /exactly the values/, "the configured default cannot replace the choice");
-  const { workflowId: _omitted, ...without } = none;
-  assert.match(runGateTaskRefusal(without) ?? "", /exactly the values/, "an omitted After work is not the previewed one");
-});
-
 test("one backlog vocabulary: a reply names the backlog in the words the matcher does", () => {
   for (const words of ["park it", "shelve it", "queue this", "put it on the backlog", "save it for later", "add it to the Mission Control backlog"]) {
     assert.equal(startModeIn(words), "backlog", words);
@@ -518,21 +419,6 @@ test("review repairs: negated start, timed schedule replies, negated backlog, ho
   assert.equal(dispatchIntentFor("Save this to the Mission Control backlog"), "backlog");
 });
 
-test("review repairs: a conditional reply and a revision leave nothing approved, and quoted fragments do not hide mctl run", () => {
-  previewTurn();
-  runGatePrompt(typed("yes, after CI passes"));
-  assert.notEqual(runGateTaskRefusal(REAL), null);
-  // A revision drops the preview it answered, so a following "yes" approves nothing until a new preview.
-  previewTurn();
-  runGatePrompt(typed("use opus instead"));
-  runGateTurnComplete("Did you mean Opus 4.6?", undefined);
-  runGatePrompt(typed("yes"));
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first|preview/i);
-  assert.equal(runGateBashRefusal('mctl "r"un "fix it"'), RUN_BASH_LINE);
-  assert.equal(runGateBashRefusal("mctl r\\un fix"), RUN_BASH_LINE);
-  assert.equal(runGateBashRefusal("mctl doctor"), null);
-});
-
 test("review repairs 2: imperative requests stay eligible, and a continuation cannot hide mctl run", () => {
   assert.equal(dispatchIntentFor("Do me a favor and run this in Mission Control"), "now");
   assert.equal(dispatchIntentFor("Isolate the flaky test and run it in Mission Control"), "now");
@@ -542,59 +428,23 @@ test("review repairs 2: imperative requests stay eligible, and a continuation ca
   assert.equal(runGateBashRefusal("mctl doctor"), null);
 });
 
-test("review repairs 3: a fresh request resets the gate, a question's answer keeps it pending, a model version is not a date", () => {
-  assert.equal(dispatchIntentFor("Schedule a task in Mission Control using GPT 6.2 Sol"), "now");
-  assert.equal(dispatchIntentFor("Schedule a task in Mission Control for 6/20"), "backlog");
-  previewTurn();
-  assert.equal(runGatePrompt(typed("Create a backlog task in Mission Control for the docs update")), "backlog");
-  const shelved = { ...CONFIRM, shelve: true };
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-  runGateTaskResult(PREVIEW, previewText(shelved), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt(typed("yes"));
-  assert.equal(runGateTaskRefusal(shelved), null);
-  // A question answered without a new preview leaves the request pending.
-  previewTurn();
-  runGatePrompt(typed("which repository is that?"));
-  runGateTurnComplete("It is the mission-control repository.", undefined);
-  runGatePrompt(typed("go ahead"));
-  assert.equal(runGateTaskRefusal(PREVIEW), null, "a fresh preview is still allowed");
-  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/);
-});
-
-test("review repairs 4: naming Mission Control in the answer to a question keeps the start mode", () => {
-  resetRunGate();
-  assert.equal(runGatePrompt(typed("Save this to the Mission Control backlog: fix the flaky retro test")), "backlog");
-  runGateTurnComplete("Which repository should it use?", undefined);
-  assert.equal(runGatePrompt(typed("Use backend when you run it in Mission Control.")), null);
-  const shelved = { ...CONFIRM, shelve: true };
-  assert.equal(runGateTaskRefusal(PREVIEW), null);
-  runGateTaskResult(PREVIEW, previewText(shelved), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt(typed("yes"));
-  assert.equal(runGateTaskRefusal(shelved), null, "the backlog request survived the answer");
-  // A timing change or a separate task is still a fresh request.
-  resetRunGate();
-  runGatePrompt(typed("Save this to the Mission Control backlog: fix the flaky retro test"));
-  runGateTurnComplete("Which repository should it use?", undefined);
-  assert.equal(runGatePrompt(typed("Actually run it now in Mission Control")), "now");
-});
-
-test("review repairs 5: a reply ending in later moves a start-now request to the backlog", () => {
-  assert.equal(startModeIn("Run it in Mission Control later"), "backlog");
-  assert.equal(startModeIn("Run it in Mission Control later."), "backlog");
-  previewTurn();
-  runGatePrompt(typed("Run it in Mission Control later"));
-  const shelved = { ...CONFIRM, shelve: true };
-  runGateTaskResult(PREVIEW, previewText(shelved), false);
-  runGateTurnComplete("Preview shown.", undefined);
-  runGatePrompt(typed("yes"));
-  assert.equal(runGateTaskRefusal(shelved), null);
-});
-
 test("review repairs 6: deferring the save is not a request to start now", () => {
   assert.equal(startModeIn("Backend, but don't save it yet"), null);
   assert.equal(startModeIn("don't save it for now"), null);
   assert.equal(startModeIn("don't save it, start it"), "now");
   assert.equal(startModeIn("don't shelve it"), "now");
+});
+
+test("a message that only mentions or asks about trust is not an explicit yes", () => {
+  for (const words of [
+    "what does trusting a repo do?",
+    "should I trust it?",
+    "can you trust this",
+    "explain what happens if I trust it",
+    "run this in Mission Control, I am not sure I can trust it",
+    "the trust setting looks odd",
+  ]) assert.equal(approvesTrust(words), false, words);
+  for (const words of ["yes, trust it", "trust it", "Please trust this repo", "run this in Mission Control and trust the repo", "yes", "go ahead"]) {
+    assert.equal(approvesTrust(words), true, words);
+  }
 });

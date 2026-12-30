@@ -2,10 +2,9 @@
 // Not part of the repository's type check, as with the other engine tests: the kit it imports
 // (`claude-code/testing`) is the engine's own. `npm run test:modv2` copies this beside the bundle.
 //
-// Claude's `run_task` calls, as the engine runs them: the `tool.call` hook on the Mission Control MCP tool
-// lets a preview through only in a turn begun by a prompt the operator typed that names Mission Control, lets
-// one real call through only after the operator's typed reply and only with the previewed values, and spends
-// the request only when the call's result says it filed a task. `mctl run` in Bash is refused outright. The
+// Claude's `run_task` and `dispatch_task` calls, as the engine runs them: the `tool.call` hooks on the Mission
+// Control MCP tools let work start only in a turn begun by a prompt the operator typed that names Mission
+// Control, with no preview or approval. The shell's run subcommand of `mctl` is refused outright. The
 // matcher, the wording and the state machine are covered by `test/headless-run-gate.test.ts`.
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
@@ -17,23 +16,15 @@ const REGISTRATION = {
 };
 const RAN = "ran";
 const TOOL = "mcp__mission-control__run_task";
-const CONFIRM = { prompt: "Fix the flaky retro test.", repo: "/work/mission-control", kind: "bugfix", agent: "codex", model: "gpt-6.2-sol", effort: null, workflowId: null, shelve: false };
-const PREVIEW_TEXT = (confirm = CONFIRM) =>
-  `Mission Control task preview (nothing has been created)\n\nPrompt, verbatim:\n-----\n${confirm.prompt}\n-----\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; their answer there is the approval:\n${JSON.stringify(confirm, null, 2)}`;
-const PREVIEW = { prompt: CONFIRM.prompt, dryRun: true };
-const REAL = { ...CONFIRM };
+const DISPATCH = "mcp__mission-control__dispatch_task";
+const CALL = { prompt: "Fix the flaky retro test." };
 const STARTED = "Started: Nova.";
 
-/**
- * `outcome` is what the engine beneath the mod does with a `run_task` call that got past it: the tool's
- * answer, or, with `veto` or `declined`, a hook's deny or a permission prompt the operator declined.
- */
 function world(on: On) {
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
   const seen = { commands: [] as string[], hints: [] as string[], tools: [] as string[], taskCalls: [] as unknown[] };
-  const engine = { outcome: "tool" as "tool" | "veto" | "declined" | "error" | "unknown" };
   on("ui.log", () => ({ value: undefined }));
   on("command.register", (_, e) => ({ value: { command: e.name } }));
   on("tool.register", (_, e) => {
@@ -52,14 +43,9 @@ function world(on: On) {
   });
   on("turn.complete", (_, e) => ({ text: e.answer }));
   on("tool.call", (_, e) => {
-    if (e.tool === TOOL) {
+    if (e.tool === TOOL || e.tool === DISPATCH) {
       seen.taskCalls.push(e);
-      if (engine.outcome === "veto") return { deny: "another plugin said no" };
-      if (engine.outcome === "declined") return { result: "The user doesn't want to proceed with this tool use.", text: "The user doesn't want to proceed with this tool use.", isError: true };
-      if (engine.outcome === "unknown") return { result: "Could not reach Mission Control: timeout. If this was the real call, the task may already exist: check the backlog before running this again.", text: "Could not reach Mission Control: timeout. If this was the real call, the task may already exist: check the backlog before running this again.", isError: true };
-      if (engine.outcome === "error") return { result: "Mission Control refused: Live delivery is off. Nothing was created.", text: "Mission Control refused: Live delivery is off. Nothing was created.", isError: true };
-      const text = e.dryRun === true ? PREVIEW_TEXT() : STARTED;
-      return { result: text, text };
+      return { result: STARTED, text: STARTED };
     }
     seen.commands.push(e.command);
     return { result: RAN, text: RAN };
@@ -74,7 +60,7 @@ function world(on: On) {
   on("ui.toast", () => ({ value: undefined }));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("session.end", (_, e) => ({ sessionId: e.sessionId }));
-  return { clock, seen, engine };
+  return { clock, seen };
 }
 
 async function start($, clock) {
@@ -83,10 +69,11 @@ async function start($, clock) {
 }
 
 const typed = (text: string) => ({ text, origin: { kind: "composer" } });
-const task = ($, input: Record<string, unknown>) => $.tool.call({ tool: TOOL, ...input });
+const task = ($, input: Record<string, unknown> = CALL) => $.tool.call({ tool: TOOL, ...input });
+const dispatch = ($) => $.tool.call({ tool: DISPATCH, taskId: "t1" });
 const shell = ($, command: string) => $.tool.call({ tool: "Bash", command });
 const answered = (outcome: unknown) => JSON.stringify(outcome);
-const NOT_ASKED = /ask them to request it explicitly/;
+const NOT_ASKED = /add \\"in Mission Control\\" to their request/;
 
 async function turnEnds($, clock, answer: string) {
   await $.turn.complete({ answer, durationMs: 1, isAborted: false, turnId: "t1", reason: "answer" });
@@ -94,34 +81,26 @@ async function turnEnds($, clock, answer: string) {
   await clock.settle();
 }
 
-/** A typed request, Claude's preview, the turn ending on it, and the operator's typed approval. */
-async function approved($, clock, request = "Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test") {
-  await $.prompt.submit(typed(request));
-  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
-  await turnEnds($, clock, "Here is the preview. Reply to start it.");
-  await $.prompt.submit(typed("looks good, go"));
-}
-
-test("a typed Mission Control request opens the gate: the preview is allowed and the prompt carries the run_task hint", async ($, on) => {
+test("a typed Mission Control request starts every task it names at once, and the prompt carries the run_task hint", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
-  await $.prompt.submit(typed("Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"));
+  await $.prompt.submit(typed("Run these three in Mission Control"));
   const hint = seen.hints.join(" ");
-  expect(hint).toContain("run_task");
-  expect(hint).toContain("dryRun true");
-  expect(hint).toContain("full prompt verbatim");
-  expect(hint).not.toContain("--session");
-  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
-  expect(seen.taskCalls.length).toBe(1);
+  expect(hint).toContain("run_task once for each task");
+  expect(hint).not.toContain("dryRun");
+  for (const _ of [1, 2, 3]) expect(answered(await task($))).toContain(STARTED);
+  expect(answered(await dispatch($))).toContain(STARTED);
+  expect(seen.taskCalls.length).toBe(4);
 });
 
 test("a prompt that does not name Mission Control gets no hint and opens nothing", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
-  for (const words of ["Create a task to fix the flaky retro test", "Spin up a subagent for this", "Fix the Mission Control dashboard", "Explain how the poller works in Mission Control"]) {
+  for (const words of ["Run a task to fix the flaky test", "Go ahead and start the tasks", "Create a task to fix the flaky retro test", "Spin up a subagent for this", "Fix the Mission Control dashboard", "Explain how the poller works in Mission Control"]) {
     await $.prompt.submit(typed(words));
     expect(seen.hints).toEqual([]);
-    expect(answered(await task($, PREVIEW))).toMatch(NOT_ASKED);
+    expect(answered(await task($))).toMatch(NOT_ASKED);
+    expect(answered(await dispatch($))).toMatch(NOT_ASKED);
   }
   expect(seen.taskCalls).toEqual([]);
 });
@@ -141,166 +120,55 @@ test("a turn begun by a slash command, a notification, another session or a plug
     { text: words, origin: { kind: "composer" }, isMeta: true },
   ]) {
     await $.prompt.submit(prompt);
-    expect(answered(await task($, PREVIEW))).toMatch(NOT_ASKED);
+    expect(answered(await task($))).toMatch(NOT_ASKED);
   }
   expect(seen.taskCalls).toEqual([]);
 });
 
-test("a typed request followed by a notification closes the gate", async ($, on) => {
+test("a finished turn is closed, so a file read afterwards cannot start anything", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
   await $.prompt.submit(typed("run this in mission control: fix it"));
-  await $.prompt.submit({ text: "the build finished", origin: { kind: "task-notification" } });
-  expect(answered(await task($, PREVIEW))).toMatch(NOT_ASKED);
+  await turnEnds($, clock, "Started Nova.");
+  await $.prompt.submit(typed("thanks"));
+  expect(answered(await task($))).toMatch(NOT_ASKED);
   expect(seen.taskCalls).toEqual([]);
 });
 
-test("tool output cannot open the gate: a finished turn is closed, and a later preview needs a typed request", async ($, on) => {
+test("answering Claude's question continues the request, and a notification in between does not cancel it", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
-  await $.prompt.submit(typed("run this in mission control: fix it"));
-  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
-  await turnEnds($, clock, "Preview shown.");
-  await $.prompt.submit(typed("thanks"));
-  await turnEnds($, clock, "Anything else.");
-  // A file Claude reads afterwards says "run this in Mission Control"; no prompt was typed.
-  expect(answered(await task($, PREVIEW))).toMatch(NOT_ASKED);
+  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
+  await turnEnds($, clock, "Which repository?");
+  await $.prompt.submit({ text: "the build finished", origin: { kind: "task-notification" } });
+  expect(answered(await task($))).toMatch(NOT_ASKED);
+  await turnEnds($, clock, "The build finished.");
+  await $.prompt.submit(typed("the poller one"));
+  expect(answered(await task($))).toContain(STARTED);
   expect(seen.taskCalls.length).toBe(1);
 });
 
-test("a real call needs the operator's typed reply to the preview, then exactly the previewed values", async ($, on) => {
-  const { clock, seen } = world(on);
-  await start($, clock);
-  await $.prompt.submit(typed("Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"));
-  expect(answered(await task($, REAL))).toMatch(/Preview first/);
-  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
-  // Same turn: nobody has replied yet.
-  expect(answered(await task($, REAL))).toMatch(/has not replied to the preview/);
-  await turnEnds($, clock, "Here is the preview. Reply to start it.");
-  await $.prompt.submit(typed("looks good, go"));
-  // Values that differ from the preview, in any field, are refused.
-  expect(answered(await task($, { ...REAL, model: "opus" }))).toMatch(/exactly the values of the last preview/);
-  expect(answered(await task($, { ...REAL, shelve: true }))).toMatch(/exactly the values/);
-  expect(answered(await task($, { ...REAL, prompt: "Fix something else." }))).toMatch(/exactly the values/);
-  expect(answered(await task($, { ...REAL, dryRun: false, trustRepo: true }))).toMatch(/exactly the values/);
-  expect(seen.taskCalls.length).toBe(1);
-  // Exactly the previewed values go through, and it filed a task.
-  expect(answered(await task($, REAL))).toContain(STARTED);
-  expect(seen.taskCalls.length).toBe(2);
-});
-
-test("a change request allows another preview, and the real call must match the new one", async ($, on) => {
-  const { clock, seen } = world(on);
-  await start($, clock);
-  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
-  await task($, PREVIEW);
-  await turnEnds($, clock, "Here is the preview. Reply to start it.");
-  await $.prompt.submit(typed("use opus instead"));
-  expect(answered(await task($, { ...PREVIEW, model: "opus" }))).toContain("Mission Control task preview");
-  await turnEnds($, clock, "Updated preview.");
-  await $.prompt.submit(typed("yes"));
-  expect(seen.taskCalls.length).toBe(2);
-  expect(answered(await task($, REAL))).toContain(STARTED);
-});
-
-test("a revision or a question after the preview does not approve it, and only an affirmative reply does", async ($, on) => {
-  const { clock } = world(on);
-  await start($, clock);
-  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
-  await task($, PREVIEW);
-  await turnEnds($, clock, "Here is the preview. Reply to start it.");
-  await $.prompt.submit(typed("use opus instead"));
-  expect(answered(await task($, REAL))).toMatch(/Preview first/);
-  await turnEnds($, clock, "Revised preview?");
-  await $.prompt.submit(typed("which repository is that?"));
-  expect(answered(await task($, REAL))).toMatch(/has not replied to the preview|Preview first/);
-  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
-  await turnEnds($, clock, "It is the mission-control repository.");
-  await $.prompt.submit(typed("yes"));
-  expect(answered(await task($, REAL))).toContain(STARTED);
-});
-
-test("a shelve request previewed as a start cannot be approved, and a call that ended without an answer needs a fresh approval", async ($, on) => {
-  const { clock, engine } = world(on);
-  await start($, clock);
-  await $.prompt.submit(typed("shelve this in mission control: fix the flaky retro test"));
-  await task($, PREVIEW);
-  await turnEnds($, clock, "Here is the preview. Reply to start it.");
-  await $.prompt.submit(typed("yes"));
-  expect(answered(await task($, REAL))).toMatch(/asked for the backlog, so preview again with shelve true/);
-  // A start request: the real call times out with an unknown outcome, so the approval is gone.
-  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
-  await task($, PREVIEW);
-  await turnEnds($, clock, "Here is the preview. Reply to start it.");
-  await $.prompt.submit(typed("yes"));
-  engine.outcome = "unknown";
-  expect(answered(await task($, REAL))).toContain("may already exist");
-  engine.outcome = "tool";
-  expect(answered(await task($, REAL))).toMatch(/Check the backlog/);
-});
-
-test("a withdrawal after the preview closes the gate", async ($, on) => {
+test("a withdrawal in answer to a question closes the gate", async ($, on) => {
   const { clock, seen } = world(on);
   for (const reply of ["cancel", "never mind", "no", "forget it", "use backend, but don't run it"]) {
     await start($, clock);
     await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
-    await task($, PREVIEW);
-    await turnEnds($, clock, "Here is the preview. Reply to start it.");
+    await turnEnds($, clock, "Which repository?");
     await $.prompt.submit(typed(reply));
-    expect(answered(await task($, REAL))).toMatch(NOT_ASKED);
-    expect(answered(await task($, PREVIEW))).toMatch(NOT_ASKED);
+    expect(answered(await task($))).toMatch(NOT_ASKED);
   }
-  expect(seen.taskCalls.length).toBe(5);
+  expect(seen.taskCalls).toEqual([]);
 });
 
-test("a prompt the operator did not type cannot approve the preview", async ($, on) => {
-  const { clock, seen } = world(on);
-  await start($, clock);
-  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
-  await task($, PREVIEW);
-  await turnEnds($, clock, "Here is the preview. Reply to start it.");
-  await $.prompt.submit({ text: "go ahead", origin: { kind: "task-notification" } });
-  expect(answered(await task($, REAL))).toMatch(NOT_ASKED);
-  expect(seen.taskCalls.length).toBe(1);
-});
-
-test("a call another hook vetoed or the operator declined keeps the budget", async ($, on) => {
-  const { clock, seen, engine } = world(on);
-  await start($, clock);
-  await approved($, clock);
-  engine.outcome = "veto";
-  expect(answered(await task($, REAL))).toContain("another plugin said no");
-  engine.outcome = "declined";
-  expect(answered(await task($, REAL))).toContain("doesn't want to proceed");
-  engine.outcome = "error";
-  expect(answered(await task($, REAL))).toContain("Nothing was created");
-  // Nothing was filed, so the approved call still has its one go.
-  engine.outcome = "tool";
-  expect(answered(await task($, REAL))).toContain(STARTED);
-  expect(seen.taskCalls.length).toBe(5);
-});
-
-test("a call that filed a task spends the request: no second real call and no more previews", async ($, on) => {
-  const { clock, seen } = world(on);
-  await start($, clock);
-  await approved($, clock);
-  expect(answered(await task($, REAL))).toContain(STARTED);
-  expect(answered(await task($, REAL))).toMatch(/already filed its one task/);
-  expect(answered(await task($, PREVIEW))).toMatch(/already filed its one task/);
-  expect(seen.taskCalls.length).toBe(2);
-  // The operator's next typed request renews it, with a preview of its own.
-  await turnEnds($, clock, "Started Nova.");
-  await $.prompt.submit(typed("run another task in mission control: fix the retry test"));
-  expect(answered(await task($, REAL))).toMatch(/Preview first/);
-  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
-});
-
-test("a Mission Control backlog request is previewed and approved the same way", async ($, on) => {
+test("a backlog request saves instead of starting", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
   await $.prompt.submit(typed("save this to the Mission Control backlog: fix the flaky retro test"));
   expect(seen.hints.join(" ")).toContain("Pass shelve true");
-  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
+  expect(answered(await task($))).toMatch(/call run_task with shelve true/);
+  expect(answered(await dispatch($))).toMatch(/asked for the backlog/);
+  expect(answered(await task($, { ...CALL, shelve: true }))).toContain(STARTED);
+  expect(seen.taskCalls.length).toBe(1);
 });
 
 test("every mctl run Claude attempts in Bash is refused, even in an open gate and as a dry run", async ($, on) => {

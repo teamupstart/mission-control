@@ -1,38 +1,36 @@
-import { createHash } from "node:crypto";
 import { isAbsolute, basename } from "node:path";
 import type { Handler } from "hono";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import {
   type RunAnswer,
-  type RunPlan,
   type RunRefusal,
   type RunRequest,
 } from "@shared/home-dispatch-run.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import {
   RUN_TASK_ADDED_AT_LAUNCH,
-  RUN_TASK_APPROVE_LABEL,
-  RUN_TASK_DECLINE_LABEL,
   RunTaskConfirmSchema,
   RunTaskRequestSchema,
-  renderRunTaskPreview,
-  type RunTaskApprovalAsk,
   type RunTaskAnswer,
   type RunTaskPreview,
   type RunTaskRequest,
 } from "@shared/home-dispatch-run-task.ts";
+import { RUN_BACKLOG_LINE, RUN_NOT_ASKED_LINE, approvesTrust } from "@shared/headless-run-gate.ts";
+import { mentionsMissionControl, requestedStartIn } from "@shared/home-dispatch.ts";
 import { naturalKey } from "@shared/natural-names.ts";
-import { REQUEST_INPUT_DECISION_ID, requestInputOptionId } from "@shared/request-input.ts";
 import { parseBody } from "../http-body.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
+import { taskOriginOf } from "./caller.ts";
 import { stampTaskOrigin } from "./drafts.ts";
 import { repoNameOf } from "./inbox.ts";
 import { nearbyRepos } from "./launcher-facts.ts";
 import { dispatchFromPlan, liveRunFacts, planRun, taskSummary, waitingOnOf, type PlannedRun, type RunFacts, type RunSeams } from "./run.ts";
 import { changeRepositoryTrust } from "./trust.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
+import { callerWorkerRefusal } from "./sessions.ts";
+import { typedMessages } from "./typed-request.ts";
 
 // `POST /dispatch/run-task`: what the operator MCP tool `run_task` calls. It is `POST /dispatch/run`
 // for a caller that is not a registered home session: the same planner (`planRun`), the same live
@@ -40,50 +38,11 @@ import type { HomeDispatchDeps } from "./stub.ts";
 // owner. It never resolves its caller through the registry, because a hand-started session is not
 // tracked there; the MCP server sends the session's working directory instead.
 //
-// A preview (`dryRun`) creates nothing. A real call must send every value the preview resolved,
-// and is refused, never adjusted, when one is missing or no longer valid.
+// A real call starts at once: the operator's typed request is the authority, so there is no card.
+// It is refused, never adjusted, when a value is not valid. A preview (`dryRun`) creates nothing.
 
 type Failure = { status: 400 | 409; refusal: RunRefusal };
 const refuse = (error: string, status: 400 | 409 = 409, code: RunRefusal["code"] = "refused"): Failure => ({ status, refusal: { error, code } });
-
-/** Approvals this daemon already honored: one card approves one start. */
-const spentApprovals = new Set<string>();
-
-/** The digest an approval card is bound to: the real call's resolved values, every one. */
-export const approvalDigest = (confirm: Record<string, unknown>): string =>
-  createHash("sha256").update(JSON.stringify(Object.keys(confirm).sort().map((key) => [key, confirm[key]]))).digest("hex").slice(0, 16);
-
-const APPROVAL_QUESTION = "Start this Mission Control task?";
-const approvalContext = (preview: RunTaskPreview, digest: string): string => `${renderRunTaskPreview(preview)}\n\nApproval code: ${digest}`;
-
-/**
- * The card text without its readiness line. "Start: ..." says whether a prerequisite still holds the
- * task, which can change between the card and the answer without any confirmed value changing, so it
- * is shown on the card but never part of what the approval is bound to.
- */
-const stable = (text: string): string => text.split("\n").filter((line) => !line.startsWith("Start: ")).join("\n").trim();
-
-/**
- * Why the card does not approve this start, or null. The card must be one whose text is exactly
- * what this call would show (so it is bound to every resolved value, trust included), answered
- * with the first option by the operator, and not already spent.
- */
-function approvalProblem(deps: HomeDispatchDeps, id: string, expectedContext: string): string | null {
-  const review = deps.registry.getReview(id);
-  if (!review || review.kind !== "input") return "that approval does not exist. Nothing was created.";
-  if (spentApprovals.has(id)) return "that approval was already used. Nothing was created.";
-  const choice = review.selections?.[0];
-  const approved = review.status === "answered" && choice?.decisionId === REQUEST_INPUT_DECISION_ID && choice.other === null &&
-    choice.selected.length === 1 && choice.selected[0] === requestInputOptionId(0);
-  if (!approved) return "the operator has not approved this start. Nothing was created.";
-  // The first option must be the approval itself, so a card that merely has an option 0 does not count.
-  const options = review.decisions?.[0]?.options;
-  if (options?.length !== 2 || options[0]?.label !== RUN_TASK_APPROVE_LABEL || options[1]?.label !== RUN_TASK_DECLINE_LABEL) {
-    return "that card is not an approval card for this start. Nothing was created.";
-  }
-  if (stable(review.body) !== stable(expectedContext)) return "the approval was for different values than this call. Preview and ask again. Nothing was created.";
-  return null;
-}
 
 /** The one sentence for a delivery that needs Live while Live is off. run_task cannot turn it on. */
 export const liveOffRefusal = (workflow: string): string =>
@@ -102,28 +61,58 @@ async function namedRepo(named: string): Promise<{ root: string } | Failure> {
   return refuse(`"${named}" names ${roots.length} repositories: ${roots.join(", ")}. Use an absolute path.`, 400, "invalid");
 }
 
-/** The settings a real call must send, as the preview's `confirm` lists them. */
-const REQUIRED_EXPLICIT = ["kind", "agent", "model", "effort", "workflowId", "shelve", "repo"] as const;
-
-/** The same request `planRun` reads: null model and effort are the harness default, confirmed. */
+/** The request `planRun` reads: an absent or null model and effort are the harness default. */
 function planRequest(request: RunTaskRequest, repo: string): RunRequest {
-  const { cwd: _cwd, trustRepo: _trust, model, effort, repo: _repo, ...rest } = request;
+  const { cwd: _cwd, trustRepo: _trust, sessionId: _session, toolUseId: _call, model, effort, repo: _repo, ...rest } = request;
   return { ...rest, repo, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
-/** What a real call must say again: the first value the request left out, or the first that moved since the preview. */
-export function driftOf(request: RunTaskRequest, plan: Pick<RunPlan, "model" | "effort">): string | null {
-  const missing = REQUIRED_EXPLICIT.filter((key) => request[key] === undefined);
-  if (missing.length > 0) {
-    return `a real run_task call sends every previewed value explicitly. Missing: ${missing.join(", ")}. Preview first, then call again with exactly the previewed values.`;
+/** How long a second identical call reads as a retry of the first. */
+const RETRY_WINDOW_MS = 10 * 60_000;
+/** How many of the operator's latest typed messages may hold the request a start answers. */
+const REQUEST_MESSAGES = 5;
+
+/** Rows this daemon saved for later: "run it" after "save it" is a new request, not a retry of the save. */
+const savedForLater = new Set<string>();
+
+/** The task an earlier attempt of this same call filed, if one is still standing. */
+function alreadyFiled(deps: HomeDispatchDeps, filed: { intent: string; repoRoot: string; kind: string; agent: string; shelve: boolean }) {
+  const since = Date.now() - RETRY_WINDOW_MS;
+  return deps.registry.listTasks().find((task) =>
+    task.createdAt >= since && task.intent === filed.intent && task.repoRoot === filed.repoRoot && task.kind === filed.kind &&
+    task.agent === filed.agent && task.status !== "cancelled" && task.status !== "failed" && taskOriginOf(task.id).originSurface === "mctl" &&
+    // A started task is not a save, and a row saved for later is not a start.
+    (filed.shelve ? task.status === "backlog" : !savedForLater.has(task.id)));
+}
+
+/** How long a start waits for a prerequisite's agent to come up; the MCP call gives up at 60 seconds. */
+const LAUNCH_WAIT_MS = 45_000;
+
+/**
+ * The prerequisites still launching once the wait is over. A new dependency may only point at a
+ * backlog task or one with a live, observable session, and a task started a moment ago has neither.
+ */
+async function stillLaunching(deps: HomeDispatchDeps, ids: readonly string[]): Promise<string[]> {
+  const launching = () => ids.filter((id) => {
+    const status = deps.registry.getTask(id)?.status;
+    return (status === "dispatching" || status === "running") &&
+      !deps.registry.sessionList().some((session) => session.task?.id === id && session.state !== "exited" && session.hooksSeen);
+  });
+  const deadline = Date.now() + LAUNCH_WAIT_MS;
+  while (launching().length > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 250));
+  return launching();
+}
+
+/** Identical calls in flight run one after another, so the second finds what the first filed. */
+const inFlight = new Map<string, Promise<unknown>>();
+async function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const next = (inFlight.get(key) ?? Promise.resolve()).then(work, work);
+  inFlight.set(key, next);
+  try {
+    return await next;
+  } finally {
+    if (inFlight.get(key) === next) inFlight.delete(key);
   }
-  if (request.model === null && plan.model.value !== null) {
-    return `the previewed model was the harness default, which is now ${plan.model.label}. Preview again.`;
-  }
-  if (request.effort === null && plan.effort.value !== null) {
-    return `the previewed effort was the harness default, which is now ${plan.effort.label}. Preview again.`;
-  }
-  return null;
 }
 
 function trustState(root: string | null, allowlist: readonly string[]): { trusted: boolean; guard: string | null } {
@@ -253,22 +242,32 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   }
 
   // A real call. Everything below refuses; nothing substitutes.
-  if (root === null) return fail(refuse("Repo is not set, so nothing was started. Name a repository.", 400, "invalid"));
-  const drift = driftOf(request, planned.plan);
-  if (drift) return fail(refuse(drift, 400, "invalid"));
-  // Natural names belong to the preview. A real call names the previewed ids, so a removed model
-  // can never resolve to another one that happens to spell the same.
-  if (request.agent !== planned.plan.provider.value || (request.model !== null && request.model !== planned.plan.model.value)) {
-    return fail(refuse(`the real call must name the previewed ids (agent ${planned.plan.provider.value}, model ${planned.plan.model.value ?? "harness default"}); "${request.agent}"${request.model ? ` and "${request.model}"` : ""} are not them. Preview again.`, 400, "invalid"));
+  // Workers first: a launch brief is a typed message to its session, and may well name Mission Control.
+  const worker = callerWorkerRefusal(deps, c, { sessionId: request.sessionId ?? "", cwd: request.cwd });
+  if (worker) return c.json({ error: `${worker.reason}, so nothing was created. Use create_task to save it to the backlog.`, code: "refused" } satisfies RunRefusal, 403);
+  if (root === null) return fail(refuse("Repo is not set, so nothing was created. Name a repository.", 400, "invalid"));
+  const typed = typedMessages(request);
+  if (typed !== null && !typed.slice(-REQUEST_MESSAGES).some(mentionsMissionControl)) {
+    return fail(refuse(RUN_NOT_ASKED_LINE));
   }
-  if (planned.plan.workStream && request.workStream !== undefined && request.workStream !== planned.plan.workStream.value) {
-    return fail(refuse(`the real call must name the previewed work stream id (${planned.plan.workStream.value ?? "null"}); "${String(request.workStream)}" is not it. Preview again.`, 400, "invalid"));
+  if (typed !== null && request.shelve !== true && requestedStartIn(typed.slice(-REQUEST_MESSAGES)) === "backlog") {
+    return fail(refuse(RUN_BACKLOG_LINE));
   }
   if (!trusted) {
-    if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}`));
+    if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}. Nothing was created.`));
     if (request.trustRepo !== true) {
-      return fail(refuse(`${preview.repo.name} is not trusted. Starting needs trustRepo: true, which trusts it for workflows; ask the operator first.`));
+      return fail(refuse(`${preview.repo.name} is not trusted, so nothing was created. Ask the operator, and after they say yes call again with trustRepo: true, which trusts it for workflows.`));
     }
+    const last = typed?.at(-1);
+    if (last === undefined || !approvesTrust(last)) {
+      return fail(refuse(`${preview.repo.name} is not trusted and no typed yes to trusting it was found, so nothing was created. Ask the operator to reply "yes, trust it", or to trust it in Settings > Workflows.`));
+    }
+  }
+
+  const starting = await stillLaunching(deps, prerequisites.map((dep) => dep.id));
+  if (starting.length > 0) {
+    const names = prerequisites.filter((dep) => starting.includes(dep.id)).map((dep) => dep.name).join(", ");
+    return fail(refuse(`${names} is still starting, so nothing was created. Call run_task again in a moment.`));
   }
 
   const data = dispatchFromPlan(planRequest(request, root), planned);
@@ -279,15 +278,12 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
     const error = typeof checked.body.error === "string" ? checked.body.error : "the dispatch was refused";
     return fail(refuse(error, checked.status === 400 ? 400 : 409, checked.status === 400 ? "invalid" : "refused"));
   }
-  // The operator's approval in the attention inbox, bound to these exact values, comes before any
-  // trust grant or task. Without one the daemon answers with the card to file.
-  const expected = approvalContext(preview, approvalDigest(preview.confirm));
-  if (request.approvalId === undefined) {
-    return c.json({ approvalRequired: true, question: APPROVAL_QUESTION, context: expected } satisfies RunTaskApprovalAsk, 202);
+  const filed = { intent: data.data.intent, repoRoot: data.data.repoRoot, kind: planned.kind, agent: planned.agent, shelve: request.shelve === true };
+  return inTurn(JSON.stringify(filed), async () => {
+  const earlier = alreadyFiled(deps, filed);
+  if (earlier) {
+    return c.json({ preview: false, plan: planned.plan, task: taskSummary(earlier), alreadyFiled: true } satisfies RunTaskAnswer & RunAnswer);
   }
-  const unapproved = approvalProblem(deps, request.approvalId, expected);
-  if (unapproved) return fail(refuse(unapproved));
-  spentApprovals.add(request.approvalId);
   let trustedNow = false;
   if (!trusted) {
     try {
@@ -308,6 +304,7 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   // redesign replaces origin recording), so this is the sessionless "mctl" origin. The operation
   // headers the MCP server sends (`x-mission-operation-surface: mcp`) name the surface.
   stampTaskOrigin(created.task.id, "mctl", null, null);
+  if (request.shelve) savedForLater.add(created.task.id);
   const live = deps.registry.getTask(created.task.id) ?? created.task;
   const waitingOn = waitingOnOf(deps, live);
   return c.json({
@@ -319,4 +316,5 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
     ...(trustedNow ? { trustedRepo: true } : {}),
     ...(live.status === "backlog" && !request.shelve ? { waiting: true } : {}),
   } satisfies RunTaskAnswer & RunAnswer);
+  });
 };

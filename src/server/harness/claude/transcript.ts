@@ -260,6 +260,18 @@ function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
   }
 }
 
+/**
+ * The words a person typed (at the terminal or through Remote Control) in this record, or null for
+ * everything else: tool results, injected and meta records, notifications, peer messages and summaries.
+ */
+export function typedPromptOf(o: unknown): string | null {
+  const record = decodeClaudeRecord(o);
+  if (!record || record.role !== "user" || record.toolResult || record.compactionSummary) return null;
+  const origin = (o as { origin?: { kind?: unknown } | null }).origin;
+  if (origin && origin.kind !== "human") return null;
+  return conversationText(record.text) || null;
+}
+
 export function toMessage(o: unknown): TranscriptMessage | null {
   const record = decodeClaudeRecord(o);
   if (!record || record.toolResult) return null;

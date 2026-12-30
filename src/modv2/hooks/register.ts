@@ -24,8 +24,8 @@ import {
   syncInbox,
   type InboxSession,
 } from "./inbox-pane.ts";
-import { RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
-import { resetRunGate, runGateBashRefusal, runGatePrompt, runGateTaskRefusal, runGateTaskResult, runGateTurnComplete } from "./run-gate.ts";
+import { DISPATCH_TASK_TOOL, RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
+import { resetRunGate, runGateBashRefusal, runGateDispatchRefusal, runGatePrompt, runGateTaskRefusal, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
@@ -592,7 +592,7 @@ export function register(on: On, options: PluginOptions): void {
     const taken = isPersonReply(e) ? await launcherSubmit($, e.text) : null;
     if (taken) return taken;
     // The gate opens only for a prompt the operator typed that asks for Mission Control work; that prompt
-    // also carries the hint that tells Claude to preview with `run_task` and wait for the reply.
+    // also carries the hint that tells Claude to start the work with `run_task`.
     // With Headless mode known to be off none of this applies: the gate stays closed and Claude's tools behave as before.
     const intent = launcherKnownOff() ? null : runGatePrompt(e);
     // A new dispatch request moves the conversation on: a fix the operator declined must not be approved by the reply to it.
@@ -616,17 +616,17 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
 
-  // Claude starts a task with `run_task`: a preview in a turn the operator opened, then one real call after their typed
-  // reply, with the previewed values. The gate reads the result, so only a call that filed a task spends the request.
+  // Claude starts work with `run_task` or `dispatch_task`, only in a turn the operator opened by naming Mission Control.
   on("tool.call", { tool: RUN_TASK_TOOL }, async ($, e, next) => {
     if (launcherKnownOff()) return next(e);
-    const call = e as unknown as Record<string, unknown>;
-    const refusal = runGateTaskRefusal(call);
-    if (refusal !== null) return { deny: refusal };
-    const answered = await next(e);
-    // A veto by another hook, or a call the operator declined at a permission prompt, answers with no result.
-    runGateTaskResult(call, "deny" in answered && answered.deny !== undefined ? null : (answered.text ?? null), answered.isError === true);
-    return answered;
+    const refusal = runGateTaskRefusal(e as unknown as Record<string, unknown>);
+    return refusal !== null ? { deny: refusal } : next(e);
+  });
+
+  // Only where this is the operator's own registered session: a worker or resident that dispatches is not gated here.
+  on("tool.call", { tool: DISPATCH_TASK_TOOL }, async ($, e, next) => {
+    const refusal = launcherLive() ? runGateDispatchRefusal() : null;
+    return refusal !== null ? { deny: refusal } : next(e);
   });
 
   // Claude no longer starts a task from the shell: every `mctl run` it attempts, dry run or not, is refused.

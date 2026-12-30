@@ -37,6 +37,7 @@ interface ActionRow {
   name: string;
   revision: number;
   builtin: boolean;
+  workflowEngine?: string;
   requiredSkillId: string | null;
   completion: { kind: string };
   archivedAt: number | null;
@@ -96,7 +97,8 @@ test("the rail groups what ships apart from what you wrote, and names each row b
 }) => {
   await seedAction(daemon);
   const actions = await api<ActionRow[]>(daemon, "/api/session-actions");
-  const shipped = actions.filter((action) => action.builtin);
+  // One that only Workflows V2 can run stays out of the Library while that preview is off.
+  const shipped = actions.filter((action) => action.builtin && action.workflowEngine !== "v2");
   expect(shipped.length, "this build ships no built-in actions to group").toBeGreaterThan(1);
 
   await dashboard.goto(`${daemon.baseURL}/#/library/actions`);
@@ -108,6 +110,7 @@ test("the rail groups what ships apart from what you wrote, and names each row b
   await expect(rail.getByRole("heading", { name: new RegExp(`^Built-in\\s+${shipped.length}$`) }))
     .toBeVisible();
   await expect(rail.getByRole("heading", { name: /^Yours\s+1$/ })).toBeVisible();
+  await expect(rail.getByRole("button", { name: /Gather Evidence/ })).toHaveCount(0);
 
   /*
    * The reason this sub-label changed. Pull Request and Retro have descriptions that restate

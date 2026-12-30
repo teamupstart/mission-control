@@ -169,10 +169,13 @@ hooks and SDK command gates stop cached or stale edits that reach them and expla
 refresh. An edit prepared under a previous revision needs the current scoped instructions
 before retrying, including after resetting the override or turning off the preview. Unversioned
 edits can still use the shipped format. A workflow edit uses its publication handoff when the PR
-URL matches a PR whose GitHub-observed source repository, branch, and head match the reviewed
-work in that checkout's `origin`. The workflow handoff supplies the signed `publish`
+URL matches a PR whose GitHub-observed source repository, intended base and head match the
+reviewed work in that checkout's `origin`. The workflow handoff supplies the signed `publish`
 read instructions and asks for the PR URL when updating an existing PR. Mission Control verifies
-the source and intended base before recording the adoption. If the hook cannot determine the
+the source and intended base before recording the adoption. After the final action, the same
+session can still [refresh the review note](workflows.md#repairs-pushed-after-review) for
+the verified open PR. Use the returned digest for edits under personal writing instructions.
+If the hook cannot determine the
 checkout for an edit, run it in a separate tool call from that checkout. Existing PRs keep their
 draft or ready status.
 The option is an agent instruction, not an interception of arbitrary GitHub commands outside

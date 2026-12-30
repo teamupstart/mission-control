@@ -16,8 +16,8 @@
 /** A private key's armour header. A body without its header is not recognisable as a key. */
 export const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
-/** Token prefixes and formats, each matched from a word boundary. */
-export const SECRET_TOKEN_SHAPES: readonly RegExp[] = [
+/** Frozen subset used to reproduce pre-secretlint Inspector inventory labels. */
+export const LEGACY_SECRET_TOKEN_SHAPES: readonly RegExp[] = [
   // GitHub tokens, all current prefixes.
   /\bgh[pousr]_[A-Za-z0-9]{16,}/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,
@@ -26,11 +26,9 @@ export const SECRET_TOKEN_SHAPES: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9]{32,}/,
   // OpenAI project, service-account and admin keys, whose prefix carries its own hyphen.
   /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
-  // AWS access key and IAM identifier prefixes.
-  /\b(?:AKIA|ASIA|AROA|AIDA|ANPA|ANVA|ABIA|ACCA)[A-Z0-9]{16}\b/,
-  // Google API keys, Google OAuth2 access tokens, Slack.
+  // AWS access keys, Google API keys and Slack.
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
   /\bAIza[A-Za-z0-9_-]{30,}/,
-  /\bya29\.[A-Za-z0-9._-]{8,}/,
   /\bxox[abposr]-[A-Za-z0-9-]{10,}/,
   // GitLab personal access tokens, npm tokens.
   /\bglpat-[A-Za-z0-9_-]{20,}/,
@@ -40,6 +38,13 @@ export const SECRET_TOKEN_SHAPES: readonly RegExp[] = [
   // segment cannot match where the first failed, and retrying every one made a long run
   // of `eyJ-` quadratic: 64 KB took seconds.
   /\beyJ(?<!\beyJ[A-Za-z0-9_-]*?\beyJ)[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+];
+
+/** All current shapes, including AWS IAM identifiers and Google OAuth2 access tokens. */
+export const SECRET_TOKEN_SHAPES: readonly RegExp[] = [
+  ...LEGACY_SECRET_TOKEN_SHAPES,
+  /\b(?:AROA|AIDA|ANPA|ANVA|ABIA|ACCA)[A-Z0-9]{16}\b/,
+  /\bya29\.[A-Za-z0-9._-]{8,}/,
 ];
 
 /** Whether `text` holds a well-known credential: a token shape or a private key header. */

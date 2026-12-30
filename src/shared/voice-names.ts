@@ -148,7 +148,7 @@ export function normalizeSpokenName(name: string): string {
 function spokenWords(name: string): string[] {
   return name
     .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[‘’`]/g, "'")
     .split(/[\s\-_/.,]+/)

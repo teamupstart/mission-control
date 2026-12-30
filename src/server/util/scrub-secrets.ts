@@ -1,4 +1,4 @@
-import { PRIVATE_KEY_HEADER, SECRET_TOKEN_SHAPES } from "@shared/secret-shapes.ts";
+import { LEGACY_SECRET_TOKEN_SHAPES, PRIVATE_KEY_HEADER, SECRET_TOKEN_SHAPES } from "@shared/secret-shapes.ts";
 import { findSecretlintRanges } from "./secretlint-engine.ts";
 
 /** The placeholder a removed credential leaves behind, so redaction is visible. */
@@ -9,6 +9,16 @@ export const REDACTED = "[redacted]";
  * of a run, for the same reason as the JWT shape: retrying each one made `a.a.a.` quadratic.
  */
 export const URL_CREDENTIAL = /\b(?<!\b[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi;
+
+// Frozen assignment rules from before secretlint. Only for matching saved
+// inventory labels. Current policy must still check every exposed edit.
+const LEGACY_ASSIGNMENT = /\b(password|passwd|secret|token|api[-_]?key|access[-_]?key|client[-_]?secret)\b\s*[:=]\s*(["'][^"'\n]{8,}["']|[A-Za-z0-9+/=_-]{20,})/i;
+
+export function hadLegacyContextRedaction(text: string): boolean {
+  return PRIVATE_KEY_HEADER.test(text) || LEGACY_SECRET_TOKEN_SHAPES.some(shape => shape.test(text)) ||
+    LEGACY_ASSIGNMENT.test(text) || text.search(URL_CREDENTIAL) !== -1 ||
+    text.replace(/\baws_secret_access_key\s*[=:]\s*\S+/gi, `aws_secret_access_key = ${REDACTED}`) !== text;
+}
 
 // Superset of `URL_CREDENTIAL` that also covers empty-user passwords (`redis://:hunter2@host`)
 // and userinfo-only token URLs (`https://opaquetoken@host`) with the same linear lookbehind,

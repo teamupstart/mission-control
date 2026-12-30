@@ -1314,6 +1314,9 @@ For other task kinds, a task whose pull request merged ends as **done**, with th
 as its outcome, instead of as `failed`. This is **not tied to YOLO mode** - a pull request you merged
 yourself on GitHub lands its task exactly the same way.
 
+A task whose [Workflows V2](workflows-v2.md) run is still open completes when that run is over. A merge
+before its judges passed the work ends the run as **Not reviewed**, so this takes seconds.
+
 Everything in this section is written about the task's pull request, singular, which is what
 a task attached to one repository has. A
 [multi-repo task](dispatch-and-backlog.md#attaching-more-than-one-repository) reads the same

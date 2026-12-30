@@ -12,6 +12,7 @@ import type {
   WorkflowDraftGraph,
   WorkflowDraftNode,
   WorkflowEdge,
+  WorkflowEngine,
   WorkflowSourcePort,
   WorkflowTargetPort,
   WorkflowValidationResult,
@@ -23,6 +24,7 @@ import {
   WORKFLOW_MISSING_PR_ACTIONS,
   personaEffortLevels,
   personaSnapshotIsOutdated,
+  sessionActionFitsEngine,
   sessionActionIsStage,
   sessionActionSnapshotIsOutdated,
   workflowCommandName,
@@ -112,7 +114,9 @@ export interface WorkflowGraphValidationInput extends WorkflowWarningInputs {
    * down. Without it the validator would have to assume, and assuming available is how a
    * version naming an unrunnable adapter gets published.
    */
-  sessionActions?: readonly Pick<SessionAction, "id" | "archivedAt" | "completion" | "workflowStage">[];
+  sessionActions?: readonly Pick<SessionAction, "id" | "archivedAt" | "completion" | "workflowEngine" | "workflowStage">[];
+  /** The engine the graph is for. A graph that says nothing is a V1 one. */
+  engine?: WorkflowEngine;
   completionPolicy?: WorkflowCompletionPolicy;
   /**
    * Which completion adapters the CALLER's build can execute. Defaults to this build's answer.
@@ -530,6 +534,9 @@ export function validateWorkflowGraph(input: WorkflowGraphValidationInput): Work
           "Grill runs ahead of a task through Grill me first, so it cannot be a Workflow stage.",
           { nodeId: node.id },
         ));
+      }
+      if (!sessionActionFitsEngine(action, input.engine ?? "v1")) {
+        diagnostics.push(diagnostic("engine_unsupported_node", "Only a V2 workflow can run this session action.", { nodeId: node.id }));
       }
       const capability = capabilities[action.completion.kind];
       if (capability && !capability.available) {

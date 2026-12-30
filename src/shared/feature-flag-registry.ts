@@ -4,6 +4,7 @@ import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VO
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "./voice-wake-word.ts";
 import { REPO_SETUP_FLAG_ID } from "./repo-setup.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
@@ -749,12 +750,19 @@ export const FEATURE_FLAGS = [
     id: VOICE_CUSTOM_WORDS_FLAG,
     label: "Voice custom words",
     description:
-      "Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead " +
-      "(starts with \"Sidekick: Side Kick\", Strong boost), applied to dictation, routed messages and the live preview. " +
-      "Exact whole words only, never sound-alikes; stays on this machine.",
+      "In Settings > Voice > Names & routing, list words voice mishears and what it wrote instead, for dictation, " +
+      "messages and the live preview. Exact whole words only; stays on this machine.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
+  },
+  {
+    id: VOICE_WAKE_WORD_FLAG,
+    label: "Voice wake word",
+    description: "Let Always-on ignore speech until you say \"Houston\" or your own word. Turn it on in Voice settings.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "wake word", "houston", "hotword", "always-on", "listening", "background talk", "microphone"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,

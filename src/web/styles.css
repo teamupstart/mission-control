@@ -2609,6 +2609,8 @@ button.wf-run-version:focus-visible {
 .wf-v2-stages .wf-pipeline-stage { width: 300px; margin-right: 10px; }
 .wf-v2-said { color: var(--muted); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wf-v2-message :is(p, pre) { margin: 0; }
+.wf-v2-prs { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.wf-v2-prs li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .wf-v2-command { display: grid; gap: 4px; }
 .wf-v2-command code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .wf-v2-command small { color: var(--muted); font-size: 11.5px; }
@@ -26312,7 +26314,8 @@ button.wf-carried.is-link:focus-visible {
 .voice-separator-input {
   width: 12ch;
 }
-.voice-separator-error {
+.voice-separator-error,
+.voice-wake-word-warning {
   display: block;
 }
 /* A spoken-name field's heard-as preview (call sign, reference name): the sentence the operator
@@ -49754,7 +49757,7 @@ button.vi { cursor: pointer; }
 .rh-table td { padding: 7px 10px; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.4; }
 .rh-table tr:last-child td { border-bottom: none; }
 .rh-table td.rh-mono { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
-/* Decided by wraps inside its fixed column: "push-to-talk without a clear recipient · operator selection" never runs into Outcome. */
+/* Decided by wraps inside its fixed column: "no clear recipient · operator selection" never runs into Outcome. */
 .rh-table td.rh-mono.rh-rule { white-space: normal; overflow-wrap: anywhere; }
 .rh-table mark { background: color-mix(in oklab, var(--working) 20%, transparent); color: var(--fg); border-radius: 3px; padding: 0 3px; }
 .rh-table mark.is-miss { background: color-mix(in oklab, var(--attention) 20%, transparent); }

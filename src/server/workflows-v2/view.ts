@@ -162,6 +162,7 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
     summary: runSummary(run, binding, named, rows, store.askedAt(run), input.atWork),
     state: run.state,
     result: run.result,
+    endedAt: run.endedAt,
     sentence: sentenceOf(run, now, waiting?.text ?? null, nameOf),
     waiting,
     stages,
@@ -225,7 +226,8 @@ export function notesOf(run: RunRow, rows: readonly ResultRow[], repos: Readonly
   for (const member of Object.values(run.members)) if (member.off && member.offNote) notes.push(`${member.name}: ${member.offNote}`);
   for (const row of rows) {
     if (row.round !== run.round || row.state !== "done" || !row.note || run.members[row.nodeId]?.off) continue;
-    notes.push(row.outcome === "skipped" ? `${nameOf(row.nodeId)} was skipped. ${row.note}` : row.note);
+    notes.push(row.kind === "step" ? `${nameOf(row.nodeId)}: ${row.note}`
+      : row.outcome === "skipped" ? `${nameOf(row.nodeId)} was skipped. ${row.note}` : row.note);
   }
   const open = openFindings(rows, nameOf);
   if (open.length > 0) notes.push(`${open.length === 1 ? "One finding is" : `${open.length} findings are`} still open.`);
@@ -237,6 +239,7 @@ export function notesOf(run: RunRow, rows: readonly ResultRow[], repos: Readonly
 export function actionsOf(run: RunRow, binding: BindingRow, store: V2Store): V2RunAction[] {
   const actions: V2RunAction[] = [];
   if (run.state === "working") actions.push("submit");
+  if (store.resultsOf(run.id).some((row) => row.round === run.round && row.kind === "step" && row.state !== "done")) actions.push("skip-step");
   if (v2RunIsOpen(run.state)) actions.push("stop", "rounds", "members", "feedback");
   else if (binding.state === "active" && store.latestRunOf(binding.id)?.id === run.id) actions.push("review-again");
   return actions;
@@ -263,8 +266,11 @@ function sentenceOf(run: RunRow, now: readonly ResultRow[], waiting: string | nu
     case "asking":
       return waiting ?? v2RunLabel(run);
     case "finished":
-      return run.result === "passed" ? now.some((row) => row.kind === "command") ? `Every check passed in round ${run.round}.` : `Every judge passed the work in round ${run.round}.`
-        : `${run.result ? V2_RESULT_LABELS[run.result] : "Finished"} after round ${run.round}.`;
+      return [
+        run.result === "passed" ? `${now.some((row) => row.kind === "command") ? "Every check passed" : "Every judge passed the work"} in round ${run.round}.`
+          : `${run.result ? V2_RESULT_LABELS[run.result] : "Finished"} after round ${run.round}.`,
+        run.cardKind ? `${V2_CARD_TITLES[run.cardKind]}. Answer the card in the inbox.` : "",
+      ].filter(Boolean).join(" ");
     case "stopped":
       return `The run was stopped. ${run.endedReason ?? ""}`.trim();
   }

@@ -131,6 +131,7 @@ function verifyChain(db: DatabaseSync, store: WorkflowStore, attempt: string, ro
   try {
     for (const item of rows) {
       if (++seen !== item.ordinal) throw new ReviewGap("receipt", String(item.unit_id));
+      chain = extend(chain, item as unknown as Receipt);
       if (item.role !== "page") {
         const batch = journal.next().value;
         if (item.workload !== "completed" || item.paid !== "succeeded" || item.snapshot !== row.snapshot_digest ||
@@ -138,7 +139,6 @@ function verifyChain(db: DatabaseSync, store: WorkflowStore, attempt: string, ro
             digest(batch.audits) !== JSON.parse(String(item.receipt_json)).audits)
           throw new ReviewGap("receipt", String(item.unit_id));
       } else if (item.call_id !== null) throw new ReviewGap("receipt", String(item.unit_id));
-      chain = extend(chain, item as unknown as Receipt);
     }
     if (!journal.next().done || seen !== row.accepted) throw new ReviewGap("receipt");
   } finally {
@@ -262,6 +262,18 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
       step ? Math.max(1, step.gaps.length) : 0, attempt);
     return true;
   }
+  function sealGap(db: DatabaseSync, generation: number, chain: string, gap: ReviewGap, rejectedCall?: string, held?: HeldIssues) {
+    const record = { ...gapRecord(identity, gap), ...(scope && {
+      key: owner.identity, parent: prefix.at(-1)?.attempt, chain, steps: instructions(db, attempt, held), held,
+    }) };
+    // Only a settled rejection can release a call. An interruption with no
+    // confirmed result must keep its outstanding call for reconciliation.
+    db.prepare(`UPDATE workflow_inspector_operations SET state='incomplete',gap_json=?,
+      active_call=CASE WHEN active_call=? THEN NULL ELSE active_call END
+      WHERE attempt_id=? AND generation=? AND state='running'`).run(JSON.stringify(record), rejectedCall ?? null, attempt, generation);
+    return record.id;
+  }
+  let restart: { unit: string; reason: string } | undefined;
   const initial = store.transact(db => {
     if (!owner.authorize()) throw new ReviewGap("authorization");
     db.prepare(`INSERT OR IGNORE INTO workflow_inspector_operations
@@ -273,22 +285,58 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         VALUES(?,?,?,?,?)`).run(attempt, Date.now(), total, bytes, tokenBound);
     }
     const row = operation();
-    if (row.version !== version || row.identity !== identity || row.snapshot_digest !== snapshot || row.manifest_root !== root || row.work_limit !== workLimit ||
-        row.state === "incomplete") throw new ReviewGap("unreconciled", row.active_unit ?? undefined);
-    if (Date.now() >= row.deadline) throw new ReviewGap("deadline");
+    const unit = row.active_unit ?? undefined;
+    if (row.version !== version) throw new ReviewGap("checkpoint_version_mismatch", unit);
+    if (row.snapshot_digest !== snapshot) throw new ReviewGap("snapshot_mismatch", unit);
+    if (row.manifest_root !== root) throw new ReviewGap("manifest_mismatch", unit);
+    if (row.work_limit !== workLimit) throw new ReviewGap("work_limit_mismatch", unit);
+    if (row.identity !== identity) throw new ReviewGap("identity_mismatch", unit);
+    if (row.state === "incomplete") throw new ReviewGap("checkpoint_incomplete", unit);
     if (row.active_call) {
-      // Called only after the supervisor has confirmed all pending cancellations.
-      // A return without a sealed receipt is paid but cannot be reused.
+      // A missing workload is possible between claim and dispatch. A recorded
+      // workload must belong to this call and have confirmed teardown.
       const call = row.active_call;
-      const workload = db.prepare("SELECT state,error_code FROM workflow_repository_workloads WHERE id=?").get(call);
-      if (!owner.recovery || !row.active_unit || (workload && (workload.state !== "failed" ||
-          workload.error_code !== "workload_interrupted"))) throw new ReviewGap("unreconciled", row.active_unit ?? undefined);
-      if (!retry(db, row, "workload_interrupted", { kind: "interrupted" })) throw new ReviewGap("interrupted", row.active_unit);
+      if (!owner.recovery) throw new ReviewGap("recovery_disabled", unit);
+      if (row.state !== "running") throw new ReviewGap("operation_not_running", unit);
+      const paid = db.prepare(`SELECT state,run_id FROM workflow_llm_calls WHERE id=? AND node_attempt_id=?
+        AND purpose='inspector_review'`).get(call, attempt);
+      if (typeof paid?.run_id !== "string") throw new ReviewGap("call_owner_mismatch", unit);
+      const workload = db.prepare("SELECT attempt_id,digest,state,error_code FROM workflow_repository_workloads WHERE id=?").get(call);
+      if (workload && (workload.attempt_id !== attempt || workload.digest !== snapshot))
+        throw new ReviewGap("workload_owner_mismatch", unit);
+      if (workload && workload.state !== "failed") throw new ReviewGap("workload_not_failed", unit);
+      const verified = verifyChain(db, store, attempt, row, identity);
+      // A settled stop can use exactly the same prefix seal as a rejected
+      // review. Return the gap so this transaction commits before we throw.
+      function stop(code: string) {
+        const gap = new ReviewGap(code, unit);
+        if (scope) {
+          store.finishLlmCall(call, "interrupted", 0, "workload_interrupted");
+          sealGap(db, row.generation, verified, gap, call);
+        }
+        return gap;
+      }
+      if (!unit) return stop("missing_active_unit");
+      if (workload && workload.error_code !== "workload_interrupted") return stop("workload_not_interrupted");
+      if (paid.state !== "interrupted" && paid.state !== "running") return stop("call_not_interrupted");
+      if (Date.now() >= row.deadline) return stop("deadline");
+      if (row.calls >= row.work_limit) return stop("work_limit");
+      // Unit IDs include the stable review inputs. A manual Resubmit of
+      // that same review cannot buy a second automatic restart.
+      const spent = db.prepare(`SELECT 1 FROM workflow_llm_calls l
+        JOIN workflow_inspector_retries r ON r.call_id=l.id
+        WHERE l.run_id=? AND r.unit_id=? AND r.kind='interrupted' LIMIT 1`).get(paid.run_id, unit);
+      if (spent) return stop("restart_limit");
+      if (!retry(db, row, "workload_interrupted", { kind: "interrupted" })) return stop("replacement_limit");
+      const returned = db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call);
+      restart = { unit, reason: returned ? "unsealed_return" : "workload_interrupted" };
     }
+    if (Date.now() >= row.deadline) throw new ReviewGap("deadline");
     db.prepare("UPDATE workflow_inspector_recovery SET wake=NULL WHERE attempt_id=?").run(attempt);
     db.prepare("UPDATE workflow_inspector_operations SET generation=generation+1 WHERE attempt_id=?").run(attempt);
     return operation();
   });
+  if (initial instanceof ReviewGap) throw initial;
   const { generation, deadline } = initial;
   let ordinal = 0;
   let chain = identity;
@@ -325,14 +373,15 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         .get(prior?.attempt ?? attempt, unit) as unknown as Receipt | undefined;
       if (!row) {
         if (prior || progress.accepted !== ordinal || progress.state !== "running") throw new ReviewGap("hole", unit);
+        if (restart && restart.unit !== unit) throw new ReviewGap("active_unit_mismatch", unit);
         return;
       }
       if (row.role !== role || row.input_digest !== input) throw new ReviewGap("stale", unit);
       if (prior) {
         if (++priorOrdinal !== row.ordinal) throw new ReviewGap("receipt", unit);
         priorChain = extend(priorChain!, row);
-        if (role !== "page") reused++;
       } else account(row);
+      if (role !== "page") reused++;
       return { ...row, origin: prior?.attempt ?? attempt };
     });
   }
@@ -353,20 +402,10 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
       account({ ordinal: ordinal + 1, unit_id: unit, role, input_digest: input, call_id: call, receipt_json: receipt, digest: hash });
     });
   }
-  function recordGap(db: DatabaseSync, gap: ReviewGap, rejectedCall?: string, held?: HeldIssues) {
-    const record = { ...gapRecord(identity, gap), ...(scope && {
-      key: owner.identity, parent: prefix.at(-1)?.attempt, chain, steps: instructions(db, attempt, held), held,
-    }) };
-    // Only a settled rejection can release a call. An interruption with no
-    // confirmed result must keep its outstanding call for reconciliation.
-    db.prepare(`UPDATE workflow_inspector_operations SET state='incomplete',gap_json=?,
-      active_call=CASE WHEN active_call=? THEN NULL ELSE active_call END
-      WHERE attempt_id=? AND generation=? AND state='running'`).run(JSON.stringify(record), rejectedCall ?? null, attempt, generation);
-    return record.id;
-  }
   return {
     identity, generation, deadline, current, lookup, save,
     get reused() { return reused; },
+    get restartReason() { return restart?.reason; },
     // A failed correction may itself report new issues. Resubmit can replace
     // that call, but it must keep those issues as well as the first refusal's.
     held: (unit: string) => prefix.flatMap(part => part.held?.unit === unit ? [part.held] : []),
@@ -391,11 +430,13 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
     claim(unit: string, insert: (id: string, number: number) => void, stepDeadline = deadline, id: string = randomUUID()) {
       return store.transact(db => {
         const row = current();
+        if (restart && restart.unit !== unit) throw new ReviewGap("active_unit_mismatch", unit);
         if (row.active_call || row.calls >= workLimit || row.state !== "running") throw new ReviewGap("work_limit", unit);
         db.prepare("UPDATE workflow_inspector_operations SET active_call=?,active_unit=?,calls=calls+1 WHERE attempt_id=?")
           .run(id, unit, attempt);
         db.prepare("UPDATE workflow_inspector_recovery SET step_deadline=? WHERE attempt_id=?").run(stepDeadline, attempt);
         insert(id, row.calls + 1);
+        restart = undefined;
         return { id, number: row.calls + 1 };
       });
     },
@@ -407,9 +448,10 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
           throw new ReviewGap("ownership");
         const workload = db.prepare("SELECT state,error_code FROM workflow_repository_workloads WHERE id=? AND attempt_id=?")
           .get(call, attempt);
-        if ((workload && (workload.state !== "failed" || workload.error_code !== "live_run_draining")) ||
-            db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))
-          throw new ReviewGap("unreconciled", row.active_unit ?? undefined);
+        if (workload && workload.state !== "failed") throw new ReviewGap("defer_workload_not_failed", row.active_unit ?? undefined);
+        if (workload && workload.error_code !== "live_run_draining") throw new ReviewGap("defer_not_draining", row.active_unit ?? undefined);
+        if (db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))
+          throw new ReviewGap("defer_provider_returned", row.active_unit ?? undefined);
         db.prepare(`UPDATE workflow_inspector_operations SET active_call=NULL,active_unit=NULL,calls=calls-1
           WHERE attempt_id=?`).run(attempt);
         store.finishLlmCall(call, "interrupted", 0, "live_run_draining");
@@ -420,7 +462,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         const row = current();
         if (row.active_call !== call || !row.active_unit || row.state !== "running") throw new ReviewGap("ownership");
         const workload = db.prepare("SELECT state FROM workflow_repository_workloads WHERE id=?").get(call);
-        if (workload && workload.state !== "failed") throw new ReviewGap("unreconciled", row.active_unit);
+        if (workload && workload.state !== "failed") throw new ReviewGap("recovery_workload_not_failed", row.active_unit);
         if (request.kind === "login" && (db.prepare("SELECT login_retry FROM workflow_inspector_recovery WHERE attempt_id=?").get(attempt)?.login_retry ||
             db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))) return false;
         // A failed preflight can wait for rotation even if it was the reread after
@@ -446,7 +488,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         }
         if (transport && retry(db, row, gap.code, { kind: "transport", error: transport })) return "waiting";
         store.finishLlmCall(call, "failed", 0, errorCode);
-        recordGap(db, gap, call, held);
+        sealGap(db, generation, chain, gap, call, held);
         return "stopped";
       });
     },
@@ -459,7 +501,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         const workload = db.prepare("SELECT state FROM workflow_repository_workloads WHERE id=? AND attempt_id=?")
           .get(call, attempt);
         if (workload && workload.state !== "failed" && workload.state !== "completed") {
-          recordGap(db, gap);
+          sealGap(db, generation, chain, gap);
           return false;
         }
         store.finishLlmCall(call, "failed", 0, errorCode);
@@ -469,16 +511,17 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
             WHERE attempt_id=?`).run(attempt);
           return true;
         }
-        recordGap(db, gap, call, held);
+        sealGap(db, generation, chain, gap, call, held);
         return false;
       });
     },
     incomplete(gap: ReviewGap) {
-      return store.transact(db => recordGap(db, gap));
+      return store.transact(db => sealGap(db, generation, chain, gap));
     },
     publish(aggregate: { root: string; blocked: boolean; count: number; body: string | null; artifact: string | null }) {
       return store.transact(db => {
         const row = current();
+        if (restart) throw new ReviewGap("active_unit_mismatch", restart.unit);
         if (remaining()) throw new ReviewGap("hole");
         verifyPrefix(db, store, owner, prefix);
         const verified = verifyChain(db, store, attempt, row, identity);

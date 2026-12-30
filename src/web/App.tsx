@@ -104,7 +104,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKFLOWS_V2_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
@@ -219,7 +219,7 @@ import { useAlertSettings } from "./lib/alertSettings.ts";
 import { useAwayMode } from "./lib/awayMode.ts";
 import { workflowNeedYou } from "@shared/inbox/figures.ts";
 import { workflowInboxRows } from "@shared/inbox/fold.ts";
-import { workflowRunParkedOnSession } from "@shared/workflow.ts";
+import { sessionActionFitsEngine, workflowRunParkedOnSession } from "@shared/workflow.ts";
 import { workflowActivityTotals } from "@shared/workflow-activity.ts";
 import { useStalls } from "./lib/stalls.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
@@ -553,7 +553,7 @@ export function App(): React.JSX.Element {
     inboxReplySummaryReasons,
     tasks: streamTasks,
     personas,
-    sessionActions,
+    sessionActions: streamSessionActions,
     workflowCommands,
     workflowSummaries,
     workflowRunSummaries: workflowRuns,
@@ -639,6 +639,12 @@ export function App(): React.JSX.Element {
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
+  // An action only V2 workflows can run says nothing to somebody who doesn't have them.
+  const workflowsV2 = resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags);
+  const sessionActions = useMemo(
+    () => workflowsV2 ? streamSessionActions : streamSessionActions.filter((action) => sessionActionFitsEngine(action, "v1")),
+    [streamSessionActions, workflowsV2],
+  );
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
   const worktreesSplitView = resolveFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID, featureFlags);
   const workStreamsOn = resolveFeatureFlag(WORK_STREAMS_FLAG_ID, featureFlags);

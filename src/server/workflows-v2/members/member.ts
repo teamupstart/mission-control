@@ -41,4 +41,6 @@ export interface StageMember {
   /** Runs on every sweep while the row is open, and once after a restart. */
   check(row: ResultRow, round: RoundContext): void;
   cancel(row: ResultRow): Promise<void>;
+  /** Whatever it was looking up has ended. */
+  settled?(): Promise<void>;
 }

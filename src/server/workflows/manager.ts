@@ -216,7 +216,6 @@ import {
 } from "@shared/workflow-lifecycle.ts";
 import {
   PersonaVerdictSchema,
-  SessionActionCompletedOutputSchema,
   WorkflowCaptureExpectationSchema,
   WorkflowContextSnapshotSchema,
   WorkflowInspectorOnlyContextSchema,
@@ -4466,34 +4465,14 @@ export class WorkflowManager {
     return null;
   }
 
-  private completedPullRequestAction(submission: WorkflowSubmission) {
-    const action = submission.continuationNodeAttemptId
-      ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
-    if (action?.state !== "completed" || action.sessionAction?.completion.kind !== "pull_request"
-      || action.submissionId !== submission.parentSubmissionId) return null;
-    const completed = SessionActionCompletedOutputSchema.safeParse(action.output);
-    return completed.success && completed.data.continuationSubmissionId === submission.id
-      ? completed.data.expectation : null;
-  }
-
   private pendingPublicationKey(runId: string): string | null {
     const submission = this.store.latestSubmission(runId);
-    const publication = submission ? this.completedPullRequestAction(submission) : null;
+    const publication = submission ? this.pullRequestWriting.completedPullRequestAction(submission) : null;
     return publication?.kind === "pull_request" ? publication.pullRequestKey : null;
   }
 
-  /** Only a receipt for this delivery and PR proves a final action's original tree.
-   * Old gated receipts recorded a base alone, sometimes after an attributed repair. */
   private verifiedOpening(submission: WorkflowSubmission, prKey: string) {
-    const publication = this.completedPullRequestAction(submission);
-    if (publication?.kind !== "pull_request" || publication.pullRequestKey !== prKey
-      || !publication.expectedHeadOid || !publication.acceptedContentTreeOid
-      || !submission.continuationNodeAttemptId) return null;
-    const delivery = this.store.listDeliveriesForAttempt(submission.continuationNodeAttemptId)
-      .find(item => item.state === "delivered" && item.deliveredAt !== null);
-    if (!delivery) return null;
-    const receipt = this.pullRequestWriting.verifiedAdoption(submission.runId, delivery.id, prKey, true);
-    return receipt?.headSha === publication.expectedHeadOid ? publication : null;
+    return this.pullRequestWriting.verifiedPublication(submission, prKey)?.publication ?? null;
   }
 
   /** Recover a head to locate the completed action's own PR before gate verification. */
@@ -4544,7 +4523,7 @@ export class WorkflowManager {
       this.publishRun(run.id);
       return true;
     }
-    const publication = this.completedPullRequestAction(submission);
+    const publication = this.pullRequestWriting.completedPullRequestAction(submission);
     try {
       this.pullRequestWriting.reviewedPublicationCheckout(binding, submission);
       if (this.pullRequestWriting.reviewed(run, binding, submission).kind === "unchanged") {
@@ -7937,7 +7916,7 @@ export class WorkflowManager {
     publishedSubmission: WorkflowSubmission,
     prKey: string,
   ): string | null {
-    const expectation = this.completedPullRequestAction(publishedSubmission);
+    const expectation = this.pullRequestWriting.completedPullRequestAction(publishedSubmission);
     if (expectation?.kind !== "pull_request") return null;
     if (expectation.verifiedBaseSha && FULL_SHA.test(expectation.verifiedBaseSha)) {
       return expectation.verifiedBaseSha;
@@ -8335,7 +8314,7 @@ export class WorkflowManager {
     // recover that same adoption, even if the original session is gone.
     if (!state.prKey && (state.waitReason === "missing_pr" || state.waitReason === "unadopted_pr") && binding.state === "active") {
       const submission = this.store.latestSubmission(run.id);
-      const publication = submission ? this.completedPullRequestAction(submission) : null;
+      const publication = submission ? this.pullRequestWriting.completedPullRequestAction(submission) : null;
       const original = publication?.kind === "pull_request" ? getInspectorPr(publication.pullRequestKey) : null;
       if (submission && publication?.kind === "pull_request" && original?.repoRoot
         && (!candidate || candidate.key === original.key) && inspectorPrSeenOpen(original, null)) {
@@ -8883,7 +8862,7 @@ export class WorkflowManager {
     const shippingOnlyContinuation = submission.refinementReason === "session_action"
       && submission.continuationNodeId !== null
       && sessionActionContinuationReachesOnlyEnd(version.graph, submission.continuationNodeId);
-    const publication = shippingOnlyContinuation ? this.completedPullRequestAction(submission) : null;
+    const publication = shippingOnlyContinuation ? this.pullRequestWriting.completedPullRequestAction(submission) : null;
     // The verified commit can be absent from this checkout. Its exact GitHub tree still
     // has to match both the continuation and the parent review before the gate pins it.
     const remotePublication = verifiedPublication && verifiedPublication.headOid !== submissionHead
@@ -9969,7 +9948,7 @@ export class WorkflowManager {
         || !submission
         || gate?.waitReason !== "missing_pr"
       ) continue;
-      this.recoverMissingPr(run.id, submission.id, this.completedPullRequestAction(submission)?.kind === "pull_request", true);
+      this.recoverMissingPr(run.id, submission.id, this.pullRequestWriting.completedPullRequestAction(submission)?.kind === "pull_request", true);
     }
     // Only the newest snapshot of a live run. A superseded round or a finished run's round
     // keeps its waiting status as history, and delivering its packet now would be stale.

@@ -3,7 +3,7 @@ import {
   sessionActionDescriptionFromMarkdown,
   sessionActionNameFromMarkdown,
 } from "@shared/workflow.ts";
-import type { SessionAction, SessionActionCompletion } from "@shared/workflow.ts";
+import type { SessionAction, SessionActionCompletion, WorkflowEngine } from "@shared/workflow.ts";
 import { GRILL_SKILL, PULL_REQUEST_SKILL, RETRO_SKILL } from "@shared/skills.ts";
 import { BUILTIN_SESSION_ACTION_SOURCES } from "./builtin-session-actions.generated.ts";
 
@@ -43,6 +43,8 @@ const BUILTIN_SESSION_ACTION_CONTRACTS: Record<
     completion: SessionActionCompletion;
     /** False when no Workflow stage may run it. See `SessionAction.workflowStage`. */
     workflowStage?: false;
+    /** The one engine whose workflows may run it. See `SessionAction.workflowEngine`. */
+    workflowEngine?: WorkflowEngine;
   }
 > = {
   "pull-request": {
@@ -56,6 +58,12 @@ const BUILTIN_SESSION_ACTION_CONTRACTS: Record<
   retro: {
     requiredSkillId: RETRO_SKILL,
     completion: { kind: "repo_commit" },
+  },
+  // It attaches what it gathers with `submit_work`, which only V2 workflows take.
+  "gather-evidence": {
+    requiredSkillId: null,
+    completion: { kind: "session_turn" },
+    workflowEngine: "v2",
   },
   // Grill me first sends it ahead of a task's own contract, so the turn it ends is the task's.
   grill: {
@@ -98,6 +106,7 @@ function builtinSessionAction(source: { slug: string; promptMarkdown: string }):
     builtin: true,
     ...(EDITABLE_BUILTIN_SESSION_ACTION_IDS.has(builtinSessionActionId(source.slug)) ? { editable: true } : {}),
     ...(contract.workflowStage === false ? { workflowStage: false as const } : {}),
+    ...(contract.workflowEngine ? { workflowEngine: contract.workflowEngine } : {}),
   };
 }
 

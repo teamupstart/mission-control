@@ -118,6 +118,7 @@ export const VOICE_SETTINGS_TABS = [
       "voice/input-device",
       "voice/hotkey",
       "voice/auto-mute",
+      "voice/wake-word",
       "voice/end-of-speech",
       "voice/capture-duration",
       "voice/separator",

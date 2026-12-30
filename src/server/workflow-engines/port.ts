@@ -205,6 +205,11 @@ export interface WorkflowEnginePort {
   // by workflow
   facts(workflowId: string): WorkflowFacts | null;
   launchBlock(workflowId: string, launch?: WorkflowLaunchTarget): WorkflowLaunchBlock | null;
+  /**
+   * What a session launched with this workflow is told about handing its work in, when it does
+   * that itself with `submit_work`. Absent for an engine whose reviews Foreman starts.
+   */
+  launchInstructions?(workflowId: string): string | null;
 
   // by binding
   bind(input: CreateWorkflowBinding): WorkflowRuntimeMutation<WorkflowBinding>;

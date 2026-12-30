@@ -3669,6 +3669,7 @@ export class WorkflowStore {
       personas: catalogs?.personas ?? this.personaCatalog(),
       sessionActions: catalogs?.sessionActions ?? this.sessionActionCatalog(),
       completionPolicy: workflow.completionPolicy,
+      engine: workflowEngineOf(workflow),
       sessionActionCompletionCapabilities: this.sessionActionCompletions,
     });
     if (workflowEngineOf(workflow) !== "v2") return result;

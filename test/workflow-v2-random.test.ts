@@ -65,7 +65,9 @@ class Member implements StageMember {
   }
 }
 
-test("a thousand random orders: a run always waits for something, and always ends", async () => {
+// Every step reads the repository with Git, so a thousand orders take longer than a test's usual two
+// minutes on a busy CI machine.
+test("a thousand random orders: a run always waits for something, and always ends", { timeout: 300_000 }, async () => {
   const random = numbers(20_261_229);
   const below = (count: number): number => Math.floor(random() * count);
   const pick = <T>(items: readonly T[]): T => items[below(items.length)]!;

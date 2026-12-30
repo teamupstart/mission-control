@@ -527,16 +527,19 @@ test("palette exposes Work streams page and New work stream only when work-strea
     settingsBindings: new Map(),
     featureFlags: FEATURE_FLAGS_DEFAULTS,
   };
-  const offRows = paletteRows(baseStores);
+  const offRows = paletteRows({
+    ...baseStores,
+    featureFlags: {
+      ...FEATURE_FLAGS_DEFAULTS,
+      overrides: { ...FEATURE_FLAGS_DEFAULTS.overrides, [WORK_STREAMS_FLAG_ID]: false },
+    },
+  });
   assert.equal(offRows.some((r) => r.id === "page:work-streams"), false);
   assert.equal(offRows.some((r) => r.id === "command:new-work-stream"), false);
 
   const onRows = paletteRows({
     ...baseStores,
-    featureFlags: {
-      ...FEATURE_FLAGS_DEFAULTS,
-      overrides: { ...FEATURE_FLAGS_DEFAULTS.overrides, [WORK_STREAMS_FLAG_ID]: true },
-    },
+    featureFlags: FEATURE_FLAGS_DEFAULTS,
     workStreams: { open: 3, archived: 2 },
   });
   const pageRow = onRows.find((r) => r.id === "page:work-streams");

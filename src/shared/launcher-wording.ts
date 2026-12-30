@@ -15,6 +15,9 @@ import type { TaskKind } from "./types.ts";
  */
 export const LAUNCHER_BACKLOG_KEY = { key: "q", label: "ctrl+q" } as const;
 
+/** The key the Prompt takes for the backlog: null under one-press shortcuts, where `ctrl+q` opens the Inbox from the steps too. */
+export type BacklogKey = typeof LAUNCHER_BACKLOG_KEY | null;
+
 export const STEP_TITLE = {
   afterWork: "After work",
   model: "Model",
@@ -41,6 +44,8 @@ export const STEP_KEYS = {
   repo: "type to filter · ↑↓ choose · ⏎ next · ⇥ prompt · esc back",
   workStream: "↑↓ choose · type to filter · ⏎ next · ⌫ back · esc dismiss",
   prompt: `⏎ start now · ${LAUNCHER_BACKLOG_KEY.label} save to backlog · esc back`,
+  /** The Prompt's line where there is no backlog key: saving is the row beside it. */
+  promptNoBacklogKey: "⏎ start now · esc back",
   loading: "esc back",
 } as const;
 

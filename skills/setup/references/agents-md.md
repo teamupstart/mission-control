@@ -39,7 +39,7 @@ Read .agents/memory/MEMORY.md (this repository's agent memory) before starting w
 
 Decided with the maintainers. Follow these in new and changed code. Leave existing code that differs as it is, unless the task says to change it.
 
-- **<Topic>:** <the rule the user chose, word for word. Only when the root is a package: it holds code of its own.>
+- **<Topic>:** <the rule the user chose, word for word. Only for the root's own code.>
 
 ## More
 
@@ -47,7 +47,7 @@ Decided with the maintainers. Follow these in new and changed code. Leave existi
 - [<document>](<path>): <what it covers>
 ````
 
-## A package AGENTS.md, in a monorepo
+## A non-root package AGENTS.md
 
 Only what differs from the root. Aim for 60 lines. Once setup adds to a package file, it
 holds at most 100 lines and 6 KiB, and the root file, any `AGENTS.md` between and the package

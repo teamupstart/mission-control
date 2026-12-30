@@ -805,3 +805,97 @@ test("empty Inspector replies retry once per attempt, count once, log safely and
   assert.equal(success.lastError, null);
   assert.equal(success.round, 1);
 });
+
+for (const scenario of ["review all chunks", "block failed synthesis", "back off on quota and retry only serial review"]) {
+  test(`large Gemini review after three empty attempts: ${scenario}`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
+    process.env.MISSION_AGY_BIN = fileURLToPath(new URL("../e2e/fixtures/fake-agy.mjs", import.meta.url));
+    const record = join(temp, scenario);
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(record);
+    process.env.MC_E2E_RECORD_DIR = record;
+    const failSynthesis = scenario === "block failed synthesis";
+    const quotaDuringSynthesis = scenario === "back off on quota and retry only serial review";
+    const state = join(record, "fake-agy-state.json");
+    writeFileSync(state, JSON.stringify({ inspectorEmptyAboveBytes: 150000, failSynthesis, quotaDuringSynthesis }));
+    const prompts = () => readdirSync(join(record, "agy-acp")).filter(name => name.startsWith("session_prompt-"))
+      .map(name => JSON.parse(readFileSync(join(record, "agy-acp", name), "utf8")).params.prompt[0].text as string);
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    setInspectorConfig({ mode: "dry-run", runner: "gemini", model: "gemini-4-neon", effort: "medium" });
+    const key = adopt(52);
+    // A different prompt size on this same head must start its own streak.
+    updateInspectorPr(key, { lastAttemptSha: "large", emptyReviewBytes: 1, emptyReviewCount: 2 }, now);
+    writeGithubState({ headSha: "large", threadsByPr: { 52: [] }, diffBytes: 275000, diffTooLarge: false, snapshots: 0, diffCalls: 0, actions: [] });
+    const logs = t.mock.method(console, "info", () => {});
+    const sweep = async () => {
+      let finished = false;
+      const stop = startInspector(registryStub(() => { finished = true; }));
+      try { await waitFor("the Inspector sweep", () => finished); } finally { stop(); }
+      return getInspectorPr(key)!;
+    };
+    for (const n of [1, 2]) {
+      const failed = await sweep();
+      assert.equal(failed.failCount, n);
+      assert.equal(failed.emptyReviewCount, n);
+      assert.equal(failed.emptyReviewBytes, Buffer.byteLength(prompts()[0]!));
+      assert.equal(prompts().length, 2 * n);
+      updateInspectorPr(key, { nextAttemptAt: now }, now);
+    }
+    const result = await sweep();
+    const all = prompts();
+    assert.equal(all.filter(p => Buffer.byteLength(p) > 150000).length, 6);
+    assert.ok(all.filter(p => Buffer.byteLength(p) <= 150000).every(p => Buffer.byteLength(p) <= 128000));
+    const parts = all.filter(p => p.includes("## Diff section"));
+    assert.ok(parts.length >= 2);
+    assert.equal(parts.filter(p => p.includes("DIFF_TAIL_MARKER")).length, 1);
+    assert.ok(all.some(p => p.includes("## Cross-file synthesis")));
+    const decision = logs.mock.calls.map(c => c.arguments.join(" ")).find(line => line.includes(key))!;
+    assert.ok(decision.includes(`promptBytes=${Buffer.byteLength(all.find(p => Buffer.byteLength(p) > 150000)!)} chunks=${parts.length}`));
+    assert.doesNotMatch(decision, /DIFF_TAIL_MARKER|NOTES.md|summary/);
+    if (quotaDuringSynthesis) {
+      assert.equal(result.lastFailKind, "persistent");
+      assert.match(result.lastError!, /quota/i);
+      assert.ok(result.nextAttemptAt! > now);
+      assert.equal(result.emptyReviewCount, 3);
+      assert.equal(result.headSha, null);
+      assert.equal(result.round, 0);
+      await sweep();
+      assert.equal(prompts().length, all.length, "the retry waits for backoff");
+      writeFileSync(state, JSON.stringify({ inspectorEmptyAboveBytes: 150000 }));
+      updateInspectorPr(key, { nextAttemptAt: now }, now);
+      const recovered = await sweep();
+      assert.equal(recovered.headSha, "large");
+      assert.equal(recovered.round, 1);
+      assert.equal(recovered.lastFailKind, null);
+      assert.equal(prompts().filter(p => Buffer.byteLength(p) > 150000).length, 6);
+    } else if (failSynthesis) {
+      assert.equal(result.lastFailKind, "too-large");
+      assert.match(result.lastError!, /too large for the Inspector/);
+      assert.equal(result.nextAttemptAt, null);
+      assert.equal(result.headSha, null);
+      assert.equal(result.round, 0);
+      await sweep();
+      assert.equal(prompts().length, all.length);
+      writeGithubState({ ...readGithubState(), headSha: "small", diffBytes: 0 });
+      assert.equal((await sweep()).headSha, "small");
+      assert.equal(prompts().length, all.length + 1);
+      const cap = process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES;
+      t.after(() => {
+        if (cap === undefined) delete process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES;
+        else process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = cap;
+      });
+      process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "10000";
+      writeGithubState({ ...readGithubState(), headSha: "truncated", diffBytes: 275000 });
+      const truncated = await sweep();
+      assert.equal(truncated.lastFailKind, "too-large");
+      assert.equal(truncated.headSha, "small");
+      assert.equal(prompts().length, all.length + 1, "no partial review is sent");
+    } else {
+      assert.equal(result.headSha, "large");
+      assert.equal(result.reviewComplete, true);
+      assert.equal(result.round, 1);
+    }
+  });
+}

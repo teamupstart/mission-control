@@ -102,6 +102,9 @@ const PERSONA_PROVIDER_REFUSAL = {
   type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "api_error",
   errors: ["Provider configuration is missing"],
 };
+/** One marker is always refused. The other only while the spec keeps the record dir's `provider-down` file. */
+const providerIsDown = (prompt) => prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")
+  || (prompt.includes("E2E_DOWN_WHILE_TOLD") && existsSync(join(process.env.MC_E2E_RECORD_DIR, "provider-down")));
 
 /**
  * A process-scoped snapshot of the operator's Claude authentication.
@@ -697,7 +700,7 @@ if (process.argv.includes("--setting-sources=")) {
           errors: [TOKEN_REFUSAL_DIAGNOSTIC] }));
         process.exit(1);
       }
-      if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
+      if (providerIsDown(prompt)) {
         process.stdout.write(JSON.stringify(PERSONA_PROVIDER_REFUSAL));
         process.exit(0);
       }
@@ -1066,6 +1069,17 @@ function headlessAnswer(prompt) {
     }
     return JSON.stringify({ verdict: "fail", summary: "Registration objection", requestedChanges: [{ basis: "coverage_registration", title: "Register coverage", rationale: "Missing coverage declaration", evidence: [{ kind: "goal", quote: "E2E coverage" }] }], confidence: 1 });
   }
+  // Local Inspector in a V2 run, recognised by the daemon's own words. It has a finding until the
+  // repair is in the diff, and then says by its fingerprint that the finding is gone.
+  if (prompt.includes("Reply with only one JSON object. It takes these fields:")) {
+    if (!prompt.includes(REPAIRED_TEXT)) {
+      return JSON.stringify({ summary: "One thing to fix", resolved: [], findings: [
+        { path: "work.txt", line: 1, severity: "major", title: "The file is only a first try", body: "It says so itself." },
+      ] });
+    }
+    const open = [...prompt.matchAll(/^- ([a-f0-9]+) - work\.txt:/gm)].map((match) => match[1]);
+    return JSON.stringify({ summary: "The finding is gone", findings: [], resolved: open });
+  }
   // Passes once the session's repair is in the work it is shown, so a spec that sees it pass has
   // seen a copy of the repaired checkout reach the judge.
   if (prompt.includes("E2E_PASS_WHEN_REPAIRED") && prompt.includes(REPAIRED_TEXT)) {
@@ -1088,7 +1102,7 @@ function headlessAnswer(prompt) {
       confidence: 0.9,
     });
   }
-  if (prompt.includes("E2E_PASS_VERDICT")) {
+  if (prompt.includes("E2E_PASS_VERDICT") || prompt.includes("E2E_DOWN_WHILE_TOLD")) {
     return JSON.stringify({
       verdict: "pass",
       summary: "Deterministic e2e approval",
@@ -1276,7 +1290,7 @@ function runHeadlessSdk() {
         errors: [TOKEN_REFUSAL_DIAGNOSTIC] });
       process.exit(0);
     }
-    if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
+    if (providerIsDown(prompt)) {
       emit({ ...PERSONA_PROVIDER_REFUSAL, session_id: SESSION_ID });
       process.exit(0);
     }
@@ -2459,6 +2473,21 @@ const REPORT_BUG_MARKER = "The operator pressed Report bug on a Mission Control 
 /** The turn that hands work in for the first time, and the first line of the findings that follow. */
 const SUBMIT_WORK_TURN = "E2E_SUBMIT_WORK";
 const V2_FINDINGS = /^\[Mission Control review \S+, round (\d+)\]/;
+/** Changes a file and ends its turn without a word about it, and ignores the reminder too. */
+const FORGET_TO_SUBMIT_TURN = "E2E_FORGETS_TO_SUBMIT";
+/** The turn that gets the next findings fails. The work is done when somebody says to go on. */
+const FAIL_ON_FINDINGS_TURN = "E2E_FAILS_ON_FINDINGS";
+const V2_CONTINUE = /^\[Mission Control continue \S+\]/;
+const FAILED_TURN_ERROR = "API Error: 500 Internal server error";
+let failsOnFindings = false;
+let failedFindings = null;
+
+function answerFailedTurn() {
+  appendTurn("assistant", [{ type: "text", text: FAILED_TURN_ERROR }]);
+  emit({
+    type: "result", subtype: "error_during_execution", is_error: true, errors: [FAILED_TURN_ERROR], session_id: SESSION_ID, ...turnUsage(),
+  });
+}
 
 /** This session's Mission Control MCP descriptor: inline JSON from the SDK, a file path from a terminal. */
 function missionMcpDescriptor() {
@@ -3355,6 +3384,19 @@ rl.on("line", (line) => {
       return;
     }
 
+    if (prompt.includes(FAIL_ON_FINDINGS_TURN)) failsOnFindings = true;
+    if (failsOnFindings && V2_FINDINGS.test(prompt)) {
+      failsOnFindings = false;
+      failedFindings = prompt;
+      answerFailedTurn();
+      return;
+    }
+    if (failedFindings !== null && V2_CONTINUE.test(prompt)) {
+      beginHeldTurn(runSubmitWork(failedFindings));
+      failedFindings = null;
+      return;
+    }
+    if (prompt.includes(FORGET_TO_SUBMIT_TURN)) writeFileSync(join(process.cwd(), "work.txt"), "never handed in\n");
     if (prompt.includes(SUBMIT_WORK_TURN) || V2_FINDINGS.test(prompt)) {
       beginHeldTurn(runSubmitWork(prompt));
       return;

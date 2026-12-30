@@ -425,7 +425,7 @@ Headless mode gives the v2 mod keyboard shortcuts for the inbox pane, the launch
 | `ctrl+x ]`, `ctrl+x [` | The next or previous session, or resident while one is open, wrapping at either end |
 | `ctrl+x /` | Shows or hides the shortcut sheet in the pane |
 
-**Binding them.** Claude Code delivers no Cmd key and no chord to a mod, and a mod cannot ship keybindings, so each shortcut is a hidden slash command (`/mission-session-2`, `/mission-next`) and the chords live in Claude Code's own keybindings file, `$CLAUDE_CONFIG_DIR/keybindings.json` or else `~/.claude/keybindings.json`. `mctl setup` writes them in its `keys` step, after `mod`, in the `Chat` context: Claude Code runs a `command:` binding only from `Chat`, warns about one anywhere else, and in a full pane still runs a `Chat` binding while the keyboard is off a text field. `ctrl+x i` runs its own hidden `/mission-key-inbox`, so the chord neither waits for a turn to end nor echoes into the transcript; the typed `/mission-control-inbox` stays a plain show and hide. A chord you already bound to something else in `Chat` or `Global`, or unbound with `null`, is yours: the step leaves it and names it (`left ctrl+x d as you bound it`). A command you moved to another `Chat` chord counts as bound, and the default chord is not added beside it. Entries an earlier build wrote in `Global` or `Pane`, including the old `ctrl+x i` that ran `/mission-control-inbox`, are moved into `Chat` and the step says so (`moved 26 chords (...) into the Chat context`). A second run says `already bound`, a file that is not JSON is never written over, and `mctl setup --off` takes away only the entries that run the mod's commands, in any context. `mctl doctor`'s `keys` check warns, with `mctl setup` as the fix, while any shortcut has no `Chat` entry, and says when it is bound in another context instead; a rebinding counts as bound. `mctl setup` also turns the flag on.
+**Binding them.** Claude Code delivers no Cmd key and no chord to a mod, and a mod cannot ship keybindings, so each shortcut is a hidden slash command (`/mission-session-2`, `/mission-next`) and the chords live in Claude Code's own keybindings file, `$CLAUDE_CONFIG_DIR/keybindings.json` or else `~/.claude/keybindings.json`. `mctl setup` writes them in its `keys` step, after `mod`, in the `Chat` context: Claude Code runs a `command:` binding only from `Chat`, warns about one anywhere else, and runs none while the mod's full-width pane holds the keyboard. `ctrl+x i` runs its own hidden `/mission-key-inbox`, so the chord neither waits for a turn to end nor echoes into the transcript; the typed `/mission-control-inbox` stays a plain show and hide. A chord you already bound to something else in `Chat` or `Global`, or unbound with `null`, is yours: the step leaves it and names it (`left ctrl+x d as you bound it`). A command you moved to another `Chat` chord counts as bound, and the default chord is not added beside it. Entries an earlier build wrote in `Global` or `Pane`, including the old `ctrl+x i` that ran `/mission-control-inbox`, are moved into `Chat` and the step says so (`moved 26 chords (...) into the Chat context`). A second run says `already bound`, a file that is not JSON is never written over, and `mctl setup --off` takes away only the entries that run the mod's commands, in any context. `mctl doctor`'s `keys` check warns, with `mctl setup` as the fix, while any shortcut has no `Chat` entry, and says when it is bound in another context instead; a rebinding counts as bound. `mctl setup` also turns the flag on.
 
 **Numbering.** Sessions are numbered by launch, oldest first, so a session's number holds while it works and moves only when one launched before it ends. Every live session that is not a resident's is numbered, including one that needs you, which keeps its number. Residents are numbered in the drawer's order, skipping those that ended. While the flag is on, the Running tab lists sessions in that order and each card ends in its chord as a dim keycap (`⌃x 2`, `⌃x r 1`), the one you bound it to if you moved it; a slot with no chord bound has none. The numbers go only to nine; `]` and `[` reach the rest. A slot with nothing in it toasts how many there are (`No running session 5: 2 are running.`) and changes nothing.
 
@@ -434,6 +434,68 @@ Headless mode gives the v2 mod keyboard shortcuts for the inbox pane, the launch
 **The sheet.** `ctrl+x /` shows every shortcut with the chord as you bound it, read from the keybindings file when the sheet opens. A shortcut bound nowhere reads `not bound`, and the sheet then names `mctl setup`. `← Back to inbox`, `ctrl+x /` again, following a session, or closing the pane closes it, so the pane always reopens on its list. Each shortcut registers again and reads the list fresh before it acts. If only the list read fails after registration succeeds, it falls back to the last list the pane read; if the daemon does not answer the registration, the shortcut toasts that and does nothing.
 
 The daemon answers `keyboardShortcuts` with the flag's state at registration and on every inbox read, and each shortcut registers again before it runs, so turning the flag off applies to the next keypress: the command toasts that the preview is off and does nothing. The pane picks the change up on its next poll without a keypress, dropping its keycaps and going back to most recently changed order, or putting them back when the flag is turned on. The table is `src/shared/headless-shortcuts.ts`, the file edits are `src/cli/keybindings.ts` and `src/cli/setup-steps/keys.ts`, and the jumps are `slotOutcome` and `stepOutcome` in `src/modv2/hooks/inbox-controller.ts`. `test/headless-shortcuts.test.ts`, `test/cli-keybindings.test.ts` and `test/modv2-shortcuts.test.ts` cover them, and `src/modv2/engine-tests/shortcuts.test.ts` runs a jump, `]`, the step back, the sheet and the flag off in the engine.
+
+## One-press shortcuts (preview)
+
+**One-press shortcuts** (`one-press-shortcuts`, Settings > Feature flags) gives each screen of the v2 mod one combination, and renames the right pane to **Sessions**. It does nothing without Headless mode, so setup binds the combinations only while both are on. Run `mctl setup` after turning it on or off: a mod cannot ship keybindings, so setup writes them.
+
+| Key | Screen | What Claude Code stops doing with that key |
+| --- | --- | --- |
+| `ctrl+s` | Sessions | stash the prompt |
+| `ctrl+q` | Inbox | nothing |
+| `ctrl+l` | Launcher | redraw the screen |
+| `ctrl+f` | Workflows | move the cursor right, and find in agent view |
+| `ctrl+g` | Retro | open the external editor (`ctrl+x ctrl+e` still does) |
+
+A screen's own combination closes it, and another's switches straight to it. Each screen shows its combination in its header, as you bound it. `ctrl+q` puts the focus ring on the oldest waiting item, and with none the Inbox says `Nothing needs your answer`.
+
+**Sessions and Inbox** are one pane entered two ways. `/mission-control-sessions` shows the pane, `/mission-control-inbox` opens its **Inbox** tab (the tab called Needs you with the preview off), and the first session after an upgrade says so once. Memory reviews filed by a retro stay in the Retro band.
+
+**`/mission-control-answer` is gone** while the preview is on, with its question dialog and the banner's Answer button, because the Inbox answers everything the dialog did: up to ten options, the recommended one marked, questions that take several options (pick, then **Send picked**), your own words, and questions dismissed earlier. The preview-off behaviour is described under [Answer in Claude Code](#answer-in-claude-code-preview).
+
+**What setup changes.** It removes `ctrl+x i` and `ctrl+x d` and binds the five combinations. `ctrl+x 1` to `9`, `ctrl+x r 1` to `9`, `ctrl+x ]`, `ctrl+x [` and `ctrl+x /` stay. A key you already bound, unbound with `null`, or use to start a longer chord is left alone and named. Turning the preview off and running setup again takes the combinations away and restores the two chords; until then each combination only says the preview is off (on the launcher's Prompt step too, where `ctrl+q` saves to the backlog again once setup has removed it), and `mctl doctor` warns. When the daemon does not answer, setup keeps whichever set the file already holds, and keeps both when it holds commands from both.
+
+**Where a combination reaches the mod.** Claude Code runs a `command:` binding only while its prompt, or a band above it, has the keyboard. While the docked pane has it, the mod receives the key itself and does the same thing. While a pane has the **whole window** (a followed session), Claude Code delivers neither, so press Esc first; the pane says so.
+
+**Launcher steps.** `ctrl+q` opens the Inbox there too, so the Prompt step has no backlog key: use its **Save to the backlog** row. No key takes its place, so this save needs a pointer or the focus ring. A screen combination pressed on the Live delivery question answers it with no, so nothing is turned on or filed and your words go back in the box, then moves as usual.
+
+**Step 0 results.** Whether each key reaches Mission Control, on Claude Code 2.1.358 in tmux 3.8 with an isolated config and a probe mod. "Binding" is the `command:` keybinding; "mod" is the key arriving at the mod as `ui.key`.
+
+| Where the keyboard is | `ctrl+s` | `ctrl+q` | `ctrl+f` | `ctrl+g` | `ctrl+l` |
+| --- | --- | --- | --- | --- | --- |
+| Main prompt, empty or holding a draft | binding | binding | binding | binding | binding |
+| Terminal flow control (`ixon` on in the shell; Claude Code turns it off) | binding | binding | n/a | n/a | n/a |
+| Docked pane, **text composer** | mod only | mod only | mod only | mod only | mod only |
+| Docked pane, button | mod only | mod only | mod only | mod only | mod only |
+| Full-width pane, text composer | neither | neither | neither | neither | neither |
+| Full-width pane, button | neither | neither | neither | neither | neither |
+| Band above the prompt | binding | binding | binding | binding | binding |
+| Autocomplete (`/`, `@`), busy session, vim insert, normal and visual | binding | binding | binding | binding | binding |
+| tmux extended keys, raw kitty and `modifyOtherKeys` bytes, at the prompt | binding | binding | binding | binding | binding |
+
+So the check in a mod pane's composer failed for the binding: the mod handles the key itself in a docked pane, and nothing can in a full-width one, which was accepted to keep conversations full width. One probe run did deliver the keys to the mod from a full-width pane's button after a `ctrl+x` chord had run; three runs without that chord delivered nothing, and nothing relies on it.
+
+**Not tested:** desktop terminal emulators (iTerm2, Terminal.app, Ghostty, VS Code), SSH or another layer that does its own flow control, Linux and Windows, and open permission or question dialogs. The finished mod was also driven with all five keys from the docked pane's answer field, and with `ctrl+q` on the launcher's first menu and Prompt step.
+
+The table is `src/shared/headless-shortcuts.ts` and the open, close and switch rules are `src/modv2/hooks/screens.ts`. `test/one-press-shortcuts.test.ts` and `src/modv2/engine-tests/one-press.test.ts` cover them.
+
+### Changing the shortcuts in Settings
+
+While Headless mode is on, Settings > Keyboard has a **Headless mode, in Claude Code** group, apart from the dashboard's own shortcuts. The two are separate key spaces, so a key can mean one thing in each. It has six rows, each with a reset: **Sessions**, **Inbox**, **Launcher**, **Workflows**, **Retro** and **Jump to**, the starting key (`ctrl+x`) of every jump chord. Click a row's key, then press one keystroke. The five screen rows need **One-press shortcuts** on; with it off the group says so and only **Jump to** can be changed.
+
+Claude Code's `keybindings.json` is the only place these are stored, and the group names the file it reads. The daemon reads it each time and writes it on each change, so a hand edit shows within a few seconds. An open session's docked pane, which matches its own keys, reads the file again every five seconds, so a saved chord works there without a restart. A write renames the one entry the row shows, in the `Chat` context, and carries everything else over, through a temporary file and a rename. A second chord you bound to the same screen stays and is listed on the row. A file that is not JSON, or whose shape is not a keybindings file, is reported and left byte for byte as it is.
+
+A key that the file binds to anything else, or unbinds with `null`, or that would start or sit under another chord, is refused and named. **Jump to** moves every chord a jump has, or none of them, and does not bring back a jump you unbound. A single key you added beside a jump's chord stays. A move that would put two commands on one chord is refused. Keys that cost something are handled by level:
+
+| Level | Keys | What happens |
+| --- | --- | --- |
+| Refused | `ctrl+c`, `ctrl+d`, `ctrl+h`, `ctrl+i`, `ctrl+m`, `ctrl+[`, and a key with neither ctrl nor alt | Not saved, with the reason. Function keys need no modifier |
+| Confirm and note | `ctrl+r`, `ctrl+o`, `ctrl+b`, `ctrl+j`, `ctrl+v`, `ctrl+a`, `ctrl+e`, `ctrl+k`, `ctrl+u`, `ctrl+w`, `ctrl+y` | Asks before saving, and the row says what it replaces |
+| Note only | Any other Claude Code default | The row says what it replaces, such as `Replaces Claude Code's "stash prompt"` |
+
+Many terminals send `ctrl+shift+<letter>` as `ctrl+<letter>`, unless they report extended keys, and the daemon cannot tell which terminal you use. Such a key is refused when the key without Shift is refused, and otherwise asks before saving, naming the risk that it never fires there.
+
+The list of Claude Code's defaults is `src/shared/claude-default-keys.ts`; recheck it at each Claude Code upgrade. `mission_settings` can find and get the six values (`headlessShortcuts.sessions` and the rest) and cannot set them. The file is the one in the daemon's `$CLAUDE_CONFIG_DIR`, else `~/.claude`, so a daemon started without a variable your shell sets reads a different file. The rules are `src/shared/headless-shortcut-settings.ts` and the routes `src/server/headless-keybindings.ts`; `test/headless-shortcut-settings.test.ts` and `e2e/specs/headless-shortcuts-settings.spec.ts` cover them.
 
 ## The v2 mod's launcher (preview)
 

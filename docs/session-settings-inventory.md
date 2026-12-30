@@ -35,6 +35,12 @@ follow the dashboard's feature and build gates.
 | `guided-dispatch` | 2 | Read/write | UI config `guidedDispatch` |
 | `headless-idle-band` | 2 | Read/write | UI config `idleBandHidden`; `mission_settings` key `ui.idleBandHidden` |
 | `keyboard-*` | 2 | Read/write | One UI config `keybindings` chord per `ACTIONS` entry. Reset one chord uses the same owner. |
+| `headless-shortcut-sessions` | 3 | Read only | Headless mode's Sessions shortcut in Claude Code's `keybindings.json`, the only place it is stored. A session can find and get it; change it in Settings > Keyboard, which confirms the keys that cost something. |
+| `headless-shortcut-inbox` | 3 | Read only | Headless mode's Inbox shortcut in Claude Code's `keybindings.json`, the only place it is stored. A session can find and get it; change it in Settings > Keyboard, which confirms the keys that cost something. |
+| `headless-shortcut-launcher` | 3 | Read only | Headless mode's Launcher shortcut in Claude Code's `keybindings.json`, the only place it is stored. A session can find and get it; change it in Settings > Keyboard, which confirms the keys that cost something. |
+| `headless-shortcut-workflows` | 3 | Read only | Headless mode's Workflows shortcut in Claude Code's `keybindings.json`, the only place it is stored. A session can find and get it; change it in Settings > Keyboard, which confirms the keys that cost something. |
+| `headless-shortcut-retro` | 3 | Read only | Headless mode's Retro shortcut in Claude Code's `keybindings.json`, the only place it is stored. A session can find and get it; change it in Settings > Keyboard, which confirms the keys that cost something. |
+| `headless-shortcut-jump` | 3 | Read only | Headless mode's Jump to shortcut in Claude Code's `keybindings.json`, the only place it is stored. A session can find and get it; change it in Settings > Keyboard, which confirms the keys that cost something. |
 | `setup-tours` | 3 | Actions | Browse and start guided tours in the current dashboard. The tab has no saved value. |
 | `operator-name` | 3 | Protected | `ui.operatorName` is personal text included in conversation-mode guidance. See [Your name in the README](../README.md#your-name) for editing instructions. The prompt acknowledgement is operational state. |
 | `setup-checks` | 3 | Status and actions | Setup gathers executable and integration readiness. Recheck, install, repair and onboarding change machine state on operator intent. |

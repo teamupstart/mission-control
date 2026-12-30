@@ -18,17 +18,23 @@ import {
 } from "../workflow-engines/port.ts";
 import { V2Bindings } from "./bindings.ts";
 import { cleanUp } from "./cleanup.ts";
+import { commandOutput, configurableRun } from "./command-tools.ts";
 import { createCopies } from "./copy.ts";
 import { V2Engine, type EngineDeps } from "./engine.ts";
 import { V2Evidence } from "./evidence.ts";
 import { V2Files } from "./files.ts";
-import { WorkflowImageEvidenceError, type WorkflowLibrary } from "./library.ts";
+import { WorkflowImageEvidenceError, type CheckScheduler, type WorkflowCommandManager, type WorkflowLibrary } from "./library.ts";
+import { createCodeRabbit, type CodeRabbitDeps } from "./members/coderabbit.ts";
+import { createCommand } from "./members/command.ts";
 import { createJudge } from "./members/judge.ts";
+import { createLocalInspector, type LocalInspectorDeps } from "./members/local-inspector.ts";
 import type { Inject } from "./messages.ts";
+import { V2Processes } from "./processes.ts";
 import { createRequestReader } from "./request.ts";
+import { ReviewCheckouts } from "./review-checkouts.ts";
 import { V2Store, type BindingRow, type RunRow } from "./store.ts";
 import { V2_TIMES } from "./times.ts";
-import { bindingState, bindingSummary } from "./view.ts";
+import { bindingState } from "./view.ts";
 
 // V2 behind the router both engines share (phased-plan.md, section 5.1). What isn't built yet
 // answers with its line in `doors.ts`.
@@ -38,12 +44,17 @@ export interface WorkflowsV2Options {
   reviews: Pick<ReviewManager, "create" | "closeSuperseded">;
   workflows: WorkflowLibrary;
   schedule: ReviewScheduler;
+  /** How many Commands may run at once, for both engines together. */
+  scheduleCommand: CheckScheduler;
+  /** The Library's Commands. */
+  commands: Pick<WorkflowCommandManager, "get">;
   inject: Inject;
   canBindSession?: (sessionId: string) => string | null | undefined;
   /** Answers about pull request text as for a session without a workflow, until V2 writes its own. */
   pullRequests: WorkflowPullRequestPort;
   /** Tests put their own judge, copies, clock or store here. */
-  parts?: Partial<Pick<EngineDeps, "store" | "files" | "takeCopy" | "readRequest" | "members" | "now" | "skipPassedJudges">>;
+  parts?: Partial<Pick<EngineDeps, "store" | "files" | "takeCopy" | "readRequest" | "members" | "now" | "skipPassedJudges" | "tend">>
+    & { checkouts?: ReviewCheckouts; codeRabbit?: Partial<CodeRabbitDeps>; inspector?: Partial<LocalInspectorDeps> };
 }
 
 export class WorkflowsV2 implements WorkflowEnginePort {
@@ -51,6 +62,8 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   readonly run: V2Engine;
   readonly bound: V2Bindings;
   readonly files: V2Files;
+  readonly processes: V2Processes;
+  private readonly checkouts: ReviewCheckouts;
   readonly move: WorkflowMovePort;
   readonly pullRequests: WorkflowPullRequestPort;
   private readonly registry: Registry;
@@ -64,13 +77,24 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     const store = parts.store ?? new V2Store();
     this.files = parts.files ?? new V2Files();
     const evidence = new V2Evidence(store, this.files, parts.now);
+    this.processes = new V2Processes(store);
+    this.checkouts = parts.checkouts ?? new ReviewCheckouts();
+    const shared = { store, files: this.files, processes: this.processes, checkouts: this.checkouts, schedule: options.schedule, now: parts.now };
     this.run = new V2Engine({
       registry, reviews: options.reviews, store, workflows, evidence, files: this.files, inject: options.inject,
       takeCopy: parts.takeCopy ?? createCopies({ registry, files: this.files }),
       readRequest: parts.readRequest ?? createRequestReader(registry),
-      members: parts.members ?? { judge: createJudge({ store, evidence, files: this.files, schedule: options.schedule }) },
+      members: {
+        judge: createJudge({ ...shared, evidence }),
+        command: createCommand({
+          ...shared, schedule: options.scheduleCommand, command: (slot) => options.commands.get(slot),
+          codeRabbit: createCodeRabbit({ ...shared, ...parts.codeRabbit }), inspector: createLocalInspector({ ...shared, ...parts.inspector }),
+        }),
+        ...parts.members,
+      },
       now: parts.now,
       skipPassedJudges: parts.skipPassedJudges,
+      tend: parts.tend,
     });
     this.bound = new V2Bindings({ engine: this.run, canBindSession: options.canBindSession });
     this.run.publishBinding = (bindingId) => this.bound.publish(bindingId);
@@ -113,6 +137,11 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     if (this.stopWatching.length > 0) return;
     const { registry, store } = this;
     this.run.messages.recover();
+    // Whatever a daemon that died left running, also for runs that are over.
+    this.processes.endLeftovers();
+    void this.checkouts.sweep(store, this.processes).catch((error: unknown) => {
+      console.error("workflows v2: old review checkouts could not be removed", error);
+    });
     registry.initializeWorkflowRuns("v2", store.allRuns().map((run) => this.run.summary(run)));
     registry.initializeWorkflowBindings("v2", this.bindingSummaries());
     registry.registerWorkflowReset("v2", (noteKey) => this.bound.reset(noteKey), (noteKey) => this.resetBlocker(noteKey));
@@ -120,11 +149,15 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       switch (event.type) {
         case "session_upsert": return this.bound.follow(event.session);
         case "session_remove": return this.bound.left(event.id);
-        case "task_upsert": return this.bound.taskEnded(event.task);
+        case "task_upsert":
+          this.bound.taskEnded(event.task);
+          return this.bound.taskMoved(event.task);
         case "task_remove": return this.bound.taskEnded({ id: event.id, status: "cancelled" });
         default:
       }
     }));
+    this.stopWatching.push(registry.onDriverTurnDone(({ sessionId, failure }) => this.run.tend.turnDone(sessionId, failure)));
+    this.stopWatching.push(registry.onTurnStopped((sessionId) => this.run.tend.turnStopped(sessionId)));
     // Nothing is judged, typed or ended before the sessions are known again.
     this.stopWatching.push(registry.onSessionsObserved(() => {
       this.bound.reconcile();
@@ -145,19 +178,21 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   async stop(): Promise<void> {
     for (const stop of this.stopWatching.splice(0)) stop();
     await this.run.stop();
+    await this.processes.stop();
   }
 
   hasInFlightWork(): boolean {
     return this.run.busy();
   }
 
-  /** A stored file this run's page may show: one of its diffs, or something attached to it. */
+  /** A stored file this run's page may show: a diff, a Command's output, or something attached to it. */
   fileOf(runId: string, key: string): { data: Buffer; mime: string } | null {
     const details = this.run.details(runId);
     if (!details) return null;
     const item = details.evidence.find((row) => row.fileKey === key);
     const diff = details.rounds.some((round) => round.copies.some((copy) => copy.diffKey === key));
-    const data = item || diff ? this.files.read(key) : null;
+    const output = details.rounds.some((round) => round.results.some((result) => result.outputKey === key));
+    const data = item || diff || output ? this.files.read(key) : null;
     return data && { data, mime: item?.mime ?? "text/plain" };
   }
 
@@ -172,10 +207,39 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       run: {
         engine: "v2", runId, workflow: summary.workflowName, round: details.rounds[0]?.round ?? null, state, result, sentence, notes,
         findings: this.run.findingsText(runId),
+        // `attemptId` and `artifactId` are what `read_workflow_command_output` asks for.
+        commands: details.rounds.flatMap((round) => round.results.filter((result) => result.kind === "command").map((result) => ({
+          name: result.name, round: round.round, state: result.state, outcome: result.outcome, exitCode: result.exitCode,
+          summary: result.summary ?? result.note, attemptId: result.id, artifactId: result.outputKey,
+        }))),
         evidence: evidence.map((item) => ({ item: item.label, caption: item.caption, dropped: item.dropped })),
         waitingForOperator: card !== null,
       },
     };
+  }
+
+  /** For `read_workflow_command_output`. The page is null when nothing is kept under these ids. */
+  commandOutput(input: Parameters<typeof commandOutput>[2]) {
+    const noteKey = this.noteKeyOf(input.runId);
+    return noteKey === null ? null : { noteKey, page: commandOutput(this.run, this.files, input) };
+  }
+
+  /** For `configure_workflow_command`. */
+  configurable(runId: string) {
+    const noteKey = this.noteKeyOf(runId);
+    const target = configurableRun(this.run, runId);
+    return noteKey === null || !target ? null : { noteKey, target };
+  }
+
+  /** A Command of this run was set, so its page has something new to show. */
+  configured(runId: string): void {
+    this.store.runs.update(runId, { updatedAt: this.run.now() });
+    this.run.publish(runId);
+  }
+
+  private noteKeyOf(runId: string): string | null {
+    const run = this.store.runs.get(runId);
+    return (run && this.store.bindings.get(run.bindingId)?.noteKey) ?? null;
   }
 
   // ---- by workflow ----
@@ -210,8 +274,7 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   bindings() { return this.store.activeBindings().map((binding) => this.bound.wire(binding)); }
 
   bindingSummaries() {
-    return this.store.activeBindings().map((binding) =>
-      bindingSummary(binding, this.store.latestRunOf(binding.id), this.run.named(binding.workflowVersionId)));
+    return this.store.activeBindings().map((binding) => this.bound.summary(binding));
   }
 
   checkout(bindingId: string): string | null {

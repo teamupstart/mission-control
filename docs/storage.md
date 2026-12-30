@@ -37,7 +37,7 @@ when that plan deletes nothing. The categories are `STORAGE_CATEGORIES` in
 | App updates | `app-src/`, `update-runtimes/`, `update-downloads/`, `install-attempts/` | Managed by the updater |
 | Live database | `harness.db` and its WAL | Never removed |
 | Workflow evidence and output | `workflow-evidence/`, `workflow-command-output/` | Follows its run |
-| Disposable and check worktrees | `worktrees/`, `check-worktrees/` | Removed with its owner |
+| Disposable and check worktrees | `worktrees/`, `check-worktrees/`, `workflow-v2-checkouts/` | Removed with its owner |
 | Archives | `archives/`, `scouts/` | Not cleaned here |
 | Everything else | whatever no category names | Not cleaned here |
 

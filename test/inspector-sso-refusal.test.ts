@@ -20,6 +20,7 @@ process.env.FAKE_GH_STDERR = stderrPath;
 process.env.MISSION_GH_BIN = join(binDir, "gh");
 
 const ghPath = join(binDir, "gh");
+process.env.MISSION_GH_BIN = ghPath;
 writeFileSync(
   ghPath,
   `#!/usr/bin/env node

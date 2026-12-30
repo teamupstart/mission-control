@@ -8,6 +8,10 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expect, test } from "../fixtures/test.ts";
 
+test.beforeEach(async ({ daemon }) => {
+  await setFeatureFlag(daemon.baseURL, "worktrees-split-view", false);
+});
+
 /**
  * Settings > Worktrees > Automatic cleanup, against the isolated daemon and real directories:
  * Dry run reports what a sweep would reclaim and moves nothing, On moves the leftovers into the

@@ -1,3 +1,5 @@
+import { DEFAULT_SERIAL_WINDOW, inspectorPromptJson } from "../inspector/serial-review.ts";
+export { DEFAULT_SERIAL_WINDOW, inspectorPromptJson } from "../inspector/serial-review.ts";
 import { INSPECTOR_UNIT_REPLY_BYTES } from "@shared/inspector-review.ts";
 import { parseContextWindowSize } from "@shared/model.ts";
 import {
@@ -11,11 +13,10 @@ import {
 import { guidanceReadsForPaths } from "../inspector/brief.ts";
 import type { Core, Entry } from "./local-inspector-inventory.ts";
 import { requiredSearches } from "./local-inspector-edits.ts";
-import { digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
+import { AssignmentGap, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 
 export interface ReviewCapacity { window: number }
 
-export const DEFAULT_SERIAL_WINDOW = 128_000;
 export const LONG_CONTEXT_SERIAL_WINDOW = 512_000;
 
 export function serialCapacity(override?: ReviewCapacity, model?: string | null) {
@@ -78,17 +79,10 @@ export function contentItem(unit: ContentUnit, entry: Entry, reviewer = false) {
     id: digest([unit.root, unit.n, entry.id, ranges]), anchor, ...(reviewer ? { searches: [] as string[] } : requiredSearches(entry.path, entry, ranges)),
     group: entry.group, checks: entry.checks, modes: [entry.oldMode, entry.newMode],
     ranges: ranges.map(r => {
-      if (r.edit === undefined) throw new ReviewGap("assignment", entry.id);
+      if (r.edit === undefined) throw new AssignmentGap(entry.id, "missing_edit", 1, 0);
       return [r.side, r.start, r.end, r.digest, r.edit] as const;
     }),
   };
-}
-
-// Only project the provider copy. The unit digest and replay use the full
-// child records, including the call IDs nested in inherited resolutions.
-export function inspectorPromptJson(value: unknown) {
-  return JSON.stringify(value, (key, field) => key === "call" || key === "receipt" ? undefined : field)
-    .replaceAll("<", "\\u003c");
 }
 
 // Optional paths still cost one query when verifyAbsence reports them missing.

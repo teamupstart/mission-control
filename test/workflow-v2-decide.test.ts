@@ -142,3 +142,22 @@ test("a pull request merged early ends the run, unless the judges were already d
     [{ do: "finish", result: "passed", note: null }]);
   assert.deepEqual(decide(facts([["a"]], { merged: true, state: "stopped" })), []);
 });
+
+test("when no judge that was due could run, you are asked before the run goes on", () => {
+  const down = (nodeId: string, round = 1): DecideResult => ({ ...done(nodeId, round, "skipped"), unavailable: true });
+  const asks = [{ do: "open_card", card: "no_judge", nodeId: null, reason: null }];
+  assert.deepEqual(decide(facts([["a", "b"]], { results: [down("a"), down("b")] })), asks);
+  assert.deepEqual(decide(facts([["a"], [step("pr")]], { results: [down("a")] })), asks, "before a pull request as well");
+  assert.deepEqual(decide(facts([["a", "b"]], { results: [down("a"), done("b", 1, "passed")] })),
+    [{ do: "finish", result: "passed_with_notes", note: null }], "one judge is enough");
+  assert.deepEqual(decide(facts([["a"], ["b"]], { results: [down("a")] })), [{ do: "start", nodeId: "b" }], "a later stage may still have one");
+
+  // A pass that still stands isn't a review of this round, and a judge you switched off isn't due.
+  const second = { round: 2, copiesAfter: [null] };
+  assert.deepEqual(decide(facts([["a", "b"]], { ...second, results: [done("a", 1, "passed"), done("b", 1, "failed"), { ...done("a", 2, "passed"), reused: true }, down("b", 2)] })), asks);
+  assert.deepEqual(decide(facts([["a", "b"]], { members: { a: judge(), b: judge({ off: true }) }, results: [done("a", 1, "passed"), down("b")] })),
+    [{ do: "finish", result: "passed_with_notes", note: null }]);
+
+  assert.deepEqual(decide(facts([["a"], [step("pr")]], { unreviewed: true, results: [down("a")] })), [{ do: "start", nodeId: "pr" }]);
+  assert.deepEqual(decide(facts([["a"]], { unreviewed: true, results: [down("a")] })), [{ do: "finish", result: "not_reviewed", note: null }]);
+});

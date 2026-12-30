@@ -46,12 +46,14 @@ const PR_URL = `https://github.com/owner/repo/pull/${PR_NUMBER}`;
 const FAILED_HEAD = "f".repeat(40);
 const FINDING = "Repair the edge before the gate can pass";
 
-async function shoot(page: Page, target: Page | Locator, name: string): Promise<void> {
+async function shoot(page: Page, target: Page | Locator, name: string, keepTooltip = false): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
   // Off every control first: a focused button keeps its tooltip bubble open over the header.
-  await page.mouse.move(0, 0);
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  if (!keepTooltip) {
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  }
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
   console.log(`CAPTURED e2e/.artifacts/workflow-closed-pr-recheck/${name}.png`);
 }
@@ -795,4 +797,63 @@ test("a failed Inspector review shows the reason and Retry now releases a six-ho
   await expect.poll(async () => (await probe(daemon, runId)).run.currentPhase).toBe("inspector_review_error");
   await expect(header.getByRole("button", { name: "Retry now" })).toHaveCount(0);
   await expect(pane).toContainText("next Inspector poll");
+});
+
+test.describe("Inspector waiver", () => {
+  test.use({ legacyInbox: false });
+
+  test("a review too large for the Inspector reaches Inbox and needs explicit confirmation in Runs", async ({ dashboard, daemon }) => {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-inbox-cards", enabled: true }, "PUT");
+    const runId = await seedRun(dashboard, daemon, "Large Inspector review");
+    await api(daemon, "/api/inspector/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
+    strandAsClosed(daemon, runId);
+    const head = execFileSync("git", ["-C", daemon.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    scriptGitHub(daemon, "OPEN", head);
+    withDaemonDb(daemon, db => {
+      db.prepare("DELETE FROM inspector_comments WHERE pr_key = ?").run(PR_KEY);
+      db.prepare(`UPDATE inspector_prs SET state='open', observed_state='OPEN', head_sha=NULL,
+        observed_head_sha=?, last_attempt_sha=?, round=0, review_complete=0, last_reviewed_at=NULL,
+        base_ref_name='main', last_error='This change is too large for the Inspector.', fail_count=3, last_fail_kind='too-large' WHERE key=?`).run(head, head, PR_KEY);
+      db.prepare(`UPDATE workflow_runs SET status='waiting_for_inspector', current_phase='inspector_review',
+        inspector_head_sha=?, gate_state_json=json_set(gate_state_json, '$.waitReason', 'review_pending', '$.failedHeadSha', NULL,
+          '$.targetHeadSha', ?, '$.observedHeadSha', ?, '$.findingFingerprints', json_array()) WHERE id=?`).run(head, head, head, runId);
+    });
+    await api(daemon, `/api/workflow-runs/${runId}/recheck-inspector`, { requestId: "show-block" });
+    await expect.poll(async () => (await probe(daemon, runId)).run.status).toBe("blocked");
+    const inbox = dashboard.getByRole("button", { name: /^Inbox, 1 to answer/ });
+    await expect(inbox).toBeVisible();
+    await inbox.click();
+    const card = dashboard.getByRole("region", { name: "Workflow run: Large Inspector review" });
+    await expect(card).toContainText("too large for the Inspector");
+    await shoot(dashboard, dashboard, "large-inbox");
+    await card.getByRole("button", { name: "Open run" }).click();
+    await expect(dashboard).toHaveURL(`${daemon.baseURL}/#/runs/${runId}`);
+    const header = dashboard.locator("header.wf-run-head");
+    await expect(header).toContainText("too large for the Inspector");
+    const endpoint = `/api/workflow-runs/${runId}/waive-inspector`;
+    const data = { requestId: "unconfirmed", prKey: PR_KEY, head };
+    expect((await dashboard.request.post(daemon.baseURL + endpoint, { data: { ...data, confirmed: true } })).status()).toBe(403);
+    expect(await dashboard.evaluate(async ({ endpoint, data }) => (await fetch(endpoint, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
+    })).status, { endpoint, data })).toBe(400);
+    const waive = header.getByRole("button", { name: "Waive Inspector for this head" });
+    await shoot(dashboard, header, "large-block");
+    const hint = "Confirm a waiver for this commit and run only. Other checks still apply.";
+    await expect(waive).toHaveAccessibleDescription(hint);
+    await waive.hover();
+    await expect(dashboard.locator(".tooltip").filter({ hasText: hint })).toBeVisible();
+    await shoot(dashboard, dashboard, "large-waiver-tooltip", true);
+    await waive.click();
+    const modal = dashboard.getByRole("dialog", { name: "Waive GitHub Inspector?" });
+    await expectContentClearsBorder(modal);
+    await expect(modal).toContainText(head);
+    await shoot(dashboard, dashboard, "large-waiver");
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    expect((await probe(daemon, runId)).run.status).toBe("blocked");
+    await waive.click();
+    await modal.getByRole("button", { name: "Waive review" }).click();
+    await expect.poll(async () => (await probe(daemon, runId)).run.status).toBe("completed");
+    await expect(header).toContainText("Inspector waived");
+    expect(await eventCount(daemon, runId, "inspector_gate_waived")).toBe(1);
+  });
 });

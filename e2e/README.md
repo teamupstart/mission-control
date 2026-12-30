@@ -265,7 +265,7 @@ owned daemon stopped.
 
 ### Closing a source item on backlog delete
 
-`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` preview flag
+`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` flag
 with fake `gh` and `acli` fixtures (no real tracker traffic and no model tokens): flag-off
 immediate delete, live toggle on, local-only deletion with deduplication preserved, GitHub close
 with and without a reason across the Backlog editor and Sitrep, Jira live and unlisted

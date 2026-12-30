@@ -904,8 +904,8 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   hides reports when off), Reply mute (hides that speaker's Replies while filing continues), and
   spoken source mute (controls speech independently). Blocked Voice prerequisites are shown
   without turning them on; Reports and written detail continue to work without Voice.
-- **Overview and pages (preview).** With **Inbox settings hub** (`inbox-settings-hub`) on in
-  **Settings > Feature flags**, **Settings > Inbox** opens on cards that show the values in
+- **Overview and pages.** With **Inbox settings hub** (`inbox-settings-hub`, on by default under
+  **Settings > Feature flags > Advanced**), **Settings > Inbox** opens on cards that show the values in
   effect: **Rows to answer**, **Replies & reports**, **Previews & summaries** and, while
   `workflow-inbox-cards` is on, **Workflow runs**. A card opens its page. **All Inbox** goes back,
   and the tabs at the top move between pages. Search results and links to one control open the
@@ -923,8 +923,8 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   (omitting either section when empty), and labels the overflow behind **Show full text** /
   **Show preview** for that reading only. Originals are never rewritten and expanding or collapsing
   never marks an item read.
-- **Report briefs (preview).** With **Report briefs** (`report-briefs`) on in **Settings > Feature
-  flags**, the cards stop picking sentences out of the text, and the **Caveats** and
+- **Report briefs.** With **Report briefs** (`report-briefs`, on by default under **Settings >
+  Feature flags > Advanced**), the cards stop picking sentences out of the text, and the **Caveats** and
   **References** boxes are gone. A report opens on the brief its agent wrote: what happened, then
   **For you** (what you have to do, or **Nothing needed.**), then **Watch out** when something
   would change what you do next. Links sit in the line they belong to. **Full report** opens the
@@ -936,8 +936,8 @@ To turn it off, use **Settings > Feature flags > Advanced**.
   the length of list rows, the grouped conversation summaries and the writing guidance. Turn it off to
   get the previous previews back at once; briefs already posted are kept. How an agent
   supplies one is in [Agent reports](sessions.md#agent-reports).
-- **Reply briefs (preview).** With **Reply briefs** (`reply-briefs`) on in **Settings > Feature
-  flags**, an agent sends the same kind of brief with its final reply to a voice request, and long
+- **Reply briefs.** With **Reply briefs** (`reply-briefs`, on by default under **Settings >
+  Feature flags > Advanced**), an agent sends the same kind of brief with its final reply to a voice request, and long
   Replies open on it: the answer, **For you**, and **Watch out** when there is one. **Full reply**
   opens the whole reply beneath. A single reply of about eight lines or less shows as written even
   when it has a brief, and so does any reply without one. A conversation of several unread Replies

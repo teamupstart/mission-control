@@ -70,7 +70,7 @@ export const STORAGE_CATEGORIES = [
   {
     id: "worktrees",
     label: "Disposable and check worktrees",
-    roots: ["worktrees", "check-worktrees"],
+    roots: ["worktrees", "check-worktrees", "workflow-v2-checkouts"],
     description: "Each removed with the task or check that made it",
     policy: "Removed with its owner",
     cleanup: null,

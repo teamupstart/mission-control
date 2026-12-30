@@ -46,6 +46,13 @@ test("every trigger mode is given words, and each names the workflow", () => {
   }
 });
 
+test("a V2 binding says what it waits for", () => {
+  assert.equal(
+    workflowBindChipTitle({ ...binding("foreman_complete"), waiting: { for: "session_paused", until: null, text: "You paused the session." } }),
+    "No-Mistakes Review v8. You paused the session. Click to change it",
+  );
+});
+
 test("the version rides along, so two versions of one workflow read differently", () => {
   assert.match(
     workflowBindChipTitle({ ...binding("foreman_complete"), workflowVersion: 7 }),

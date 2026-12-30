@@ -90,7 +90,7 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     introducedIn: "2.7.0",
     featureFlag: WORKFLOW_MCP_AUTHORING_FLAG_ID,
     title: "Sessions can read your workflow library",
-    body: "With the Workflow authoring through MCP preview on, a session can list and inspect your workflows, published versions, Personas, Session Actions and Commands through one MCP tool, and check a draft for errors without saving it.",
+    body: "A session can list and inspect your workflows, published versions, Personas, Session Actions and Commands through one MCP tool, and check a draft for errors without saving it. To switch it off, use Workflow authoring through MCP under Settings > Feature flags > Advanced.",
     illustration: "library",
   },
   {
@@ -98,7 +98,7 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     introducedIn: "2.7.0",
     featureFlag: WORKFLOW_MCP_AUTHORING_FLAG_ID,
     title: "Sessions can draft workflows for you",
-    body: "With the Workflow authoring through MCP preview on, a session can create and edit workflow drafts, custom Personas that nothing uses, and custom Session Actions through the same MCP tool, and an open Workflow Builder shows its changes. Publishing a workflow is still yours to do.",
+    body: "A session can create and edit workflow drafts, custom Personas that nothing uses, and custom Session Actions through the same MCP tool, and an open Workflow Builder shows its changes. Publishing a workflow is still yours to do.",
     illustration: "library",
   },
 ];

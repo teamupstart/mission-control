@@ -95,7 +95,7 @@ session to find the repository's own command and set it with `configure_workflow
 tool shows you a `request_input` card naming the run, the slot, the repository and the exact argv,
 and the daemon stores the command only when you choose **Configure this Command** on it. The result is an ordinary override for that repository,
 listed here, which you can edit or remove like any other. [Workflows](workflows.md#command-nodes)
-describes the repair.
+describes the repair, and [Workflows V2](workflows-v2.md#commands) uses the same Commands.
 
 Saving replaces a slot's default, complete override list, run budget, timeout, and both
 skip-or-block policies in one compare-and-swap, so the parts can never be stored apart, and a second window's save is refused
@@ -149,9 +149,9 @@ home you are leaving for.
 
 ### Warnings and Repair resumption in the workflow builder
 
-These two additions to the workflow builder are a preview. They appear only while the
-`workflow-mcp-authoring` flag is on in Settings > Advanced. With the flag off, the builder looks
-as it always has.
+These two additions to the workflow builder are on by default behind the
+`workflow-mcp-authoring` flag in **Settings > Feature flags > Advanced**. With the flag off, the
+builder looks as it always has.
 
 **Warnings.** The validation rails list three warnings after any errors. A warning blocks
 nothing: a draft with warnings and no errors still reads **Ready to publish.** and can be

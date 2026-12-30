@@ -2895,8 +2895,8 @@ a held answer was already verified under `unspoken` before you switched to **Eve
 **Held playback and duplicate clearing** below); if saving or filing fails transiently, storage
 recovery and delivery-failure notices apply as described under **Changes while a line waits**.
 
-**The reply's brief.** While the [Reply briefs](attention-and-alerts.md#focused-inbox) preview
-(`reply-briefs`) is on with Focused Inbox and this preview, `GET /mcp/reports/guidance` also answers
+**The reply's brief.** While [Reply briefs](attention-and-alerts.md#focused-inbox)
+(`reply-briefs`, on by default) is on with Focused Inbox and Replies in the inbox, `GET /mcp/reports/guidance` also answers
 `replyBrief: true`, and a session started then has a `spoken_reply` that takes an optional `brief`
 and asks for one with every final reply. It has the lines and limits of a report's brief (see
 [Agent reports](sessions.md#agent-reports)): `outcome`, `needsYou`, and optionally `watchOut`. A brief over a limit is

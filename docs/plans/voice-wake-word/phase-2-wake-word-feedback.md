@@ -75,7 +75,7 @@ where the phrase needs the word and the hint is for Always-on:
 | "A call sign starts a message." on unnamed cards | Say that the wake word and a call sign start a message |
 | "Say 'send that to' and a name" on Always-on rows and cards | Add the word |
 | "Steve, stop" in resend notices | Add the word for Always-on |
-| The separator word example in Settings | Add the word while it is required |
+| The separator word example in Settings | Add the word while the flag is on and it is required |
 | "cancel", "focus Steve", unnamed answers, "send it" in a form | No change |
 | Any hint for a held key | No change |
 
@@ -94,7 +94,8 @@ Search for other examples that name an agent, and treat them by the same rule.
 
 ### 5. Agent names
 
-While the word is required, refuse a name with the same `phoneticKey` as the wake word:
+While the `voice-wake-word` flag and `wakeWordRequired` are both on, refuse a name with the same
+`phoneticKey` as the wake word. With either one off, accept these names as today:
 
 - a call sign set by hand, when a task is created or edited;
 - a resident's reference name;
@@ -107,8 +108,9 @@ unrelated edit still saves. The wake word is matched first, so the gate is not a
 
 ### 6. Custom words
 
-Add a warning when a "heard as" form of another word is the wake word, because it would be replaced
-before the wake word is looked for. As with the other warnings, it does not block saving.
+While the flag and `wakeWordRequired` are both on, add a warning when a "heard as" form of another word is
+the wake word, because it would be replaced before the wake word is looked for. As with the other
+warnings, it does not block saving.
 
 ### 7. Docs
 
@@ -118,7 +120,8 @@ closes from the known-gaps list there.
 ## Data and compatibility
 
 There is no database change. The new voice state field is optional. With the flag or switch off it is
-absent, and every label, hint, tray text and practice line equals today's.
+absent, and every label, hint, tray text and practice line equals today's. No name is refused or skipped,
+and no warning is shown, because of the wake word.
 
 ## Tests
 
@@ -127,8 +130,8 @@ absent, and every label, hint, tray text and practice line equals today's.
 | `test/voice-state.test.ts` | The field is absent when the gate does not apply; waiting, heard, waiting again; it never carries spoken words |
 | `test/voice-indicators.test.ts`, `test/voice-tray.test.ts` | Labels, hints and accessible names, with the default and a custom word |
 | `test/voice-practice.test.ts`, `test/voice-practice-http.test.ts` | Lines with and without the word; typed lines; Push-to-talk unchanged |
-| `test/voice-call-sign.test.ts`, `test/voice-call-sign-allocation.test.ts`, `test/voice-roster-settings.test.ts` | Refusals, an unrelated edit of a conflicting name, automatic names that skip it |
-| `test/voice-custom-words.test.ts` | The warning |
+| `test/voice-call-sign.test.ts`, `test/voice-call-sign-allocation.test.ts`, `test/voice-roster-settings.test.ts` | Refusals, an unrelated edit of a conflicting name, automatic names that skip it; none of these with the flag off and `wakeWordRequired` still saved as on |
+| `test/voice-custom-words.test.ts` | The warning, and no warning with the flag off |
 | new `e2e/specs/voice-wake-word-feedback.spec.ts` | Below |
 
 The browser spec covers:
@@ -169,3 +172,5 @@ Later work may rely on the `wakeWord` voice state field and the hint helper. Pha
   condition because typed lines must work when voice cannot listen.
 - The refusal for the wake word itself, against existing names, is in phase 1. The reverse is here.
 - This phase does not touch the listener directive, so it can merge before or after phase 3.
+- After review of the pull request, the name refusals and the Custom words warning state that they need the
+  flag as well as the switch.

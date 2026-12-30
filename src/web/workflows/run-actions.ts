@@ -182,6 +182,10 @@ const NO_MOVE_SENTENCES: Record<string, RunNoMoveReason> = {
     consequence: "Fix them in the session and push - they are listed in the run record's"
       + " Completion tab, and no button up here can settle them.",
   },
+  inspector_review_too_large: {
+    cause: "This change is too large for the Inspector.",
+    consequence: "Automatic reviews stopped. Push a smaller change or waive review for this head after checking it yourself.",
+  },
   inspector_pr_closed: {
     cause: "The adopted pull request was closed or switched.",
     consequence: "Reopen it or adopt the replacement; the run record's Completion tab carries"

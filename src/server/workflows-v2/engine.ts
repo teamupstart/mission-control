@@ -3,10 +3,11 @@ import type { ReviewActor, ReviewItem, PlanDecisionAnswer, Session, Task } from 
 import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
 import { v2RunIsOpen, type V2CardKind, type V2MemberKind, type V2RoundStarter } from "@shared/workflow-v2/lists.ts";
 import { memberKindOf } from "@shared/workflow-v2/walk.ts";
-import { WORKFLOW_LIMITS, type WorkflowRunSummary, type WorkflowVersion } from "@shared/workflow.ts";
+import { WORKFLOW_COMMAND_INTERPRETERS, WORKFLOW_LIMITS, type WorkflowRunSummary, type WorkflowVersion } from "@shared/workflow.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
 import { V2Cards, type CardResolution, type CardText } from "./cards.ts";
+import { commandMemberName } from "./command-rows.ts";
 import { dropCopies, type TakeCopy } from "./copy.ts";
 import { decide, objections, type Action, type DecideFacts } from "./decide.ts";
 import type { V2Evidence } from "./evidence.ts";
@@ -14,8 +15,10 @@ import type { V2Files } from "./files.ts";
 import { afterCommit, getWorkflowPolicy, type WorkflowLibrary } from "./library.ts";
 import type { MemberOutcome, RoundContext, StageMember } from "./members/member.ts";
 import { V2Messages, findingsMessage, fullFindings, type FindingsInput, type Inject } from "./messages.ts";
-import type { ReadRequest } from "./request.ts";
+import { outageForNextRound, outageOf } from "./outage.ts";
+import type { ReadRequest, RoundRequest } from "./request.ts";
 import type { BindingRow, MemberState, ResultRow, RunRow, V2Store } from "./store.ts";
+import { V2Tend, type TendParts } from "./tend.ts";
 import { V2_TIMES } from "./times.ts";
 import { notesOf, openFindings, runDetails, runSummary, type Named } from "./view.ts";
 
@@ -35,6 +38,8 @@ export interface EngineDeps {
   inject: Inject;
   now?: () => number;
   skipPassedJudges?: () => boolean;
+  /** What reads transcripts, checkouts and the account's usage. Tests replace it. */
+  tend?: TendParts;
 }
 
 /** More than one decision ever needs. Reaching it means `decide` and the tables disagree. */
@@ -43,6 +48,7 @@ const MAX_STEPS = 500;
 export class V2Engine {
   readonly messages: V2Messages;
   readonly cards: V2Cards;
+  readonly tend: V2Tend;
   readonly store: V2Store;
   readonly now: () => number;
   private readonly copying = new Map<string, Promise<void>>();
@@ -61,7 +67,10 @@ export class V2Engine {
     this.cards = new V2Cards({
       store: deps.store, reviews: deps.reviews, now: this.now, answered: (runId) => this.answered(runId),
     });
+    this.tend = new V2Tend(this, deps.tend);
   }
+
+  get isStopped(): boolean { return this.stopped; }
 
   // ---- what is stored, as the rest of the engine reads it ----
 
@@ -84,7 +93,7 @@ export class V2Engine {
 
   summary(run: RunRow): WorkflowRunSummary {
     const binding = this.store.bindings.get(run.bindingId)!;
-    return runSummary(run, binding, this.named(run.workflowVersionId), this.store.resultsOf(run.id));
+    return runSummary(run, binding, this.named(run.workflowVersionId), this.store.resultsOf(run.id), this.store.askedAt(run));
   }
 
   details(runId: string): WorkflowV2RunDetails | null {
@@ -94,7 +103,7 @@ export class V2Engine {
     const session = this.sessionOf(binding);
     return runDetails({
       store: this.store, evidence: this.deps.evidence, run, binding, session,
-      named: this.named(run.workflowVersionId), held: this.messages.held(session),
+      named: this.named(run.workflowVersionId), inHand: this.tend.waiting(binding),
     });
   }
 
@@ -114,29 +123,52 @@ export class V2Engine {
     const open = this.store.openRunOf(binding.id);
     const before = open && this.store.roundOf(open.id, open.round);
     // Read before anything is written. A change to the request counts from this round on.
-    const request = session
-      ? this.deps.readRequest(session, binding.noteKey, this.store.messagesOfBinding(binding.id))
-      : {
-          text: before?.requestText ?? "(No request was recorded for this session.)",
-          version: before?.requestVersion ?? null, messages: before?.messages ?? [],
-        };
+    const request = this.request(binding, session) ?? {
+      text: before?.requestText ?? "(No request was recorded for this session.)",
+      version: before?.requestVersion ?? null, messages: before?.messages ?? [],
+    };
     const at = this.now();
     const run = this.store.write(() => {
       const current = open ?? this.store.runs.insert(this.newRun(binding, at));
       const round = open ? open.round + 1 : 1;
-      this.store.runs.update(current.id, { state: "judging", round, waitKind: "copy", nextAt: null, outage: null, updatedAt: at });
+      this.store.runs.update(current.id, {
+        state: "judging", result: null, round, waitKind: "copy", nextAt: null, outage: outageForNextRound(current, at), updatedAt: at,
+      });
       this.store.rounds.insert({
         id: randomUUID(), runId: current.id, round, startedBy: by, summary, requestText: request.text,
         requestVersion: request.version, messages: request.messages, copies: [], outcome: null, createdAt: at, updatedAt: at,
       });
       this.deps.evidence.join(binding.id, current.id, round);
       this.messages.drop(current.id);
-      this.store.bindings.update(binding.id, { pendingSubmission: null, updatedAt: at });
+      this.messages.dropEarly(binding.id);
+      // Each run after the first has a reminder of its own.
+      const again = !open && this.store.runs.all("binding_id = ?", binding.id).length > 1;
+      this.store.bindings.update(binding.id, { pendingSubmission: null, updatedAt: at, ...(again ? { remindedAt: null } : {}) });
       this.store.event(binding.id, current.id, "round_started", `Round ${round} started. ${STARTED_BY[by]}`, at, { round });
       return this.store.runs.get(current.id)!;
     });
     this.advance(run.id);
     return this.store.runs.get(run.id) ?? run;
+  }
+
+  /** What was asked for, or null when it can't be read. That is never a reason not to review. */
+  private request(binding: BindingRow, session: Session | null): RoundRequest | null {
+    try {
+      return session && this.deps.readRequest(session, binding.noteKey, this.store.messagesOfBinding(binding.id));
+    } catch (error) {
+      console.error("workflows v2: the session's request could not be read", error);
+      return null;
+    }
+  }
+
+  /** The session is another one now, and hasn't seen what the judges wanted. */
+  tellAgain(bindingId: string): void {
+    const binding = this.store.bindings.get(bindingId);
+    const run = this.store.openRunOf(bindingId);
+    if (!binding || run?.state !== "working") return;
+    const findings = this.store.messagesOf(run.id).filter((message) => message.kind === "findings" && message.round === run.round).at(-1);
+    if (!findings || findings.state === "waiting" || findings.state === "preview") return;
+    this.messages.add({ binding, runId: run.id, round: run.round, kind: "findings", text: findings.text });
   }
 
   private newRun(binding: BindingRow, at: number): RunRow {
@@ -173,7 +205,7 @@ export class V2Engine {
     this.messages.drop(runId);
     for (const row of this.store.resultsOf(runId)) {
       if (row.state === "done") continue;
-      this.cancel(row);
+      void this.cancel(row);
       this.store.results.update(row.id, {
         state: "done", outcome: "skipped", note: "Not finished, because the run ended.", nextAt: null, updatedAt: this.now(),
       });
@@ -182,15 +214,19 @@ export class V2Engine {
     this.publishBinding(run.bindingId);
   }
 
-  private cancel(row: ResultRow): void {
-    void this.deps.members[row.kind]?.cancel(row).catch((error: unknown) => {
+  private async cancel(row: ResultRow): Promise<void> {
+    try {
+      await this.deps.members[row.kind]?.cancel(row);
+    } catch (error) {
       console.error("workflows v2: a member could not be cancelled", error);
-    });
+    }
   }
 
   private answered(runId: string): void {
     const run = this.store.runs.get(runId);
     if (run && !v2RunIsOpen(run.state)) return this.afterEnd(runId);
+    // Going on without a review leaves no judge at work.
+    if (run?.result === "not_reviewed") for (const row of this.store.resultsOf(runId)) if (row.kind === "judge") void this.cancel(row);
     this.advance(runId);
   }
 
@@ -234,7 +270,7 @@ export class V2Engine {
       }
       this.store.event(run.bindingId, run.id, "member", `You switched ${member.name} ${on ? "on" : "off"}.`, at, { nodeId, on });
     });
-    if (!on && row && row.state !== "done") this.cancel(row);
+    if (!on && row && row.state !== "done") void this.cancel(row);
     closing?.publish();
     this.advance(run.id);
     return true;
@@ -291,9 +327,10 @@ export class V2Engine {
       extraRounds: run.extraRounds,
       accepted: run.acceptedAt !== null,
       members: run.members,
-      results: this.store.resultsOf(run.id),
+      results: this.store.resultsOf(run.id).map((row) => ({ ...row, unavailable: wasUnavailable(row), reused: row.reusedRound !== null })),
       copiesAfter: this.store.roundOf(run.id, run.round)?.copies.map((copy) => copy.after) ?? [],
       skipPassedJudges: (this.deps.skipPassedJudges ?? (() => getWorkflowPolicy().skipPassedJudges))(),
+      unreviewed: run.result === "not_reviewed",
       merged: run.prs.length > 0 && run.prs.every((pr) => pr.state !== "open") && run.prs.some((pr) => pr.state === "merged"),
     };
   }
@@ -307,7 +344,7 @@ export class V2Engine {
         return false;
       case "wait":
         if (run.state !== action.state || run.waitKind !== action.for) {
-          this.store.runs.update(run.id, { state: action.state, waitKind: action.for, updatedAt: at });
+          this.store.runs.update(run.id, { state: action.state, waitKind: action.for, nextAt: null, updatedAt: at });
         }
         return false;
       case "start": {
@@ -338,7 +375,9 @@ export class V2Engine {
         return true;
       }
       case "open_card":
-        this.cards.open(run, binding, this.cardText(action, run, facts));
+        this.cards.open(run, binding, {
+          ...this.cardText(action, run, facts), ...(action.card === "no_judge" ? { nextAt: at + V2_TIMES.probe() } : {}),
+        });
         return false;
       case "send_findings":
         this.sendBack(run, binding);
@@ -361,11 +400,16 @@ export class V2Engine {
 
   /** The copy judges get. One at a time per run, and tried again until it works. */
   private copy(run: RunRow, binding: BindingRow, after: string | null): void {
-    if (this.copying.has(run.id) || (run.nextAt ?? 0) > this.now()) return;
+    // `nextAt` belongs to what the run waits for, so before its first try a copy has none.
+    if (this.copying.has(run.id) || (run.waitKind === "copy" && (run.nextAt ?? 0) > this.now())) return;
     const session = this.sessionOf(binding);
+    const failing = outageOf(run).copy;
+    // Counted as well as timed, so a computer that slept still gets its tries.
+    const lastResort = failing !== undefined && failing.tries >= COPY_TRIES && this.now() - failing.since >= V2_TIMES.copyLimit();
     const done = this.deps.takeCopy({
       runId: run.id, round: run.round, after, cwd: session?.cwd ?? binding.sessionCwd, task: this.taskOf(binding),
       session: { id: binding.sessionId ?? binding.noteKey, cwd: session?.cwd ?? binding.sessionCwd },
+      ...(lastResort ? { lastResort } : {}),
     }).then(async (copy) => {
       const current = this.store.runs.get(run.id);
       const round = this.store.roundOf(run.id, run.round);
@@ -373,17 +417,20 @@ export class V2Engine {
       const at = this.now();
       this.store.write(() => {
         this.store.rounds.update(round.id, { copies: [...round.copies, copy], updatedAt: at });
-        this.store.runs.update(run.id, { nextAt: null, outage: null, updatedAt: at });
+        const { copy: _over, ...outage } = outageOf(current);
+        this.store.runs.update(run.id, { nextAt: null, outage, updatedAt: at });
       });
     }).catch((error: unknown) => {
       const text = error instanceof Error ? error.message : String(error);
       const current = this.store.runs.get(run.id);
       if (!current || !v2RunIsOpen(current.state) || current.round !== run.round) return;
       const at = this.now();
-      if ((current.outage as { copy?: string } | null)?.copy !== text) {
+      const outage = outageOf(current);
+      const before = outage.copy;
+      if (before?.error !== text) {
         this.store.event(run.bindingId, run.id, "copy_failed", `The work couldn't be copied: ${text}`, at);
       }
-      this.store.runs.update(run.id, { nextAt: at + V2_TIMES.copyRetry(), outage: { copy: text }, updatedAt: at });
+      this.store.runs.update(run.id, { nextAt: at + V2_TIMES.copyRetry(), outage: { ...outage, copy: { error: text, since: before?.since ?? at, tries: (before?.tries ?? 0) + 1 } }, updatedAt: at });
     }).finally(() => {
       this.copying.delete(run.id);
       this.advance(run.id);
@@ -411,6 +458,7 @@ export class V2Engine {
     const at = this.now();
     const done = { state: "done", nextAt: null, error: null, updatedAt: at, finishedAt: at } as const;
     const name = run.members[row.nodeId]?.name ?? "A judge";
+    if (run.state === "asking" && run.cardKind === "no_judge" && this.probed(run, live, outcome)) return;
     this.store.write(() => {
       const say = (text: string): void => this.store.event(run.bindingId, run.id, "result", text, at, { nodeId: row.nodeId, round: row.round });
       switch (outcome.is) {
@@ -421,7 +469,9 @@ export class V2Engine {
           this.store.results.update(row.id, { ...done, outcome: "failed", summary: outcome.summary, findings: outcome.findings });
           return say(`${name} wants changes in round ${row.round}.`);
         case "skipped":
-          this.store.results.update(row.id, { ...done, outcome: "skipped", note: outcome.note });
+          this.store.results.update(row.id, {
+            ...done, outcome: "skipped", note: outcome.note, firstFailedAt: outcome.unavailable ? live.firstFailedAt ?? at : null,
+          });
           return say(`${name} was skipped. ${outcome.note}`);
         case "retry":
           this.store.results.update(row.id, {
@@ -434,6 +484,43 @@ export class V2Engine {
       }
     });
     this.advance(run.id);
+  }
+
+  /**
+   * A judge was tried while the card says that none could run. True when it still can't. When it
+   * could, the card closes, and the others that were skipped for the same reason get their turn.
+   */
+  private probed(run: RunRow, row: ResultRow, outcome: MemberOutcome): boolean {
+    const at = this.now();
+    if (outcome.is !== "passed" && outcome.is !== "failed") {
+      const why = outcome.is === "skipped" ? outcome.note : outcome.is === "retry" ? `It couldn't run: ${outcome.error}` : outcome.reason;
+      this.store.write(() => {
+        this.store.results.update(row.id, { state: "done", outcome: "skipped", note: why, nextAt: null, finishedAt: at, updatedAt: at });
+        this.store.runs.update(run.id, { nextAt: at + V2_TIMES.probe(), updatedAt: at });
+      });
+      this.publish(run.id);
+      return true;
+    }
+    const closing = this.cards.close(run);
+    this.store.write(() => {
+      closing.persist();
+      this.store.runs.update(run.id, { state: "judging", waitKind: null, updatedAt: at });
+      for (const other of this.store.resultsOf(run.id)) {
+        if (other.round === run.round && other.id !== row.id && wasUnavailable(other)) this.store.results.remove("id = ?", other.id);
+      }
+      this.store.event(run.bindingId, run.id, "judges_back", "A judge could run again, so the card was closed and the round goes on.", at, { round: run.round });
+    });
+    closing.publish();
+    return false;
+  }
+
+  /** While the card is open, one of the judges is tried every few minutes: the one tried longest ago. */
+  private probe(run: RunRow): void {
+    if (run.state !== "asking" || run.cardKind !== "no_judge" || (run.nextAt ?? 0) > this.now()) return;
+    const rows = this.store.resultsOf(run.id).filter((row) => row.round === run.round && row.kind === "judge");
+    if (rows.some((row) => row.state !== "done")) return;
+    const next = rows.filter((row) => wasUnavailable(row) && !run.members[row.nodeId]?.off).sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0))[0];
+    if (next) this.store.results.update(next.id, { state: "retry", outcome: null, nextAt: this.now(), finishedAt: null, updatedAt: this.now() });
   }
 
   private findingsInput(run: RunRow, round: number): FindingsInput {
@@ -509,11 +596,16 @@ export class V2Engine {
         open,
       ],
       command_cant_run: [`${judge} can't run: ${action.reason ?? "no reason was given"}`],
+      no_judge: [
+        `None of the judges of round ${run.round} could run, so nobody has looked at this work yet. One of them is tried again every ${minutes(V2_TIMES.probe())}. When one answers, this card closes by itself and the review goes on.`,
+        rows.filter((row) => row.round === run.round && wasUnavailable(row)).map((row) => `- **${nameOf(row.nodeId)}:** ${row.note ?? "it couldn't run"}`).join("\n"),
+      ],
     };
     const question: Partial<Record<V2CardKind, string>> = {
       rounds_used_up: "What should happen with this work?",
       judge_limit: `What should happen with ${judge}?`,
       command_cant_run: `What should happen with ${judge}?`,
+      no_judge: "Should the run go on without a review?",
     };
     return {
       kind: action.card, nodeId: action.nodeId, question: question[action.card] ?? "What should happen?",
@@ -528,6 +620,7 @@ export class V2Engine {
     if (this.stopped) return;
     for (const run of this.store.openRuns()) {
       try {
+        this.probe(run);
         for (const row of this.store.resultsOf(run.id)) {
           if (row.state === "done" || row.round !== run.round) continue;
           const round = this.context(run.id);
@@ -538,14 +631,21 @@ export class V2Engine {
         console.error(`workflows v2: run ${run.id} could not be looked at`, error);
       }
     }
+    this.tend.attend();
     this.messages.pump();
   }
 
   // ---- telling the rest of Mission Control ----
 
   publish(runId: string): void {
-    const run = this.store.runs.get(runId);
+    let run = this.store.runs.get(runId);
     if (!run) return;
+    // A judge's row changes without its run. The page reads its run again when `updatedAt` moves.
+    const newest = Math.max(...this.store.resultsOf(runId).map((row) => row.updatedAt));
+    if (newest > run.updatedAt) {
+      this.store.runs.update(runId, { updatedAt: newest });
+      run = { ...run, updatedAt: newest };
+    }
     const summary = this.summary(run);
     const text = JSON.stringify(summary);
     if (this.published.get(runId) === text) return;
@@ -556,7 +656,7 @@ export class V2Engine {
   /** A message or the binding moved. The page reads its run again when the summary changes. */
   private publishLatest(bindingId: string): void {
     const run = this.store.latestRunOf(bindingId);
-    if (!run) return;
+    if (!run) return this.publishBinding(bindingId);
     this.store.runs.update(run.id, { updatedAt: this.now() });
     this.publish(run.id);
   }
@@ -577,20 +677,33 @@ export class V2Engine {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    // Rows stay as they are: a judge that was running is asked again after the restart.
-    for (const run of this.store.openRuns()) {
-      for (const row of this.store.resultsOf(run.id)) if (row.state === "running") this.cancel(row);
-    }
+    // Rows stay as they are: a judge that was running is asked again after the restart, and a
+    // Command starts again. Waited for, so that a Command's processes end before the daemon does.
+    const running = this.store.openRuns().flatMap((run) => this.store.resultsOf(run.id)).filter((row) => row.state === "running");
+    await Promise.all(running.map((row) => this.cancel(row)));
     await Promise.all(this.copying.values());
+    await this.tend.settled();
     await this.messages.stop();
   }
 
-  /** Every copy and message under way has ended. For tests. */
+  /** Every copy, lookup and message under way has ended. For tests. */
   async settled(): Promise<void> {
+    await this.tend.settled();
     await Promise.all(this.copying.values());
     await this.messages.settled();
   }
 }
+
+/** At least this often a copy is tried before the round goes on with less. */
+const COPY_TRIES = 3;
+
+/** A judge that never got to look at the work, whatever stopped it. */
+const wasUnavailable = (row: ResultRow): boolean => row.state === "done" && row.outcome === "skipped" && row.firstFailedAt !== null;
+
+const minutes = (ms: number): string => {
+  const count = Math.max(1, Math.round(ms / 60_000));
+  return count === 1 ? "minute" : `${count} minutes`;
+};
 
 const STARTED_BY: Record<V2RoundStarter, string> = {
   session: "The session submitted its work.",
@@ -611,12 +724,14 @@ export function membersOf(version: WorkflowVersion, binding: Pick<BindingRow, "j
   for (const node of version.graph.nodes) {
     const kind = memberKindOf(node.kind);
     if (!kind) continue;
+    const inspector = node.kind === "check" && WORKFLOW_COMMAND_INTERPRETERS[node.slot] === "inspector";
     members[node.id] = {
       kind,
-      name: node.kind === "persona" ? node.persona.name : node.kind === "session_action" ? node.action.name : node.kind === "check" ? node.slot : node.id,
-      limit: kind === "judge" ? binding.judgeLimitRounds : null,
+      name: node.kind === "persona" ? node.persona.name : node.kind === "session_action" ? node.action.name : node.kind === "check" ? commandMemberName(node.slot) : node.id,
+      limit: kind === "judge" || inspector ? binding.judgeLimitRounds : null,
       atLimit: binding.judgeLimitThen,
-      mayAsk: true,
+      // Local Inspector is an extra pair of eyes. A run never waits for you because of it.
+      mayAsk: !inspector,
       recheck: node.kind === "persona" && node.recheckAfterRepair === true,
       off: false,
       offNote: null,

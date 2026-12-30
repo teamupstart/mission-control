@@ -1,6 +1,14 @@
-// The shapes of well-known credentials, in one place for every caller that needs them: the
-// Inspector's outbound scrubber redacts them, and the task-shaping schema refuses a command
-// argument that holds one. Browser-safe: no `node:` imports.
+// The shapes of well-known core credentials, in one place for every caller that needs them:
+// the shared server redactor (`src/server/util/scrub-secrets.ts`) and browser-safe task-shaping
+// validation (`src/shared/shaping.ts`). Browser-safe: no `node:` imports.
+//
+// Ownership boundary with `@secretlint/core` (`src/server/util/secretlint-engine.ts`):
+// - This file is the single owner for browser-safe core prefixes that must also catch synthetic
+//   or truncated forms (GitHub, Anthropic, OpenAI, AWS IAM IDs, Google `AIza`/`ya29.`, Slack
+//   `xox[abposr]-`, GitLab `glpat-`, npm `npm_`, and JWTs). Secretlint's overlapping rules for
+//   GitHub, Anthropic, OpenAI, and npm are excluded from `secretlint-engine.ts`.
+// - All other third-party vendor token families (Stripe, Shopify, SendGrid, Linear, Bedrock
+//   `ABSK`, Slack webhooks, GitLab secondary prefixes, etc.) are owned by `@secretlint/core`.
 //
 // These are SHAPES, not context. A match is a credential with high confidence whatever surrounds
 // it, which is why a caller may act on one without asking what the text means.
@@ -18,10 +26,11 @@ export const SECRET_TOKEN_SHAPES: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9]{32,}/,
   // OpenAI project, service-account and admin keys, whose prefix carries its own hyphen.
   /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
-  // AWS access key ids.
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
-  // Google, Slack.
+  // AWS access key and IAM identifier prefixes.
+  /\b(?:AKIA|ASIA|AROA|AIDA|ANPA|ANVA|ABIA|ACCA)[A-Z0-9]{16}\b/,
+  // Google API keys, Google OAuth2 access tokens, Slack.
   /\bAIza[A-Za-z0-9_-]{30,}/,
+  /\bya29\.[A-Za-z0-9._-]{8,}/,
   /\bxox[abposr]-[A-Za-z0-9-]{10,}/,
   // GitLab personal access tokens, npm tokens.
   /\bglpat-[A-Za-z0-9_-]{20,}/,

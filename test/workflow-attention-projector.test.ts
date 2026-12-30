@@ -423,3 +423,44 @@ test("suppresses inbox attention for a PR-closed block superseded by a completed
   projector.evaluate(run.id);
   assert.equal(published.attention, null);
 });
+
+test("sessionChanged for one of two stalled workflow runs withdraws only that session's run", t => {
+  thresholdOverride(t)(100);
+  const detail = ladderDetail("spent-clean");
+  const sessions = new Map([
+    ["s1", mkSession({ id: "s1", agentSessionId: "note-1", lastActivity: 10, state: "idle" })],
+    ["s2", mkSession({ id: "s2", agentSessionId: "note-2", lastActivity: 10, state: "idle" })],
+  ]);
+  const runs = new Map<string, WorkflowRunSummary>([
+    ["run-1", { ...LADDER_SUMMARY, id: "run-1", bindingId: "b-1", sessionId: "s1", noteKey: "note-1", status: "running", bindingState: "active", updatedAt: 10 }],
+    ["run-2", { ...LADDER_SUMMARY, id: "run-2", bindingId: "b-2", sessionId: "s2", noteKey: "note-2", status: "running", bindingState: "active", updatedAt: 10 }],
+  ]);
+  const events: WorkflowRunSummary[] = [];
+  let now = 500;
+  const projector = new WorkflowAttentionProjector(
+    {
+      getSession: id => sessions.get(id),
+      workflowRunSummaries: () => [...runs.values()],
+      upsertWorkflowRun: next => { runs.set(next.id, next); events.push(next); },
+    },
+    { getBinding: () => null, runSummary: id => runs.get(id) ?? null, getRunMetadata: () => detail.run },
+    () => detail,
+    () => true,
+    () => now,
+  );
+  for (const [id, run] of runs) runs.set(id, projector.stamp(run));
+  assert.equal(runs.get("run-1")?.attention?.need, "stall");
+  assert.equal(runs.get("run-2")?.attention?.need, "stall");
+
+  // Prompting s1 clears only run-1; run-2 stays stalled across both sessionChanged and tick.
+  sessions.set("s1", { ...sessions.get("s1")!, state: "working", lastActivity: now });
+  projector.sessionChanged("s1");
+  assert.equal(runs.get("run-1")?.attention, null);
+  assert.equal(runs.get("run-2")?.attention?.need, "stall");
+  assert.deepEqual(events.map(event => [event.id, event.attention]), [["run-1", null]]);
+
+  now += 100;
+  projector.tick();
+  assert.equal(runs.get("run-1")?.attention, null);
+  assert.equal(runs.get("run-2")?.attention?.need, "stall");
+});

@@ -2,6 +2,14 @@
 // holds it. When V1 is deleted, this list is what still has to move out first.
 
 export { afterCommit } from "../workflows/post-commit.ts";
+export type { CheckGroupRecovery, CheckProcessRegistry } from "../workflows/check-lease.ts";
+export { TailRing } from "../workflows/check-spawn.ts";
+export { createCheckGroupRecovery, runSupervisedCheck } from "../workflows/check-supervisor.ts";
+export { runCheck, type CheckExecutor, type CheckScheduler } from "../workflows/checks.ts";
+export { captureCodeRabbitConfig } from "../workflows/coderabbit-config.ts";
+export { CodeRabbitResultParser, type CodeRabbitFinding } from "../workflows/coderabbit-result.ts";
+export { probeCodeRabbit } from "../workflows/coderabbit.ts";
+export type { CommandRunLedger, WorkflowCommandManager } from "../workflows/commands.ts";
 export { getWorkflowPolicy, getWorkflowRetentionForSweep } from "../workflows/config.ts";
 export {
   hydratePendingWorkflowTurnAnchors, readWorkflowIntentSnapshot, type DeliveredWorkflowTranscriptAnchor,
@@ -10,6 +18,7 @@ export {
   inspectCheckoutImage, inspectCheckoutTextArtifact, shortenEvidenceText,
 } from "../workflows/evidence-files.ts";
 export { WorkflowImageEvidenceError } from "../workflows/evidence-error.ts";
-export { resolveWorkflowNodeExecution } from "../workflows/persona-execution.ts";
+export { resolvePersonaExecution, resolveWorkflowNodeExecution } from "../workflows/persona-execution.ts";
+export { resolveReviewComparison, reviewChangedPaths } from "../workflows/review-comparison.ts";
 export { boundedWorkflowTranscript } from "../workflows/transcript-bounds.ts";
 export type { WorkflowStore as WorkflowLibrary } from "../workflows/store.ts";

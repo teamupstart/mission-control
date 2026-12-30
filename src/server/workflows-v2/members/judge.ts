@@ -1,49 +1,30 @@
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { featureEnabled } from "../../feature-flags/index.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import type { LlmImageInput, LlmRunner, LlmRunnerId, LlmToolGrant } from "@shared/llm.ts";
-import type { LlmSpendContext } from "@shared/llm-spend.ts";
+import type { LlmImageInput, LlmRunner } from "@shared/llm.ts";
 import type { Finding } from "@shared/workflow-v2/details.ts";
 import type { PersonaSnapshot, WorkflowNodeExecutionOverride } from "@shared/workflow.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
-import { envVar } from "@shared/harness-runtime.mjs";
-import { setSpendVerdict } from "../../db.ts";
 import { isolatedGitEnvironment } from "../../git/worktree-tree.ts";
 import { LiveRunDraining } from "../../live-run.ts";
-import { llmRunner } from "../../llm/index.ts";
-import type { ReviewScheduler } from "../../llm/review-scheduler.ts";
-import { parseModelReply, runStructured, type ModelReplyMiss } from "../../llm/structured.ts";
+import { parseModelReply, type ModelReplyMiss } from "../../llm/structured.ts";
 import { readStandardsFromGitTree } from "../../standards.ts";
 import { run as runProcess } from "../../util/exec.ts";
+import { outputTail } from "../command-rows.ts";
 import { copiedFile } from "../copy.ts";
 import { splitPatch, type FilePatch } from "../diff-text.ts";
 import type { V2Evidence } from "../evidence.ts";
 import type { V2Files } from "../files.ts";
 import { resolveWorkflowNodeExecution } from "../library.ts";
 import { judgePrompt, type PromptInput, type PromptRepo } from "../prompt.ts";
-import type { CopyRepo, ResultRow, V2Store } from "../store.ts";
-import { V2_TIMES } from "../times.ts";
+import type { CopyRepo, ResultRow } from "../store.ts";
+import { askModel, opensFiles, readGrant, tryLater, type AskDeps, type Question } from "./ask-model.ts";
 import type { MemberOutcome, RoundContext, StageMember } from "./member.ts";
 
-const TIMEOUT_MS = Number(envVar("WORKFLOW_PERSONA_TIMEOUT_MS") ?? 600_000);
-const READ_TOOLS = ["Read", "Grep", "Glob"];
 const DOCUMENT = /\.(md|mdx|txt|rst|adoc)$/i;
 const DOCUMENT_BYTES = 64 * 1_024;
 const SMALL_FILE_BYTES = 8 * 1_024;
 const MAX_TEXTS = 80;
-
-/** Secret files a judge can't open, under any folder it may read, and the operator's own folders. */
-function denied(roots: readonly string[]): string[] {
-  const secrets = [
-    ".env", ".env.*", "credentials*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*",
-    ".npmrc", ".netrc", ".git/config", "secrets.json", "secrets.y*ml", "auth.json",
-  ];
-  return [
-    ...roots.flatMap((root) => secrets.map((name) => `/${root}/**/${name}`)),
-    ...[".ssh", ".aws", ".claude", ".codex"].map((folder) => `//Users/*/${folder}/**`),
-  ];
-}
 
 const text = z.string().nullish().transform((value) => value?.trim() ?? "");
 /** V1's reply, read generously: evidence references are kept out of it, so they can't be wrong. */
@@ -80,18 +61,14 @@ export function readVerdict(raw: string): Verdict | ModelReplyMiss {
 
 interface JudgeNode { persona: PersonaSnapshot; executionOverride?: WorkflowNodeExecutionOverride }
 
-export interface JudgeDeps {
-  store: V2Store;
+export interface JudgeDeps extends AskDeps {
   evidence: V2Evidence;
   files: V2Files;
-  schedule: ReviewScheduler;
-  runner?: (id: LlmRunnerId) => LlmRunner;
   resolve?: typeof resolveWorkflowNodeExecution;
   canOpenFiles?: () => boolean;
-  now?: () => number;
 }
 
-/** One judge: one model call, whose verdict is its result. */
+/** One judge: one model call, whose verdict is its result. What stops the call is handled here. */
 export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise<void> } {
   const now = deps.now ?? Date.now;
   const calls = new Map<string, { stop: AbortController; done: Promise<void> }>();
@@ -103,7 +80,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
       .catch((error: unknown): MemberOutcome | null => {
         // The daemon is stopping. The row stays as it is, and the judge is asked again after it.
         if (error instanceof LiveRunDraining || stop.signal.aborted) return null;
-        return failed(error instanceof Error ? error.message : String(error));
+        return tryLater(deps, row, round, null, now(), error instanceof Error ? error.message : String(error));
       })
       .then((outcome) => {
         calls.delete(row.id);
@@ -112,50 +89,27 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
     calls.set(row.id, { stop, done });
   };
 
-  const failed = (error: string): MemberOutcome => ({ is: "retry", at: now() + V2_TIMES.judgeRetry(), error });
-
   async function judge(row: ResultRow, round: RoundContext, signal: AbortSignal): Promise<MemberOutcome | null> {
     const node = round.version.graph.nodes.find((item) => item.id === row.nodeId);
     if (node?.kind !== "persona") return { is: "skipped", note: "This judge isn't in the workflow any more." };
     const execution = (deps.resolve ?? resolveWorkflowNodeExecution)(node);
-    const runner = (deps.runner ?? llmRunner)(execution.runner.id);
-    deps.store.results.update(row.id, {
-      state: "running", tries: row.tries + 1, nextAt: null, runner: execution.runner.id, model: execution.model.id, updatedAt: now(),
+    const asked = await askModel(deps, {
+      row, round, signal, name: node.persona.name, judgeKey: node.persona.sourcePersonaId,
+      execution: { runner: execution.runner, model: execution.model, effort: execution.effort?.level ?? null },
+      gather: (runner, halved) => gather(row, round, node, runner, halved),
+      read: readVerdict, verdict: (answer) => answer.verdict,
     });
-    const { prompt, images, grant, note } = await gather(row, round, node, runner);
-    if (signal.aborted) return null;
-    let callId = "";
-    const result = await deps.schedule(() => runStructured(
-      (request) => {
-        callId = randomUUID();
-        return runner.run(request, {
-          signal,
-          role: "workflow:persona",
-          model: execution.model.id,
-          ...(execution.effort?.level ? { effort: execution.effort.level } : {}),
-          timeoutMs: TIMEOUT_MS,
-          images,
-          ...(grant ? { grant } : {}),
-          spendContext: spend(round, node, row, callId),
-        });
-      },
-      prompt, readVerdict, node.persona.name, undefined, { deferOnDrain: true },
-    ), undefined, { signal });
-    if (result.kind === "failed") return result.cause === "cancelled" ? null : failed(result.reason);
-    setSpendVerdict(callId, result.value.verdict);
-    if (result.value.verdict === "pass") {
-      return { is: "passed", summary: result.value.summary, ...(note ? { note } : {}) };
-    }
-    return { is: "failed", summary: result.value.summary, findings: result.value.findings };
+    if (!asked || "outcome" in asked) return asked?.outcome ?? null;
+    const { answer, notes } = asked;
+    if (answer.verdict === "fail") return { is: "failed", summary: answer.summary, findings: answer.findings };
+    return { is: "passed", summary: answer.summary, ...(notes.length > 0 ? { note: notes.join(" ") } : {}) };
   }
 
-  async function gather(row: ResultRow, round: RoundContext, node: JudgeNode, runner: LlmRunner): Promise<{
-    prompt: string; images: LlmImageInput[]; grant: LlmToolGrant | null; note: string | null;
-  }> {
+  async function gather(row: ResultRow, round: RoundContext, node: JudgeNode, runner: LlmRunner, halved: number): Promise<Question> {
     const copy = round.round.copies.at(-1);
     const wantsFiles = node.persona.repositoryAccess === "read"
       && (deps.canOpenFiles ?? (() => featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)))();
-    const opens = wantsFiles && runner.sandbox !== null && READ_TOOLS.every((tool) => runner.sandbox!.tools.includes(tool));
+    const opens = wantsFiles && opensFiles(runner);
     const before = deps.store.roundOf(round.run.id, round.round.round - 1)?.copies.at(-1);
     const repos: PromptRepo[] = [];
     for (const repo of copy?.repos ?? []) {
@@ -185,6 +139,12 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
       });
     }
 
+    // Images take room in the prompt too. The newest ones show the work as it is now.
+    for (const image of images.splice(0, images.length - Math.ceil(images.length / 2 ** halved))) {
+      const [item] = items.splice(items.findIndex((candidate) => candidate.kind === "image"), 1);
+      gone.push(`${item?.label ?? image.id}: the prompt was too long for this image.`);
+    }
+
     const results = deps.store.resultsOf(round.run.id);
     const member = round.run.members[row.nodeId];
     const { text: prompt } = judgePrompt({
@@ -196,12 +156,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
       messages: round.round.messages,
       evidence: items,
       evidenceNotes: gone.map((line) => `Not shown: ${line}`),
-      commands: results
-        .filter((result) => result.kind === "command" && result.round === round.round.round && result.state === "done")
-        .map((result) => ({
-          name: round.run.members[result.nodeId]?.name ?? "Command", outcome: result.outcome ?? "unknown",
-          exitCode: result.exitCode, text: result.summary ?? result.note ?? "",
-        })),
+      commands: commandLines(deps.files, round, results),
       repos,
       earlier: results
         .filter((result) => result.nodeId === row.nodeId && result.round < round.round.round && result.state === "done"
@@ -210,14 +165,12 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
           round: result.round, outcome: result.outcome === "passed" ? "you passed it" : "you sent it back",
           summary: result.summary ?? "", findings: result.findings,
         })),
-    });
+    }, halved);
     const roots = repos.flatMap((repo) => (repo.folder ? [repo.folder] : []));
     return {
       prompt,
       images,
-      grant: roots.length > 0
-        ? { tools: READ_TOOLS, cwd: roots[0]!, additionalDirs: roots.slice(1), denyPaths: denied(roots) }
-        : null,
+      grant: readGrant(roots),
       note: wantsFiles && !opens ? `${node.persona.name} can only open files when it runs on Claude, so it reviewed the diff and the evidence alone.` : null,
     };
   }
@@ -243,23 +196,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
     return {
       slot: repo.slot, name: repo.name, note: repo.note, files: repo.files, patches: ordered, texts,
       standards: standards.docs.map((doc) => ({ path: doc.path, text: doc.text })),
-      omittedBytes: repo.omittedBytes, folder: opens ? repo.root : null,
-    };
-  }
-
-  function spend(round: RoundContext, node: JudgeNode, row: ResultRow, callId: string): LlmSpendContext {
-    return {
-      conversationKey: round.binding.noteKey,
-      ...(round.binding.taskId ? { taskId: round.binding.taskId } : {}),
-      ...(round.session?.prUrl ? { prUrl: round.session.prUrl } : {}),
-      workflowId: round.version.workflowId,
-      workflowName: round.workflowName,
-      workflowRunId: round.run.id,
-      round: round.round.round,
-      attemptId: row.id,
-      judgeKey: node.persona.sourcePersonaId,
-      judgeName: node.persona.name,
-      callId,
+      omittedBytes: repo.omittedBytes, folder: opens && repo.commit ? repo.root : null,
     };
   }
 
@@ -280,6 +217,25 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
       await Promise.all([...calls.values()].map((call) => call.done));
     },
   };
+}
+
+/** What each Command of the workflow says about this round, or last said. */
+function commandLines(files: V2Files, round: RoundContext, results: readonly ResultRow[]): PromptInput["commands"] {
+  const now = round.round.round;
+  return Object.entries(round.run.members).filter(([, member]) => member.kind === "command").map(([nodeId, { name }]) => {
+    const mine = results.filter((result) => result.nodeId === nodeId && result.state === "done");
+    const own = mine.find((result) => result.round === now);
+    // Skipped this time, for example because its runs are used up. What it said before still helps.
+    const last = own?.outcome === "skipped" || !own ? mine.filter((result) => result.round < now && result.outcome !== "skipped").at(-1) : null;
+    const shown = last ?? own;
+    const status = own ? last ? `not run again since round ${last.round}` : own.outcome === "skipped" ? "skipped" : null
+      : last ? `not finished in this round yet. This is from round ${last.round}` : "not finished yet";
+    return {
+      name, outcome: [shown && shown.outcome !== "skipped" ? shown.outcome : null, status].filter(Boolean).join(", "),
+      exitCode: shown?.exitCode ?? null,
+      text: [own && last ? own.note : null, shown?.summary ?? shown?.note, shown ? outputTail(files, shown) : null].filter(Boolean).join("\n"),
+    };
+  });
 }
 
 async function changedBetween(repo: Pick<CopyRepo, "root" | "commit">, before: string): Promise<Set<string> | null> {

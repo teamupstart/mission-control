@@ -52,6 +52,7 @@ import { AGY_PROBE_TIMEOUT_MS } from "../../setup/agy.ts";
 import type { RunResult } from "../../util/exec.ts";
 import { workflowLog } from "../log.ts";
 import {
+  inspectorRefusal,
   ProviderTelemetryError,
   RepositoryCapabilityError,
   type RepositoryProviderLaunch,
@@ -147,7 +148,7 @@ export function extractAgyJsonReply(
 function validateAgyVerdict(
   request: PersonaWorkloadRequest,
   rawText: string,
-): { ok: true; verdict: unknown } | { ok: false; errorSummary: string } {
+): { ok: true; verdict: unknown } | { ok: false; errorSummary: string; unverifiedObligations?: boolean } {
   const extracted = extractAgyJsonReply(rawText);
   if (!extracted.ok) return { ok: false, errorSummary: extracted.reason };
   const parsed = repositoryResultContract(request).providerSchema.safeParse(extracted.value);
@@ -161,6 +162,7 @@ function validateAgyVerdict(
     : "";
   return {
     ok: false,
+    unverifiedObligations: inspectorRefusal(request, extracted.value),
     errorSummary: `schema mismatch at ${paths.join(", ")}${more}`,
   };
 }
@@ -899,7 +901,7 @@ export async function runGeminiAgyRepositoryWorkload(
     // `session/request_permission` asks during repair (best-effort; unexpected built-in tool
     // completions are still logged via `session/update`).
     if (
-      !validated.ok &&
+      !validated.ok && !validated.unverifiedObligations &&
       !controller.signal.aborted &&
       launch.request.deadline - now() > repairMinRemainingMs
     ) {
@@ -910,6 +912,7 @@ export async function runGeminiAgyRepositoryWorkload(
 
     return {
       verdict: validated.ok ? validated.verdict : undefined,
+      ...(!validated.ok && validated.unverifiedObligations && { unverifiedObligations: true as const }),
       usage: snapshotUsage(),
       providerRunId: sessionId,
       ...(actualModel ? { actualModel } : {}),

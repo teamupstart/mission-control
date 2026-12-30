@@ -64,13 +64,16 @@ test("an operator finds a repository and deletes, selects and releases its workt
   writeFileSync(join(edited.path, "README.md"), "half-finished edit\n");
   const [cleanNo, editedNo, heldNo, otherNo] = await Promise.all([clean, edited, held, other].map((lease) => numberOf(dashboard, daemon, lease)));
 
-  // The preview is off: the previous panel draws, and turning it on swaps the open page.
+  // On by default: the split view draws, and toggling off/on swaps the open page live.
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
-  await expect(dashboard.locator(".wt-pool", { hasText: "demo-repo" })).toBeVisible();
-  await expect(dashboard.getByRole("searchbox", { name: "Find a repository" })).toHaveCount(0);
-  await setFeatureFlag(daemon.baseURL, FLAG, true);
   const search = dashboard.getByRole("searchbox", { name: "Find a repository" });
+  await expect(search).toBeVisible();
+  await expect(dashboard.locator(".wt-pool")).toHaveCount(0);
+  await setFeatureFlag(daemon.baseURL, FLAG, false);
+  await expect(dashboard.locator(".wt-pool", { hasText: "demo-repo" })).toBeVisible();
+  await expect(search).toHaveCount(0);
+  await setFeatureFlag(daemon.baseURL, FLAG, true);
   await expect(search).toBeVisible();
   await expect(dashboard.locator(".wt-pool")).toHaveCount(0);
 
@@ -412,17 +415,20 @@ test("a cleanup case dismissed in the Inbox is reopened from Cleanup, where the 
   expect(existsSync(join(entry, "manifest.json"))).toBe(true);
 });
 
-test("the feature flag's own switch turns the new layout on and off", async ({ dashboard, daemon }) => {
+test("the feature flag's own switch turns the new layout off and back on", async ({ dashboard, daemon }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await dashboard.getByRole("button", { name: /Advanced/ }).click();
   const flag = (state: "on" | "off") => dashboard.getByRole("button", { name: `Simpler Worktrees settings: ${state}`, exact: true });
+  await expect(flag("on")).toBeVisible();
+  await flag("on").click();
   await expect(flag("off")).toBeVisible();
+  await dashboard.getByRole("tab", { name: "Worktrees", exact: true }).click();
+  await expect(dashboard.getByRole("tablist", { name: "Worktree views" })).toHaveCount(0);
+  await expect(dashboard.getByRole("heading", { name: "Pools" })).toBeVisible();
+  await dashboard.getByRole("tab", { name: "Feature flags" }).click();
+  await dashboard.getByRole("button", { name: /Advanced/ }).click();
   await flag("off").click();
   await expect(flag("on")).toBeVisible();
   await dashboard.getByRole("tab", { name: "Worktrees", exact: true }).click();
   await expect(dashboard.getByRole("tablist", { name: "Worktree views" })).toBeVisible();
-  await dashboard.getByRole("tab", { name: "Feature flags" }).click();
-  await flag("on").click();
-  await dashboard.getByRole("tab", { name: "Worktrees", exact: true }).click();
-  await expect(dashboard.getByRole("tablist", { name: "Worktree views" })).toHaveCount(0);
-  await expect(dashboard.getByRole("heading", { name: "Pools" })).toBeVisible();
 });

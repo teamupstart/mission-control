@@ -14,6 +14,7 @@ import type { Registry } from "./registry.ts";
 import { sessionControlCaller, sessionControlCallerRefusal } from "./session-control.ts";
 import { sessionSettingsAuthorization, type AuthorizeSessionSettings } from "./session-control-authorization.ts";
 import { dispatchSetting, type SettingDescriptor } from "./settings-dispatcher.ts";
+import { headlessShortcutSettings } from "./headless-keybindings.ts";
 import { protectedSettings } from "./session-settings-protected.ts";
 import { flagSettings } from "./session-settings-specialized.ts";
 import { uiSkinSetting } from "./ui-config.ts";
@@ -29,7 +30,7 @@ export const baseSessionSettings: readonly SettingDescriptor[] = [
   uiSkinSetting,
   { ...SESSION_SETTINGS_ACCESS, control: "session-settings-access", access: "protected",
     destination: "Settings > Trust", reason: "Requires explicit desktop operator consent." },
-  ...flagSettings(), ...protectedSettings,
+  ...flagSettings(), ...protectedSettings, ...headlessShortcutSettings,
 ];
 
 export function registerSessionSettingsRoutes(

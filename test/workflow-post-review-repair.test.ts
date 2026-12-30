@@ -2135,7 +2135,13 @@ process.exit(1);
   }
 });
 
-test("post-entry attributable CI repair advances from waiting_for_inspector without head_mismatch or another Persona round", async () => {
+test("post-entry attributable CI repair advances from waiting_for_inspector without head_mismatch or another Persona round",
+  () => postEntryCiRepair(false));
+
+test("post-entry attributable CI repair releases a too-large block and waits for Inspector on the new head",
+  () => postEntryCiRepair(true));
+
+async function postEntryCiRepair(tooLarge: boolean) {
   const { updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
   setInspectorConfig({ enabled: true });
@@ -2145,7 +2151,7 @@ test("post-entry attributable CI repair advances from waiting_for_inspector with
   const url = `https://github.com/owner/repo/pull/${number}`;
   let deliveryTime = 0;
 
-  const h = await harness("post-entry-ci-repair", {
+  const h = await harness(tooLarge ? "too-large-ci-repair" : "post-entry-ci-repair", {
     pullRequest: true,
     inspector: true,
     inspectorFindingsPolicy: "inspector_only",
@@ -2208,6 +2214,24 @@ test("post-entry attributable CI repair advances from waiting_for_inspector with
     await waitFor(() => h.store.getRun(runId)?.currentPhase === "inspector_review", "gate did not pin a96");
 
     const tFix = deliveryTime + 50_000;
+    if (tooLarge) {
+      updateInspectorPr(key, { lastAttemptSha: A96_HEAD, lastFailKind: "too-large", failCount: 3,
+        lastError: "This change is too large for the Inspector.", observedAt: tFirst + 2 }, tFirst + 2);
+      h.registry.inspectionUpdated(key, A96_HEAD, "OPEN", tFirst + 2);
+      await waitFor(() => h.store.getRun(runId)?.currentPhase === "inspector_review_too_large", "missing size block");
+      // GitHub reports the repair before Inspector has reviewed it or cleared the old error.
+      updateInspectorPr(key, { observedHeadSha: FIX1_HEAD, observedAt: tFix - 1 }, tFix - 1);
+      h.registry.inspectionUpdated(key, FIX1_HEAD, "OPEN", tFix - 1);
+      await h.manager.settleBackgroundWork();
+      const pending = h.store.getRun(runId)!;
+      assert.equal(pending.status, "waiting_for_inspector");
+      assert.equal(pending.currentPhase, "inspector_review");
+      assert.equal(WorkflowInspectorGateStateSchema.parse(pending.gateState).targetHeadSha, FIX1_HEAD);
+      assert.equal(h.store.latestSubmission(runId)?.mode, "inspector_only");
+      assert.equal(h.store.latestSubmission(runId)?.prHeadSha, FIX1_HEAD);
+      assert.equal((await h.manager.waiveInspector(runId, "old-head", key, A96_HEAD)).ok, false);
+      updateInspectorPr(key, { lastFailKind: null, lastError: null, failCount: 0 }, tFix);
+    }
     await observeCleanInspectorReview(h, number, FIX1_HEAD, tFix);
     await waitFor(() => h.store.getRun(runId)?.status === "completed", "post-entry CI repair did not complete");
     assert.equal(h.store.listAttemptsForRun(runId).filter((a) => a.nodeId === "upstream").length, 1);
@@ -2218,7 +2242,7 @@ test("post-entry attributable CI repair advances from waiting_for_inspector with
   } finally {
     await h.stop();
   }
-});
+}
 
 for (const scenario of [
   "unproven initial match",

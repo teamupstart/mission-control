@@ -283,3 +283,37 @@ test("the bind dialog's Hold confirmation describes only the instruction it held
   assert.equal(unstartedConfirmationText(started, null), started.text, "an unscoped confirmation hid once the row left");
   assert.equal(unstartedConfirmationText(null, { episodeKey: "intent:1:1" }), null);
 });
+
+test("acting on one of two stuck sessions clears only that session and keeps the other listed with accurate counts", () => {
+  const s1 = mkSession({ id: "s-esc-1", name: "Esc One", state: "idle", lastActivity: 100 });
+  const s2 = mkSession({ id: "s-esc-2", name: "Esc Two", state: "idle", lastActivity: 100 });
+  const stuck1: Stall = { ...stall("s-esc-1", "escalated"), since: 100 };
+  const stuck2: Stall = { ...stall("s-esc-2", "escalated"), since: 100 };
+  const all = [stuck1, stuck2];
+
+  const before = foldAttention({
+    sessions: [s1, s2],
+    reviews: [],
+    ensembles: [],
+    stalls: currentStalls(all, [s1, s2]),
+    inboxRules: true,
+    now: 200,
+  });
+  assert.deepEqual(before.items.map((item) => item.id).sort(), ["stuck:s-esc-1", "stuck:s-esc-2"]);
+  assert.equal(before.total, 2);
+
+  // Prompting s1 transitions it to working; s2 remains idle and stuck.
+  const afterSessions = [{ ...s1, state: "working" as const, lastActivity: 200 }, s2];
+  const live = currentStalls(all, afterSessions);
+  assert.deepEqual(live?.map((entry) => entry.sessionId), ["s-esc-2"]);
+  const after = foldAttention({
+    sessions: afterSessions,
+    reviews: [],
+    ensembles: [],
+    stalls: live,
+    inboxRules: true,
+    now: 200,
+  });
+  assert.deepEqual(after.items.map((item) => item.id), ["stuck:s-esc-2"]);
+  assert.equal(after.total, 1);
+});

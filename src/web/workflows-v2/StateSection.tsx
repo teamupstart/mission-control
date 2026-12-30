@@ -3,9 +3,9 @@ import type { V2RunAction } from "@shared/workflow-v2/details.ts";
 import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
 import { workflowRunLabel, workflowRunTone } from "../components/session-bits.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
-import { untilTime } from "../lib/format.ts";
 import { WorkflowConfirmModal } from "../workflows/WorkflowConfirmModal.tsx";
 import type { V2SectionProps } from "./section.ts";
+import { waitingSentence } from "./waiting.ts";
 
 const BUTTONS: ReadonlyArray<{ action: V2RunAction; label: string; hint: string; className: string }> = [
   { action: "submit", label: "Submit now", hint: "Have the judges review the work as it is now, without waiting for the session", className: "btn" },
@@ -34,8 +34,7 @@ export function StateSection({ details, session, busy, act, onOpenSession }: V2S
             ) : <small>{details.binding.sessionName}</small>}
           </div>
           <p className="wf-run-why" role="status">
-            {details.sentence}
-            {waiting?.until ? ` Next try ${untilTime(waiting.until)}.` : ""}
+            {waitingSentence(details.sentence, waiting)}
           </p>
         </div>
         <div className="wf-run-actions">

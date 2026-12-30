@@ -1,10 +1,11 @@
 import type { EngineInterface, RenderElement } from "claude-code";
 import { SCOPED_STAGE_FIX_CONTRACT, type HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import { SCREEN_COMMANDS, keycap, type Screen } from "@shared/headless-shortcuts.ts";
 import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController, type InboxControllerDeps, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
-import { composerKey, inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
+import { composerKey, inboxNodes, landingKey, type FollowTarget, type InboxActions } from "./inbox-view.ts";
 import { readBoundChords } from "./shortcuts.ts";
 
 /**
@@ -20,7 +21,8 @@ import { readBoundChords } from "./shortcuts.ts";
  */
 
 export const INBOX_PANE_ID = "mission-control-inbox";
-const PANE_TITLE = "Inbox";
+/** The pane's tab title: Sessions under one-press shortcuts, whose Inbox is a tab of it. */
+const paneTitle = (): string => (controller?.snapshot().shortcuts?.onePress ? "Sessions" : "Inbox");
 /** The dock's opening width. A width the person dragged or keyed it to wins, and the engine keeps it. */
 const DOCK_COLUMNS = 48;
 
@@ -34,6 +36,8 @@ export interface InboxSession {
   cwd: string;
   /** Registers this session with the daemon, which answers `/dispatch/*` only for a registered one. */
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
+  /** The one-press preview turned on or off. */
+  modeChanged: () => void;
 }
 
 /**
@@ -61,6 +65,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
+    modeChanged: session.modeChanged,
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   void refreshInboxChords($);
@@ -101,7 +106,7 @@ async function inboxShown($: EngineInterface): Promise<boolean> {
 async function seat($: EngineInterface, following: boolean): Promise<void> {
   const opened = await $.ui.open({
     id: INBOX_PANE_ID,
-    title: PANE_TITLE,
+    title: paneTitle(),
     columns: DOCK_COLUMNS,
     ...(following ? { placement: "full" as const, closeOnEscape: true as const } : {}),
   });
@@ -113,7 +118,7 @@ export async function focusInbox($: EngineInterface): Promise<void> {
   const following = controller?.following() ?? false;
   const opened = await $.ui.open({
     id: INBOX_PANE_ID,
-    title: PANE_TITLE,
+    title: paneTitle(),
     columns: DOCK_COLUMNS,
     focus: true,
     ...(following ? { placement: "full" as const, closeOnEscape: true as const } : {}),
@@ -135,7 +140,7 @@ export async function followInboxFocused($: EngineInterface, target: FollowTarge
   const ctl = controller;
   if (!ctl) return;
   ctl.follow(target);
-  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, placement: "full", focus: true });
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: paneTitle(), columns: DOCK_COLUMNS, placement: "full", focus: true });
   if (!opened.isPlaced) {
     $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
     return;
@@ -158,7 +163,7 @@ export async function followInboxFocused($: EngineInterface, target: FollowTarge
 export async function inboxToList($: EngineInterface): Promise<boolean> {
   const ctl = controller;
   if (!ctl || !(await inboxShown($)) || !ctl.toList()) return false;
-  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, focus: true });
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: paneTitle(), columns: DOCK_COLUMNS, focus: true });
   if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
   return true;
 }
@@ -176,8 +181,47 @@ export function toggleInboxSheet(): boolean | null {
 }
 
 /** Tells the pane the Headless mode flag as a registration just answered it. */
-export function setInboxShortcuts(on: boolean): void {
-  controller?.setShortcuts(on);
+export function setInboxShortcuts(on: boolean, onePress = false): void {
+  controller?.setShortcuts(on, onePress);
+}
+
+/** Whether the one-press preview is on: the controller's answer, and false before the mod is wired. */
+export function onePressOn(): boolean {
+  return controller?.onePress() ?? false;
+}
+
+/** A screen's bound one-press combination as a keycap, for its header; undefined while the preview is off. */
+export function screenCap(screen: Screen): string | undefined {
+  const shortcuts = controller?.snapshot().shortcuts;
+  const chord = shortcuts?.onePress ? shortcuts.chords.get(SCREEN_COMMANDS[screen]) : undefined;
+  return chord ? keycap(chord) : undefined;
+}
+
+/** Which screen the shown pane is: its Inbox tab, or Sessions for everything else it draws. */
+export async function paneScreen($: EngineInterface): Promise<"sessions" | "inbox" | null> {
+  const ctl = controller;
+  if (!ctl || !(await inboxShown($))) return null;
+  const snapshot = ctl.snapshot();
+  return snapshot.tab === "needs-you" && !snapshot.chat && !snapshot.shortcuts?.sheet ? "inbox" : "sessions";
+}
+
+/**
+ * A screen combination's way into the pane, which the caller has shown: the list on that screen, with
+ * the keyboard, and for the Inbox the ring on the oldest waiting card.
+ */
+export async function enterPaneScreen($: EngineInterface, screen: "sessions" | "inbox"): Promise<void> {
+  const ctl = controller;
+  if (!ctl) return;
+  const sections = await ctl.openScreen(screen);
+  await focusInbox($);
+  if (screen !== "inbox") return;
+  const key = landingKey(sections, DOCK_COLUMNS);
+  if (!key) return;
+  // A pane opened over a draft gets no keyboard, so there is no ring to move; the card is still first on screen.
+  const why = await $.ui
+    .focus({ requestId: INBOX_PANE_ID, key })
+    .then((focused) => focused.deny, (error: unknown) => (error instanceof Error ? error.message : String(error)));
+  if (why) $.ui.log(`mission-controller inbox: the waiting card did not take the ring (${why})`, { to: "debug" });
 }
 
 /** The chord bound to `command`, while the shortcuts are on; the banner's toggle names it. */
@@ -219,6 +263,7 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     send: (text) => ctl.send(text),
     setAnswerDraft: (reviewId, text) => ctl.setAnswerDraft(reviewId, text),
     answer: (ask, what) => ctl.answer(ask, what),
+    togglePick: (reviewId, option) => ctl.togglePick(reviewId, option),
     approve: (plan) => ctl.approve(plan),
     toggleChanges: (plan) => ctl.toggleChanges(plan),
     setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
@@ -247,12 +292,12 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
  * The pane's drawing in the elements `$.ui.resolve` gave, or null when this session has no inbox
  * (the engine's own then draws).
  */
-export function renderInbox($: EngineInterface, ui: InboxElements, bodyColumns: number): RenderElement | null {
+export function renderInbox($: EngineInterface, ui: InboxElements, bodyColumns: number, full = false): RenderElement | null {
   const ctl = controller;
   if (!ctl) return null;
   // The engine reopens a pane the person had open in an earlier session; drawing it means it is shown.
   ctl.setShown(true);
-  const nodes = inboxNodes(ctl.snapshot(), bodyColumns, actionsFor($, ctl));
+  const nodes = inboxNodes(ctl.snapshot(), bodyColumns, actionsFor($, ctl), { full });
   // v1's drawing takes the elements loosely typed (`PaneElements`), so the tree comes back as the
   // engine's element type at this one boundary.
   return ui.Box({ flexDirection: "column", children: drawInbox(ui, nodes) }) as RenderElement;

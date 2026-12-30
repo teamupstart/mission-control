@@ -283,7 +283,7 @@ test("every registry item is reachable from the panel", async () => {
     );
   }
   // With `work-streams` off, the Work stream checkbox and preview tag stay hidden.
-  const offHtml = await panelWith([]);
+  const offHtml = await panelWith([], { [WORK_STREAMS_FLAG_ID]: false });
   assert.ok(!offHtml.includes('aria-label="Work stream"'));
   assert.ok(!offHtml.includes("Payments v2"));
 });

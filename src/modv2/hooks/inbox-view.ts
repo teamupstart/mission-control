@@ -14,6 +14,7 @@ import {
   residentActions,
   shortRevision,
   tabCount,
+  takesSeveral,
   type InboxSections,
   type InboxTab,
   type ResidentAction,
@@ -27,7 +28,7 @@ import { BUILD_COMMAND, LOAD_COMMAND } from "./version.ts";
 
 /** What binds the shortcut chords. Setup does not install v2 in this release, so this stays a name only the sheet shows. */
 const SETUP_COMMAND = "mctl setup";
-import { HEADLESS_SHORTCUTS, keycap, slotCommand, type HeadlessShortcut } from "@shared/headless-shortcuts.ts";
+import { SCREEN_COMMANDS, keycap, shortcutsFor, slotCommand, type HeadlessShortcut } from "@shared/headless-shortcuts.ts";
 
 /**
  * What the inbox pane draws, as plain data: the tabbed list of cards, or one followed session. Pure,
@@ -85,6 +86,8 @@ export interface InboxSnapshot {
   answering: string | null;
   /** What the person has typed under each Needs you question, by `reviewId`. */
   answerDrafts: ReadonlyMap<string, string>;
+  /** The options chosen so far for each question that takes several, by `reviewId`. */
+  picks?: ReadonlyMap<string, ReadonlySet<string>>;
   /** The plan (`askKey`) whose "What should change?" field is open, if any. */
   changing: string | null;
   /** What the person has typed as changes to each plan, by `askKey`: feedback is for one revision. */
@@ -104,6 +107,8 @@ export interface ShortcutsSnapshot {
   chords: ReadonlyMap<string, string>;
   /** Whether the shortcut sheet shows in place of the list. */
   sheet: boolean;
+  /** The `one-press-shortcuts` preview: the pane is Sessions, its Needs you tab is Inbox, and screens have one combination. */
+  onePress?: boolean;
 }
 
 /** A conversation the pane follows: a task's session or a resident's. */
@@ -129,6 +134,9 @@ export interface PlanTarget extends AnswerTarget {
   revisionHash: string;
 }
 
+/** What a person gives a question: one option, several (with their own words or not), or their words alone. */
+export type AnswerGiven = { option: string } | { text: string } | { options: string[]; text?: string };
+
 export interface InboxActions extends LaunchActions, FormActions, FixActions {
   /** Closes the notice on screen. */
   dismissNotice: () => void;
@@ -138,7 +146,9 @@ export interface InboxActions extends LaunchActions, FormActions, FixActions {
   setDraft: (text: string) => void;
   send: (text: string) => void | Promise<void>;
   setAnswerDraft: (reviewId: string, text: string) => void;
-  answer: (ask: AnswerTarget, what: { option: string } | { text: string }) => void | Promise<void>;
+  answer: (ask: AnswerTarget, what: AnswerGiven) => void | Promise<void>;
+  /** Chooses or clears one option of a question that takes several. */
+  togglePick: (reviewId: string, option: string) => void;
   approve: (plan: PlanTarget) => void | Promise<void>;
   /** Opens or closes the plan's "What should change?" field. */
   toggleChanges: (plan: PlanTarget) => void;
@@ -155,6 +165,26 @@ export interface InboxActions extends LaunchActions, FormActions, FixActions {
  */
 export const fixAware = (snapshot: Pick<InboxSnapshot, "shortcuts">): boolean => snapshot.shortcuts !== null;
 
+const onePress = (snapshot: Pick<InboxSnapshot, "shortcuts">): boolean => snapshot.shortcuts?.onePress === true;
+
+/** The bound chord of a screen's combination as a keycap, or null: the preview is off or the key is not the mod's. */
+function screenKeycap(snapshot: Pick<InboxSnapshot, "shortcuts">, screen: keyof typeof SCREEN_COMMANDS): string | null {
+  const chord = onePress(snapshot) ? snapshot.shortcuts!.chords.get(SCREEN_COMMANDS[screen]) : undefined;
+  return chord ? keycap(chord) : null;
+}
+
+/** The pane's header: its two ways in, each with its combination, the one showing lit. */
+function screenHeader(snapshot: InboxSnapshot): InboxNode[] {
+  if (!onePress(snapshot)) return [];
+  // An open conversation is Sessions, as `paneScreen` has it, whichever tab it was opened from.
+  const inbox = snapshot.tab === "needs-you" && !snapshot.chat;
+  const entry = (name: string, screen: "sessions" | "inbox", lit: boolean): PaneSpan[] => {
+    const cap = screenKeycap(snapshot, screen);
+    return [span(name, lit ? "strong" : "meta"), ...(cap ? [span(` ${cap}`, "meta")] : [])];
+  };
+  return [text([...entry("Sessions", "sessions", !inbox), span("  ·  ", "meta"), ...entry("Inbox", "inbox", inbox)])];
+}
+
 /** Cards a tab draws at most; the engine scrolls the pane body, so this only bounds the work. */
 export const TAB_CARD_CAP = 40;
 
@@ -162,9 +192,16 @@ const text = (spans: PaneSpan[], right?: PaneSpan[]): PaneNode => ({ kind: "text
 const button = (b: PaneButton): PaneNode => ({ kind: "button", button: b });
 const rule = (width: number): PaneNode => text([span("─".repeat(Math.max(8, Math.min(width, 80))), "meta")]);
 
-export function inboxNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
+/** `full`: the pane has the whole window, where Claude Code delivers no one-press combination. */
+export function inboxNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions, seat: { full?: boolean } = {}): InboxNode[] {
   if (snapshot.shortcuts?.sheet) return sheetNodes(snapshot.shortcuts, columns, actions);
-  return snapshot.chat ? followNodes(snapshot, snapshot.chat, columns, actions) : listNodes(snapshot, columns, actions);
+  return snapshot.chat ? followNodes(snapshot, snapshot.chat, columns, actions, seat.full === true) : listNodes(snapshot, columns, actions);
+}
+
+/** Where a press of the Inbox combination puts the ring: the oldest waiting card, which only opens or is tabbed past. */
+export function landingKey(sections: InboxSections | null, columns: number): string | null {
+  const item = sections?.needsYou[0];
+  return item ? needsYouCard(item, columns, 0, true).key : null;
 }
 
 const HEALTH_NOTICE: Readonly<Record<Exclude<Health, "live">, string>> = {
@@ -223,17 +260,18 @@ const TAB_EMPTY: Readonly<Record<InboxTab, string>> = {
  */
 function tabNodes(snapshot: InboxSnapshot, sections: InboxSections | null, actions: InboxActions): InboxNode[] {
   return INBOX_TABS.map((tab, i) => {
+    const label = tab === "needs-you" && onePress(snapshot) ? "Inbox" : TAB_LABEL[tab];
     const selected = snapshot.tab === tab;
     const count = sections ? tabCount(sections, tab) : null;
     const countRole = tab === "needs-you" && count ? "waiting" : "meta";
     return button({
       key: `tab:${tab}`,
-      label: TAB_LABEL[tab],
+      label,
       group: "tab",
       plain: true,
       hotkey: String(i + 1),
       ...(selected ? { open: true as const } : {}),
-      spans: [span(TAB_LABEL[tab], selected ? "strong" : "meta"), ...(count === null ? [] : [span(` ${count}`, countRole)])],
+      spans: [span(label, selected ? "strong" : "meta"), ...(count === null ? [] : [span(` ${count}`, countRole)])],
       press: () => actions.selectTab(tab),
     });
   });
@@ -255,11 +293,12 @@ function cardsFor(snapshot: InboxSnapshot, sections: InboxSections, columns: num
 function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
   const sections = snapshot.sections;
   const underCard = snapshot.notice?.taskId !== undefined && noticeSitsUnder(snapshot, snapshot.notice.taskId);
-  const out: InboxNode[] = [...tabNodes(snapshot, sections, actions), rule(columns), ...healthNodes(snapshot), ...(underCard ? [] : noticeNodes(snapshot, actions))];
+  const out: InboxNode[] = [...screenHeader(snapshot), ...tabNodes(snapshot, sections, actions), rule(columns), ...healthNodes(snapshot), ...(underCard ? [] : noticeNodes(snapshot, actions))];
   if (!sections) return out;
 
   const cards = cardsFor(snapshot, sections, columns);
-  if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
+  const empty = snapshot.tab === "needs-you" && onePress(snapshot) ? "Nothing needs your answer" : TAB_EMPTY[snapshot.tab];
+  if (cards.length === 0) out.push(text([span(empty, "meta")]));
   // A backlog task has no session, so its card is only read: there is no conversation to follow.
   for (const plain of cards) {
     const canFollow = snapshot.tab !== "backlog" && !isWorkflowItemId(plain.follow.taskId);
@@ -286,6 +325,8 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
 
 /** Options a question offers as buttons, at most, as v1's pane draws them. */
 export const ANSWER_OPTION_CAP = 9;
+/** With one-press shortcuts the Inbox answers everything the question dialog did, which reached ten. */
+export const ONE_PRESS_OPTION_CAP = 10;
 
 /**
  * Answering in place, under the question's card: one button per option, then a field for the
@@ -295,20 +336,39 @@ export const ANSWER_OPTION_CAP = 9;
  * Control. Plans are decided by `planNodes`; reviews draw no controls here.
  */
 function answerNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, columns: number, actions: InboxActions): PaneNode[] {
-  if (!answerable(item)) return [];
+  const wide = onePress(snapshot);
+  if (!answerable(item, wide)) return [];
   const { pending } = item;
   const ask: AnswerTarget = { taskId: item.taskId, reviewId: pending.reviewId };
   const sending = snapshot.answering === pending.reviewId;
-  const options = (pending.options ?? []).slice(0, ANSWER_OPTION_CAP);
+  const options = (pending.options ?? []).slice(0, wide ? ONE_PRESS_OPTION_CAP : ANSWER_OPTION_CAP);
+  const several = wide && takesSeveral(pending);
+  const picked = snapshot.picks?.get(pending.reviewId) ?? new Set<string>();
+  /** The picks in the question's own order. */
+  const chosen = options.filter((option) => picked.has(option));
+  const label = (option: string): string => {
+    const marker = wide && option === pending.recommended ? " (Recommended)" : "";
+    return `${clip(plain(option), cardColumns(columns) - (several ? 8 : 4) - marker.length)}${marker}`;
+  };
   const out: PaneNode[] = options.map((option, i) =>
     button({
-      key: `answer:${item.taskId}:${i + 1}`,
-      label: clip(plain(option), cardColumns(columns) - 4),
+      key: `${several ? "pick" : "answer"}:${item.taskId}:${i + 1}`,
+      label: several ? `${picked.has(option) ? "[x]" : "[ ]"} ${label(option)}` : label(option),
       group: "action",
       ...(sending ? { dim: true } : {}),
-      press: () => actions.answer(ask, { option }),
+      press: () => (several ? actions.togglePick(pending.reviewId, option) : actions.answer(ask, { option })),
     }),
   );
+  if (several) {
+    out.push(button({
+      key: `answer-send:${item.taskId}`,
+      label: chosen.length > 0 ? `Send ${chosen.length} picked` : "Send picks",
+      group: "action",
+      primary: true,
+      ...(sending ? { dim: true } : {}),
+      press: () => actions.answer(ask, { options: chosen }),
+    }));
+  }
   if (pending.allowsText) {
     out.push({
       kind: "input",
@@ -318,7 +378,7 @@ function answerNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, colum
         value: snapshot.answerDrafts.get(pending.reviewId) ?? "",
         submitLabel: "Send",
         onInput: (value) => actions.setAnswerDraft(pending.reviewId, value),
-        onSubmit: (value) => actions.answer(ask, { text: value }),
+        onSubmit: (value) => actions.answer(ask, several ? { options: chosen, text: value } : { text: value }),
       },
     });
   } else if (options.length === 0) {
@@ -418,10 +478,18 @@ function residentNodes(snapshot: InboxSnapshot, run: HomeDispatchResident, actio
   );
 }
 
-function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: number, actions: InboxActions): InboxNode[] {
+/** Said in a full-width conversation, where the combinations cannot reach the mod until Esc hands the keys back. */
+function fullWidthNote(snapshot: InboxSnapshot, columns: number): InboxNode[] {
+  const caps = (Object.keys(SCREEN_COMMANDS) as Array<keyof typeof SCREEN_COMMANDS>).flatMap((screen) => screenKeycap(snapshot, screen) ?? []);
+  return caps.length === 0 ? [] : [text([span(clip(`Full width: press Esc before ${caps.join(" ")}`, columns), "meta")])];
+}
+
+function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: number, actions: InboxActions, full: boolean): InboxNode[] {
   const found = followedItem(snapshot.sections, chat.taskId);
   const out: InboxNode[] = [
-    button({ key: "nav:back", label: "← Back to inbox", group: "nav", plain: true, press: () => actions.back() }),
+    ...screenHeader(snapshot),
+    button({ key: "nav:back", label: onePress(snapshot) ? "← Back to list" : "← Back to inbox", group: "nav", plain: true, press: () => actions.back() }),
+    ...(full ? fullWidthNote(snapshot, columns) : []),
     ...healthNodes(snapshot),
   ];
 
@@ -435,7 +503,7 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   if (found?.needsYou) {
     out.push(text([span("▲ Waiting on you: ", "waiting"), waitingOn(found.item)]));
     // A form the pane walks is answered under its card in Needs you, never in the conversation window.
-    if (formOf(found.item)) out.push(text([span("Answer it under Needs you.", "meta")]));
+    if (formOf(found.item)) out.push(text([span(`Answer it under ${onePress(snapshot) ? "Inbox" : "Needs you"}.`, "meta")]));
     else if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Answer in Mission Control ↗" });
   }
 
@@ -503,9 +571,9 @@ export function slotChord(snapshot: Pick<InboxSnapshot, "shortcuts">, sections: 
 /** The sheet's rows: one per shortcut, with the nine session slots and the nine resident slots as one row each. */
 type SheetRow = { label: string; shortcuts: HeadlessShortcut[] };
 
-function sheetRows(): SheetRow[] {
+function sheetRows(wide: boolean): SheetRow[] {
   const rows: SheetRow[] = [];
-  for (const shortcut of HEADLESS_SHORTCUTS) {
+  for (const shortcut of shortcutsFor(wide)) {
     const kind = shortcut.target.kind;
     if (kind === "session" || kind === "resident") {
       const label = kind === "session" ? "Open running session 1 to 9" : "Open resident chat 1 to 9";
@@ -534,10 +602,11 @@ function rowChord(row: SheetRow, chords: ReadonlyMap<string, string>): string | 
  * the sheet names `mctl setup`, which binds it.
  */
 export function sheetNodes(shortcuts: ShortcutsSnapshot, columns: number, actions: Pick<InboxActions, "toggleSheet">): InboxNode[] {
-  const rows = sheetRows().map((row) => ({ row, chord: rowChord(row, shortcuts.chords) }));
+  const wide = shortcuts.onePress === true;
+  const rows = sheetRows(wide).map((row) => ({ row, chord: rowChord(row, shortcuts.chords) }));
   const width = Math.max(...rows.map(({ chord }) => (chord ?? "not bound").length));
   const out: InboxNode[] = [
-    button({ key: "nav:sheet-back", label: "← Back to inbox", group: "nav", plain: true, press: () => actions.toggleSheet() }),
+    button({ key: "nav:sheet-back", label: wide ? "← Back to list" : "← Back to inbox", group: "nav", plain: true, press: () => actions.toggleSheet() }),
     text([span("Keyboard shortcuts", "strong")]),
     rule(columns),
   ];
@@ -547,6 +616,6 @@ export function sheetNodes(shortcuts: ShortcutsSnapshot, columns: number, action
   if (rows.some(({ chord }) => chord === null)) out.push(text([span(`Run \`${SETUP_COMMAND}\` to bind the missing ones.`, "waiting")]));
   out.push(text([span("Esc returns to your prompt. A session you open keeps its chat here.", "meta")]));
   // Claude Code runs no chord while a text field holds the keyboard, and a jump lands in one.
-  out.push(text([span("While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
+  out.push(text([span(wide ? "While you type here, press Esc or Shift+Tab before a ⌃x chord. In a full-width conversation, press Esc before any shortcut." : "While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
   return out;
 }

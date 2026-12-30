@@ -453,12 +453,14 @@ test("tailBounded keeps the end and reports exactly what it dropped", () => {
 });
 
 test("a maximum-length argv still produces a schema-valid outcome note", async () => {
+  const scheduling = "macOS utility launch, supervisor priority 20, load averages (1, 5, 15 min) 2.00, 1.50, 1.00.";
   const command = Array.from({ length: 4 }, () => "x".repeat(999));
   assert.equal(command.join(" ").length, WORKFLOW_LIMITS.checkCommandLength - 1);
   const result = await runCheck(at(ALLOWED, commandView({ overrides: [{ repoRoot: REPO, command }] })), {
     execute: executorReturning({
       kind: "exited",
       exitCode: 1,
+      scheduling,
       output: "failed\n",
       truncatedBytes: 0,
     }).execute,
@@ -468,7 +470,8 @@ test("a maximum-length argv still produces a schema-valid outcome note", async (
   assert.ok(outcome);
   assert.equal(WorkflowCheckOutcomeSchema.safeParse(outcome).success, true);
   assert.ok(outcome.note.length <= WORKFLOW_EXECUTION_LIMITS.verdictSummary);
-  assert.match(outcome.note, /…` exited 1\.$/);
+  assert.ok(outcome.note.endsWith(`…\` exited 1. ${scheduling}`));
+  assert.equal(outcome.output, "failed\n");
 });
 
 test("command resolution matches a worktree of a configured repository, longest root first", () => {

@@ -36,6 +36,17 @@ const GRADUATED = [
   { id: "display-settings-hub", label: "Display settings hub" },
   { id: "pull-request-writing", label: "Pull request writing instructions" },
   { id: "resident-loop-settings", label: "Resident loop settings" },
+  { id: "code-block-copy", label: "Copy button on code blocks" },
+  { id: "worktrees-split-view", label: "Simpler Worktrees settings" },
+  { id: "inbox-settings-hub", label: "Inbox settings hub" },
+  { id: "report-briefs", label: "Report briefs" },
+  { id: "reply-briefs", label: "Reply briefs" },
+  { id: "work-streams", label: "Work streams" },
+  { id: "task-source-sync-review", label: "Task source sync review" },
+  { id: "github-kind-mapping-editor", label: "GitHub task kind mapping editor" },
+  { id: "backlog-delete-close-source", label: "Close source item when deleting backlog tasks" },
+  { id: "resident-standing-instructions", label: "Resident standing instructions" },
+  { id: "workflow-mcp-authoring", label: "Workflow authoring through MCP" },
 ] as const;
 
 async function shoot(target: Page | Locator, name: string): Promise<void> {
@@ -149,17 +160,18 @@ test("a resident's saved name style shows on its Board card without switching th
 test("lease-owned slots keep preserved paths editable across reload", async ({ dashboard: page, daemon }) => {
   await api(daemon, "/api/worktrees/manual/acquire", { repositoryPath: daemon.repo, label: "prepared layer fixture" });
   await page.goto(`${daemon.baseURL}/#/settings/worktrees`);
-  const pool = page.locator(".wt-pool", { hasText: "demo-repo" });
-  const disclosure = pool.getByRole("button", { name: /demo-repo/ });
-  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
-  const paths = pool.getByRole("textbox", { name: /Preserved dependency paths/ });
+  await expect(page.getByRole("heading", { name: "demo-repo", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Repository settings" }).click();
+  await page.getByRole("button", { name: "Edit kept paths" }).click();
+  const paths = page.getByRole("textbox", { name: "Paths to keep, one per line" });
   await expect(paths).toBeVisible();
   await paths.fill(".tools");
-  const save = pool.getByRole("button", { name: "Save paths" });
+  const save = page.getByRole("button", { name: "Save paths" });
   await save.click();
-  await expect(save).toBeDisabled();
+  await expect(page.getByText("Kept so the next task starts faster:")).toBeVisible();
   await page.reload();
-  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
+  await page.getByRole("tab", { name: "Repository settings" }).click();
+  await page.getByRole("button", { name: "Edit kept paths" }).click();
   await expect(paths).toHaveValue(".tools");
 });
 
@@ -182,13 +194,14 @@ test("Settings > Worktrees lists leftover checkouts without switching the flag o
   expect(inventory.repositories.length).toBeGreaterThan(0);
 
   await page.goto(`${daemon.baseURL}/#/settings/worktrees`);
-  // The pool's row means the inventory has loaded, with or without the leftover group.
-  await expect(page.getByText("demo-repo").first()).toBeVisible();
-  const group = page.getByRole("region", { name: "Leftover checkouts" });
+  // The repository list means the inventory has loaded, with or without the leftover group.
+  await expect(page.getByRole("heading", { name: "demo-repo", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: /^Cleanup/ }).click();
+  const group = page.getByRole("region", { name: "Leftover folders" });
   await shoot(page, "04-worktrees-leftovers");
-  const row = group.getByRole("listitem", { name: "Leftover task-gone" });
-  await expect(row).toContainText("orphaned checkout");
-  await expect(row.getByRole("button", { name: "Preview removing task-gone" })).toBeVisible();
+  const row = group.getByRole("listitem").filter({ hasText: "task-gone" });
+  await expect(row).toContainText("Its Git registration is gone");
+  await expect(row.getByRole("button", { name: "Delete task-gone…" })).toBeVisible();
   await shoot(group, "05-leftover-group");
   // Listing is all a default-on install does: the folder and its note are still on disk.
   expect(existsSync(join(orphan, "notes.md"))).toBe(true);
@@ -197,12 +210,10 @@ test("Settings > Worktrees lists leftover checkouts without switching the flag o
   await expect(group).toHaveCount(0);
   expect((await fetch(`${daemon.baseURL}/api/worktrees/leftovers`)).status).toBe(404);
 
-  // The preserved-paths hint belongs to the pool, independent of the leftover checkouts toggle.
-  const pool = page.locator(".wt-pool", { hasText: "demo-repo" });
-  const disclosure = pool.getByRole("button", { name: /demo-repo/ });
-  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
-  const layer = pool.getByRole("group", { name: "Prepared layer", exact: true });
-  await expect(layer).toContainText("Save paths to keep in the prepared layer.");
-  await expect(layer).toContainText("Env files copied from the main checkout leave with the lease, even when a rule matches.");
-  await shoot(layer, "06-preserved-paths-hint");
+  // The preserved-paths editor belongs to the repository, independent of the leftover checkouts toggle.
+  await page.getByRole("tab", { name: /^Repositories/ }).click();
+  await page.getByRole("tab", { name: "Repository settings" }).click();
+  await page.getByRole("button", { name: "Edit kept paths" }).click();
+  await expect(page.getByRole("textbox", { name: "Paths to keep, one per line" })).toBeVisible();
+  await shoot(page.locator(".settings-pane"), "06-preserved-paths-hint");
 });

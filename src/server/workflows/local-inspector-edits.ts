@@ -6,7 +6,7 @@ import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape, PRIVATE_KEY_HEADER } from "@shared/secret-shapes.ts";
 import { guidanceReadsForPaths } from "../inspector/brief.ts";
 import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { RepositoryGitOutputLimit } from "./persona-workload/git.ts";
 import { InventoryGap, type Inventory, type Pair, type Core, type Entry, type enumerate } from "./local-inspector-inventory.ts";
@@ -269,7 +269,7 @@ function classify(data: Buffer) {
   const text = data.toString();
   if (/^version https?:\/\/(git-lfs\.github\.com|hawser\.github\.com)\/spec\//m.test(text)) return "lfs";
   // Check the complete source before any edit, line or byte boundary can divide a secret.
-  if (holdsSecretShape(text) || scrubSecrets(text) !== text) return "redaction";
+  if (holdsSecretShape(text) || scrubCodeSecrets(text) !== text) return "redaction";
   return null;
 }
 
@@ -748,7 +748,7 @@ function editsClearRedaction(entry: Entry, data: Bodies) {
   let previous: string[] | undefined;
   for (const side of ["old", "new"] as const) {
     const text = data[side].toString();
-    const clean = scrubSecrets(text);
+    const clean = scrubCodeSecrets(text);
     if (PRIVATE_KEY_HEADER.test(text) || holdsSecretShape(clean)) return false;
     const lines = clean.split("\n");
     const originalLines = text.split("\n");

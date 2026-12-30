@@ -2936,6 +2936,7 @@ export const WORKFLOW_GATE_WAIT_REASONS = [
   "pr_closed",
   "clean_review_pending",
   "reviewed_tree_changed",
+  "review_too_large",
 ] as const;
 export type WorkflowGateWaitReason = (typeof WORKFLOW_GATE_WAIT_REASONS)[number];
 
@@ -2965,6 +2966,7 @@ export type WorkflowLocalReviewMatch = {
 };
 
 export interface WorkflowInspectorGateState {
+  waivedHeadSha?: string;
   /** Ignore the saved observation when selecting the first head after a grant. */
   grantObservation?: { minimumObservedAt: number; requestedAt: number; verifiedHeadSha?: string };
   /**
@@ -3016,6 +3018,7 @@ export const WORKFLOW_GATE_SUMMARIES = [
   "findings",
   "clean",
   "blocked",
+  "waived",
 ] as const;
 export type WorkflowGateSummary = (typeof WORKFLOW_GATE_SUMMARIES)[number];
 

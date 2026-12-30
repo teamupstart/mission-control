@@ -88,6 +88,9 @@ test("never when Mission Control can't see how its turns end", () => {
   assert.deepEqual(waits({}, { instrumented: false, stateConfirmed: false }), ["session_unseen", null]);
   assert.deepEqual(waits({ ended: false }, { lastActivity: NOW - MINUTE }), ["session_work", MINUTE], "the transcript may be a moment behind");
   assert.deepEqual(waits({ ended: false }), ["session_unseen", null]);
+  const says = (over: Partial<QuietFacts>) => { const verdict = quiet(facts(over)); return verdict.quiet ? "" : verdict.text; };
+  assert.match(says({ seen: false }), /can't see how this session's turns end/);
+  assert.match(says({ ended: false }), /didn't find the end of this session's last turn/, "it can see them, but not this one");
   assert.deepEqual(waits({}, { instrumented: false, stateConfirmed: true }), ["quiet", null], "its transcript is enough");
 });
 

@@ -25,8 +25,7 @@ import {
   workflowsButton,
   type CommandButton,
   type BannerElements,
-  type BannerModel,
-} from "../src/modv2/hooks/banner.ts";
+  type BannerModel, paneToggleLabel } from "../src/modv2/hooks/banner.ts";
 import { countsFromInbox, foremanStateOf, kindsFromInbox, sameStatus, type DegradedBy, type HealthyStatus, type KindCounts, type MissionStatus, type UncountedStatus } from "../src/modv2/hooks/status.ts";
 
 const WIDE = 120;
@@ -465,4 +464,10 @@ test("sameStatus sees a change in the sessions block alone, so the banner redraw
   assert.equal(sameStatus(base, { ...base, sessions: null }), false, "present against absent");
   assert.equal(sameStatus({ ...base, sessions: null }, base), false, "absent against present");
   assert.equal(sameStatus({ ...base, sessions: null }, { ...base, sessions: null }), true);
+});
+
+test("Under one-press shortcuts the pane toggle names the Sessions pane", () => {
+  assert.equal(paneToggleLabel({ open: false, sessions: true }), "i Open sessions");
+  assert.equal(paneToggleLabel({ open: true, sessions: true }), "i Close sessions");
+  assert.equal(paneToggleLabel({ open: false }), "i Open inbox");
 });

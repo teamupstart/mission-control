@@ -52,6 +52,7 @@ async function removeRaw(engine: V2Engine, run: RunRow): Promise<void> {
     });
   }
   store.db.prepare("UPDATE workflow2_evidence SET sha256 = NULL WHERE run_id = ? AND sha256 IS NOT NULL").run(run.id);
+  store.db.prepare("UPDATE workflow2_results SET output_ref = NULL WHERE run_id = ? AND output_ref IS NOT NULL").run(run.id);
 }
 
 function keptFiles({ store }: V2Engine): Set<string> {

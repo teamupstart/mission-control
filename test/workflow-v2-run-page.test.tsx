@@ -20,8 +20,8 @@ import { V2_RUN_SECTIONS } from "../src/web/workflows-v2/sections.ts";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
 
 const result = (nodeId: string, over: Partial<V2ResultView> = {}): V2ResultView => ({
-  nodeId, kind: "judge", name: nodeId, state: "done", outcome: "passed", note: null, summary: `${nodeId} is happy.`, findings: [],
-  reusedRound: null, tries: 1, nextAt: null, error: null, runner: "claude", model: "opus", exitCode: null, outputKey: null,
+  id: `${nodeId}-1`, nodeId, kind: "judge", name: nodeId, state: "done", outcome: "passed", note: null, summary: `${nodeId} is happy.`, findings: [],
+  reusedRound: null, tries: 1, nextAt: null, error: null, runner: "claude", model: "opus", exitCode: null, outputKey: null, parts: [],
   startedAt: 1, finishedAt: 2, ...over,
 });
 const member = (nodeId: string, over: Partial<V2MemberView> = {}): V2MemberView => ({
@@ -163,6 +163,25 @@ test("a stage reads as the worst that is going on in it", () => {
   assert.equal(of(skipped, passed), "Passed");
   assert.equal(of(skipped), "Skipped");
   assert.equal(memberStatus(member("e"), v2RunIsOpen("stopped")).label, "Didn't run");
+});
+
+test("a Command reads as a Command on the page, in its round and in the ladder", () => {
+  const failed = result("Test Command", {
+    kind: "command", outcome: "failed", summary: null, runner: null, model: null, exitCode: 1,
+    findings: [{ title: "npm test exited 1", detail: "It failed.", output: "FAIL: greets people" }],
+  });
+  const command = (over: Partial<V2ResultView> = {}) => member("Test Command", { kind: "command", result: { ...failed, ...over } });
+  assert.equal(memberStatus(command({ state: "running", outcome: null }), true).label, "Running");
+  const of = details("working", {
+    stages: [[command()]],
+    findings: [{ ...failed.findings[0]!, nodeId: "Test Command", judge: "Test Command", round: 1 }],
+    rounds: [{ round: 1, startedBy: "session", summary: "", request: "", startedAt: 1, finishedAt: 2, copies: [], results: [failed] }],
+  });
+  const html = markup(of);
+  assert.equal([...html.matchAll(/aria-label="What Test Command printed last"[^>]*>FAIL: greets people</g)].length, 2, "as an open finding and in its round");
+  assert.doesNotMatch(plain(html), /Changes asked/);
+  const ladder = plain(renderToStaticMarkup(<WorkflowV2Ladder summary={of.summary} details={of} onOpenRun={() => {}} />));
+  assert.match(ladder, /Stage 1 1 Command Failed Test Command Failed/);
 });
 
 test("the rounds dialog says what the run has, and shows why the daemon refused", () => {

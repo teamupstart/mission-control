@@ -299,6 +299,16 @@ test("a pane in copy-mode is refused with 409 and is NOT pulled out of it", asyn
   assert.deepEqual(pane.argv, [], "not one keystroke was attempted, so nothing cancelled the mode");
 });
 
+test("whoever hears about a stop can't keep the queue from being dropped", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const dropped: string[] = [];
+  const session = paneSession(new Registry());
+  const result = await interruptSession(session, undefined, {
+    dropQueued: (id) => { dropped.push(id); return 2; },
+  }, recordingPane().deps, undefined, { noteTurnStopped: () => { throw new Error("listener"); } });
+  assert.deepEqual([result.ok, result.stoppedTurn, result.droppedQueued, dropped], [true, true, 2, [session.id]]);
+});
+
 test("a pane interrupt that found no turn running leaves the queue alone", async () => {
   // The terminal half of the race phase 1 closed for the driver. A card renders `working`
   // from a poll tick, so it is always slightly behind; a turn that ended just before the

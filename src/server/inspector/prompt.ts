@@ -153,7 +153,7 @@ function laterRoundBar(round: number): string[] {
   ];
 }
 
-export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = false): string {
+export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = false, assignment?: string): string {
   const lines: string[] = [POLICY, ""];
 
   lines.push("## The brief");
@@ -269,9 +269,9 @@ export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = fa
   lines.push(...laterRoundBar(input.round));
 
   lines.push(
-    input.diffTruncated
+    assignment ?? (input.diffTruncated
       ? "## The diff (TRUNCATED for length - do not conclude anything from its absence)"
-      : "## The diff",
+      : "## The diff"),
   );
   lines.push(...fence("diff", input.diff));
 
@@ -288,7 +288,19 @@ export function buildReviewPrompt(input: ReviewPromptInput, repositoryReads = fa
   return lines.join("\n");
 }
 
-const LOCAL_POLICY = `You are Inspector: an automated reviewer of a submitted worktree.
+/** How the reviewer reads the submitted work. All that differs between the two workflow engines. */
+interface LocalReading {
+  /** The rules about opening files. */
+  rules: string;
+  /** How to check an earlier finding whose file isn't in the diff. */
+  checkEarlier: readonly string[];
+  /** Said after the diff. */
+  afterDiff: readonly string[];
+  /** How the verdict is wrapped. */
+  reply: readonly string[];
+}
+
+const localPolicy = (rules: string): string => `You are Inspector: an automated reviewer of a submitted worktree.
 
 Your findings go directly to the author's session.
 
@@ -296,12 +308,7 @@ ${REVIEW_BRIEF_GUIDANCE}
 
 Rules for local review:
 
-- Use the repository MCP to read the exact submitted checkout. Open the affected code
-  and its callers or tests, including files outside the diff. Page reads where needed.
-- In the worktree layer, use the repository read tool with verifyAbsence: true for optional guidance.
-  Skip optional guidance paths that report absent: true. For the brief, try ${BRIEF_PATHS[0]}, then ${BRIEF_PATHS[1]}.
-  Use the first nonempty brief or fall back to the brief below. Use the same read option for
-  AGENTS.md, CLAUDE.md, and applicable directory standards in the submitted checkout.
+${rules}
 - Every new finding must name a file changed in the submitted diff. Earlier findings
   stay open until verified against the checkout, even when their files are absent from the diff.
 ${REVIEW_SECRET_RULE}
@@ -312,9 +319,28 @@ ${REVIEW_DISTINCT_FINDINGS_RULE}
 - Report every new issue that clears the brief's bar. If there are none, leave findings empty.
 - Keep titles short and specific. Use the same title when raising the same issue again.`;
 
-const LOCAL_OUTPUT_CONTRACT = [
-  'Return one JSON object with a "result" field containing {"kind":"inspector_verdict","verdict":{...}}.',
-  "The verdict takes these fields:",
+/** V1 gives the reviewer a repository tool, and that tool's reply wrapper. */
+const THROUGH_REPOSITORY_MCP: LocalReading = {
+  rules: `- Use the repository MCP to read the exact submitted checkout. Open the affected code
+  and its callers or tests, including files outside the diff. Page reads where needed.
+- In the worktree layer, use the repository read tool with verifyAbsence: true for optional guidance.
+  Skip optional guidance paths that report absent: true. For the brief, try ${BRIEF_PATHS[0]}, then ${BRIEF_PATHS[1]}.
+  Use the first nonempty brief or fall back to the brief below. Use the same read option for
+  AGENTS.md, CLAUDE.md, and applicable directory standards in the submitted checkout.`,
+  checkEarlier: [
+    "If a finding's file is outside the diff, use the repository read tool on its exact path in the worktree layer with verifyAbsence set to true.",
+    "A read that returns absent: true verifies the path is gone from the submitted worktree.",
+  ],
+  afterDiff: ["You must query the submitted checkout with the repository MCP before returning a verdict."],
+  reply: [
+    'Return one JSON object with a "result" field containing {"kind":"inspector_verdict","verdict":{...}}.',
+    "The verdict takes these fields:",
+  ],
+};
+
+const LOCAL_POLICY = localPolicy(THROUGH_REPOSITORY_MCP.rules);
+
+const LOCAL_VERDICT_FIELDS = [
   "{",
   '  "summary": "What this submission does and how it looks overall.",',
   '  "findings": [',
@@ -324,16 +350,60 @@ const LOCAL_OUTPUT_CONTRACT = [
   '  "resolved": ["<fingerprint>"]',
   "}",
   "Use a line number in the submitted file or null. Severity is blocker, major, minor, or nit.",
-].join("\n");
+];
 
-export function buildLocalReviewPrompt(input: {
+export interface LocalReviewPromptInput {
   goal: string;
   diff: string;
   changedPaths: readonly string[];
   open: readonly LocalInspectorFinding[];
   round: number;
-}): { prompt: string; prompted: ReadonlySet<string> } {
-  const lines = [LOCAL_POLICY, "", "## The brief", DEFAULT_LOCAL_BRIEF, "", "## The workflow goal"];
+}
+
+export function buildLocalReviewPrompt(input: LocalReviewPromptInput): { prompt: string; prompted: ReadonlySet<string> } {
+  return localReviewPrompt(input, THROUGH_REPOSITORY_MCP, DEFAULT_LOCAL_BRIEF, []);
+}
+
+export interface DirectReviewPromptInput extends LocalReviewPromptInput {
+  /** The repository's own brief, or null when it has none. */
+  brief: string | null;
+  /** Said after the brief, such as the repository's instructions for agents. */
+  context: readonly string[];
+  /** The folders the reviewer may open files in. Empty when it has only what it is given here. */
+  folders: readonly string[];
+  /** Changed files whose part of the diff didn't fit. */
+  leftOut: readonly string[];
+}
+
+/** The same review for Workflows V2, which gives the model the work itself instead of a tool. */
+export function buildDirectReviewPrompt(input: DirectReviewPromptInput): { prompt: string; prompted: ReadonlySet<string> } {
+  const { folders, leftOut } = input;
+  const opens = folders.length > 0;
+  return localReviewPrompt(input, {
+    rules: opens
+      ? `- Open the affected code and its callers or tests, including files outside the diff, in
+  ${folders.join(", ")}. This is the author's own checkout, which can already
+  be ahead of the diff. Where they differ, the diff counts. Never open anything outside it.`
+      : `- Judge by the diff and the text below. You can't open files here. When something you
+  can't see decides whether there is a problem, leave it out.`,
+    checkEarlier: [
+      "A file that isn't in the diff is as it was before this work.",
+      ...(opens ? ["If that doesn't settle it, open the file."] : []),
+    ],
+    afterDiff: [
+      ...(leftOut.length > 0
+        ? [`The diff of these changed files didn't fit, so don't conclude anything from it: ${leftOut.slice(0, 200).join(", ")}${leftOut.length > 200 ? ", and more" : ""}.`]
+        : []),
+      ...(opens ? ["Open the files you need before returning a verdict."] : []),
+    ],
+    reply: ["Reply with only one JSON object. It takes these fields:"],
+  }, input.brief ?? DEFAULT_LOCAL_BRIEF, input.context);
+}
+
+function localReviewPrompt(
+  input: LocalReviewPromptInput, reading: LocalReading, brief: string, context: readonly string[],
+): { prompt: string; prompted: ReadonlySet<string> } {
+  const lines = [localPolicy(reading.rules), "", "## The brief", brief, "", ...context, "## The workflow goal"];
   if (input.goal.length > REVIEW_PROMPT_CAPS.bodyChars) {
     lines.push("(The goal is truncated for length.)", "");
   }
@@ -361,8 +431,7 @@ export function buildLocalReviewPrompt(input: {
     }
     lines.push(
       "Check each finding against this checkout, including files absent from the diff.",
-      "If a finding's file is outside the diff, use the repository read tool on its exact path in the worktree layer with verifyAbsence set to true.",
-      "A read that returns absent: true verifies the path is gone from the submitted worktree.",
+      ...reading.checkEarlier,
       "Put its fingerprint in `resolved` only after verifying that the issue is gone.",
       "Any finding you leave unresolved carries forward.",
       "",
@@ -380,10 +449,11 @@ export function buildLocalReviewPrompt(input: {
   lines.push(
     "## The diff",
     ...fence("diff", input.diff),
-    "You must query the submitted checkout with the repository MCP before returning a verdict.",
+    ...reading.afterDiff,
     "Reviewing only the diff is usually not enough to tell whether a change is correct.",
     "",
-    LOCAL_OUTPUT_CONTRACT,
+    ...reading.reply,
+    ...LOCAL_VERDICT_FIELDS,
   );
   return { prompt: lines.join("\n"), prompted: new Set(shownOpen.map(finding => finding.fingerprint)) };
 }

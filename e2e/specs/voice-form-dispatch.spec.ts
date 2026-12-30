@@ -57,7 +57,7 @@ test("hidden transcript opens before final, coalesces pauses, honors manual edit
   expect(calls).toHaveLength(2);
   expect(calls[1].speech.map((entry: { text: string }) => entry.text)).toEqual(["slow login fix", "slow label it auth"]);
   expect(calls[1].form.fields.map((entry: { id: string }) => entry.id))
-    .toEqual(["repository", "intent", "kind", "labels", "model", "effort"]);
+    .toEqual(["repository", "intent", "kind", "labels", "model", "effort", "work_stream"]);
   for (const width of [1280, 560]) {
     await page.setViewportSize({ width, height: 960 });
     await expect(status).toBeInViewport();

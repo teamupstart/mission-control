@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, utimesSync } from "node:fs";
+import { existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -70,6 +71,34 @@ test("the run page says where the run stands, with the buttons that work now", a
   assert.match(text, /Notes/);
   assert.match(text, /Review again/);
   assert.doesNotMatch(text, /Submit now/);
+});
+
+test("the run page shows what each Command ran, how it ended, and its last answer when it isn't run again", async () => {
+  const f = await fixture({ stages: [[{ id: "test", kind: "check", slot: "test" }], ["Ann"]] });
+  f.setCommand("test", ["sh", "-c", "cat app.txt; ! grep -q bad app.txt"], { maxRuns: 2 });
+  writeFileSync(join(f.repo, "app.txt"), "bad\n");
+  f.bind();
+  const submit = async (): Promise<string> => {
+    await f.submit();
+    assert.match(page(f), /Test Command is running in round \d\..*Test Command Running/);
+    await f.commandsDone();
+    if (f.run().state === "working") await f.pass(11_000);
+    return page(f);
+  };
+  let text = await submit();
+  assert.match(text, /Test Command Failed/);
+  assert.match(text, /Exit code 1 · Under a second/);
+  assert.match(text, /Open findings .* exited 1 Test Command, round 1 .* bad /);
+  assert.match(text, /Show output/);
+
+  writeFileSync(join(f.repo, "app.txt"), "good\n");
+  text = await submit();
+  assert.match(text, /Commands Test Command Passed sh -c [^·]*Exit code 0 · Under a second/);
+  f.judges.fail("Ann");
+  await f.pass(11_000);
+  await f.submit();
+  await f.commandsDone();
+  assert.match(page(f), /Test Command Skipped It already ran twice in this run, and 2 runs are allowed\. This is what it said in round 2: sh -c [^·]*Exit code 0/);
 });
 
 test("the session's card says what its workflow waits for, before a run and when a run can't go on", async () => {

@@ -21,6 +21,10 @@ export const V2_TIMES = {
   copyRetry: scaled(10 * SECOND),
   /** How long a copy is tried before the round goes on with less. */
   copyLimit: scaled(2 * MINUTE),
+  /** Between two tries to end what an earlier run of a Command left behind. */
+  processRetry: scaled(5 * SECOND),
+  /** How long that is tried before the Command starts anyway. */
+  processLimit: scaled(2 * MINUTE),
   /** After each failure of a provider or of GitHub. When they are used up, the member is skipped. */
   retries: gaps([1, 2, 4, 8, 15, 15, 15]),
   /** While no judge could run, how often one of them is tried. */

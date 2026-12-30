@@ -3,10 +3,10 @@ import { existsSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Session, ToolCall, TranscriptAdvisor, TranscriptMessage } from "@shared/types.ts";
-import { TURN_END_TAIL_BYTES, lastTurnEnd, turnFailureOf } from "../turn-end.ts";
-import type { EmitReplyRecord, TranscriptSpec, TurnEnd } from "../types.ts";
+import { type TurnStands, lastTurnEnd, turnEndOfFile, turnFailureOf } from "../turn-end.ts";
+import type { EmitReplyRecord, TranscriptSpec } from "../types.ts";
 import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
-import { readRange, readTailLines } from "../../util/file-tail.ts";
+import { readRange } from "../../util/file-tail.ts";
 import { conversationText } from "./scaffolding.ts";
 import { claudePassiveRead } from "./meta.ts";
 import { CLAUDE_PROJECTS_DIR, claudeProjectDir } from "./project-dir.ts";
@@ -630,7 +630,7 @@ const CLAUDE_INTERRUPTED = "[Request interrupted by user";
  * How the newest turn ended. Claude Code writes an error it gave up on as an assistant message
  * marked `isApiErrorMessage`, and a turn you stopped as a user message in brackets.
  */
-export function claudeTurnEnd(lines: readonly string[]): TurnEnd | null {
+export function claudeTurnEnd(lines: readonly string[]): TurnStands {
   return lastTurnEnd(lines, (record, at) => {
     if (record.isSidechain || record.isMeta === true || (record.type !== "user" && record.type !== "assistant")) return null;
     const message = record.message as { stop_reason?: unknown; content?: unknown } | undefined;
@@ -657,7 +657,7 @@ export const claudeTranscript: TranscriptSpec = {
   locate: (session) => resolveTranscriptPath(session),
   locateByConversation: (session) => resolveTranscriptPath({ ...session, transcriptPath: null }),
   passiveRead: claudePassiveRead,
-  turnEnd: (path) => claudeTurnEnd(readTailLines(path, TURN_END_TAIL_BYTES)),
+  turnEnd: (path) => turnEndOfFile(path, claudeTurnEnd),
   messages: { ...jsonlMessages({ parse: toMessage, narration: readCurrentTodo }),
     replyEvidenceAfter: jsonlReplyEvidence(claudeReplyEvidence) },
   matchesUserMessage(sent, recorded) {

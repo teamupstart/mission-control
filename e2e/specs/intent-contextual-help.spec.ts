@@ -164,8 +164,9 @@ test.describe("touch accessibility", () => {
     await sendReplace(dashboard, daemon, sessionId, PROPOSED);
     await expect.poll(async () => openIntentCards(daemon, sessionId)).toBe(1);
 
-    // Open Inbox and tap `?` on the intent card.
-    await dashboard.locator("body").click({ position: { x: 5, y: 300 } });
+    // Open Inbox and tap `?` on the intent card. Click clear of the 44px work-stream rail so
+    // closing Inbox does not restore focus into the rail and open its flyout.
+    await dashboard.locator("body").click({ position: { x: 400, y: 300 } });
     await dashboard.keyboard.press("i");
     const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
     await expect(inbox).toBeVisible();

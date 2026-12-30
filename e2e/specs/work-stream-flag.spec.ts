@@ -26,7 +26,7 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${EVIDENCE_DIR}${name}.png` });
 }
 
-test("Work streams preview flag row matches View 23 Option A in Orca Dark and Orca Light and toggles live across windows", async ({
+test("Work streams flag row matches View 23 Option A in Orca Dark and Orca Light and toggles live across windows", async ({
   dashboard: page,
   context,
   daemon,
@@ -38,35 +38,42 @@ test("Work streams preview flag row matches View 23 Option A in Orca Dark and Or
   await peer.goto(`${daemon.baseURL}/#/settings/feature-flags`);
 
   const filter = page.getByRole("textbox", { name: "Filter feature flags" });
+  const peerFilter = peer.getByRole("textbox", { name: "Filter feature flags" });
   const pill = (win: Page) => win.getByRole("button", { name: /^Work streams:/ });
 
-  // Preview starts Off and matches exact View 23 Option A copy
+  // Default-on under Advanced: filter opens Advanced and shows On with View 23 Option A copy.
   await filter.fill("work-streams");
+  await peerFilter.fill("work-streams");
   const row = page.locator(".feature-flag-row").filter({ hasText: "Work streams" });
   await expect(row).toHaveCount(1);
   await expect(row.locator("strong")).toHaveText("Work streams");
   await expect(row.locator("p").first()).toHaveText(EXPECTED_DESCRIPTION);
-  await expect(pill(page)).toHaveAttribute("aria-pressed", "false");
-  await expect(pill(page)).toContainText("Off");
-  await expect(pill(peer)).toHaveAttribute("aria-pressed", "false");
-
-  // No custom sub-panel or direct 'Open Work streams' shortcut inside the row
-  await expect(row.getByRole("button")).toHaveCount(1);
-
-  // Off-state screenshot in Orca Dark
-  await shoot(page, "orca-dark-off");
-
-  // Toggle On -> updates peer window live without reload and unlocks /api/work-streams
-  await pill(page).click();
   await expect(pill(page)).toHaveAttribute("aria-pressed", "true");
   await expect(pill(page)).toContainText("On");
   await expect(pill(peer)).toHaveAttribute("aria-pressed", "true");
+
+  // No custom sub-panel or direct 'Open Work streams' shortcut inside the row
+  await expect(row.getByRole("button")).toHaveCount(1);
 
   const apiOn = await fetch(`${daemon.baseURL}/api/work-streams`);
   expect(apiOn.status).toBe(200);
 
   // On-state screenshot in Orca Dark
   await shoot(page, "orca-dark-on");
+
+  // Toggle Off -> updates peer window live without reload and gates /api/work-streams
+  await pill(page).click();
+  await expect(pill(page)).toHaveAttribute("aria-pressed", "false");
+  await expect(pill(page)).toContainText("Off");
+  await expect(pill(peer)).toHaveAttribute("aria-pressed", "false");
+  const apiOffDark = await fetch(`${daemon.baseURL}/api/work-streams`);
+  expect(apiOffDark.status).toBe(404);
+  await shoot(page, "orca-dark-off");
+
+  // Toggle back On -> unlocks /api/work-streams again
+  await pill(page).click();
+  await expect(pill(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(pill(peer)).toHaveAttribute("aria-pressed", "true");
 
   // Verify Orca Light rendering (On and Off states)
   await setSkin(daemon.baseURL, "orca-light");

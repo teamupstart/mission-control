@@ -76,7 +76,7 @@ export const WORKFLOW_LIBRARY_TOOL_DESCRIPTION =
   + "and Commands. Call operation describe with no input to list operations, then describe with input "
   + "{\"operation\": name} for its input schema, example and result before first using it. Put the "
   + "operation's fields in input. Follow nextCursor to page lists. Failures return {ok:false, code, message}, "
-  + "with issues for invalid input. Needs the operator's Workflow authoring through MCP preview flag.";
+  + "with issues for invalid input. Needs the operator's Workflow authoring through MCP flag.";
 
 /** Whether an operation reads, writes directly, or writes only on a human's approval. */
 export const WORKFLOW_LIBRARY_GATES = ["read", "direct", "carded", "direct_or_carded"] as const;

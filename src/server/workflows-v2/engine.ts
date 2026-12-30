@@ -3,10 +3,11 @@ import type { ReviewActor, ReviewItem, PlanDecisionAnswer, Session, Task } from 
 import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
 import { v2RunIsOpen, type V2CardKind, type V2MemberKind, type V2RoundStarter } from "@shared/workflow-v2/lists.ts";
 import { memberKindOf } from "@shared/workflow-v2/walk.ts";
-import { WORKFLOW_LIMITS, type WorkflowRunSummary, type WorkflowVersion } from "@shared/workflow.ts";
+import { WORKFLOW_COMMAND_INTERPRETERS, WORKFLOW_LIMITS, type WorkflowRunSummary, type WorkflowVersion } from "@shared/workflow.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
 import { V2Cards, type CardResolution, type CardText } from "./cards.ts";
+import { commandMemberName } from "./command-rows.ts";
 import { dropCopies, type TakeCopy } from "./copy.ts";
 import { decide, objections, type Action, type DecideFacts } from "./decide.ts";
 import type { V2Evidence } from "./evidence.ts";
@@ -204,7 +205,7 @@ export class V2Engine {
     this.messages.drop(runId);
     for (const row of this.store.resultsOf(runId)) {
       if (row.state === "done") continue;
-      this.cancel(row);
+      void this.cancel(row);
       this.store.results.update(row.id, {
         state: "done", outcome: "skipped", note: "Not finished, because the run ended.", nextAt: null, updatedAt: this.now(),
       });
@@ -213,17 +214,19 @@ export class V2Engine {
     this.publishBinding(run.bindingId);
   }
 
-  private cancel(row: ResultRow): void {
-    void this.deps.members[row.kind]?.cancel(row).catch((error: unknown) => {
+  private async cancel(row: ResultRow): Promise<void> {
+    try {
+      await this.deps.members[row.kind]?.cancel(row);
+    } catch (error) {
       console.error("workflows v2: a member could not be cancelled", error);
-    });
+    }
   }
 
   private answered(runId: string): void {
     const run = this.store.runs.get(runId);
     if (run && !v2RunIsOpen(run.state)) return this.afterEnd(runId);
     // Going on without a review leaves no judge at work.
-    if (run?.result === "not_reviewed") for (const row of this.store.resultsOf(runId)) if (row.kind === "judge") this.cancel(row);
+    if (run?.result === "not_reviewed") for (const row of this.store.resultsOf(runId)) if (row.kind === "judge") void this.cancel(row);
     this.advance(runId);
   }
 
@@ -267,7 +270,7 @@ export class V2Engine {
       }
       this.store.event(run.bindingId, run.id, "member", `You switched ${member.name} ${on ? "on" : "off"}.`, at, { nodeId, on });
     });
-    if (!on && row && row.state !== "done") this.cancel(row);
+    if (!on && row && row.state !== "done") void this.cancel(row);
     closing?.publish();
     this.advance(run.id);
     return true;
@@ -674,10 +677,10 @@ export class V2Engine {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    // Rows stay as they are: a judge that was running is asked again after the restart.
-    for (const run of this.store.openRuns()) {
-      for (const row of this.store.resultsOf(run.id)) if (row.state === "running") this.cancel(row);
-    }
+    // Rows stay as they are: a judge that was running is asked again after the restart, and a
+    // Command starts again. Waited for, so that a Command's processes end before the daemon does.
+    const running = this.store.openRuns().flatMap((run) => this.store.resultsOf(run.id)).filter((row) => row.state === "running");
+    await Promise.all(running.map((row) => this.cancel(row)));
     await Promise.all(this.copying.values());
     await this.tend.settled();
     await this.messages.stop();
@@ -721,12 +724,14 @@ export function membersOf(version: WorkflowVersion, binding: Pick<BindingRow, "j
   for (const node of version.graph.nodes) {
     const kind = memberKindOf(node.kind);
     if (!kind) continue;
+    const inspector = node.kind === "check" && WORKFLOW_COMMAND_INTERPRETERS[node.slot] === "inspector";
     members[node.id] = {
       kind,
-      name: node.kind === "persona" ? node.persona.name : node.kind === "session_action" ? node.action.name : node.kind === "check" ? node.slot : node.id,
-      limit: kind === "judge" ? binding.judgeLimitRounds : null,
+      name: node.kind === "persona" ? node.persona.name : node.kind === "session_action" ? node.action.name : node.kind === "check" ? commandMemberName(node.slot) : node.id,
+      limit: kind === "judge" || inspector ? binding.judgeLimitRounds : null,
       atLimit: binding.judgeLimitThen,
-      mayAsk: true,
+      // Local Inspector is an extra pair of eyes. A run never waits for you because of it.
+      mayAsk: !inspector,
       recheck: node.kind === "persona" && node.recheckAfterRepair === true,
       off: false,
       offNote: null,

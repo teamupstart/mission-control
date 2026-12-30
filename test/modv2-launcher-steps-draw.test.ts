@@ -4,7 +4,7 @@ import type { HomeDispatchLauncherChoicesResponse, HomeDispatchLauncherReposResp
 import { LAUNCHER_BACKLOG_KEY, LIVE_ASK, NEARBY_HEADING, NO_REPOS_LINE, STEPS_LOADING, STEP_KEYS, startingLine } from "../src/shared/launcher-wording.ts";
 import type { LauncherElements } from "../src/modv2/hooks/launcher-draw.ts";
 import type { LauncherState } from "../src/modv2/hooks/launcher-model.ts";
-import { LIST_WINDOW, NOTICE_DISMISS, PATH_COLUMNS, drawNotice, drawSteps, stepSummary, windowOf } from "../src/modv2/hooks/launcher-steps-draw.ts";
+import { BACKLOG_BUTTON, LIST_WINDOW, NOTICE_DISMISS, PATH_COLUMNS, drawNotice, drawSteps, stepSummary, windowOf } from "../src/modv2/hooks/launcher-steps-draw.ts";
 import { advance, openFlow, type StepEvent, type StepFlow } from "../src/modv2/hooks/launcher-steps.ts";
 
 interface Drawn {
@@ -249,4 +249,12 @@ test("a status notice is one Dismiss button holding the line, so it has a single
   assert.deepEqual(buttons.map((b) => b.props.label), [NOTICE_DISMISS]);
   (buttons[0]!.props.onPress as () => void)();
   assert.equal(dismissed, 1);
+});
+
+test("under one-press shortcuts the steps show the launcher's key, name no backlog key and keep the Save row", () => {
+  const tree = draw(flowAt("prompt"), 80, { chord: "⌃l", backlog: null, onPick: () => undefined, onBacklog: () => undefined });
+  const text = all(tree);
+  assert.ok(text.startsWith("Launcher ⌃l"), text);
+  assert.ok(text.includes("⏎ start now · esc back") && !text.includes("ctrl+"), text);
+  assert.ok(walk(tree).some((el) => el.type === "Button" && el.props.label === BACKLOG_BUTTON));
 });

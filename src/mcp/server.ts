@@ -58,6 +58,7 @@ import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
 import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { CopilotDaemonEnvironmentSchema } from "@shared/copilot-environment.ts";
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -500,7 +501,7 @@ server.registerTool("read_workflow_command_output", {
 });
 
 server.registerTool("configure_workflow_command", {
-  description: "Set the Command one workflow slot (test, lint, typecheck, build, documentation) runs for the repository of YOUR OWN workflow run, as an override in Library > Commands. Use it when a repair packet says the configured Command does not apply to this repository - for example the machine-wide default is `make test` and there is no Makefile - instead of adding files to make that command pass. First inspect how the repository runs that slot and pass the argv you found. This tool then has Mission Control raise a request_input card on your session - naming this run, the slot, the repository and the exact argv - and BLOCKS until the operator answers. Nothing is configured unless they choose Configure this Command. The machine-wide default is never changed. Executions in which the repository did not provide a different argv are returned to the run budget so the corrected command runs on resubmission; then resubmit with trigger_workflow_action (resubmitUnchanged: true when no files changed).",
+  description: "Set the Command one workflow slot (test, lint, typecheck, build, documentation) runs for the repository of YOUR OWN workflow run, as an override in Library > Commands. Use it when a repair packet says the configured Command does not apply to this repository - for example the machine-wide default is `make test` and there is no Makefile - instead of adding files to make that command pass. First inspect how the repository runs that slot and pass the argv you found. This tool then has Mission Control raise a request_input card on your session - naming this run, the slot, the repository and the exact argv - and BLOCKS until the operator answers. Nothing is configured unless they choose Configure this Command. The machine-wide default is never changed. Executions in which the repository did not provide a different argv are returned to the run budget so the corrected command runs on resubmission; then resubmit the way the answer's `next` says: submit_work for a V2 run, trigger_workflow_action otherwise (resubmitUnchanged: true when no files changed).",
   inputSchema: ConfigureWorkflowCommandSchema,
 }, async (input, extra) => {
   try {
@@ -787,7 +788,7 @@ function taskConfiguration(task: Task) {
     id: task.id,
     // Null for a resident run, and for an older task until it is next dispatched or assigned.
     workUnitId: task.workUnitId ?? null,
-    // Present when the Work streams preview is enabled (null for Default, ws_... for a named stream).
+    // Present when Work streams is enabled (null for Default, ws_... for a named stream).
     ...(task.workStreamId !== undefined ? { workStreamId: task.workStreamId } : {}),
     title: task.title,
     intent: task.intent,
@@ -832,7 +833,7 @@ server.registerTool(
       "planPrerequisites wait for artifact publication; planInputs pin the readable Markdown revision. Repository " +
       "validity is checked locally; Git and the repository host enforce push and pull-request " +
       "authority later. A task created from a plan task's session joins that plan's work unit; any other gets its own " +
-      "unless workUnit is \"inherit\". When the Work streams preview is enabled, omitted or \"inherit\" workStream " +
+      "unless workUnit is \"inherit\". When Work streams is enabled, omitted or \"inherit\" workStream " +
       "inherits the calling task's work stream, \"default\" places the task in Default, and an open work stream id " +
       "from list_work_streams places it in that stream. Use move_tasks_to_work_stream for existing tasks. Returns the new task id, its workUnitId, saved configuration, and canonical repository set. " +
       TASK_REFERENCE_RULE,
@@ -1194,7 +1195,7 @@ server.registerTool(
   {
     title: "List open work streams (read-only)",
     description:
-      "Read-only: list Default and open Mission Control work streams (requires the Work streams preview). " +
+      "Read-only: list Default and open Mission Control work streams (requires Work streams). " +
       "Returns {workStreams, totalOpen, nextCursor} using a 50-row page limit in ascending id order. " +
       "Default appears once on the first page (when cursor is omitted). Pass nextCursor as cursor to continue " +
       "and reach open streams beyond the first page. Use create_work_stream to create a destination " +
@@ -1220,7 +1221,7 @@ server.registerTool(
     title: "Create a work stream",
     description:
       "Create an open Mission Control work stream by name, with an optional palette color. " +
-      "Requires the Work streams preview. Returns the new stream and its id. Existing names and the open-stream " +
+      "Requires Work streams. Returns the new stream and its id. Existing names and the open-stream " +
       "limit are checked as in the dashboard. Use move_tasks_to_work_stream to place existing tasks in the new stream.",
     inputSchema: McpCreateWorkStreamSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -1242,7 +1243,7 @@ server.registerTool(
     title: "Move tasks to a work stream",
     description:
       "Move up to 100 existing tasks in any status to Default or an open work stream from list_work_streams. " +
-      "Requires the Work streams preview. Moves only the supplied tasks and preserves their work units and sessions. " +
+      "Requires Work streams. Moves only the supplied tasks and preserves their work units and sessions. " +
       "Returns one result per task in input order: moved, already_there, not_found, or refused with a reason.",
     inputSchema: McpMoveTasksToWorkStreamSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -2337,6 +2338,38 @@ server.registerTool(
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       return textResult(JSON.stringify(body, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_get_daemon_environment",
+  {
+    title: "Read safe daemon host configuration",
+    description:
+      "Read the Mission Control daemon's resolved state directory (MISSION_HOME or default, plus canonical path), " +
+      "daemon home directory, runtime origin, platform/arch, short hostname, daemon OS user, and active non-secret " +
+      "path/port/executable override variable names. Use this for setup questions instead of guessing paths from " +
+      "resident directories. Operator turns only; exposes no raw environment variables, secret file contents, or " +
+      "browser-machine context.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/environment", "POST", {}, true, AbortSignal.timeout(10_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      const parsed = CopilotDaemonEnvironmentSchema.safeParse(body);
+      if (!parsed.success) {
+        return textResult("Not read: Mission Control returned an unexpected daemon environment payload.", true);
+      }
+      return textResult(
+        `${JSON.stringify(parsed.data, null, 2)}\n\n` +
+        "These facts come directly from the Mission Control daemon host. Mission Control cannot observe the operator's browser machine or read secret file contents.",
+      );
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

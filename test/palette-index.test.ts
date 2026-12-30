@@ -478,6 +478,7 @@ test("the fixed commands include one row per registered tour beside existing aff
     "bind-workflow",
     "browse-tours",
     "dispatch",
+    "new-work-stream",
     "report-product-issue",
     "residents-dock",
     "route",

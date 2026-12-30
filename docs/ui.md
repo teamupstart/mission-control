@@ -2205,13 +2205,13 @@ open transcript while it is in flight.
 
 The original pull request includes the end-to-end capture of this click flow.
 
-### Copy button on code blocks (preview)
+### Copy button on code blocks
 
-With **Copy button on code blocks** (`code-block-copy`) on in Settings > Feature flags, every
-fenced code block in the conversation, in plans (the review card and the managed plan reader)
-and in reports (the report card and the document reader) carries an icon-only **Copy** button
-in its top-right corner. It is always visible and has the tooltip "Copy". Inline code never
-gets one, and neither does the Files preview, which is for reading a file as it is.
+With **Copy button on code blocks** (`code-block-copy`, on by default under **Settings > Feature
+flags > Advanced**), every fenced code block in the conversation, in plans (the review card and the
+managed plan reader) and in reports (the report card and the document reader) carries an icon-only
+**Copy** button in its top-right corner. It is always visible and has the tooltip "Copy". Inline
+code never gets one, and neither does the Files preview, which is for reading a file as it is.
 
 The button copies the block's text exactly as shown, with no prompt stripping and no trimming
 beyond what the fence yields. It writes through the same clipboard helper as the other copy

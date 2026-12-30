@@ -134,7 +134,7 @@ function Result({ result, open }: { result: V2ResultView; open: boolean }): Reac
       {said.map((text) => <p key={text} className="wf-v2-text">{text}</p>)}
       {result.findings.length > 0 && (
         <ul className="wf-run-cards wf-v2-list" aria-label={`Findings of ${result.name}`}>
-          {result.findings.map((finding, index) => <FindingCard key={index} finding={finding} />)}
+          {result.findings.map((finding, index) => <FindingCard key={index} finding={finding} by={result.name} />)}
         </ul>
       )}
     </li>

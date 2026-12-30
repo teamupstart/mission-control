@@ -23,7 +23,7 @@ import { logEvent } from "../db.ts";
 import { parseBody } from "../http-body.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import { sessionControlCaller } from "../session-control.ts";
-import type { WorkflowCommandManager } from "./commands.ts";
+import type { ConfigureRepositoryCommandInput, WorkflowCommandManager } from "./commands.ts";
 import type { ReviewManager } from "../reviews.ts";
 import { GRANT_OPERATOR_ONLY_ERROR, grantRecorded, operatorChoseGrant } from "./grant-authority.ts";
 import type { WorkflowManager } from "./manager.ts";
@@ -107,12 +107,20 @@ const denied = (c: Context) => c.json({
   error: "Enable Control other sessions on the calling session to access another session's workflow",
 }, 403);
 
+/** The other engine's runs, behind the same tools. Each answers null for a run it doesn't have. */
+export interface WorkflowRunsElsewhere {
+  readForSession(runId: string): { noteKey: string; run: object } | null;
+  commandOutput(input: z.infer<typeof ReadWorkflowCommandOutputMcpSchema>): { noteKey: string; page: object | null } | null;
+  configurable(runId: string): { noteKey: string; target: Pick<ConfigureRepositoryCommandInput, "runs" | "run" | "binding"> } | null;
+  configured(runId: string): void;
+}
+
 export function registerWorkflowMcpRoutes(
   app: Hono, registry: Registry, getManager: () => WorkflowManager | null,
   getCommands: () => WorkflowCommandManager | null = () => null,
   getReviews: () => ReviewManager | null = () => null,
   /** A run that isn't in this store, from the engine that has it, with the conversation it belongs to. */
-  readElsewhere: (runId: string) => { noteKey: string; run: object } | null = () => null,
+  getElsewhere: () => WorkflowRunsElsewhere | null = () => null,
 ): void {
   app.post("/mcp/workflows/list", async (c) => {
     const auth = callerFor(c, registry);
@@ -152,7 +160,7 @@ export function registerWorkflowMcpRoutes(
     if (!parsed.ok) return parsed.res;
     const current = callerFor(c, registry);
     if (current.response) return current.response;
-    const elsewhere = readElsewhere(parsed.data.runId);
+    const elsewhere = getElsewhere()?.readForSession(parsed.data.runId);
     if (elsewhere) {
       const own = elsewhere.noteKey === noteKeyFor(registry.getSession(current.caller!)!);
       return own || registry.sessionControlEnabled(current.caller!, "read") ? c.json(elsewhere.run) : denied(c);
@@ -185,6 +193,13 @@ export function registerWorkflowMcpRoutes(
     if (!parsed.ok) return parsed.res;
     const current = callerFor(c, registry);
     if (current.response) return current.response;
+    const elsewhere = getElsewhere()?.commandOutput(parsed.data);
+    if (elsewhere) {
+      const own = elsewhere.noteKey === noteKeyFor(registry.getSession(current.caller!)!);
+      if (!own && !registry.sessionControlEnabled(current.caller!, "read")) return denied(c);
+      return elsewhere.page ? c.json(elsewhere.page)
+        : c.json({ code: "command_output_not_found", error: "No such retained Command output" }, 404);
+    }
     const manager = getManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const allowed = () => registry.sessionControlEnabled(current.caller!, "read") || ownsBinding(
@@ -226,17 +241,20 @@ export function registerWorkflowMcpRoutes(
     if (current.response) return current.response;
     const manager = getManager();
     const commands = getCommands();
-    if (!manager || !commands) return c.json({ error: "Workflow Command catalog unavailable" }, 503);
+    const elsewhere = getElsewhere()?.configurable(parsed.data.runId);
+    if (!commands || (!manager && !elsewhere)) return c.json({ error: "Workflow Command catalog unavailable" }, 503);
     const caller = current.caller!;
     const { runId, slot, command } = parsed.data;
-    const run = manager.store.getRun(runId);
-    const binding = run ? manager.store.getBinding(run.bindingId) : null;
-    if (!run || !binding || !ownsBinding(registry, caller, binding)) {
+    const run = elsewhere ? null : manager?.store.getRun(runId);
+    const binding = run ? manager!.store.getBinding(run.bindingId) : null;
+    const target = elsewhere ? elsewhere.target : run && binding ? { runs: manager!.store, run, binding } : null;
+    const owned = elsewhere ? elsewhere.noteKey === noteKeyFor(registry.getSession(caller)!) : ownsBinding(registry, caller, binding);
+    if (!target || !owned) {
       return c.json({ error: "Only the session that owns this workflow run can configure its Command" }, 403);
     }
     const reviews = getReviews();
     const result = commands.configureRepositoryCommand({
-      runs: manager.store, run, binding, slot, command, sessionId: caller, reviews: registry.reviewsFor(caller),
+      ...target, slot, command, sessionId: caller, reviews: registry.reviewsFor(caller),
       requestConfirmation: reviews
         ? (card) => reviews.create(caller, "input", card.title, card.question, [card.decision]).id
         : undefined,
@@ -250,7 +268,8 @@ export function registerWorkflowMcpRoutes(
         ...(result.confirmationReviewId ? { confirmationReviewId: result.confirmationReviewId } : {}),
       }, status);
     }
-    logEvent(caller, Date.now(), "workflow_mcp_command_configured", { runId: run.id, slot, repoRoot: result.repoRoot });
+    logEvent(caller, Date.now(), "workflow_mcp_command_configured", { runId, slot, repoRoot: result.repoRoot });
+    if (elsewhere) getElsewhere()?.configured(runId);
     return c.json({
       slot,
       repoRoot: result.repoRoot,
@@ -259,7 +278,8 @@ export function registerWorkflowMcpRoutes(
       forgivenRuns: result.forgiven,
       restoredRuns: result.restored,
       confirmationReviewId: result.confirmationReviewId,
-      next: "Resubmit the run with trigger_workflow_action resubmit; pass resubmitUnchanged: true when no files changed.",
+      next: elsewhere ? "Call submit_work again, also when no files changed. The Command then runs in the next round."
+        : "Resubmit the run with trigger_workflow_action resubmit; pass resubmitUnchanged: true when no files changed.",
     });
   });
 

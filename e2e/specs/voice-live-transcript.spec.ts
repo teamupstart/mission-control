@@ -255,5 +255,6 @@ test("live transcript controls use the same typography as the other settings row
   const numberFont = await group.getByLabel("Maximum transcript words").evaluate(font);
   await capture(page, "settings-typography");
   await page.goto(daemon.baseURL + "/#/settings/worktrees");
-  expect(numberFont).toEqual(await page.getByRole("spinbutton", { name: "Retention window (days)" }).evaluate(font));
+  await page.getByRole("tab", { name: "Settings", exact: true }).click();
+  expect(numberFont).toEqual(await page.getByRole("spinbutton", { name: "Keep its worktree for" }).evaluate(font));
 });

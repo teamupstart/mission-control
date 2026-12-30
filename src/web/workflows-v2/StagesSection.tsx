@@ -16,7 +16,7 @@ function limitWords(member: V2MemberView): string | null {
   return `Sends it back ${member.limit} ${member.limit === 1 ? "time" : "times"} at most, then ${member.atLimit === "skip" ? "it is skipped" : "you are asked"}`;
 }
 
-/** The workflow's stages in order, with what each judge said in the newest round. */
+/** The workflow's stages in order, with what each judge and Command said in the newest round. */
 export function StagesSection({ details, busy, refused, act }: V2SectionProps): React.JSX.Element | null {
   const [guiding, setGuiding] = useState<string | null>(null);
   if (details.stages.length === 0) return null;

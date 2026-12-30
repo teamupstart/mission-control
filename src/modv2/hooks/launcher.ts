@@ -6,7 +6,7 @@ import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { fetchLauncherChoices, fetchLauncherRepos, fetchRunProgress, fetchWorkerLaunchContext, postLauncherTrust, postRun, type DaemonResult, type RunReceipt } from "../../mod/client.ts";
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import { NO_REPOS_LINE, MAY_HAVE_LANDED, failedNotice, liveFailedLine, runningNotice, savedLine, savingLine, startedLine, startingLine, stillStartingNotice, trustedLine } from "@shared/launcher-wording.ts";
+import { NO_REPOS_LINE, MAY_HAVE_LANDED, failedNotice, liveFailedLine, runningNotice, savedLine, savingLine, startedLine, startingLine, stillStartingNotice, trustedLine, type BacklogKey } from "@shared/launcher-wording.ts";
 import { drawNotice, drawSteps } from "./launcher-steps-draw.ts";
 import { afterWorkNeedsLive, concernedStep, needsLiveAsk, repoChosen, runRequest, type StepFlow, type StepId } from "./launcher-steps.ts";
 import type { FlowSession } from "../../mod/flows/routes.ts";
@@ -383,16 +383,16 @@ async function saveToBacklog($: EngineInterface): Promise<void> {
 }
 
 /** The band's launcher tree under the banner, or `null` when nothing is drawn. */
-export async function renderLauncherBand($: EngineInterface, ui: LauncherElements, columns = 100): Promise<RenderElement | null> {
+export async function renderLauncherBand($: EngineInterface, ui: LauncherElements, columns = 100, chord?: string, backlog?: BacklogKey): Promise<RenderElement | null> {
   await read($, launcherAtom);
   let launcher: RenderElement | null = null;
   if (state.phase === "steps" || state.phase === "running") {
     // A row pressed on the Live delivery question answers it (row 0 is the yes); on a step it picks the row.
     const asking = state.phase === "running" && state.liveAsk !== undefined;
-    launcher = drawSteps(ui, state, columns, { onBacklog: () => void saveToBacklog($), onPick: (index) => void launcherEvent($, asking ? { type: "liveAnswer", yes: index === 0 } : { type: "flow", event: { type: "pickAt", index } }) }) as RenderElement;
+    launcher = drawSteps(ui, state, columns, { ...(chord ? { chord } : {}), ...(backlog === null ? { backlog } : {}), onBacklog: () => void saveToBacklog($), onPick: (index) => void launcherEvent($, asking ? { type: "liveAnswer", yes: index === 0 } : { type: "flow", event: { type: "pickAt", index } }) }) as RenderElement;
   } else if (state.phase === "menu") {
     const highlight = Math.min(state.highlight, rows.length - 1);
-    launcher = drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
+    launcher = drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index }), chord) as RenderElement;
   }
   if (notices.length === 0) return launcher;
   // Notices stay visible beside a launcher opened while a task was starting, so their 30 s are all seen.
@@ -402,8 +402,8 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
 }
 
 /** Whether the launcher takes a key pressed at the prompt. Answers within the engine's 50 ms. */
-export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boolean> {
-  const decision = decideKey(state, e, rows);
+export async function launcherKey($: EngineInterface, e: PromptKey, backlog?: BacklogKey): Promise<boolean> {
+  const decision = decideKey(state, e, rows, backlog);
   // The intent lasts only until the next key that is not a submit key.
   if (decision?.event?.type !== "submitSteps") backlogIntent = false;
   if (!decision) return false;
@@ -447,9 +447,9 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
  * slot row: Model (with its Effort) and After work are steps, changed with the arrow keys, so a chord
  * only says where those keys are. The chords themselves go with the shortcut table's own cleanup.
  */
-export async function cycleChipSlot(_$: EngineInterface, _slot: ChipSlot): Promise<string | null> {
+export async function cycleChipSlot(_$: EngineInterface, _slot: ChipSlot, openKey = "ctrl+x d"): Promise<string | null> {
   if (state.phase === "steps") return CHORD_IN_STEPS;
-  return state.phase === "running" ? LAUNCHER_BUSY : "Open a task first: ctrl+x d, then pick a kind.";
+  return state.phase === "running" ? LAUNCHER_BUSY : `Open a task first: ${openKey}, then pick a kind.`;
 }
 
 /**
@@ -522,6 +522,24 @@ export async function toggleLauncher($: EngineInterface, options: { requireLaunc
     return null;
   }
   return summonLauncher($, {}, options);
+}
+
+/** Whether a task being filed is waiting on the person's answer about Live delivery. */
+const asksAboutLive = (): boolean => state.phase === "running" && state.liveAsk !== undefined;
+
+/** Whether the launcher is on screen as a screen of its own: the menu, a task's steps or the Live delivery question. */
+export function launcherUp(): boolean {
+  return state.phase === "menu" || state.phase === "steps" || asksAboutLive();
+}
+
+/**
+ * Closes the menu or the steps, as another screen's combination does. A pending Live delivery question
+ * is answered no first, which turns nothing on and puts the words back in the box. A task already
+ * being filed is left to finish.
+ */
+export async function closeLauncher($: EngineInterface): Promise<void> {
+  if (asksAboutLive()) await launcherEvent($, { type: "liveAnswer", yes: false });
+  if (launcherUp()) await launcherEvent($, { type: "ended" });
 }
 
 /**

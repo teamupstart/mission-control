@@ -29,7 +29,7 @@ import { answersToSend, canSubmit, formOf, isAnswered, unappliedRewrite, type Fo
 import { FIX_STALE_TEXT, fixDoneText, grantCount, offeredFix, type FixTarget } from "./inbox-fixes.ts";
 import type { LaunchCardState } from "./inbox-launch.ts";
 import { isLaunchTurn } from "./inbox-transcript.ts";
-import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
+import type { AnswerGiven, AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
 import { isModApiRefusal } from "./version.ts";
 
 type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" | "answer_decisions" | "dismiss_decisions" }>;
@@ -68,6 +68,8 @@ export interface InboxControllerDeps {
   now: () => Promise<number>;
   /** Asks the engine to draw the pane again. */
   redraw: () => void;
+  /** The one-press preview turned on or off: the commands on offer depend on it. */
+  modeChanged?: () => void;
   log: (line: string) => void;
 }
 
@@ -94,8 +96,10 @@ export interface InboxController {
   send: (text: string) => Promise<void>;
   /** What the person typed under a Needs you question, kept per ask so a redraw or a tab switch loses nothing. */
   setAnswerDraft: (reviewId: string, text: string) => void;
-  /** Answers a waiting question in place with one of its options or the person's words. */
-  answer: (ask: AnswerTarget, what: { option: string } | { text: string }) => Promise<void>;
+  /** Answers a waiting question in place with one of its options, several of them, or the person's words. */
+  answer: (ask: AnswerTarget, what: AnswerGiven) => Promise<void>;
+  /** Chooses or clears one option of a question that takes several, kept per ask. */
+  togglePick: (reviewId: string, option: string) => void;
   /** Approves the plan at the revision the person read; a plan revised since is refused, not approved. */
   approve: (plan: PlanTarget) => Promise<void>;
   /** Opens or closes the plan's "What should change?" field, one plan at a time, as v1's pane does. */
@@ -137,7 +141,17 @@ export interface InboxController {
    * and orders Running by launch only while it is. Each list read also carries the flag, so turning it
    * on or off shows at the next poll.
    */
-  setShortcuts: (on: boolean) => void;
+  setShortcuts: (on: boolean, onePress?: boolean) => void;
+  /**
+   * Whether the one-press preview is on, as the newest registration or list read said. The one holder
+   * of that answer: the pane, the banner, the commands and the key hooks all read it here.
+   */
+  onePress: () => boolean;
+  /**
+   * A screen combination's way in: the list, on the Inbox tab or off it, read fresh. Answers the
+   * sections read, for where the ring lands.
+   */
+  openScreen: (screen: "sessions" | "inbox") => Promise<InboxSections | null>;
   /** The chord each shortcut command is bound to in the person's keybindings file (`boundChords`). */
   setChords: (chords: ReadonlyMap<string, string>) => void;
   /** Shows or hides the shortcut sheet, and says whether it now shows. */
@@ -237,6 +251,9 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   let fixRunning: string | null = null;
   /** The Headless mode flag as the last registration answered it. */
   let shortcuts = false;
+  /** The one-press preview, which the daemon says only while Headless mode is on too. */
+  let onePress = false;
+  const picks = new Map<string, Set<string>>();
   let chords: ReadonlyMap<string, string> = new Map();
   let sheet = false;
   const listLoop = loop(deps, () => listDelay(), readList);
@@ -264,6 +281,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       registered = true;
       dashboardUrl = answer.value.dashboardUrl;
       shortcuts = answer.value.keyboardShortcuts === true;
+      onePress = answer.value.onePressShortcuts === true;
     }
     const [inbox, residents, at] = await Promise.all([deps.inbox(), deps.residents(), deps.now()]);
     if (stamp < readsCommitted) return;
@@ -277,7 +295,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     readAt = at;
     read = { inbox: inbox.value, runs };
     // Every list read carries the flag, so turning it on or off shows at the next poll, not the next chord.
-    if (inbox.value.keyboardShortcuts !== undefined) applyShortcuts(inbox.value.keyboardShortcuts);
+    if (inbox.value.keyboardShortcuts !== undefined) applyShortcuts(inbox.value.keyboardShortcuts, inbox.value.onePressShortcuts === true);
     forgetSettled(inbox.value);
     regroup();
     deps.redraw();
@@ -294,6 +312,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     const reviews = new Set(listed.map((pending) => pending.reviewId));
     for (const key of answered) if (!keys.has(key)) answered.delete(key);
     for (const reviewId of answerDrafts.keys()) if (!reviews.has(reviewId)) answerDrafts.delete(reviewId);
+    for (const reviewId of picks.keys()) if (!reviews.has(reviewId)) picks.delete(reviewId);
     for (const key of changeDrafts.keys()) if (!keys.has(key)) changeDrafts.delete(key);
     // A form that is gone, or was revised since the person began, starts over: the answers were for other words.
     const live = new Map(listed.flatMap((pending) => (pending.form ? [[pending.reviewId, pending.form.revisionHash] as const] : [])));
@@ -468,9 +487,13 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   }
 
   /** The Headless mode flag as a registration or a list read reports it. The caller regroups and redraws. */
-  function applyShortcuts(on: boolean): boolean {
-    if (shortcuts === on) return false;
+  function applyShortcuts(on: boolean, wide = false): boolean {
+    const nextWide = on && wide;
+    if (shortcuts === on && onePress === nextWide) return false;
     shortcuts = on;
+    const turned = onePress !== nextWide;
+    onePress = nextWide;
+    if (turned) deps.modeChanged?.();
     if (!on) sheet = false;
     return true;
   }
@@ -567,12 +590,13 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       chat: chat ? { ...chat, launch: launches.get(chat.taskId) ?? null } : null,
       answering,
       answerDrafts: new Map(answerDrafts),
+      picks: new Map(picks),
       changing,
       changeDrafts: new Map(changeDrafts),
       forms: new Map(forms),
       acting,
       fixes: { counts: new Map(fixCounts), confirming: fixConfirming, phrase: fixPhrase, running: fixRunning },
-      shortcuts: shortcuts ? { chords, sheet } : null,
+      shortcuts: shortcuts ? { chords, sheet, ...(onePress ? { onePress } : {}) } : null,
     }),
     selectTab: (next) => {
       if (tab === next) return;
@@ -671,19 +695,34 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       // No redraw, as with the composer: the field already shows what was typed.
       answerDrafts.set(reviewId, text);
     },
-    answer: async (ask, what) => {
-      if ("text" in what && what.text.trim() === "") {
-        notice = { tone: "error", text: "Write an answer first." };
+    answer: async (ask, asked) => {
+      // Send picks is pressed beside the field: what is typed there goes with the picks.
+      const what = "options" in asked && asked.text === undefined ? { ...asked, text: answerDrafts.get(ask.reviewId) } : asked;
+      const several = "options" in what;
+      const blank = !("option" in what) && !what.text?.trim();
+      if (blank && (!several || what.options.length === 0)) {
+        notice = { tone: "error", text: several ? "Pick an option or write an answer first." : "Write an answer first." };
         return deps.redraw();
       }
       // One answer in flight: a second press is not a second answer (`submit` holds the same line).
       if (answering !== null) return;
       const item = waitingItem(ask);
-      if (!item || !answerable(item)) {
+      if (!item || !answerable(item, onePress)) {
         notice = { tone: "error", text: "This question is no longer waiting. Nothing was sent." };
         return deps.redraw();
       }
-      await submit(item.title, askKey(item.pending), { action: "answer", ...ask, ...what }, () => answerDrafts.delete(ask.reviewId));
+      // Several picks travel as `options`; words alone, or none picked, leave the field out.
+      const given = several ? { ...(what.options.length > 0 ? { options: what.options } : {}), ...(what.text?.trim() ? { text: what.text } : {}) } : what;
+      await submit(item.title, askKey(item.pending), { action: "answer", ...ask, ...given }, () => {
+        answerDrafts.delete(ask.reviewId);
+        picks.delete(ask.reviewId);
+      });
+    },
+    togglePick: (reviewId, option) => {
+      const chosen = new Set(picks.get(reviewId));
+      if (!chosen.delete(option)) chosen.add(option);
+      picks.set(reviewId, chosen);
+      deps.redraw();
     },
     approve: async (plan) => {
       const item = livePlan(plan, "approve");
@@ -841,10 +880,20 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       notice = null;
       deps.redraw();
     },
-    setShortcuts: (on) => {
-      if (!applyShortcuts(on)) return;
+    onePress: () => onePress,
+    setShortcuts: (on, wide) => {
+      if (!applyShortcuts(on, wide)) return;
       regroup();
       deps.redraw();
+    },
+    openScreen: async (screen) => {
+      sheet = false;
+      leaveChat();
+      notice = null;
+      // Sessions keeps whichever of its own tabs was last up.
+      tab = screen === "inbox" ? "needs-you" : tab === "needs-you" ? "sessions" : tab;
+      deps.redraw();
+      return freshSections();
     },
     setChords: (next) => {
       chords = next;

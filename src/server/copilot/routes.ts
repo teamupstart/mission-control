@@ -21,6 +21,7 @@ import {
   copilotShowTourKnown,
   type CopilotShowOutcome,
 } from "@shared/copilot-show.ts";
+import { CopilotDaemonEnvironmentInputSchema } from "@shared/copilot-environment.ts";
 import { CopilotSettingsPatchSchema, type CopilotSettingsPatch } from "@shared/resident-overrides.ts";
 import { checkToken } from "../auth.ts";
 import { requireFeature } from "../feature-flags/index.ts";
@@ -29,6 +30,7 @@ import type { Registry } from "../registry.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
 import { copilotCaller, type CopilotCaller } from "./caller.ts";
 import { CopilotDocsIndexUnavailable, readDocSection, searchDocs } from "./docs-index.ts";
+import { readCopilotDaemonEnvironment } from "./environment.ts";
 import type { CopilotMemory, CopilotRecordOutcome } from "./memory.ts";
 import { copilotProgress } from "./settings.ts";
 import { copilotWakeTurn } from "./tool-gate.ts";
@@ -297,5 +299,40 @@ export function registerCopilotSettingsRoutes(
     const outcome = await selfEdit(caller, parsed.data);
     if (outcome.ok) return c.json({ ok: true, message: outcome.message });
     return c.json({ error: outcome.error, ...(outcome.saved ? { saved: true } : {}) }, outcome.status);
+  });
+}
+
+/**
+ * `copilot_get_daemon_environment` (`docs/copilot.md#reading-the-daemon-environment`), behind the
+ * `copilot` flag alone (D3). Only Copilot's own live run may call it, and only on a human turn:
+ * the tool gate refuses a wake turn first, and this route checks again before and after reading
+ * the body so daemon paths and host identifiers never leave the machine on a wake turn.
+ */
+export function registerCopilotEnvironmentRoutes(
+  app: Hono,
+  registry: Registry,
+  readEnvironment = readCopilotDaemonEnvironment,
+): void {
+  app.post("/mcp/copilot/environment", requireFeature(COPILOT_FLAG_ID), async (c) => {
+    const refused = refuseCaller(c, registry, "read the daemon environment");
+    if (refused) return refused;
+    if (copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "Copilot may not inspect the daemon environment on a wake turn: a wake only suggests.",
+      }, 403);
+    }
+    const parsed = await parseBody(c, CopilotDaemonEnvironmentInputSchema);
+    if (!parsed.ok) return parsed.res;
+    if (!copilotCaller(c, registry)) {
+      return c.json({ error: "Only Copilot's own live session can read the daemon environment." }, 403);
+    }
+    if (copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "Copilot may not inspect the daemon environment on a wake turn: a wake only suggests.",
+      }, 403);
+    }
+    return c.json(readEnvironment());
   });
 }

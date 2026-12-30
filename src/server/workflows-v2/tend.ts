@@ -318,8 +318,12 @@ export class V2Tend {
     }).finally(() => {
       seen.looking = null;
       if (seen.work === null || this.engine.isStopped) return;
-      this.one(binding.id);
-      this.engine.messages.pump();
+      try {
+        this.one(binding.id);
+        this.engine.messages.pump();
+      } catch (error) {
+        console.error(`workflows v2: binding ${binding.id} could not be looked at`, error);
+      }
     });
   }
 

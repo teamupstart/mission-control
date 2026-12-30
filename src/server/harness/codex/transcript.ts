@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseRequestLine, writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
-import { TURN_END_TAIL_BYTES, lastTurnEnd, turnFailureOf } from "../turn-end.ts";
-import type { EmitReplyRecord, TranscriptSession, TranscriptSpec, TurnEnd } from "../types.ts";
+import { type TurnStands, lastTurnEnd, turnEndOfFile, turnFailureOf } from "../turn-end.ts";
+import type { EmitReplyRecord, TranscriptSession, TranscriptSpec } from "../types.ts";
 import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
 import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import { readTailLines } from "../../util/file-tail.ts";
@@ -389,7 +389,7 @@ export function latestCodexNarration(lines: string[]): string | null {
  * How the newest turn ended. A rollout says `task_complete`, with an `error` only when the turn
  * failed, or `turn_aborted` when it was stopped. A completion without a last message is normal.
  */
-export function codexTurnEnd(lines: readonly string[]): TurnEnd | null {
+export function codexTurnEnd(lines: readonly string[]): TurnStands {
   return lastTurnEnd(lines, (record, at) => {
     if (record.type !== "event_msg") return null;
     const event = (record.payload ?? {}) as { type?: unknown; error?: unknown };
@@ -417,7 +417,7 @@ export const codexTranscript: TranscriptSpec = {
   // Codex lifecycle markers report task start/completion directly; `readRolloutPassive`
   // reads them from the same bounded tail as runtime metadata.
   passiveRead: readRolloutPassive,
-  turnEnd: (path) => codexTurnEnd(readTailLines(path, TURN_END_TAIL_BYTES)),
+  turnEnd: (path) => turnEndOfFile(path, codexTurnEnd),
   messages: { ...jsonlMessages({
     parseBatch: parseCodexMessages,
     joinBatches: joinCodexBatches,

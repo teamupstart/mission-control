@@ -61,7 +61,7 @@ is, and so does the session's card when no run is open yet or you may need to do
 Four waits have no time limit: a workflow you start by hand, Preview delivery, a session you paused,
 and a session whose turns Mission Control can't see the end of. The last one is a Gemini session in a
 terminal, or a session without Mission Control's hooks. It has to submit by itself, or you submit for
-it.
+it. The same goes for a session whose last turn has no end in its transcript.
 
 **A judge that can't run** is tried again after 1, 2, 4, 8, 15, 15 and 15 minutes. These are tries, not
 hours on the clock, so a computer that sleeps doesn't use them up. When Claude is out of usage and

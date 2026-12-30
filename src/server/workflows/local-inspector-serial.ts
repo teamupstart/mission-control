@@ -431,14 +431,16 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       // Detect contradictions while the introducing call can still be rejected
       // atomically. A later finding can only reopen a closure, never erase it.
       if (runtime.automatic) {
-        const keys = findings.map(f => fingerprint(f.path, f.title));
-        const carried = correction?.code === "resolution_conflict" ? correction.findings?.length ?? 0 : 0;
+        // A correction can confirm a retained finding, including one held
+        // on Resubmit after a different rejection triggered the correction.
+        const carried = new Set(correction?.findings?.map(f => fingerprint(f.path, f.title)));
+        const keys = [...carried, ...reply.findings.map(f => fingerprint(f.path, f.title))];
         if (resolutions.some(r => raised.has(r.fingerprint) || keys.includes(r.fingerprint)) ||
-            keys.slice(carried).some(key => closed.has(key)))
+            keys.some(key => closed.has(key) && !carried.has(key)))
           throw new ReviewGap("resolution_conflict", unit);
         for (const key of keys) {
           raised.add(key);
-          if (closed.has(key)) reopened.add(key);
+          if (closed.delete(key)) reopened.add(key);
         }
         for (const r of resolutions) closed.add(r.fingerprint);
       }
@@ -556,10 +558,15 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             }
             const reason = error instanceof ReviewGap ? error.code : error instanceof ProviderFailure
               ? error.kind : error instanceof RepositoryWorkloadFailure ? error.code : "workload";
+            // The reply can fail before assignment validation or be ineligible
+            // for any next step. Keep each independently attributable issue.
+            const findings = correction && candidate?.findings.filter(f => changed.has(f.path));
+            const gaps = correction && candidate?.gaps.filter(g => items.some(item => item.id === g.item));
+            const heldIssues = findings?.length || gaps?.length ? { unit, findings, gaps: gaps ?? [] } : undefined;
             const transport = error instanceof ProviderFailure && error.kind === "retryable" ? error : undefined;
             if (signal.aborted || !runtime.authorized()) {
               const failure = new SettledFailure(reason, unit, gap.detail);
-              const outcome = ledger.interrupt(id, failure, code, transport);
+              const outcome = ledger.interrupt(id, failure, code, transport, heldIssues);
               if (outcome === "waiting") return new InspectorWaitPersisted();
               if (outcome === "stopped") return failure;
               return new ReviewGap("authorization", unit);
@@ -592,8 +599,6 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
               : error instanceof ReviewGap ? error
               : (auth || capabilityFailure || quotaFailure) ? gap
               : new ReviewGap(reason, unit);
-            const heldIssues = correction && step?.kind === "correct" && (step.findings?.length || step.gaps.length)
-              ? { unit, findings: step.findings, gaps: step.gaps } : undefined;
             ledger.failed(id, refusal, code, false, heldIssues);
             return refusal;
           }

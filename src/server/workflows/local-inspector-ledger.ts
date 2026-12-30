@@ -431,7 +431,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         return retry(db, row, request.kind === "login_wait" ? "provider_authentication_required" : gap.code, request);
       });
     },
-    interrupt(call: string, gap: ReviewGap, errorCode: string, transport?: ProviderFailure) {
+    interrupt(call: string, gap: ReviewGap, errorCode: string, transport?: ProviderFailure, held?: HeldIssues) {
       // Losing the grant forbids dispatch and publication. The owner must still
       // settle a recorded refusal in the supervisor's failure transaction.
       return store.transact(db => {
@@ -446,7 +446,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         }
         if (transport && retry(db, row, gap.code, { kind: "transport", error: transport })) return "waiting";
         store.finishLlmCall(call, "failed", 0, errorCode);
-        recordGap(db, gap, call);
+        recordGap(db, gap, call, held);
         return "stopped";
       });
     },

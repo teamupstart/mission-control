@@ -843,7 +843,8 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
 }
 
 for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-schema", "defect",
-  "closure", "closure-twice", "closure-across-units", "resubmit", "resume-clean", "exhausted",
+  "closure", "closure-twice", "closure-across-units", "closure-confirmed", "closure-resubmit",
+  "resubmit", "resubmit-disagreement", "resubmit-requested", "resume-clean", "exhausted",
   "changed", "base", "plan", "prompt", "inherited-evidence", "broken-chain", "copied", "lost-step", "late-tamper"]) {
   test("serial mismatch recovery through the workflow gate: " + mode, async t => {
     const id = "auto-reviewer-large-probe-" + mode, runId = "run-" + id;
@@ -855,6 +856,8 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
     let round = 1;
     let submissionId = "submission-" + id;
     const closure = mode.startsWith("closure");
+    const earlierClosure = closure && mode !== "closure" && mode !== "closure-twice";
+    const requested = mode === "resubmit-requested";
     const prior = { ...issue("zz-last.ts", "Still broken"), line: 1, fingerprint: fingerprint("zz-last.ts", "Still broken") };
     function resubmit() {
       submissionId += "-again";
@@ -881,7 +884,7 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
       const retained = { repositoryScope: "repo-01", availability: "retained", prunedAt: null, createdAt: 1 } as const;
       const proof = { ...retained, id: "proof-" + round, ordinal: 0, displayName: "log", caption: "new proof",
         mimeType: "text/plain" as const, content: "ok", bytes: 2, sha256: createHash("sha256").update("ok").digest("hex") };
-      return capture(store, submissionId, source, true, "reviewer-v1", mode === "inherited-evidence" ? {
+      return capture(store, submissionId, source, true, requested ? "automatic-v1" : "reviewer-v1", mode === "inherited-evidence" ? {
         artifacts: [{ ...proof, inheritedFrom }],
         images: [{ ...retained, inheritedFrom, id: "image-" + round, ordinal: 1, displayName: "review.png",
           caption: "review screenshot", mimeType: "image/png", bytes: 64, sha256: "b".repeat(64) }],
@@ -902,22 +905,41 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
       repositoryExecutor: localExecutor(store, async launch => {
         const request = launch.request;
         calls.push(request);
-        const result = await respond(launch, id);
+        const result = await respond(launch, requested ? "clean-divided" : id);
         const reply = result.verdict;
         reply.findings = [];
-        if (mode === "closure-across-units" && calls.length === 1)
+        if (requested) for (const link of reply.interactions) link.disposition = "compatible";
+        if (earlierClosure && calls.length === 1)
           reply.resolved.push({ fingerprint: prior.fingerprint, evidence: priorRead(request).evidenceHandleId! });
         if (request.inspectorUnit?.role !== "integration") return result;
         if (mode === "late-tamper" && round === 2)
           openDb().prepare("UPDATE workflow_llm_calls SET state='failed' WHERE id=?").run(calls[0]!.workloadId);
         const corrected = request.prompt.includes("Correction required") || request.prompt.includes("Correct the rejected resolution");
+        if (mode === "closure-resubmit") {
+          if (round === 2 && !corrected) reply.unitId = digest("wrong");
+          if (round === 2 && corrected) reply.findings.push(issue(prior.path, prior.title));
+          return result;
+        }
         if (closure) {
-          if (!corrected) reply.findings.push(issue(prior.path, prior.title));
-          if (mode !== "closure-across-units" && (!corrected || mode === "closure-twice"))
+          if (!corrected || mode === "closure-confirmed") reply.findings.push(issue(prior.path, prior.title));
+          if (!earlierClosure && (!corrected || mode === "closure-twice"))
             reply.resolved.push({ fingerprint: prior.fingerprint, evidence: priorRead(request).evidenceHandleId! });
           return result;
         }
         if (round > 1 && (mode !== "exhausted" || round === 3)) return result;
+        if (requested || mode === "resubmit-disagreement") {
+          if (!corrected) {
+            reply.unitId = digest("wrong");
+            if (requested) reply.findings.push(issue("zz-last.ts", "Private issue"));
+          } else {
+            reply.gaps.push({ item: reply.items[0]!.id, missing: "private subject", check: "Show the caller test" });
+            if (!requested) {
+              reply.findings.push(issue("zz-last.ts", "Private issue"));
+              reply.items[0]!.confirmed.push(digest("unexpected confirmation"));
+            }
+          }
+          return result;
+        }
         if (corrected && ["clean", "carry"].includes(mode)) return result;
         if (mode === "unsafe-schema") return { ...result, verdict: { ...reply, summary: null,
           findings: [issue("zz-last.ts", "Private issue")] } };
@@ -958,7 +980,7 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
     if (!closure && mode !== "unsafe-schema") assert.ok(logs.some(line => /error=assignment/.test(line) && /check=unit_id/.test(line)
       && /role=integration/.test(line) && /expected=\d+/.test(line) && /received=\d+/.test(line)), logs.join("\n"));
     assert.doesNotMatch(logs.join("\n"), /private|Private|Show the caller|<assignment>|removedHelper/);
-    if (mode === "clean" || mode === "carry" || mode === "closure" || mode === "closure-across-units") {
+    if (["clean", "carry", "closure", "closure-across-units", "closure-confirmed"].includes(mode)) {
       assert.equal(first.attempt.state, "completed", first.attempt.error ?? "");
       const out = WorkflowCheckOutcomeSchema.parse(first.attempt.output);
       assert.equal(out.localInspector?.findingCount, mode === "clean" ? 0 : 1);
@@ -967,9 +989,11 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
       return;
     }
     assert.equal(store.getRun(runId)?.currentPhase, "command_action_required");
-    assert.match(first.attempt.error!, closure ? /\(resolution conflict\)/ : mode === "unsafe-schema" ? /\(invalid verdict\)/ : /\(assignment\)/);
+    const reason = closure ? "resolution conflict" : mode === "unsafe-schema" ? "invalid verdict" :
+      requested ? "requested" : mode === "resubmit-disagreement" ? "disagreement" : "assignment";
+    assert.ok(first.attempt.error?.includes("(" + reason + ")"), first.attempt.error ?? "");
     assert.equal(first.op.aggregate_json, null);
-    if (unsafe || closure) return;
+    if (unsafe || mode === "closure-twice") return;
     const firstCall = calls[0]!.workloadId;
     if (mode === "broken-chain") db.prepare("UPDATE workflow_llm_calls SET state='failed' WHERE id=?").run(firstCall);
     if (mode === "copied") {
@@ -1010,7 +1034,8 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
       assert.match(extra[0]!.prompt, /"imageCaptionOnly":"review screenshot".*"round":1/);
       assert.equal(second.op.manifest_root, first.op.manifest_root);
     }
-    assert.equal(extra[0]!.prompt, calls[prefix + 1]!.prompt);
+    assert.equal(extra[0]!.inspectorUnit!.unitId, calls[prefix + 1]!.inspectorUnit!.unitId);
+    if (!closure) assert.equal(extra[0]!.prompt, calls[prefix + 1]!.prompt);
     assert.equal(second.op.retries, 0);
     assert.ok(logs.some(line => line.includes("reused=" + prefix)));
     if (mode === "exhausted") {
@@ -1028,7 +1053,12 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
     } else {
       assert.equal(second.attempt.state, "completed", second.attempt.error ?? "");
       const outcome = WorkflowCheckOutcomeSchema.parse(second.attempt.output);
-      if (mode === "resubmit") {
+      if (mode === "closure-resubmit") {
+        assert.equal(outcome.localInspector?.status, "failed");
+        assert.equal(outcome.localInspector?.findingCount, 1);
+        assert.match(outcome.output, /Still broken/);
+      } else if (mode.startsWith("resubmit")) {
+        assert.equal(outcome.localInspector?.status, "blocked");
         assert.match(outcome.output, /Show the caller test/);
         assert.equal(outcome.localInspector?.findingCount, 1);
       } else assert.equal(outcome.localInspector?.status, "passed");

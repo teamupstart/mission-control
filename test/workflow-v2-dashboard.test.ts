@@ -17,6 +17,7 @@ const { workflowAttentionStops } = await import("../src/shared/alerts.ts");
 const { workflowInboxRows } = await import("../src/shared/inbox/fold.ts");
 const { snoozableAsk, snoozeMeanwhileSince } = await import("../src/shared/review-snooze.ts");
 const { V2_RUN_SECTIONS } = await import("../src/web/workflows-v2/sections.ts");
+const { WorkflowBoundWait } = await import("../src/web/components/session-bits.tsx");
 const { memberStatus } = await import("../src/web/workflows-v2/StagesSection.tsx");
 
 const fixture = createV2Fixture;
@@ -50,10 +51,14 @@ test("the run page says where the run stands, with the buttons that work now", a
   f.judges.pass("Bob");
   await f.pass();
   text = page(f);
-  assert.match(text, /The session is making the changes from round 1\./);
+  assert.match(text, /The session has just stopped\. If it doesn't submit, it is reminded once\./);
   assert.match(text, /Open findings Fix Ann Ann, round 1 app\.txt:1 Ann says why\./);
   assert.match(text, /Changes asked/);
   assert.match(text, /Submit now/);
+  assert.match(text, /What happened .*The findings of round 1 go back to the session\./);
+  f.hook("UserPromptSubmit", f.typed[0]!);
+  assert.match(page(f), /The session is making the changes from round 1\. It submits when it is done/);
+  f.hook("Stop");
 
   await f.submit("Second.");
   assert.equal(memberStatus(details(f).stages[0]![1]!, true).label, "Passed in round 1");
@@ -65,6 +70,25 @@ test("the run page says where the run stands, with the buttons that work now", a
   assert.match(text, /Notes/);
   assert.match(text, /Review again/);
   assert.doesNotMatch(text, /Submit now/);
+});
+
+test("the session's card says what its workflow waits for, before a run and when a run can't go on", async () => {
+  const f = await fixture({ stages: [["Ann"]] });
+  f.bind();
+  const card = () => renderToStaticMarkup(createElement(WorkflowBoundWait, { binding: f.v2.bindingSummaries()[0]! }))
+    .replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+  assert.match(card(), /^Reviews \S+ The session has just stopped\. If it doesn't submit, it is reminded once\. That is in 2m\.$/);
+  f.registry.setSessionPause(f.session().id, { phase: "frozen", stopped: true } as never);
+  assert.match(card(), /You paused the session\.$/);
+  f.registry.setSessionPause(f.session().id, null);
+  await f.submit();
+  assert.equal(card(), "", "the run has a page of its own");
+  f.judges.fail("Ann");
+  await f.pass(11_000);
+  assert.equal(card(), "");
+  f.said.end = "unseen";
+  await f.pass(1_000);
+  assert.match(card(), /can't see how this session's turns end/);
 });
 
 test("a run that asks is in the inbox once, as its card", async () => {

@@ -4,12 +4,14 @@ import type {
   V2EvidenceView, V2FindingView, V2MemberView, V2ResultView, V2RoundView, V2RunAction, WorkflowV2RunDetails,
 } from "@shared/workflow-v2/details.ts";
 import { V2_RESULT_LABELS, v2RunLabel } from "@shared/workflow-v2/label.ts";
-import { v2RunIsOpen, type V2Wait } from "@shared/workflow-v2/lists.ts";
+import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import { V2_SUMMARY_STATUS } from "@shared/workflow-v2/summary.ts";
 import { workflowStages } from "@shared/workflow-v2/walk.ts";
 import type { WorkflowBinding, WorkflowBindingSummary, WorkflowRunSummary, WorkflowVersion } from "@shared/workflow.ts";
 import type { V2Evidence } from "./evidence.ts";
-import type { BindingRow, EvidenceRow, MessageRow, ResultRow, RunRow, V2Store } from "./store.ts";
+import { outageOf } from "./outage.ts";
+import type { BindingRow, EvidenceRow, ResultRow, RunRow, V2Store } from "./store.ts";
+import type { Waiting } from "./tend.ts";
 
 // What the rest of Mission Control and the run page read. Everything here is worked out from the
 // tables each time, so it can't disagree with them.
@@ -19,7 +21,7 @@ export interface Named { version: WorkflowVersion | null; name: string }
 const failedNow = (run: RunRow, rows: readonly ResultRow[]): number =>
   rows.filter((row) => row.round === run.round && row.outcome === "failed").length;
 
-export function runSummary(run: RunRow, binding: BindingRow, named: Named, rows: readonly ResultRow[]): WorkflowRunSummary {
+export function runSummary(run: RunRow, binding: BindingRow, named: Named, rows: readonly ResultRow[], askedAt: number): WorkflowRunSummary {
   const active = rows.filter((row) => row.round === run.round && row.kind === "judge" && row.state !== "done")
     .map((row) => run.members[row.nodeId]?.name ?? "A judge");
   const pr = run.prs[0];
@@ -37,7 +39,7 @@ export function runSummary(run: RunRow, binding: BindingRow, named: Named, rows:
     bindingState: bindingState(binding, run),
     wakeAt: run.nextAt,
     attention: run.state === "asking"
-      ? { need: "hard", stopKey: run.cardReviewId ?? run.id, since: run.updatedAt, cause: run.cardKind ? V2_CARD_TITLES[run.cardKind] : "It asks you" }
+      ? { need: "hard", stopKey: run.cardReviewId ?? run.id, since: askedAt, cause: run.cardKind ? V2_CARD_TITLES[run.cardKind] : "It asks you" }
       : null,
     status: V2_SUMMARY_STATUS[run.state],
     phase: run.state,
@@ -109,8 +111,8 @@ export interface DetailsInput {
   binding: BindingRow;
   named: Named;
   session: Session | null;
-  /** Why nothing can be typed into the session now, or null. */
-  held: V2Wait | null;
+  /** What the run waits for while the work is with the session, or null. */
+  inHand: Waiting | null;
 }
 
 export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
@@ -136,9 +138,9 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
     }))
     : [];
   const rounds = store.roundsOf(run.id);
-  const waiting = waitingOf(input, now, messages);
+  const waiting = waitingOf(input, now);
   return {
-    summary: runSummary(run, binding, named, rows),
+    summary: runSummary(run, binding, named, rows, store.askedAt(run)),
     state: run.state,
     result: run.result,
     sentence: sentenceOf(run, now, waiting?.text ?? null, nameOf),
@@ -152,7 +154,7 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
       startedAt: round.createdAt,
       finishedAt: round.outcome ? round.updatedAt : null,
       copies: round.copies.flatMap((copy) => copy.repos.map((repo) => ({
-        repoSlot: repo.slot, repoName: repo.name, takenAt: copy.takenAt, commit: repo.commit, base: repo.base,
+        repoSlot: repo.slot, repoName: repo.name, takenAt: copy.takenAt, commit: repo.commit || null, base: repo.base,
         note: repo.note, filesChanged: repo.files.length, insertions: repo.insertions, deletions: repo.deletions,
         files: repo.files.map((file) => file.path), diffKey: repo.diffSha,
       }))),
@@ -242,57 +244,23 @@ function sentenceOf(run: RunRow, now: readonly ResultRow[], waiting: string | nu
   }
 }
 
-/** What the run waits for, in words. The states that aren't in this phase have none yet. */
-function waitingOf(input: DetailsInput, now: readonly ResultRow[], messages: readonly MessageRow[]): WorkflowV2RunDetails["waiting"] {
-  const { run, held } = input;
+/** What the run waits for, in words. */
+function waitingOf({ run, inHand }: DetailsInput, now: readonly ResultRow[]): Waiting | null {
   const name = (nodeId: string): string => run.members[nodeId]?.name ?? "A judge";
   if (run.state === "asking") {
-    return { for: "card", until: null, text: `${run.cardKind ? V2_CARD_TITLES[run.cardKind] : "The run asks you"}. Answer the card in the inbox.` };
+    return run.cardKind === "no_judge"
+      ? { for: "card", until: run.nextAt, text: "No judge could run. One of them is tried again every few minutes, and the review goes on when it answers. You can also answer the card in the inbox." }
+      : { for: "card", until: null, text: `${run.cardKind ? V2_CARD_TITLES[run.cardKind] : "The run asks you"}. Answer the card in the inbox.` };
   }
-  if (run.state === "judging") {
-    if (run.waitKind === "copy") {
-      const error = copyError(run);
-      return error
-        ? { for: "copy", until: run.nextAt, text: `The work couldn't be copied for the judges: ${error}. It is tried again every few seconds.` }
-        : { for: "copy", until: null, text: "The work is being copied for the judges." };
-    }
-    const retry = now.filter((row) => row.state === "retry");
-    if (retry.length > 0 && !now.some((row) => row.state === "running")) {
-      const until = Math.min(...retry.map((row) => row.nextAt ?? 0));
-      return { for: "judge", until, text: `${list(retry.map((row) => name(row.nodeId)))} couldn't run: ${retry[0]!.error ?? "no reason was given"}. It is tried again every 10 minutes, and the work isn't passed without it.` };
-    }
-    return null;
+  if (run.state !== "judging") return inHand;
+  if (run.waitKind === "copy") {
+    const failing = outageOf(run).copy;
+    return failing
+      ? { for: "copy", until: run.nextAt, text: `The work couldn't be copied for the judges: ${failing.error}. If it still can't be copied after two minutes, they get what there is.` }
+      : { for: "copy", until: null, text: "The work is being copied for the judges." };
   }
-  if (run.state !== "working") return null;
-  const message = messages.filter((item) => item.kind === "findings" && item.round === run.round).at(-1);
-  switch (message?.state) {
-    case "preview":
-      return { for: "preview_delivery", until: null, text: "The findings are ready below. Nothing is typed into the session, so copy them to it yourself." };
-    case "unsure":
-      return { for: "message", until: null, text: "The findings may not have reached the session. Check it, and send them yourself if they aren't there." };
-    case "waiting":
-    case "sending":
-      return { for: held ?? "message", until: message.nextAt, text: HELD_TEXT[held ?? "message"] ?? HELD_TEXT.message! };
-    default:
-      return held === "no_session" || held === "session_paused" || held === "session_question"
-        ? { for: held, until: null, text: WORK_TEXT[held]! }
-        : { for: "session_work", until: null, text: `The session is making the changes from round ${run.round}. It submits when it is done, or you can submit for it.` };
-  }
-}
-
-const HELD_TEXT: Partial<Record<V2Wait, string>> = {
-  no_session: "The findings are waiting, because the session is gone.",
-  session_paused: "The findings are waiting, because you paused the session.",
-  session_question: "The findings are waiting until you have answered the session's question.",
-  message: "The findings are sent as soon as the session is idle.",
-};
-const WORK_TEXT: Partial<Record<V2Wait, string>> = {
-  no_session: "The session is gone, so nobody is making the changes. You can still submit the work or stop the run.",
-  session_paused: "You paused the session while it was making the changes.",
-  session_question: "The session is waiting for your answer to its question.",
-};
-
-export function copyError(run: RunRow): string | null {
-  const outage = run.outage as { copy?: string } | null;
-  return outage?.copy ?? null;
+  const retry = now.filter((row) => row.state === "retry");
+  if (retry.length === 0 || now.some((row) => row.state === "running")) return null;
+  const until = Math.min(...retry.map((row) => row.nextAt ?? 0));
+  return { for: "judge", until, text: `${list(retry.map((row) => name(row.nodeId)))} couldn't run: ${retry[0]!.error ?? "no reason was given"}. After about an hour of tries it is skipped with a note.` };
 }

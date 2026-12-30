@@ -7630,7 +7630,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ error: "no such session" }, 404);
     const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
     if (unsupported) return c.json({ error: unsupported }, 400);
-    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
     observeSessionOperation({
       session,
       operation: "interrupt",
@@ -10484,7 +10484,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (command === "stop") {
         const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
         if (unsupported) return { outcome: "failed", detail: unsupported };
-        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
         return result.ok ? "sent" : { outcome: "failed", detail: result.error || "Interrupt refused." };
       }
       if (!pendingTurns) return { outcome: "failed", detail: "Pending turns are unavailable." };

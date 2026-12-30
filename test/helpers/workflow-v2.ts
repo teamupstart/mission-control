@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../../src/server/discovery/correlate.ts";
+import type { TurnEnd } from "../../src/server/harness/types.ts";
 import type { ResultRow } from "../../src/server/workflows-v2/store.ts";
 import type { MemberOutcome, RoundContext, StageMember } from "../../src/server/workflows-v2/members/member.ts";
 import type { WorkflowsV2, WorkflowsV2Options } from "../../src/server/workflows-v2/port.ts";
@@ -11,7 +12,7 @@ import type { V2CardChoice } from "../../src/shared/workflow-v2/cards.ts";
 import type { PersonaRepositoryAccess, WorkflowBindingDefaults, WorkflowDraftGraph } from "../../src/shared/workflow.ts";
 import { tempDir } from "../temp-root.mjs";
 import { seedGitRepo } from "./git-fixture.ts";
-import { stagedGraph } from "./workflow-v2-graph.ts";
+import { stagedGraph, type GraphMember } from "./workflow-v2-graph.ts";
 
 // A V2 engine over a real database, Registry, inbox and Git repository. Only the judge, and what
 // types into the session, are faked. Import this after the test has set its own MISSION_HOME.
@@ -57,17 +58,24 @@ export class FakeJudge implements StageMember {
 
 export interface V2FixtureOptions {
   /** The judges, stage by stage. */
-  stages?: string[][];
+  stages?: GraphMember[][];
   defaults?: Partial<WorkflowBindingDefaults>;
   repositoryAccess?: PersonaRepositoryAccess;
   /** Repair rounds for the binding, 0 included, which the Library doesn't offer. */
   repairRounds?: number;
+  /** The clock only moves when the test moves it. */
+  frozen?: boolean;
   parts?: WorkflowsV2Options["parts"];
   /** Use the real judge, with whatever `parts` leaves out. */
   realJudge?: (deps: { store: WorkflowsV2["run"]["store"]; files: WorkflowsV2["files"] }) => StageMember;
 }
 
 let last: { stop: () => Promise<void> } | null = null;
+
+/** Everything in the process reads one clock, which tests move ahead: V2, the Registry and the inbox. */
+const realNow = Date.now;
+const clock = { ahead: 0, frozenAt: null as number | null };
+Date.now = () => (clock.frozenAt ?? realNow()) + clock.ahead;
 
 /** One at a time: the engine looks after everything in the database, so the one before goes first. */
 export async function createV2Fixture(options: V2FixtureOptions = {}) {
@@ -102,7 +110,7 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   registry.applyDiscovery([discovered()]);
   const session = registry.getSession(`s-${id}`)!;
 
-  const publish = (stages: string[][], name = `Reviews ${id}`) => {
+  const publish = (stages: GraphMember[][], name = `Reviews ${id}`) => {
     const workflowId = `w-${randomUUID()}`;
     const versionId = `v-${randomUUID()}`;
     const plain = stagedGraph(stages);
@@ -110,6 +118,12 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
       edges: plain.edges,
       nodes: plain.nodes.map((node) => ({
         ...node, position: { x: 0, y: 0 },
+        ...(node.kind === "session_action" ? {
+          action: {
+            sourceSessionActionId: "a-1", sourceRevision: 1, name: node.id, description: "", promptMarkdown: "Open it.", requiredSkillId: null,
+            completion: { kind: "session_turn" },
+          },
+        } : {}),
         ...(node.kind === "end" ? { outcome: "Complete" } : {}),
         ...(node.kind === "persona" ? {
           persona: {
@@ -124,7 +138,7 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
       `INSERT INTO workflow_definitions (id, engine, copied_from, name, normalized_name, description, draft_graph_json,
          completion_policy_json, binding_defaults_json, draft_revision, current_version_id, archived_at, created_at, updated_at)
        VALUES (?, 'v2', NULL, ?, ?, '', ?, '{"kind":"none"}', ?, 1, ?, NULL, 1, 1)`,
-    ).run(workflowId, name, workflowId, JSON.stringify({ nodes: graph.nodes.filter((node) => node.kind !== "persona"), edges: [] }), defaults, versionId);
+    ).run(workflowId, name, workflowId, JSON.stringify({ nodes: graph.nodes.filter((node) => node.kind !== "persona" && node.kind !== "session_action"), edges: [] }), defaults, versionId);
     openDb().prepare(
       `INSERT INTO workflow_versions (id, workflow_id, version, source_draft_revision, graph_json, completion_policy_json, binding_defaults_json, published_at)
        VALUES (?, ?, 1, 1, ?, '{"kind":"none"}', ?, 1)`,
@@ -134,24 +148,38 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   const workflow = publish(options.stages ?? [["Ann", "Bob"]]);
 
   const typed: string[] = [];
+  /** The same with who got it, and whether the terminal said that it arrived. */
+  const log: Array<{ sessionId: string; text: string; ok: boolean }> = [];
   const terminal = {
     /** What the next attempt to type answers with. */
     answer: { ok: true } as { ok: boolean; pasted?: boolean; error?: string },
     /** What happens just before the next attempt reaches the terminal. */
     before: null as (() => void) | null,
-    typed,
+    /** The next attempt never answers, as when the daemon is gone before it does. */
+    hangs: false,
+    log,
   };
-  const inject = (async (_session: unknown, text: string, _options: unknown, guard?: (phase: string, receipt?: object) => string | null) => {
+  const inject = (async (to: { id: string }, text: string, _options: unknown, guard?: (phase: string, receipt?: object) => string | null) => {
     terminal.before?.();
     terminal.before = null;
     const refused = guard?.("preflight") ?? guard?.("write", {}) ?? null;
     if (refused) return { ok: false, pasted: false, submitVerified: false, error: refused };
-    if (terminal.answer.pasted !== false) typed.push(text);
+    if (terminal.answer.pasted !== false || terminal.hangs) {
+      typed.push(text);
+      log.push({ sessionId: to.id, text, ok: terminal.answer.ok && !terminal.hangs });
+    }
+    if (terminal.hangs) return new Promise(() => {});
     return { submitVerified: terminal.answer.ok, ...terminal.answer };
   }) as unknown as WorkflowsV2Options["inject"];
 
   let judges = new FakeJudge();
-  let ahead = 0;
+  clock.ahead = 0;
+  clock.frozenAt = options.frozen ? realNow() : null;
+  /** What the session's transcript says, which this terminal session doesn't have. */
+  const said = {
+    end: { failure: null, stopped: false, at: 1 } as TurnEnd | "unseen" | null,
+    reply: "The last thing the session said." as string | null,
+  };
   const start = (): WorkflowsV2 => {
     judges = new FakeJudge();
     const engine: WorkflowsV2 = new Engine({
@@ -159,7 +187,10 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
       pullRequests: {
         read: async () => { throw new Error("not asked in these tests"); }, createProblem: () => null, editProblem: async () => null,
       },
-      parts: { now: () => Date.now() + ahead, members: { judge: judges }, ...options.parts },
+      parts: {
+        members: { judge: judges }, ...options.parts,
+        tend: { turnEnd: () => said.end, lastReply: () => said.reply, blockedUntil: () => null, ...options.parts?.tend },
+      },
     });
     if (options.realJudge) engine.run.deps.members.judge = options.realJudge({ store: engine.run.store, files: engine.files });
     engine.start();
@@ -176,7 +207,7 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   hook("Stop");
 
   const fixture = {
-    registry, reviews, workflows, workflow, publish, repo, hook, typed, terminal, discovered, noteKey: noteKeyFor(session), session: live,
+    registry, reviews, workflows, workflow, publish, repo, said, hook, typed, terminal, discovered, noteKey: noteKeyFor(session), session: live,
     get v2() { return v2; },
     get judges() { return judges; },
     get store() { return v2.run.store; },
@@ -194,18 +225,21 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
     run: () => v2.run.store.allRuns()[0]!,
     /** Let time pass, then do what the timers do. */
     pass: async (ms = 60_000) => {
-      ahead += ms;
+      clock.ahead += ms;
       v2.run.sweep();
       await v2.run.settled();
     },
     settled: () => v2.run.settled(),
+    /** Only move the clock. */
+    later: (ms: number) => { clock.ahead += ms; },
     /** The open card, as the inbox has it. */
     card: (): ReviewItem | null => {
       const reviewId = v2.run.store.allRuns()[0]?.cardReviewId;
       return reviewId ? registry.getReview(reviewId) ?? null : null;
     },
     /** Answer the open card as the dashboard does. */
-    answer: (choice: V2CardChoice, note?: string, by: "human" | "foreman" = "human") => resolve(fixture.card()!.id, {
+    answer: (choice: V2CardChoice, note?: string, by: "human" | "foreman" = "human") => fixture.answerCard(fixture.card()!.id, choice, note, by),
+    answerCard: (reviewId: string, choice: V2CardChoice, note?: string, by: "human" | "foreman" = "human") => resolve(reviewId, {
       action: "answer", by, response: null, selections: [{ decisionId: "workflow-v2", selected: [choice], other: note ?? null }],
     }, by),
     choose: async (choice: V2CardChoice, note?: string) => {

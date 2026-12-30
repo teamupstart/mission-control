@@ -23,6 +23,7 @@ import type { ThinkingLevel } from "./types.ts";
 import type { IntentActor, IntentSurface } from "./intent.ts";
 import { repoAllowlisted } from "./allowlist.ts";
 import { parseBuiltinWorkflowVersionId } from "./builtin-workflow.ts";
+import type { V2Wait } from "./workflow-v2/lists.ts";
 
 // Browser-safe workflow contracts. This module is intentionally data and pure helpers only:
 // the daemon persists and executes these records, while the dashboard renders the same wire
@@ -2934,6 +2935,7 @@ export const WORKFLOW_GATE_WAIT_REASONS = [
   "pr_closed",
   "clean_review_pending",
   "reviewed_tree_changed",
+  "review_too_large",
 ] as const;
 export type WorkflowGateWaitReason = (typeof WORKFLOW_GATE_WAIT_REASONS)[number];
 
@@ -2963,6 +2965,7 @@ export type WorkflowLocalReviewMatch = {
 };
 
 export interface WorkflowInspectorGateState {
+  waivedHeadSha?: string;
   /** Ignore the saved observation when selecting the first head after a grant. */
   grantObservation?: { minimumObservedAt: number; requestedAt: number; verifiedHeadSha?: string };
   /**
@@ -3014,6 +3017,7 @@ export const WORKFLOW_GATE_SUMMARIES = [
   "findings",
   "clean",
   "blocked",
+  "waived",
 ] as const;
 export type WorkflowGateSummary = (typeof WORKFLOW_GATE_SUMMARIES)[number];
 
@@ -4700,6 +4704,8 @@ export interface WorkflowBindingSummary {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   updatedAt: number;
+  /** What a bound session waits for, in one sentence. Only V2 sets it. Null when there is nothing to say. */
+  waiting?: { for: V2Wait; until: number | null; text: string } | null;
 }
 
 /**

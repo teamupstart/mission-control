@@ -16,7 +16,7 @@ import { hasTooltip } from "./helpers/markup.ts";
 // any one and the chip would either cry stall on a healthy binding or stay silent on a stuck one.
 
 type StallSession = Pick<Session, "goal" | "workCycle">;
-type StallBinding = Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode" | "state">;
+type StallBinding = Pick<WorkflowBindingSummary, "workflowName" | "workflowVersion" | "triggerMode" | "state" | "waiting">;
 
 const STALLED: StallSession = {
   goal: {
@@ -65,6 +65,7 @@ test("a terminal run does not hold the stall off; only an open one does", () => 
 test("each conjunct, made false on its own, yields null", () => {
   const cases: Array<[string, StallSession, StallBinding | null, readonly WorkflowRunSummary[] | null]> = [
     ["no binding", STALLED, null, null],
+    ["a V2 binding, which Foreman never starts", STALLED, { ...BINDING, waiting: null }, null],
     ["a manual binding", STALLED, { ...BINDING, triggerMode: "manual" }, null],
     ["a paused binding", STALLED, { ...BINDING, state: "paused" }, null],
     ["an orphaned binding", STALLED, { ...BINDING, state: "orphaned" }, null],

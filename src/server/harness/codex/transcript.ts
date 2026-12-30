@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseRequestLine, writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
+import { type TurnStands, lastTurnEnd, turnEndOfFile, turnFailureOf } from "../turn-end.ts";
 import type { EmitReplyRecord, TranscriptSession, TranscriptSpec } from "../types.ts";
 import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
 import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
@@ -384,6 +385,31 @@ export function latestCodexNarration(lines: string[]): string | null {
   return active ? narration : null;
 }
 
+/**
+ * How the newest turn ended. A rollout says `task_complete`, with an `error` only when the turn
+ * failed, or `turn_aborted` when it was stopped. A completion without a last message is normal.
+ */
+export function codexTurnEnd(lines: readonly string[]): TurnStands {
+  return lastTurnEnd(lines, (record, at) => {
+    if (record.type !== "event_msg") return null;
+    const event = (record.payload ?? {}) as { type?: unknown; error?: unknown };
+    if (event.type === "task_started" || event.type === "turn_started") return "open";
+    if (event.type === "turn_aborted") return { failure: null, stopped: true, at };
+    if (event.type !== "task_complete" && event.type !== "turn_complete") return null;
+    if (!event.error) return { failure: null, stopped: false, at };
+    const info = (event.error as { codex_error_info?: unknown }).codex_error_info;
+    const code = typeof info === "string" ? CODEX_ERROR_CODES[info] ?? info : null;
+    return { failure: turnFailureOf(turnFailureText(event.error) ?? "", code), stopped: false, at };
+  });
+}
+
+/** Codex's own names for the errors the shared classifier knows by another code. */
+const CODEX_ERROR_CODES: Record<string, string> = {
+  usage_limit_exceeded: "usage_limit_reached",
+  session_budget_exceeded: "budget_exhausted",
+  context_window_exceeded: "context_length_exceeded",
+};
+
 export const codexTranscript: TranscriptSpec = {
   metaSource: "codex-rollout",
   locate,
@@ -391,6 +417,7 @@ export const codexTranscript: TranscriptSpec = {
   // Codex lifecycle markers report task start/completion directly; `readRolloutPassive`
   // reads them from the same bounded tail as runtime metadata.
   passiveRead: readRolloutPassive,
+  turnEnd: (path) => turnEndOfFile(path, codexTurnEnd),
   messages: { ...jsonlMessages({
     parseBatch: parseCodexMessages,
     joinBatches: joinCodexBatches,

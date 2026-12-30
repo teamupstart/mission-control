@@ -452,9 +452,15 @@ const CALLS_OFF = new RegExp(String.raw`${OPENS_OFF}|\b${NEGATED_RUN}`, "i");
 const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:cancel (?:it|that|this|the (?:task|request|dispatch))\b|never\s*mind|nevermind|forget (?:it|that)|abort (?:it|that|this)\b|scrap (?:it|that)|call it off|${NEGATED_RUN})`, "i");
 const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 
+/** A declined start, and the filing order that can come with it: "don't start it, just add it" saves. */
+const DECLINED_START = /\b(?:don'?t|do not|never)\s+(?:run|start|dispatch|launch)\s+(?:it|that|this|these|them|anything|the task|a task)\b/gi;
+const FILES_INSTEAD = /\b(?:add|file|save|put|create|queue|shelve|park|log)\b/i;
+
 /** Whether a typed message withdraws the request: by any wording while one stands, else only when it opens with the cancellation. */
 export function callsOff(message: string, standing: boolean): boolean {
-  const own = withoutQuotedText(message);
+  const said = withoutQuotedText(message);
+  const rest = said.replace(DECLINED_START, " ");
+  const own = rest !== said && FILES_INSTEAD.test(rest) && startTimingFor(message) === "backlog" ? rest : said;
   return standing ? CALLS_OFF.test(own) || BARE_NO.test(own) : FIRST_OFF.test(own);
 }
 

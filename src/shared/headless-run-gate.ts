@@ -130,6 +130,9 @@ const REVISES = /\?|\b(?:but|instead|rather|except|however|actually|change|switc
 /** An order to trust, opening a clause: "trust it", "and trust the repo". "If I trust it" and "can you trust this" are not one. */
 const TRUST_ORDER = /(?:^|[,.;:!]|\band\b|\bthen\b)\s*(?:(?:please|also|go ahead and)\s+)*trust\s+(?:it|this|that|the|my|our)\b/i;
 
+/** Where the order to trust ends and another begins: "trust backend and run the frontend task". */
+const NEXT_ORDER = /\b(?:and|then|but)\s+(?:(?:also|please|then)\s+)*(?:run|start|launch|dispatch|kick|spin|fire|send|hand|file|add|create|save|put|open|make|queue|fix)\b/i;
+
 /** A reply that holds the work back agrees to nothing, whatever else it says. */
 const HOLDS_BACK = /\b(?:don'?t|do not|stop|cancel|abort|never\s*mind|hold off|not yet)\b/i;
 /** A condition or delay on an order to trust: "trust it after I inspect it" grants nothing yet. */
@@ -167,8 +170,8 @@ export function approvesTrust(message: string, asked: string | null = null, repo
   // A trust question about another repository is what this reply answers.
   if (question && !named) return false;
   if (TRUST_ORDER.test(text)) {
-    // What an order names as its object, up to the end of its clause.
-    const objects = [...text.matchAll(/\btrust\b([^,;.!\n]*)/gi)].map((match) => match[1]!);
+    // What an order names as its object, up to the end of its clause or the next order.
+    const objects = [...text.matchAll(/\btrust\b([^,;.!\n]*)/gi)].map((match) => match[1]!.split(NEXT_ORDER)[0]!);
     if (objects.some((object) => another(object) && !names(object, repoName))) return false;
     return !text.split(/(?<=[.!])\s+|\n+/).some((sentence) => /\btrust/i.test(sentence) && CONDITIONAL.test(sentence));
   }

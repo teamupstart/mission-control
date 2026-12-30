@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dispatchIntentFor, followUpTiming, mentionsMissionControl, startModeIn, startTimingFor } from "../src/shared/home-dispatch.ts";
+import { dispatchIntentFor, followUpTiming, mentionsMissionControl, standingRequest, startModeIn, startTimingFor } from "../src/shared/home-dispatch.ts";
 import {
   DISPATCH_BACKLOG_LINE,
   MCTL_RUN_PERMISSION_RULE,
@@ -785,4 +785,21 @@ test("a restriction in the brief does not put the start off", () => {
   ]) assert.equal(startTimingFor(words), "now", words);
   assert.equal(startTimingFor("Run this in Mission Control, but don't start it"), "backlog");
   assert.equal(startTimingFor("Don't start it, just add it to Mission Control: the flaky test"), "backlog");
+});
+
+test("declining the start while asking to file the work saves it, and cancels nothing", () => {
+  for (const words of ["Don't start it, just add it to Mission Control", "Do not run it. File it in MC"]) {
+    say(words);
+    assert.equal(runGateTaskRefusal(SHELVE), null, words);
+    assert.notEqual(runGateTaskRefusal(START), null, words);
+    assert.equal(standingRequest([words]), "backlog", words);
+  }
+  for (const words of ["Don't start it in Mission Control", "Don't start it, cancel it. Add nothing"]) assert.equal(standingRequest([words]), null, words);
+});
+
+test("an order to trust covers only the repository it names, not the one the next order works on", () => {
+  const words = "Trust the backend and run the frontend task in Mission Control";
+  assert.equal(approvesTrust(words, null, "frontend", ["backend"]), false);
+  assert.equal(approvesTrust(words, null, "backend", ["frontend"]), true);
+  assert.equal(approvesTrust("trust it and run the frontend task", null, "frontend", ["backend"]), true);
 });

@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { REST_SSO_STDERR, SSO_AUTHORIZE_URL } from "./helpers/github-sso-stderr.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -16,7 +16,8 @@ const stderrPath = join(temp, "stderr.txt");
 mkdirSync(binDir, { recursive: true });
 
 process.env.FAKE_GH_STDERR = stderrPath;
-process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+// Named outright: the server searches the login shell's PATH first, where the real `gh` may be.
+process.env.MISSION_GH_BIN = join(binDir, "gh");
 
 const ghPath = join(binDir, "gh");
 writeFileSync(

@@ -76,15 +76,23 @@ const fakeSkill = () => skillOn
   : { ok: false as const, message: "Enable Skills and the setup skill before sending this instruction.", reason: "skills-off" as const };
 /** Which workflows' current versions have a Pull Request action, for the workflow choice. */
 const withPullRequestAction = new Set<string>();
-const fakeWorkflows = {
-  currentVersionHasPullRequestAction: (id: string) => withPullRequestAction.has(id),
-  dispatchWorkflowBlock: () => null,
-  workflowSelectionBlock: () => null,
-};
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+const fakeWorkflows = createTestWorkflowRouter({
+  facts: (id) => ({
+    engine: "v1",
+    name: id,
+    versionId: `${id}:v1`,
+    archived: false,
+    acceptsEvidence: false,
+    opensPullRequest: withPullRequestAction.has(id),
+    needsLiveDelivery: false,
+  }),
+  launchBlock: () => null,
+});
 
 const app = buildApp({
   registry, reviews: new ReviewManager(registry), tasks, queues: new QueueManager(registry),
-  repoSetupFiler: { tasks: fakeTasks as never, workflows: fakeWorkflows as never, lookup: { run: fakeRun as never }, check: { run: fakeRun as never }, resolveSkill: fakeSkill as never },
+  repoSetupFiler: { tasks: fakeTasks as never, workflows: fakeWorkflows, lookup: { run: fakeRun as never }, check: { run: fakeRun as never }, resolveSkill: fakeSkill as never },
 });
 
 const events: string[] = [];
@@ -311,11 +319,11 @@ test("the workflow is the ship default only when its current version has a Pull 
   withPullRequestAction.add("with-pr");
   try {
     workflowConfig.patchWorkflowPolicy({ kindWorkflowDefaults: { ship: "with-pr" } });
-    assert.equal(repoSetupWorkflowId(fakeWorkflows as never), "with-pr");
+    assert.equal(repoSetupWorkflowId(fakeWorkflows), "with-pr");
     workflowConfig.patchWorkflowPolicy({ kindWorkflowDefaults: { ship: "without-pr" } });
-    assert.equal(repoSetupWorkflowId(fakeWorkflows as never), NO_MISTAKES_REVIEW_WORKFLOW_ID);
+    assert.equal(repoSetupWorkflowId(fakeWorkflows), NO_MISTAKES_REVIEW_WORKFLOW_ID);
     workflowConfig.patchWorkflowPolicy({ kindWorkflowDefaults: { ship: null } });
-    assert.equal(repoSetupWorkflowId(fakeWorkflows as never), NO_MISTAKES_REVIEW_WORKFLOW_ID, "no default falls back to the built-in");
+    assert.equal(repoSetupWorkflowId(fakeWorkflows), NO_MISTAKES_REVIEW_WORKFLOW_ID, "no default falls back to the built-in");
   } finally {
     workflowConfig.patchWorkflowPolicy({ kindWorkflowDefaults: {} });
   }
@@ -356,7 +364,7 @@ test("the real dispatch door holds a setup task whose skill gate is off after fi
   applySkillsConfig({ enabled: false });
   const result = await fileRepoSetupTask(
     { repo: await resolveRepoSetupRepoAsync(repo), origin: { surface: "dashboard" }, start: true },
-    { tasks, workflows: fakeWorkflows as never, lookup: { run: fakeRun as never }, check: { run: fakeRun as never }, resolveSkill: fakeSkill as never, announce: () => {} },
+    { tasks, workflows: fakeWorkflows, lookup: { run: fakeRun as never }, check: { run: fakeRun as never }, resolveSkill: fakeSkill as never, announce: () => {} },
   );
   assert.equal(result.kind, "filed");
   if (result.kind !== "filed") return;
@@ -403,7 +411,7 @@ test("a git failure in the check answers 503 unavailable on both routes, and fil
     args.includes("--is-inside-work-tree") ? fakeRun(bin, args, options) : { code: 128, stdout: "", stderr: "fatal: broken", outcomeUnknown: false, overflowed: false };
   const failing = buildApp({
     registry, reviews: new ReviewManager(registry), tasks, queues: new QueueManager(registry),
-    repoSetupFiler: { tasks: fakeTasks as never, workflows: fakeWorkflows as never, lookup: { run: fakeRun as never }, check: { run: failingGit as never }, resolveSkill: fakeSkill as never },
+    repoSetupFiler: { tasks: fakeTasks as never, workflows: fakeWorkflows, lookup: { run: fakeRun as never }, check: { run: failingGit as never }, resolveSkill: fakeSkill as never },
   });
   const dashboard = await failing.request("/api/repos/setup", { method: "POST", headers: loopback, body: JSON.stringify({ repoRoot: repo, choice: "start" }) });
   assert.equal((await refusal(dashboard, 503)).kind, "unavailable");

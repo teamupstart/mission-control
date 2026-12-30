@@ -569,7 +569,7 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 });
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
-  // R24: Decisions, Questions from agents, Workflow library approvals, Workflow runs, Session control requests, Parked on a menu, Pipeline lifecycle, Pipeline halts,
+  // R24: Decisions, Questions from agents, Workflow cards, Workflow runs, Session control requests, Parked on a menu, Pipeline lifecycle, Pipeline halts,
   // Waiting on you, Stuck, Did not fit, Stuck finalizations, Worktree cleanup, System alerts, Did not start, Replies, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",

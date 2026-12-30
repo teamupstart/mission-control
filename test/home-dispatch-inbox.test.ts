@@ -32,6 +32,7 @@ const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.t
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
 const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
 const { LADDER_NODE, attempt, ladderDetail } = await import("./helpers/workflow-ladder.ts");
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -50,6 +51,7 @@ const fakeWorkflows = {
 };
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
+  workflowRouter: createTestWorkflowRouter({ runs: () => fakeRuns as never }),
   workflows: fakeWorkflows as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
@@ -970,7 +972,7 @@ test("the compact Inbox renders a recorded CodeRabbit error and its safe cause",
 
 test("the global block counts a task with several pending requests as one waiting task", async () => {
   const h = await homeIn("global-many");
-  const deps = { registry, workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null } as never };
+  const deps = { registry, workflowRouter: createTestWorkflowRouter() };
   const globalNow = () => globalOf(buildInbox(deps, { caller: { surface: "cli", repoRoot: null }, sessionId: null, allRepos: true }));
   const waitingBefore = globalNow().waiting;
   const now = Date.now();

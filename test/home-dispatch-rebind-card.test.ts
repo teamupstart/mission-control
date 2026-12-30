@@ -160,7 +160,8 @@ test("with headless mode off the card is what it always was, and the reason is s
   setHeadless(false);
   rebind(spent);
   // The routes answer 404 with the flag off, but `mctl` and the banner still build the inbox.
-  const inbox = buildInbox({ registry, workflows }, { caller: { surface: "home-session", sessionId: h.sessionId, repoRoot: h.repo }, sessionId: h.sessionId, allRepos: false });
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+  const inbox = buildInbox({ registry, workflows, workflowRouter: testRouterForManager(workflows, registry) }, { caller: { surface: "home-session", sessionId: h.sessionId, repoRoot: h.repo }, sessionId: h.sessionId, allRepos: false });
   const item = inbox.items.find((i) => i.taskId === spent.taskId) as unknown as Item;
   assert.equal(item.run?.status, "cancelled");
   assert.equal(item.run?.rounds, undefined);
@@ -285,7 +286,8 @@ test("with headless mode off a completed check that failed still reads as passed
   Object.assign(row, { id: "attempt-fail-off", submission_id: submission.id, node_id: "lint", state: "completed", verdict_json: JSON.stringify({ verdict: "fail" }) });
   d.prepare("INSERT INTO workflow_node_attempts (" + Object.keys(row).join(", ") + ") VALUES (" + Object.keys(row).map(() => "?").join(", ") + ")").run(...Object.values(row));
   setHeadless(false);
-  const inbox = buildInbox({ registry, workflows }, { caller: { surface: "home-session", sessionId: h.sessionId, repoRoot: h.repo }, sessionId: h.sessionId, allRepos: false });
+  const { testRouterForManager } = await import("./helpers/workflow-engine-router.ts");
+  const inbox = buildInbox({ registry, workflows, workflowRouter: testRouterForManager(workflows, registry) }, { caller: { surface: "home-session", sessionId: h.sessionId, repoRoot: h.repo }, sessionId: h.sessionId, allRepos: false });
   const item = inbox.items.find((i) => i.taskId === spent.taskId) as unknown as Item;
   assert.deepEqual(item.run?.checks, [{ name: "lint", state: "passed" }]);
 });

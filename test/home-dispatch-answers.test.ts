@@ -33,11 +33,12 @@ const { PLAN_APPROVAL_DECISION } = await import("../src/shared/managed-plans.ts"
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
+const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
 const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
+  workflowRouter: createTestWorkflowRouter(),
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };

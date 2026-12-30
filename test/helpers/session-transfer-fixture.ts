@@ -17,6 +17,7 @@ import type { HandoffDeps } from "../../src/server/sdk/handoff.ts";
 import type { DiscoveredSession } from "../../src/server/discovery/correlate.ts";
 import { mkTask, mkMuxHandle } from "./session-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./workflow-run-intent.ts";
+import { testRouterForManager } from "./workflow-engine-router.ts";
 
 export function transferFixture(t: TestContext, options: { task?: boolean; workflows?: number; workflowOptions?: WorkflowManagerOptions;
   processSnapshot?: typeof import("../../src/server/discovery/processes.ts").listProcessesSnapshot } = {}) {
@@ -75,7 +76,7 @@ export function transferFixture(t: TestContext, options: { task?: boolean; workf
     return owner ? [{ ...common, pid: owner.pid, ppid: 1, startMs: owner.startMs },
       { ...common, pid: 100001, ppid: owner.pid, startMs: 100 }] : [];
   };
-  const transfers = new SessionTransferCoordinator(registry, { workflows, reviews,
+  const transfers = new SessionTransferCoordinator(registry, { workflows: testRouterForManager(workflows, registry), reviews,
     settleTask: (id) => tasks.settleAfterFailedHandoff(id), taskBlocked: (id) => tasks.taskCleanupIsReserved(id),
     processes, processSnapshot: options.processSnapshot });
   transfers.start();

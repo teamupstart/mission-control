@@ -298,7 +298,7 @@ test("a merge during a runtime transfer holds completion until the questions can
   const filed = f.reviews.create(f.id, "input", "Filed?", "Filed?", decisions("Filed?"), { snoozable: true, waitMode: "message" });
   const transfer = reserveSessionTransfer({ sourceSessionId: f.id, noteKey: f.id, taskId: null,
     facts: { agent: "claude", nativeId: f.id, sourceName: "Transfer", sourceRuntime: "sdk", sourceEpisodeId: null,
-      cwd: `/repo/${f.id}`, repoRoot: null, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: "/unused",
+      cwd: `/repo/${f.id}`, repoRoot: null, taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: "/unused",
       leaseId: "unused", backend: null, home: null, sourceStopped: true, stopStarted: true, sourceProcess: null,
       launchAt: null, launchOutcome: "refused", canEnd: false } });
 

@@ -358,6 +358,9 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   (`WORKFLOW_RUN_STATUSES`, `WORKFLOW_NODE_ATTEMPT_STATES`, `WORKFLOW_DELIVERY_KINDS`) -
   these are `workflow_runs.status`, `workflow_node_attempts.state` and
   `workflow_deliveries.kind` on operators' machines
+- Every list in `src/shared/workflow-v2/lists.ts` and the card choices in `cards.ts` beside it -
+  these are V2's run states, results, cards, messages, waits and evidence kinds in the
+  `workflow2_*` tables
 - SessionAction wait reasons and block codes (`SESSION_ACTION_WAIT_REASONS`,
   `SESSION_ACTION_BLOCK_CODES`) - these reach a waiting attempt's `output_json`. Each one is a
   `Record` key in `src/web/workflows/run-model.ts`, so adding one fails typecheck until
@@ -1978,3 +1981,25 @@ from an earlier daemon are history until the current process completes a provide
 The Shipping setting is the only source grant. Foreman consent and workflow ownership govern
 messaging; existing merge gates govern merge. Adding a CodeRabbit status must never synthesize
 an Inspector clean review or change those gates. A missing or invalid saved record is unknown.
+
+## Workflow engine boundary
+
+Callers outside `src/server/workflows/` must ask `WorkflowEngineRouter` (`src/server/workflow-engines/`)
+or read the shared SQL views (`workflow_owners`, `workflow_open_runs`), never import V1's
+`WorkflowManager` or `WorkflowStore` or query V1's binding/run/delivery/submission/attempt tables
+directly. `test/workflow-engine-callers.test.ts` scans `src/server/` and fails on any new direct
+caller outside its documented short allowlist.
+
+`workflow_definitions.engine` (`'v1'` or `'v2'`, defaulting to `'v1'`) and `copied_from` travel as
+optional fields on `WorkflowDefinition` (and `engine` on `WorkflowSummary`) and carry defaults in
+`SettingsBackupWorkflowDefinitionSchema` so older wire payloads and pre-195 backups keep parsing.
+Workflow name uniqueness is scoped to `(engine, normalized_name)` across SQLite, store create/rename,
+settings restore collision checks, `workflowsForDisplay`, and `nextWorkflowName`.
+
+Every `WorkflowEnginePort` implementation must pass the shared contract suite in
+`test/helpers/workflow-engine-port.ts`. Per-engine Registry collections (`initializeWorkflowRuns`,
+`initializeWorkflowBindings`, `registerWorkflowReset`) must keep engines isolated while exposing one
+joined fleet stream.
+
+V1-only routes live in `src/server/workflows/routes.ts`. `buildApp` keeps `workflows?: WorkflowManager`
+working by wrapping it in a `WorkflowEngineRouter` when `workflowRouter` is omitted.

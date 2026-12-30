@@ -431,6 +431,8 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
       name: source.name,
       normalizedName: normalizeWorkflowName(source.name),
       description: source.description,
+      engine: "v1",
+      copiedFrom: null,
       draft: graphs[graphs.length - 1]!,
       completionPolicy: current.completionPolicy,
       resumptionPolicy: current.resumptionPolicy,

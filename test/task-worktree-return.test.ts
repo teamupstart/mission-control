@@ -288,7 +288,7 @@ test("hidden discoveries, launch reservations, dormant SDK owners and check leas
     facts: {
       agent: "claude", nativeId: "test", sourceName: "Resume", sourceRuntime: "sdk",
       sourceEpisodeId: null, cwd: join(w.path, "resume"), repoRoot: w.primary.repoRoot,
-      taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: home, leaseId: "transfer",
+      taskIdentity: null, taskEpisodeId: null, pinnedBindings: [], leaseRoot: home, leaseId: "transfer",
       backend: null, home: null, sourceStopped: false, stopStarted: false,
       sourceProcess: null, launchAt: null, launchOutcome: "not_started", canEnd: false,
     },

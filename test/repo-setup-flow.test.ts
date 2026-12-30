@@ -102,12 +102,24 @@ test("one Start files a setup task that runs the setup skill and ends in a draft
   dispatcherDeps.repoSetupRecheck = (task: Parameters<typeof guards.repoSetupLaunchRecheck>[0]) => guards.repoSetupLaunchRecheck(task, { run: run as never });
   dispatcherDeps.resolveBases = (repos: Parameters<typeof resolveTaskBases>[0], pinned: string | null) =>
     resolveTaskBases(repos, pinned, async (root) => gitIn(root, "rev-parse", "HEAD").trim());
-  const workflows = { currentVersionHasPullRequestAction: () => true, dispatchWorkflowBlock: () => null, workflowSelectionBlock: () => null };
+  const { createTestWorkflowRouter } = await import("./helpers/workflow-engine-router.ts");
+  const workflows = createTestWorkflowRouter({
+    facts: (id) => ({
+      engine: "v1",
+      name: id,
+      versionId: `${id}:v1`,
+      archived: false,
+      acceptsEvidence: false,
+      opensPullRequest: true,
+      needsLiveDelivery: false,
+    }),
+    launchBlock: () => null,
+  });
   const changed: string[] = [];
   registry.subscribe((event) => { if (event.type === "repo_setup_changed") changed.push(event.repoRoot); });
   const app = buildApp({
     registry, reviews: new ReviewManager(registry), tasks, queues: new QueueManager(registry),
-    repoSetupFiler: { workflows: workflows as never, lookup: { run: run as never } },
+    repoSetupFiler: { workflows, lookup: { run: run as never } },
   });
 
   // 1. Start, from the dashboard.

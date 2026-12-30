@@ -7,6 +7,7 @@
 // agent are never told two different things about one choice.
 
 import { isFiledGate } from "./async-input.ts";
+import { isWorkflowRunCard } from "./workflow-v2/cards.ts";
 import type { PlanDecisionOption, ReviewItem, ReviewSnooze, ReviewSnoozeMode } from "./types.ts";
 
 const MINUTE = 60_000;
@@ -56,14 +57,18 @@ export function snoozesPlan(review: Pick<ReviewItem, "kind">): boolean {
  * The asks "Remind me later" can park, whatever their status: a `request_input` question
  * (`snoozable`), and a filed plan form (`isFiledGate`).
  *
+ * A V2 run's card can too: the run waits, and no agent is told anything.
+ *
  * A plan form that waits inside its call never can. Its agent is blocked in that call and nothing
  * else can reach it: snoozing would have to return the call, after which the form would no longer
  * hold completion (`questionHoldsCompletion` covers filed forms only), and a session that cannot
  * receive a message could never be told the answer. A filed form's call already returned, so a
  * snooze changes nothing for its agent, only when the operator is asked.
  */
-export function snoozableAsk(review: Pick<ReviewItem, "kind" | "snoozable" | "waitMode">): boolean {
-  return review.snoozable === true || isFiledGate(review);
+export function snoozableAsk(
+  review: Pick<ReviewItem, "kind" | "snoozable" | "waitMode"> & Partial<Pick<ReviewItem, "decisions">>,
+): boolean {
+  return review.snoozable === true || isFiledGate(review) || isWorkflowRunCard(review);
 }
 
 /** Whether this ask offers "Remind me later" right now. */
@@ -78,7 +83,7 @@ export function canSnoozeReview(review: ReviewItem): boolean {
  * options can stand as a provisional answer, and its first decision speaks for none of the others.
  */
 export function provisionalOptions(review: Pick<ReviewItem, "decisions" | "kind">): readonly PlanDecisionOption[] {
-  if (snoozesPlan(review)) return [];
+  if (snoozesPlan(review) || isWorkflowRunCard(review)) return [];
   return review.decisions?.[0]?.options ?? [];
 }
 
@@ -88,6 +93,9 @@ export function provisionalOptions(review: Pick<ReviewItem, "decisions" | "kind"
  * receipt already told it, so choosing it sends the agent nothing.
  */
 export const PLAN_SNOOZE_MEANWHILE = "Do only read-only preparation and hold everything that depends on the plan";
+
+/** What happens while a V2 run's card is snoozed. No agent asked it, so none is told anything. */
+export const RUN_SNOOZE_MEANWHILE = "The run waits for your answer";
 
 /** Why a `meanwhile` cannot apply to this question, or null when it can. */
 export function snoozeMeanwhileProblem(
@@ -141,6 +149,7 @@ export function snoozeMeanwhileLabel(
 ): string {
   // First: a plan form's one mode is hold, whatever `instructed` says, and never reads "Keep doing what it said".
   if (snoozesPlan(review)) return PLAN_SNOOZE_MEANWHILE;
+  if (isWorkflowRunCard(review)) return RUN_SNOOZE_MEANWHILE;
   const label = snooze.mode === "option" ? optionLabel(review, snooze.optionId) : null;
   if (label) return `Go with "${label}" for now`;
   if (snooze.mode === "hold") return "Hold work that depends on this";
@@ -162,6 +171,7 @@ export function snoozeMeanwhileSince(
   if (snoozesPlan(review)) {
     return "The plan is still not approved. Its agent was told so when you snoozed it, and to do only read-only preparation until you decide.";
   }
+  if (isWorkflowRunCard(review)) return "The run has waited for your answer.";
   const label = snooze.mode === "option" ? optionLabel(review, snooze.optionId) : null;
   if (label) return `The agent has kept working with "${label}" as a provisional answer.`;
   if (snooze.mode === "hold") return "The agent has held the work that depends on this and carried on with the rest.";

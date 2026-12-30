@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>221</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>228</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -713,6 +713,19 @@ LIMIT 20;
                 <div class="table-row"><code>gemini_recovery_note_evidence</code><p>Durable transcript-boundary and native turn provenance for Gemini workflow recovery notes, keyed by delivery id and stable session note key so workflow capture keeps attributing daemon-authored recovery notes after a daemon restart.</p></div>
                 <div class="table-row"><code>workflow_binding_claims</code><p>Idempotent external-orchestrator ownership of a workflow binding.</p></div>
                 <div class="table-row"><code>workflow_check_leases</code><p>The durable owner and cleanup state of a worktree held by a workflow Check node.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Workflows V2</strong><span>7 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>workflow2_bindings</code><p>A V2 workflow bound to one conversation: its version, start and delivery modes, limits, and work submitted before a run could take it. One active binding per task and per conversation.</p></div>
+                <div class="table-row"><code>workflow2_runs</code><p>One review of a binding's work: its state and result, the current round, the judges and their limits, and the inbox card it is waiting on. One open run per binding.</p></div>
+                <div class="table-row"><code>workflow2_rounds</code><p>One submission of a run: the session's summary, the request the judges read, and the copy taken of each repository.</p></div>
+                <div class="table-row"><code>workflow2_results</code><p>What one judge said in one round: its outcome, findings, tries, model, and the round a kept pass came from.</p></div>
+                <div class="table-row"><code>workflow2_evidence</code><p>Files, images and command output a session attached to its work. The bodies are files under the state directory; the row holds the path and digest.</p></div>
+                <div class="table-row"><code>workflow2_messages</code><p>Text for the session, written before it is typed, with its delivery state and fingerprint so it never becomes the task's request.</p></div>
+                <div class="table-row"><code>workflow2_events</code><p>The run page's timeline, one line per thing that happened.</p></div>
               </div>
             </details>
 

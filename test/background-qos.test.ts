@@ -361,7 +361,13 @@ test("spawnCheckProcess executes, propagates exit codes, and cleans up its proce
     env: { PATH: process.env.PATH ?? "" },
     timeoutMs: 20_000,
   });
-  assert.deepEqual(ok.result, { kind: "exited", exitCode: 3, output: "check-ok", truncatedBytes: 0 });
+  assert.equal(ok.result.kind, "exited");
+  const { scheduling, ...result } = ok.result;
+  assert.deepEqual(result, { kind: "exited", exitCode: 3, output: "check-ok", truncatedBytes: 0 });
+  if (process.platform === "darwin") {
+    const policy = isBackgroundQosAvailable({ tier: "utility" }) ? "utility" : "direct";
+    assert.ok(scheduling?.startsWith(`macOS ${policy} launch, supervisor priority `));
+  } else assert.equal(scheduling, undefined);
   assert.equal(ok.emptiness, "empty");
   assert.ok(ok.supervisor);
   assert.equal(checkGroupAnswers(ok.supervisor.pid), false);
@@ -453,5 +459,39 @@ test(
       [MACOS_TASKPOLICY_PATH, "-c", "utility", "--", process.execPath, "-e"]);
     assert.equal(check.result.exitCode, 0);
     assert.equal(check.result.output.trim().split(":")[1], inherited);
+  },
+);
+
+test(
+  "macOS repository providers stay background and command checks honor the scheduling opt-out",
+  { skip: process.platform !== "darwin" || !existsSync("/usr/bin/python3") },
+  async (t) => {
+    const dir = tempDir("mission-qos-check-darwin-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const direct = spawnSync("/usr/bin/python3", ["-c", PYTHON_DARWIN_BG_SCRIPT, "0"], { encoding: "utf8" });
+    assert.equal(direct.status, 0, direct.stderr);
+    const inherited = direct.stdout.trim().split(":")[1];
+
+    async function probe(purpose: "command" | "repository-provider", disabled: boolean) {
+      return withProcessEnv({ [BACKGROUND_QOS_DISABLE_ENV]: disabled ? "1" : "0" }, async () => {
+        const check = await spawnCheckProcess({
+          attemptId: `darwin-qos-${purpose}-${disabled}-${process.pid}`,
+          purpose,
+          command: ["/usr/bin/python3", "-c", PYTHON_DARWIN_BG_SCRIPT, "3"],
+          cwd: dir,
+          env: { PATH: process.env.PATH ?? "" },
+          timeoutMs: 20_000,
+        });
+        assert.equal(check.emptiness, "empty");
+        assert.equal(check.result.kind, "exited");
+        assert.equal(check.result.exitCode, 3);
+        const expected = purpose === "repository-provider" && isBackgroundQosAvailable() ? "1" : inherited;
+        assert.equal(check.result.output.trim().split(":")[1], expected);
+        return check.result.scheduling;
+      });
+    }
+
+    assert.match(await probe("command", true) ?? "", /macOS direct launch/);
+    assert.equal(await probe("repository-provider", false), undefined);
   },
 );

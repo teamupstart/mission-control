@@ -1,0 +1,395 @@
+import { sessionIntentMatches } from "@shared/goal.ts";
+import { samePlanPublicationContext, type PlanPublicationContext } from "@shared/plan-publication.ts";
+import type { WorkflowGateStanding } from "@shared/shipping.ts";
+import type { Session } from "@shared/types.ts";
+import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
+import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
+import {
+  workflowEngineOf, type WorkflowCompletionClaim, type WorkflowCompletionClaimResult, type WorkflowRunSummary,
+} from "@shared/workflow.ts";
+import { getInspectorPr } from "../db.ts";
+import { parsePrUrl } from "../inspector/github.ts";
+import type { ReviewScheduler } from "../llm/review-scheduler.ts";
+import { noteKeyFor, type Registry } from "../registry.ts";
+import type { ReviewManager } from "../reviews.ts";
+import {
+  IntentProposalOpenError, type PinnedBinding, type WorkflowEnginePort, type WorkflowFacts, type WorkflowMovePort,
+  type WorkflowOwnership, type WorkflowPullRequestPort, type WorkflowRuntimeMutation,
+} from "../workflow-engines/port.ts";
+import { V2Bindings } from "./bindings.ts";
+import { cleanUp } from "./cleanup.ts";
+import { createCopies } from "./copy.ts";
+import { V2Engine, type EngineDeps } from "./engine.ts";
+import { V2Evidence } from "./evidence.ts";
+import { V2Files } from "./files.ts";
+import { WorkflowImageEvidenceError, type WorkflowLibrary } from "./library.ts";
+import { createJudge } from "./members/judge.ts";
+import type { Inject } from "./messages.ts";
+import { createRequestReader } from "./request.ts";
+import { V2Store, type BindingRow, type RunRow } from "./store.ts";
+import { V2_TIMES } from "./times.ts";
+import { bindingState, bindingSummary } from "./view.ts";
+
+// V2 behind the router both engines share (phased-plan.md, section 5.1). What isn't built yet
+// answers with its line in `doors.ts`.
+
+export interface WorkflowsV2Options {
+  registry: Registry;
+  reviews: Pick<ReviewManager, "create" | "closeSuperseded">;
+  workflows: WorkflowLibrary;
+  schedule: ReviewScheduler;
+  inject: Inject;
+  canBindSession?: (sessionId: string) => string | null | undefined;
+  /** Answers about pull request text as for a session without a workflow, until V2 writes its own. */
+  pullRequests: WorkflowPullRequestPort;
+  /** Tests put their own judge, copies, clock or store here. */
+  parts?: Partial<Pick<EngineDeps, "store" | "files" | "takeCopy" | "readRequest" | "members" | "now" | "skipPassedJudges">>;
+}
+
+export class WorkflowsV2 implements WorkflowEnginePort {
+  readonly engine = "v2" as const;
+  readonly run: V2Engine;
+  readonly bound: V2Bindings;
+  readonly files: V2Files;
+  readonly move: WorkflowMovePort;
+  readonly pullRequests: WorkflowPullRequestPort;
+  private readonly registry: Registry;
+  private readonly workflows: WorkflowLibrary;
+  private stopWatching: Array<() => void> = [];
+
+  constructor(options: WorkflowsV2Options) {
+    const { registry, workflows, parts = {} } = options;
+    this.registry = registry;
+    this.workflows = workflows;
+    const store = parts.store ?? new V2Store();
+    this.files = parts.files ?? new V2Files();
+    const evidence = new V2Evidence(store, this.files, parts.now);
+    this.run = new V2Engine({
+      registry, reviews: options.reviews, store, workflows, evidence, files: this.files, inject: options.inject,
+      takeCopy: parts.takeCopy ?? createCopies({ registry, files: this.files }),
+      readRequest: parts.readRequest ?? createRequestReader(registry),
+      members: parts.members ?? { judge: createJudge({ store, evidence, files: this.files, schedule: options.schedule }) },
+      now: parts.now,
+      skipPassedJudges: parts.skipPassedJudges,
+    });
+    this.bound = new V2Bindings({ engine: this.run, canBindSession: options.canBindSession });
+    this.run.publishBinding = (bindingId) => this.bound.publish(bindingId);
+    this.pullRequests = options.pullRequests;
+    this.move = {
+      pinned: (noteKey): PinnedBinding[] => {
+        const binding = this.store.activeBindingFor(noteKey);
+        return binding ? [this.pin(binding)] : [];
+      },
+      unchanged: (noteKey, pinned) => {
+        const now = this.move.pinned(noteKey);
+        return now.length === pinned.length && now.every((item, index) =>
+          item.bindingId === pinned[index]!.bindingId && item.revision === pinned[index]!.revision);
+      },
+      messageInFlight: (noteKey) => {
+        const binding = this.store.activeBindingFor(noteKey);
+        return binding !== null && this.run.messages.typingInto(binding.id);
+      },
+      beforeMove: () => Promise.resolve(),
+      // Moving on purpose is refused before it gets here. A conversation that comes back in
+      // another process still keeps its workflow.
+      move: (_from, to) => () => this.bound.follow(to),
+      abandon: () => {},
+    };
+  }
+
+  private get store(): V2Store { return this.run.store; }
+
+  private pin(binding: BindingRow): PinnedBinding {
+    return { engine: "v2", bindingId: binding.id, revision: `${binding.workflowVersionId}:${binding.sessionId ?? ""}`, sessionId: binding.sessionId };
+  }
+
+  setOtherEngineOwnershipCheck(check: (noteKey: string) => boolean): void {
+    this.bound.ownedElsewhere = check;
+  }
+
+  // ---- starting and stopping ----
+
+  start(): void {
+    if (this.stopWatching.length > 0) return;
+    const { registry, store } = this;
+    this.run.messages.recover();
+    registry.initializeWorkflowRuns("v2", store.allRuns().map((run) => this.run.summary(run)));
+    registry.initializeWorkflowBindings("v2", this.bindingSummaries());
+    registry.registerWorkflowReset("v2", (noteKey) => this.bound.reset(noteKey), (noteKey) => this.resetBlocker(noteKey));
+    this.stopWatching.push(registry.subscribe((event) => {
+      switch (event.type) {
+        case "session_upsert": return this.bound.follow(event.session);
+        case "session_remove": return this.bound.left(event.id);
+        case "task_upsert": return this.bound.taskEnded(event.task);
+        case "task_remove": return this.bound.taskEnded({ id: event.id, status: "cancelled" });
+        default:
+      }
+    }));
+    // Nothing is judged, typed or ended before the sessions are known again.
+    this.stopWatching.push(registry.onSessionsObserved(() => {
+      this.bound.reconcile();
+      this.run.sweep();
+      this.every(V2_TIMES.sweep(), () => this.run.sweep());
+      this.every(V2_TIMES.cleanup(), () => {
+        void cleanUp(this.run, this.files).catch((error: unknown) => console.error("workflows v2: cleanup failed", error));
+      });
+    }));
+  }
+
+  private every(ms: number, work: () => void): void {
+    const timer = setInterval(work, ms);
+    timer.unref();
+    this.stopWatching.push(() => clearInterval(timer));
+  }
+
+  async stop(): Promise<void> {
+    for (const stop of this.stopWatching.splice(0)) stop();
+    await this.run.stop();
+  }
+
+  hasInFlightWork(): boolean {
+    return this.run.busy();
+  }
+
+  /** A stored file this run's page may show: one of its diffs, or something attached to it. */
+  fileOf(runId: string, key: string): { data: Buffer; mime: string } | null {
+    const details = this.run.details(runId);
+    if (!details) return null;
+    const item = details.evidence.find((row) => row.fileKey === key);
+    const diff = details.rounds.some((round) => round.copies.some((copy) => copy.diffKey === key));
+    const data = item || diff ? this.files.read(key) : null;
+    return data && { data, mime: item?.mime ?? "text/plain" };
+  }
+
+  /** A run as its session reads it: where it stands, and its findings without anything cut. */
+  readForSession(runId: string): { noteKey: string; run: object } | null {
+    const details = this.run.details(runId);
+    const binding = details && this.store.bindings.get(details.binding.id);
+    if (!details || !binding) return null;
+    const { summary, state, result, sentence, notes, evidence, card } = details;
+    return {
+      noteKey: binding.noteKey,
+      run: {
+        engine: "v2", runId, workflow: summary.workflowName, round: details.rounds[0]?.round ?? null, state, result, sentence, notes,
+        findings: this.run.findingsText(runId),
+        evidence: evidence.map((item) => ({ item: item.label, caption: item.caption, dropped: item.dropped })),
+        waitingForOperator: card !== null,
+      },
+    };
+  }
+
+  // ---- by workflow ----
+
+  facts(workflowId: string): WorkflowFacts | null {
+    const workflow = this.workflows.getWorkflow(workflowId);
+    if (!workflow || workflowEngineOf(workflow) !== "v2") return null;
+    const version = workflow.currentVersionId ? this.workflows.getWorkflowVersionById(workflow.currentVersionId) : null;
+    return {
+      engine: "v2",
+      name: workflow.name,
+      versionId: workflow.currentVersionId,
+      archived: workflow.archivedAt !== null,
+      // Evidence comes with `submit_work`, so the tool V1's evidence needs isn't offered.
+      acceptsEvidence: false,
+      opensPullRequest: false,
+      needsLiveDelivery: version?.bindingDefaults.deliveryMode === "live",
+    };
+  }
+
+  launchBlock(workflowId: string) {
+    const closed = v2DoorClosed("taskLaunch");
+    if (closed) return { message: closed };
+    return this.facts(workflowId)?.versionId ? null : { message: "Choose a workflow with a published version" };
+  }
+
+  // ---- by binding ----
+
+  bind(input: Parameters<WorkflowEnginePort["bind"]>[0]) { return this.bound.create(input); }
+  updateBinding(id: string, input: Parameters<WorkflowEnginePort["updateBinding"]>[1]) { return this.bound.update(id, input); }
+  unbind(id: string) { return this.bound.remove(id); }
+  bindings() { return this.store.activeBindings().map((binding) => this.bound.wire(binding)); }
+
+  bindingSummaries() {
+    return this.store.activeBindings().map((binding) =>
+      bindingSummary(binding, this.store.latestRunOf(binding.id), this.run.named(binding.workflowVersionId)));
+  }
+
+  checkout(bindingId: string): string | null {
+    const binding = this.store.bindings.get(bindingId);
+    return binding && (this.run.sessionOf(binding)?.cwd ?? binding.sessionCwd);
+  }
+
+  // ---- by conversation ----
+
+  private stateOf(binding: BindingRow): "active" | "paused" {
+    return bindingState(binding, this.store.latestRunOf(binding.id)) === "active" ? "active" : "paused";
+  }
+
+  ownership(noteKey: string): WorkflowOwnership | null {
+    const binding = this.store.activeBindingFor(noteKey);
+    if (!binding) return null;
+    return {
+      engine: "v2",
+      bindingId: binding.id,
+      workflowId: this.run.named(binding.workflowVersionId).version?.workflowId ?? binding.workflowVersionId,
+      workflowVersionId: binding.workflowVersionId,
+      triggerMode: binding.triggerMode,
+      state: this.stateOf(binding),
+      acceptsEvidence: false,
+      ownSkillIds: [],
+    };
+  }
+
+  planOwner(of: { sessionId: string } | { taskId: string }): PlanPublicationContext {
+    if ("taskId" in of) {
+      const task = this.registry.getTask(of.taskId);
+      const episode = this.registry.workEpisodeForTask(of.taskId);
+      if (!task || !episode || task.sessionId !== episode.sessionId) {
+        return { owner: "unavailable", reason: "The planning task's work episode is unavailable" };
+      }
+      return this.planOwnerFor(episode.agentSessionId || episode.sessionId, task.workflowId);
+    }
+    const session = this.registry.getSession(of.sessionId);
+    if (!session || session.state === "exited") return { owner: "unavailable", reason: "The planning session is not live" };
+    return this.planOwnerFor(noteKeyFor(session), this.registry.taskForSession(session.id, session.cwd)?.workflowId);
+  }
+
+  private planOwnerFor(noteKey: string, taskWorkflowId: string | null | undefined): PlanPublicationContext {
+    const owner = this.ownership(noteKey);
+    if (owner?.state === "active") {
+      return {
+        owner: "workflow", engine: "v2", bindingId: owner.bindingId, workflowVersionId: owner.workflowVersionId, triggerMode: owner.triggerMode,
+      };
+    }
+    if (taskWorkflowId && !this.everBound(noteKey)) {
+      return { owner: "unavailable", reason: "The task selected a workflow but its binding has not been established" };
+    }
+    return { owner: "skill" };
+  }
+
+  private everBound(noteKey: string): boolean {
+    return this.store.bindings.first("note_key = ?", noteKey) !== null;
+  }
+
+  assignmentBlock(workflowId: string | null, session: Session): string | null {
+    const owner = this.ownership(noteKeyFor(session));
+    if (!owner || owner.state !== "active") return null;
+    if (owner.workflowId === workflowId && owner.triggerMode === "foreman_complete") return null;
+    return "This conversation already has a different active Workflow binding";
+  }
+
+  /**
+   * Foreman doesn't start V2's reviews: the session submits. A Foreman that asks anyway hears that
+   * the work is already claimed, so it neither starts a review nor opens a pull request.
+   */
+  async claimCompletion(sessionId: string, claim: WorkflowCompletionClaim): Promise<WorkflowCompletionClaimResult> {
+    const session = this.registry.getSession(sessionId);
+    if (!session || session.state === "exited") throw new Error("The completion target session is not live");
+    const noteKey = noteKeyFor(session);
+    const card = this.registry.openIntentProposal(noteKey);
+    if (card) throw new IntentProposalOpenError(card.reviewId);
+    if ((claim.completionKind === "prompted" && !claim.expectedIntent)
+      || (claim.expectedIntent && !sessionIntentMatches(this.registry.getGoal(session.id), claim.expectedIntent))) {
+      throw new Error("Foreman completion intent is no longer current");
+    }
+    if (claim.expectedPlanPublication && !samePlanPublicationContext(claim.expectedPlanPublication, this.planOwner({ sessionId }))) {
+      throw new Error("Foreman plan publication ownership is no longer current");
+    }
+    const binding = this.store.activeBindingFor(noteKey);
+    if (!binding || this.stateOf(binding) !== "active") {
+      return { claimed: false, reason: binding || this.everBound(noteKey) ? "no_binding" : "manual_trigger" };
+    }
+    if (claim.completionKind === "prompted" && claim.expectedWorkCycle && claim.expectedIntent) {
+      this.registry.consumePromptedGeneration(session.id, {
+        logicalKey: claim.expectedWorkCycle.logicalKey,
+        generation: claim.expectedWorkCycle.generation,
+        expectedIntent: claim.expectedIntent,
+        ask: false,
+        directHandoff: null,
+        decision: { outcome: "workflow_claimed", summary: claim.summary, gaps: [] },
+      });
+    }
+    return { claimed: true, runId: this.store.latestRunOf(binding.id)?.id ?? binding.id, submissionId: null, state: "already_claimed" };
+  }
+
+  async stageEvidence(): Promise<never> {
+    throw new WorkflowImageEvidenceError("use_submit_work",
+      "This session's workflow takes evidence with your work. Call submit_work with a summary and your evidence instead.");
+  }
+
+  async registeredEvidence(sessionId: string) {
+    const session = this.registry.getSession(sessionId);
+    return session ? { generation: 0, images: [], artifacts: [], registrationEligible: false } : null;
+  }
+
+  /** V2 gives no instructions of its own yet, so no prompt is one of its steps. */
+  ownsLastPrompt(): boolean { return false; }
+
+  private resetBlocker(noteKey: string): string | null {
+    return this.move.messageInFlight(noteKey) ? "Mission Control is typing a message into this session. Try again in a moment." : null;
+  }
+
+  reset(noteKey: string, mode: "check" | "apply"): string | null {
+    if (mode === "check") return this.resetBlocker(noteKey);
+    this.bound.reset(noteKey);
+    return null;
+  }
+
+  goalAmendmentBlocked(noteKey: string): boolean {
+    const binding = this.store.activeBindingFor(noteKey);
+    return binding !== null && this.store.openRunOf(binding.id) !== null;
+  }
+
+  activeBindingIds(noteKey: string): string[] {
+    const owner = this.ownership(noteKey);
+    return owner?.state === "active" ? [owner.bindingId] : [];
+  }
+
+  // ---- by run or pull request ----
+
+  runs(filter?: { noteKey?: string; sessionId?: string }): WorkflowRunSummary[] {
+    const all = this.store.allRuns().map((run) => this.run.summary(run));
+    if (filter?.noteKey === undefined && filter?.sessionId === undefined) return all;
+    return all.filter((run) => (filter.noteKey !== undefined && run.noteKey === filter.noteKey)
+      || (filter.sessionId !== undefined && run.sessionId === filter.sessionId));
+  }
+
+  submittedSessions() { return []; }
+  repeatOffenders() { return []; }
+
+  cancel(runId: string): WorkflowRuntimeMutation<WorkflowRunSummary> {
+    const run = this.store.runs.get(runId);
+    if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    this.run.stopRun(runId, "You stopped it.");
+    return { ok: true, value: this.run.summary(this.store.runs.get(runId)!), idempotent: !v2RunIsOpen(run.state) };
+  }
+
+  async mergeGate(prKey: string): Promise<WorkflowGateStanding> {
+    let standing: WorkflowGateStanding = "none";
+    for (const binding of this.store.activeBindings()) {
+      const held = gateOf(binding, this.store.latestRunOf(binding.id));
+      if (held === "none" || (standing === "spent" && held === "spent") || !this.opened(binding, prKey)) continue;
+      if (held === "pending") return "pending";
+      standing = held;
+    }
+    return standing;
+  }
+
+  /** Whether this pull request came from the bound work: its run, its task, or its session. */
+  private opened(binding: BindingRow, prKey: string): boolean {
+    const task = this.run.taskOf(binding);
+    const urls = [
+      ...(this.store.latestRunOf(binding.id)?.prs.map((pr) => pr.url) ?? []),
+      task?.outcomeUrl, ...(task?.extraRepos.map((repo) => repo.prUrl) ?? []), this.run.sessionOf(binding)?.prUrl,
+    ];
+    if (urls.some((url) => url && parsePrUrl(url)?.key === prKey)) return true;
+    const adopted = getInspectorPr(prKey);
+    return adopted !== null && (adopted.noteKey === binding.noteKey || (binding.sessionId !== null && adopted.sessionId === binding.sessionId));
+  }
+}
+
+function gateOf(binding: BindingRow, latest: RunRow | null): WorkflowGateStanding {
+  if (!latest) return binding.triggerMode === "manual" ? "none" : "pending";
+  if (v2RunIsOpen(latest.state)) return "pending";
+  return latest.state === "stopped" ? "spent" : "none";
+}

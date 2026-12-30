@@ -1147,8 +1147,39 @@ test("a granted run is scoped to the grant's directory", async () => {
   assert.equal(lines(RUN_CWD)[0], realpathSync(dir));
 });
 
+test("a grant may reach further directories, on both transports", async () => {
+  const [dir, second] = [tempDir("llm-grant-first-"), tempDir("llm-grant-second-")];
+  const grant = { tools: ["Read"], cwd: dir, additionalDirs: [second], denyPaths: DENY_PATHS };
+  await withPrintTransport(() => claudeRunner.run("review this diff", { timeoutMs: 5000, grant }));
+  assert.ok(lines(RUN_ARGS).includes(`--add-dir=${second}`));
+  assert.equal(lines(RUN_CWD)[0], realpathSync(dir));
+
+  const fake = fakeClaudeSdk();
+  const restore = configureClaudeRunnerTransport(() => "sdk", fake.deps);
+  try {
+    await claudeRunner.run("review this diff", { timeoutMs: 5000, grant });
+    assert.deepEqual(fake.options()?.additionalDirectories, [realpathSync(second)]);
+  } finally {
+    restore();
+  }
+});
+
+test("a further directory that is gone fails the call, and nothing is asked", async () => {
+  const dir = tempDir("llm-grant-first-");
+  const fake = fakeClaudeSdk();
+  const restore = configureClaudeRunnerTransport(() => "sdk", fake.deps);
+  try {
+    const grant = { tools: ["Read"], cwd: dir, additionalDirs: [`${dir}/gone`], denyPaths: DENY_PATHS };
+    await assert.rejects(claudeRunner.run("review this diff", { timeoutMs: 5000, grant }), /ENOENT/);
+    assert.equal(fake.calls(), 0);
+  } finally {
+    restore();
+  }
+});
+
 test("a grant this runner cannot honour is refused before anything is spawned", async () => {
-  const cases: Array<[string, { tools: string[]; cwd: string; denyPaths: string[] }]> = [
+  const cases: Array<[string, { tools: string[]; cwd: string; additionalDirs?: string[]; denyPaths: string[] }]> = [
+    ["a relative further directory", { tools: ["Read"], cwd: "/tmp", additionalDirs: ["other"], denyPaths: [] }],
     ["a tool outside the read-only set", { tools: ["Read", "Bash"], cwd: "/tmp", denyPaths: [] }],
     ["a relative cwd", { tools: ["Read"], cwd: "checkout", denyPaths: [] }],
     ["no tools at all", { tools: [], cwd: "/tmp", denyPaths: [] }],

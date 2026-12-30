@@ -30,15 +30,15 @@ import {
 } from "./db.ts";
 import { parsePrUrl } from "./inspector/github.ts";
 import { resolveCommitTree } from "./workflows/commit-id.ts";
-import { WORKFLOW_RUN_TERMINAL_STATUSES } from "@shared/workflow.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
-import { WorkflowStore } from "./workflows/store.ts";
+import { v1DeliveredActionOwnsPrompt, type DeliveredPromptRef } from "./workflow-engines/index.ts";
 import { heldBySnoozedPlan, questionsAwaitingOperator } from "@shared/async-input.ts";
 import { taskDefaultWorkflowId } from "@shared/task.ts";
 import type { PauseRelease } from "./pause/release.ts";
 import { newPlanPolicy, taskPlanStorageLocked, planRevisionRecord, readPlanRevision, reserveTaskPlans, PlanStoreError } from "./plans/store.ts";
 import { publicationReceipt, validatePlanInputs, validatePlanInputDependencies, taskPlanInputProblem, taskPlanDiscovery } from "./plans/inputs.ts";
 import { localWorkflowProblem, localPlanRecoveryPending } from "./plans/publication.ts";
+import type { LocalPlanStoreTarget, LocalPlanValidationStore } from "./workflow-engines/index.ts";
 import type { ManagedPlanPolicy, TaskPlanInput } from "@shared/managed-plans.ts";
 import { transferForSource, transferForTask, unresolvedSessionTransfers } from "./session-transfers/store.ts";
 import {
@@ -1281,10 +1281,10 @@ export interface CloseMergedSessionDeps {
 }
 
 function defaultCloseMergedSessionDeps(): CloseMergedSessionDeps {
-  let workflows: WorkflowStore | undefined;
   return {
     mergedPublicationCoversCheckout,
-    workflowDeliveredCurrentPrompt: (...args) => (workflows ??= new WorkflowStore()).deliveredActionOwnsPrompt(...args),
+    workflowDeliveredCurrentPrompt: (runId, sessionId, episodeId, promptedAt, promptRevision) =>
+      v1DeliveredActionOwnsPrompt({ runId, sessionId, episodeId, promptedAt, promptRevision }),
     resetWouldDestroyWork,
     kill,
   };
@@ -1471,7 +1471,7 @@ export class TaskManager {
   private mergeQuestions?: MergeQuestions;
   /** Tasks inside `settleIfEpisodeFinished`'s close-then-complete, against re-entry. */
   private readonly mergeSettling = new Set<string>();
-  private readonly closeMergedSessionDeps: CloseMergedSessionDeps;
+  private closeMergedSessionDeps: CloseMergedSessionDeps;
   constructor(
     private registry: Registry,
     closeMergedSessionDeps: Partial<CloseMergedSessionDeps> = {},
@@ -2075,6 +2075,28 @@ export class TaskManager {
   }
 
   private workflowNameFor: (workflowId: string) => string | null = () => null;
+
+  private localPlanStore: ((target: LocalPlanStoreTarget) => LocalPlanValidationStore | null) | null = null;
+
+  /** Install the router-backed local plan validation store lookup. */
+  registerLocalPlanStore(lookup: (target: LocalPlanStoreTarget) => LocalPlanValidationStore | null): void {
+    this.localPlanStore = lookup;
+  }
+
+  /** Install the workflow prompt-ownership reader used when settling merged sessions. */
+  registerWorkflowPromptOwnership(check: (prompt: DeliveredPromptRef) => boolean): void {
+    this.closeMergedSessionDeps = {
+      ...this.closeMergedSessionDeps,
+      workflowDeliveredCurrentPrompt: (
+        runId: string,
+        sessionId: string,
+        episodeId: string,
+        promptedAt: number,
+        promptRevision: number | null,
+      ) =>
+        check({ runId, sessionId, episodeId, promptedAt, promptRevision }),
+    };
+  }
 
   /** Install the workflow name reader task shaping describes the after-work step with. */
   registerWorkflowNames(resolve: (workflowId: string) => string | null): void {
@@ -3215,7 +3237,7 @@ export class TaskManager {
     if (transferForTask(task.id)) return "a session transfer still owns the task";
     // `agentWentAway` declines while a local plan's validation owns completion, so settling it
     // would report a settle that never happened. Checked here, before anything is called.
-    if (localPlanRecoveryPending(this.registry, task)) return "a local plan's validation still owns the task's completion";
+    if (localPlanRecoveryPending(this.registry, task, this.localPlanStore ? this.localPlanStore({ taskId: task.id }) : undefined)) return "a local plan's validation still owns the task's completion";
     // Departure is proved, never assumed: an answer that is missing or unknown blocks. The
     // proof names the agent (the task's recorded session), has the supervisor answer that the
     // task's embedded agent is not live (a definite false: null means it cannot tell), finds the
@@ -3348,7 +3370,7 @@ export class TaskManager {
   private agentWentAway(t: Task): void {
     if (transferForTask(t.id)) return;
     // Frozen local validation or its receipt still owns completion after the author leaves.
-    if (localPlanRecoveryPending(this.registry, t)) return;
+    if (localPlanRecoveryPending(this.registry, t, this.localPlanStore ? this.localPlanStore({ taskId: t.id }) : undefined)) return;
     this.autoCompleted.delete(t.id);
     if (providerOwnsTaskCompletion(t.kind)) {
       if (episodeForTask(t)) {
@@ -4212,7 +4234,7 @@ export class TaskManager {
       if (edge.type === "plan") validatePlanInputs([{ repoKey: edge.repoKey, planId: edge.planId, revision: edge.revision, files: ["plan.md"] }], [input.repoRoot, ...(input.extraRepoRoots ?? [])]);
     }
     if (planPolicy?.storage === "local") {
-      const problem = localWorkflowProblem(workflowId);
+      const problem = localWorkflowProblem(workflowId, this.localPlanStore && workflowId ? this.localPlanStore({ workflowId }) : undefined);
       if (problem) throw new PlanStoreError(problem);
     }
     const resolvedDependencies = this.resolveDependencies(input.dependencies ?? [], id, [], input.source);
@@ -5604,7 +5626,7 @@ export class TaskManager {
         if (edge.type === "plan") validatePlanInputs([{ repoKey: edge.repoKey, planId: edge.planId, revision: edge.revision, files: ["plan.md"] }], roots);
       }
       if (planPolicy?.storage === "local" && (patch.kind ?? t.kind) === "plan") {
-        const problem = localWorkflowProblem(workflowId);
+        const problem = localWorkflowProblem(workflowId, this.localPlanStore && workflowId ? this.localPlanStore({ workflowId }) : undefined);
         if (problem) return { ok: false, error: problem };
       }
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
@@ -6451,7 +6473,7 @@ export class TaskManager {
     // silent degradation the watermark rung exists to turn into a refusal.
     let planDiscovery: string;
     try {
-      const problem = taskPlanInputProblem(t) ?? (t.kind === "plan" && t.planPolicy?.storage === "local" ? localWorkflowProblem(t.workflowId) : null);
+      const problem = taskPlanInputProblem(t) ?? (t.kind === "plan" && t.planPolicy?.storage === "local" ? localWorkflowProblem(t.workflowId, this.localPlanStore && t.workflowId ? this.localPlanStore({ workflowId: t.workflowId }) : undefined) : null);
       if (problem) return { ok: false, error: problem, scope: "task" };
       reserveTaskPlans(t);
       planDiscovery = await taskPlanDiscovery(t, s.cwd);
@@ -8214,10 +8236,9 @@ export class TaskManager {
         const ledger = getTaskWorktreeRetention(task.id);
         if (ledger && (ledger.generation !== generation || ledger.cleanupState !== "observing" || ledger.claimToken)) return false;
         const episode = taskWorkEpisodeForTask(task.id);
-        if (db.prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
-            WHERE (b.session_id IN (?, ?) OR b.session_cwd = ? OR b.note_key = ?)
-              AND r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")}) LIMIT 1`)
-          .get(task.sessionId, episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null, ...WORKFLOW_RUN_TERMINAL_STATUSES)) return false;
+        if (db.prepare(`SELECT 1 FROM workflow_open_runs
+            WHERE session_id IN (?, ?) OR session_cwd = ? OR note_key = ? LIMIT 1`)
+          .get(task.sessionId, episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null)) return false;
         return !this.backgroundWorktreeUseBlocker(task, [canonicalWorktreePath(slot.path)]);
       };
       await this.withCleanupReservation(owner.taskId, undefined, async () => {
@@ -8295,10 +8316,9 @@ export class TaskManager {
       const ledger = getTaskWorktreeRetention(task.id);
       if (ledger && (ledger.generation !== generation || ledger.claimToken || ledger.cleanupState === "claimed")) return false;
       const episode = taskWorkEpisodeForTask(task.id);
-      return !openDb().prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
-          WHERE (b.session_id = ? OR b.session_cwd = ? OR b.note_key = ?)
-            AND r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")}) LIMIT 1`)
-        .get(episode?.sessionId ?? null, path, episode?.agentSessionId ?? null, ...WORKFLOW_RUN_TERMINAL_STATUSES);
+      return !openDb().prepare(`SELECT 1 FROM workflow_open_runs
+          WHERE session_id = ? OR session_cwd = ? OR note_key = ? LIMIT 1`)
+        .get(episode?.sessionId ?? null, path, episode?.agentSessionId ?? null);
     };
     return this.withCleanupReservation<CleanupTargetResult>(task.id, blocked, async () => {
       using reservation = reserveWorktreeCleanup([path]);
@@ -8365,10 +8385,9 @@ export class TaskManager {
       if (ledger && (ledger.generation !== generation || ledger.claimToken || ledger.cleanupState === "claimed")) return false;
       if (db.prepare("SELECT 1 FROM workflow_check_leases WHERE lease_id=? AND cleanup_state IN ('held','returning')").get(leaseId)) return false;
       const episode = taskWorkEpisodeForTask(task.id);
-      if (db.prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
-          WHERE (b.session_id = ? OR b.session_cwd = ? OR b.note_key = ?)
-            AND r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")}) LIMIT 1`)
-        .get(episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null, ...WORKFLOW_RUN_TERMINAL_STATUSES)) return false;
+      if (db.prepare(`SELECT 1 FROM workflow_open_runs
+          WHERE session_id = ? OR session_cwd = ? OR note_key = ? LIMIT 1`)
+        .get(episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null)) return false;
       return !this.backgroundWorktreeUseBlocker(task, [slot.path]);
     };
     return this.withCleanupReservation(original.id, false, async () => {
@@ -9511,7 +9530,7 @@ export class TaskManager {
     }
     t = currentAfterProbe;
     // Startup must preserve the same durable publication obligation as live eviction.
-    if (localPlanRecoveryPending(this.registry, t)) return;
+    if (localPlanRecoveryPending(this.registry, t, this.localPlanStore ? this.localPlanStore({ taskId: t.id }) : undefined)) return;
     const settledStatus = t.status === "done" || t.status === "cancelled" ? t.status : "failed";
     const settledError =
       t.status === "done" || t.status === "cancelled"

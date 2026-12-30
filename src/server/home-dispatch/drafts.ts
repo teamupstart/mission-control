@@ -140,8 +140,9 @@ function workflowPick(value: string | undefined): string | null | undefined {
 /** Why a picked Workflow cannot be filed, or null. Asked when it is picked and again when the task is filed. */
 function selectionBlock(deps: HomeDispatchDeps, workflowId: string | null | undefined): Failure | null {
   if (!workflowId) return null;
-  if (!deps.workflows) return fail(503, "Workflow manager unavailable");
-  const blocked = deps.workflows.workflowSelectionBlock(workflowId);
+  const router = deps.workflowRouter;
+  if (!router) return fail(503, "Workflow manager unavailable");
+  const blocked = router.launchBlock(workflowId);
   return blocked ? fail(409, blocked.message, blocked.fix ? { fix: blocked.fix } : {}) : null;
 }
 
@@ -409,10 +410,12 @@ async function fileTask(
     throw error;
   }
   if (policy.workflowId) {
-    if (!deps.workflows) return fail(503, "Workflow manager unavailable");
-    const blocked = start
-      ? deps.workflows.dispatchWorkflowBlock(policy.workflowId, prepared.agent, prepared.repoRoot)
-      : deps.workflows.workflowSelectionBlock(policy.workflowId);
+    const router = deps.workflowRouter;
+    if (!router) return fail(503, "Workflow manager unavailable");
+    const blocked = router.launchBlock(
+      policy.workflowId,
+      start ? { agent: prepared.agent, repoRoot: prepared.repoRoot } : undefined,
+    );
     if (blocked) return fail(409, blocked.message, blocked.fix ? { fix: blocked.fix } : {});
   }
   if (start) {

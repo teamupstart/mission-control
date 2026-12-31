@@ -629,7 +629,8 @@ go on to step 7.
    forward only when the file holds an answer for every node marked `new` and this save
    re-answers every node marked `changed`: a node left unanswered shows again as new or changed on
    the next review. After a save, tell
-   the user the choices are recorded and are not applied at launch yet. When
+   the user the choices are recorded and apply from the next launch while the
+   guidance-matching flag and this integration are both on. When
    `decisions.state` is `invalid`, do not save: report its reason, and leave the file.
    Cancelled, conflicting and partly read reviews write nothing.
 
@@ -653,7 +654,7 @@ choice.
    - the memory layout: created, already valid, or the problems you found;
    - when step 6 ran: the choices saved, set aside or removed, the choices left unreviewed,
      whether the release could be compared with the last review, and that the choices are
-     recorded but not applied at launch yet;
+     recorded and apply from the next launch while both switches are on;
    - each destination you did not write because of the write boundary;
    - other agents' rule files you left in place, and where they overlap or disagree;
    - the commands you wrote that came from documents rather than CI, which nobody ran;

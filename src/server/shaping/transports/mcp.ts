@@ -95,7 +95,19 @@ export function foldedContextBlock(context: ShapingContext): string {
  * block after the prompt. `argument`: the prompt alone and the whole `context` as a fourth. Either
  * way the complete collected input reaches the tool, and `repo` never carries a path.
  */
-export function mcpToolArguments(request: ShapingRequest, delivery: "folded" | "argument"): Record<string, unknown> {
+export function mcpToolArguments(
+  request: ShapingRequest,
+  delivery: "folded" | "argument",
+  guidance?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const base = mcpBaseArguments(request, delivery);
+  // The guidance selector's own inputs never replace the request's: `task`, `repo` and `version` stay as built.
+  if (!guidance) return base;
+  const extra = Object.fromEntries(Object.entries(guidance).filter(([name]) => !Object.hasOwn(base, name) && name !== "context"));
+  return { ...base, ...extra };
+}
+
+function mcpBaseArguments(request: ShapingRequest, delivery: "folded" | "argument"): Record<string, unknown> {
   const repo = {
     name: request.repo.name,
     ...(request.repo.facts ? { facts: request.repo.facts } : {}),
@@ -859,7 +871,7 @@ async function callOnServer(
   try {
     result = await Promise.race([
       pendingCall.run({ fail, signal: callStreams }, () => connection.client.callTool(
-        { name: tool, arguments: override ? override.arguments : mcpToolArguments(request, contextDelivery), ...(meta ? { _meta: meta } : {}) },
+        { name: tool, arguments: override ? override.arguments : mcpToolArguments(request, contextDelivery, ctx.guidanceArguments), ...(meta ? { _meta: meta } : {}) },
         undefined,
         { signal: AbortSignal.any([signal, stop.signal]), timeout: Math.max(1, ctx.timeoutMs) },
       )),
@@ -879,8 +891,12 @@ async function callOnServer(
   }
   if (connection.failure) return failure("failed", connection.failure, resolved, connection.failureRedacted);
   if (result.isError === true) {
-    const detail = quoted(contentText(result.content).join(" "), resolved);
-    return failure("failed", `The tool returned an error${detail.text ? `: ${detail.text}` : "."}`, resolved, detail.redacted);
+    const text = contentText(result.content).join(" ");
+    const detail = quoted(text, resolved);
+    const failed = failure("failed", `The tool returned an error${detail.text ? `: ${detail.text}` : "."}`, resolved, detail.redacted);
+    // A contract error name such as `unknown_version` leads the text. Only a plain name is taken.
+    const code = /^\s*([a-z][a-z0-9_]{1,63}):/.exec(text)?.[1];
+    return code && failed.kind === "failed" ? { ...failed, code } : failed;
   }
   const structured = result.structuredContent;
   if (structured && typeof structured === "object" && !Array.isArray(structured)) return dataReply(structured, resolved);

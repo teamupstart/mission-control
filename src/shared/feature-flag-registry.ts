@@ -49,7 +49,8 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 /**
  * The one owner of the guidance matching preview's id. Setup review of repository membership,
  * saved choices and the evidence collector run only while it is on and a selector's manifest has
- * opted in (`guidanceMatching.enabled`). Saved choices are not applied at launch while it is off.
+ * opted in (`guidanceMatching.enabled`), and so does cached dispatch, which applies the saved choices
+ * at launch (`src/server/shaping/guidance/dispatch.ts`). Saved choices are not applied while it is off.
  * See `docs/task-shaping.md#guidance-matching`.
  */
 export const GUIDANCE_MATCHING_FLAG_ID = "guidance-matching" as const;
@@ -652,10 +653,10 @@ export const FEATURE_FLAGS = [
   {
     id: GUIDANCE_MATCHING_FLAG_ID,
     label: "Guidance matching",
-    description: "Review in setup which shared guidance a repository matches. Saved choices are not applied while off.",
+    description: "Review in setup which shared guidance a repository matches, and apply the saved choices at launch with a three-day local cache. Saved choices are not applied while off.",
     stage: "preview",
-    sessionSetting: "Lets setup read a repository's tracked files to propose matches and save choices in it.",
-    keywords: ["guidance", "matching", "catalog", "setup", "decisions"],
+    sessionSetting: "Lets setup read a repository's tracked files to propose matches and save choices in it, and launches send those choices to the opted-in selector.",
+    keywords: ["guidance", "matching", "catalog", "setup", "decisions", "cache", "dispatch"],
   },
   {
     id: VOICE_FLAG,

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { formatBytes } from "./format-bytes.ts";
-import { GuidanceMatchingSettingSchema } from "./guidance-matching.ts";
+import { GuidanceDeliveryRecordSchema, GuidanceMatchingSettingSchema } from "./guidance-matching.ts";
 import { residentMcpLoopbackHost } from "./resident-mcp.ts";
 import { holdsSecretShape } from "./secret-shapes.ts";
 import { taskKindLaunchesHarness } from "./task.ts";
@@ -1012,6 +1012,9 @@ export type ShapingSignInClient = z.output<typeof ShapingSignInClientSchema>;
 /** The most signed-out connections `app_config` key `shaping.signIn` lists before it fails closed. */
 export const SHAPING_SIGNED_OUT_CONNECTIONS = 64;
 
+/** Sign-in generations `shaping.signIn` keeps, the most recently signed in last. */
+export const SHAPING_SIGN_IN_GENERATIONS = 256;
+
 /**
  * `app_config.shaping.signIn`: the client registrations the sign-in service keeps, at most
  * `SHAPING_SIGN_IN_CLIENTS`, and the connections signed out whose stored record the store has
@@ -1027,6 +1030,15 @@ export const ShapingSignInConfigSchema = z.object({
   clients: z.array(ShapingSignInClientSchema).max(SHAPING_SIGN_IN_CLIENTS).default([]),
   signedOut: z.array(z.string().regex(/^[0-9a-f]{32}$/)).max(SHAPING_SIGNED_OUT_CONNECTIONS).default([]),
   signedOutOverflow: z.boolean().default(false),
+  /**
+   * Each connection's sign-in generation: a random id replaced on every new interactive sign-in,
+   * whether or not anything uses it, and never on a refresh. Cached guidance trusts an epoch only
+   * when it names the connection's current generation, so a later account can never reach an
+   * earlier one's cache, whatever happened to the cache folder. Optional: a value written before
+   * this field existed, or by a build that drops it, reads as no generation, which no epoch written
+   * since names.
+   */
+  generations: boundedRecord(z.string().regex(/^[0-9a-f]{32}$/), z.string().regex(/^[0-9a-f]{32}$/), SHAPING_SIGN_IN_GENERATIONS).optional(),
 }).prefault({});
 export type ShapingSignInConfig = z.output<typeof ShapingSignInConfigSchema>;
 
@@ -2150,6 +2162,12 @@ export const TaskShapingSchema = z.object({
    * a task with one repository or none, which records exactly what it did before this existed.
    */
   overlap: ShapingOverlapSchema.optional(),
+  /**
+   * Set when an opted-in guidance selector applied (both switches on): one record per repository it
+   * was called for, saying where its guidance came from, how complete and old it was, and what was
+   * left out and why. Absent otherwise, so a launch without the integration records what it always did.
+   */
+  guidance: z.array(GuidanceDeliveryRecordSchema).max(SHAPING_LIMITS.repositories).optional(),
 });
 export type TaskShaping = z.output<typeof TaskShapingSchema>;
 
@@ -2274,6 +2292,8 @@ export interface ShapingRun {
   entries: ShapingInjectedEntry[];
   /** The routed skills, as the summary records them. The engine always sets it, empty when no router applied. */
   skills?: ShapingSkillSummary[];
+  /** The section's room this run had before any launch ceiling: larger than the configured total only while the guidance integration applies. */
+  totalBytes?: number;
 }
 
 /** One call: one shaper, one repository. What `summariseShaping` folds per shaper. */
@@ -2510,6 +2530,8 @@ export interface BudgetItem {
    * its own part.
    */
   share?: { key: string; part: string; overheadFor: (parts: readonly string[]) => number };
+  /** Kept whole or dropped, never cut: a rule that must not reach the worker half said. */
+  whole?: boolean;
 }
 
 export interface BudgetSlot<T extends BudgetItem> {
@@ -2590,7 +2612,7 @@ export function allocateBudget<T extends BudgetItem>(
     if (full > cap) {
       // Dropped when the cap leaves too little to be useful, or not even room for the marker
       // that says what was cut: a kept entry never exceeds its cap.
-      if (cap < limits.minEntryBytes || cap <= utf8Length(truncationMarker(full))) {
+      if (item.whole || cap < limits.minEntryBytes || cap <= utf8Length(truncationMarker(full))) {
         dropped.push({ item, bytes: full });
         continue;
       }

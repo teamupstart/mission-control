@@ -10,8 +10,9 @@ import {
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { AttachedRepoChips } from "./AttachedRepoChips.tsx";
 import { RepoCombobox } from "./RepoCombobox.tsx";
-import { OverlapNote, RoutedSkills } from "./ShapingChip.tsx";
+import { GuidanceNote, OverlapNote, RoutedSkills } from "./ShapingChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 
 const STAGE_LABEL: Record<string, string> = { gather: "Gather", select: "Select", route: "Route" };
 
@@ -261,6 +262,9 @@ const SEVERAL_REPOSITORIES_NOTE: Record<string, string> = {
   gather: "A gatherer's entries are each repository's own text, so every one is kept, labelled by repository.",
 };
 
+/** The opted-in guidance selector is never intersected: each repository keeps what was chosen for it. */
+const GUIDANCE_SCOPED_NOTE = "With more than one repository, each repository keeps the guidance chosen for it, labelled by repository, and the same rule in the same words is said once for all of them.";
+
 const OUTCOME_LABEL: Record<string, string> = {
   ok: "OK", degraded: "Degraded", failed: "Failed", timed_out: "Timed out", invalid: "Invalid reply", unavailable: "Unavailable",
 };
@@ -269,9 +273,11 @@ const OUTCOME_LABEL: Record<string, string> = {
  * Dry-run one shaper against a repository Mission Control knows: whatever its stored choice,
  * nothing is saved, and closing the dialog stops the run.
  */
-export function ShapingTestDialog({ id, label, stage = null, revision, manifest = null, current, waiting = false, repositories, onTest, onClose }: {
+export function ShapingTestDialog({ id, label, stage = null, guidanceMatching = false, revision, manifest = null, current, waiting = false, repositories, onTest, onClose }: {
   id: string;
   label: string;
+  /** The shaper's manifest opts it in to guidance matching, whose results are scoped per repository while the flag is on. */
+  guidanceMatching?: boolean;
   /** The shaper's stage, so a note about several repositories says the rule that stage follows. */
   stage?: string | null;
   /** The daemon's revision of the registered definition the operator chose to dry-run. Sent with the run. */
@@ -292,6 +298,8 @@ export function ShapingTestDialog({ id, label, stage = null, revision, manifest 
   onTest: ShapingTestRunner;
   onClose: () => void;
 }): React.JSX.Element {
+  const scoped = useFeatureFlag("guidance-matching") && guidanceMatching && stage === "select";
+  const severalNote = scoped ? GUIDANCE_SCOPED_NOTE : SEVERAL_REPOSITORIES_NOTE[stage ?? ""];
   const [repos, setRepos] = useState<string[]>([]);
   const [repository, setRepository] = useState("");
   // Further checkouts the same shaper is run against, as a task with several repositories would be.
@@ -355,8 +363,8 @@ export function ShapingTestDialog({ id, label, stage = null, revision, manifest 
           <AttachedRepoChips primary={repository} attached={additional} repos={repos} onChange={setAdditional} disabled={running} exact
             attachLabel="Run the shaper against this repository too"
             addLabel="Run the shaper against another repository too, as a task with several repositories would" />
-          {additional.length > 0 && SEVERAL_REPOSITORIES_NOTE[stage ?? ""] && (
-            <p className="shaping-note">{SEVERAL_REPOSITORIES_NOTE[stage ?? ""]}</p>
+          {additional.length > 0 && severalNote && (
+            <p className="shaping-note">{severalNote}</p>
           )}
         </div>
         <label className="shaping-field" htmlFor="shaping-test-prompt">
@@ -391,6 +399,7 @@ export function ShapingTestDialog({ id, label, stage = null, revision, manifest 
             ) : <p className="shaping-note">It did not apply to this repository.</p>}
             {summary?.reason && <p className="shaping-reason">{summary.reason}</p>}
             {result.summary && <OverlapNote record={result.summary} />}
+            {result.summary && <GuidanceNote record={result.summary} />}
             {result.skills && result.skills.length > 0 && (
               <RoutedSkills skills={result.skills} shapers={result.summary?.shapers ?? []} afterWork={undefined} />
             )}

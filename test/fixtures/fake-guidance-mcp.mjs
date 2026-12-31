@@ -25,6 +25,10 @@
 //   catalog            A guidance catalog for the setup review, over `list_versions` and
 //                      `list_guidance_nodes`: two releases, the second with a renamed folder, in pages
 //                      of four. Any other tool answers as `ok`.
+//   selector           A version 1 `get_guidance` with coverage, saved choices and continuation,
+//                      from `fake-guidance-selector.mjs`, beside the catalog tools of `catalog`. Over
+//                      HTTP only: `startGuidanceHttp({ mode: "selector", selector })` shares one
+//                      selector object across requests, so a test can count its questions.
 //   helper <pidfile>   Over stdio only: starts a helper in its own process group that runs until
 //                      killed, writes the helper's pid to `pidfile`, then answers as `ok`.
 import { spawn } from "node:child_process";
@@ -86,17 +90,24 @@ function okReply(args) {
 }
 
 /** A low-level server, so the tool sees its arguments exactly as sent, with nothing stripped. */
-export function createGuidanceServer(mode = "ok", args = []) {
+export function createGuidanceServer(mode = "ok", args = [], selector = null) {
   const server = new Server({ name: "fake-guidance", version: "1.0.0" }, { capabilities: { tools: {}, logging: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: ["get_guidance", "route_skills", ...(mode === "catalog" ? ["list_versions", "list_guidance_nodes"] : [])].map((name) => ({
+    tools: ["get_guidance", "route_skills", ...(mode === "catalog" || mode === "selector" ? ["list_versions", "list_guidance_nodes"] : [])].map((name) => ({
       name,
       description: name === "get_guidance" ? "Guidance for a task in a repository." : "Skills for a task in a repository.",
       inputSchema: { type: "object", properties: { task: { type: "string" }, repo: { type: "object" }, version: { type: "string" } }, required: ["task", "repo"] },
     })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    if (mode === "catalog" && (request.params.name === "list_versions" || request.params.name === "list_guidance_nodes")) {
+    if (mode === "selector" && selector && request.params.name === "get_guidance") {
+      try {
+        return structured(selector.handle(request.params.arguments ?? {}));
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: error.message }] };
+      }
+    }
+    if ((mode === "catalog" || mode === "selector") && (request.params.name === "list_versions" || request.params.name === "list_guidance_nodes")) {
       const reply = catalogReply(request.params.name, request.params.arguments ?? {});
       return reply ? structured(reply) : { isError: true, content: [{ type: "text", text: "unknown catalog or release" }] };
     }
@@ -160,7 +171,7 @@ export function createGuidanceServer(mode = "ok", args = []) {
  * transport. `json` answers with JSON bodies, otherwise with an event stream. Every request's
  * method and headers are recorded in `requests`, so a test can check what each one carried.
  */
-export async function startGuidanceHttp({ mode = "ok", args = [], json = true } = {}) {
+export async function startGuidanceHttp({ mode = "ok", args = [], json = true, selector = null } = {}) {
   const requests = [];
   const calls = [];
   const http = createServer(async (req, res) => {
@@ -173,7 +184,7 @@ export async function startGuidanceHttp({ mode = "ok", args = [], json = true } 
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (body.method === "tools/call") calls.push({ name: body.params.name, arguments: body.params.arguments });
-    const server = createGuidanceServer(mode, args);
+    const server = createGuidanceServer(mode, args, selector);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: json });
     res.on("close", () => { void transport.close(); void server.close(); });
     await server.connect(transport);

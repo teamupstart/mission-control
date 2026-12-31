@@ -49,7 +49,13 @@ export type TransportReply =
      */
     holdsNamed?: (text: string) => boolean;
   }
-  | { kind: "failed" | "timed_out" | "unavailable"; reason: string; redacted?: boolean };
+  | {
+    kind: "failed" | "timed_out" | "unavailable";
+    reason: string;
+    redacted?: boolean;
+    /** The error name a tool's error text leads with (`unknown_version: ...`), when it has one. */
+    code?: string;
+  };
 
 /** State that lives for one shaping run, so a transport can reuse one connection across calls. */
 export interface ShapingRunScope {
@@ -85,6 +91,12 @@ export interface TransportContext {
    * not a reference, so it is never redacted. Every call of a run gets the same one.
    */
   readonly workUnitId: string | null;
+  /**
+   * Set only for the opted-in guidance selector, while both guidance-matching switches are on: the
+   * saved choices, evidence and continuation the opted-in selector takes, added to the tool's arguments.
+   * Absent for every other call, which is then exactly what it always was.
+   */
+  readonly guidanceArguments?: Readonly<Record<string, unknown>>;
 }
 
 export type ShaperOf<Id extends ShapingTransportId> = Shaper & { transport: Extract<Shaper["transport"], { type: Id }> };

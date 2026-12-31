@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlink
 import { join } from "node:path";
 import test from "node:test";
 import {
-  GUIDANCE_CHOICES_NOT_APPLIED_NOTICE, GUIDANCE_NOT_CONFIGURED_MESSAGE, GuidanceMatchingSettingSchema, guidanceEvidencePolicy,
+  GUIDANCE_CHOICES_APPLY_NOTICE, GUIDANCE_NOT_CONFIGURED_MESSAGE, GuidanceMatchingSettingSchema, guidanceEvidencePolicy,
   type GuidanceCatalogPage, type GuidanceCatalogRow, type GuidanceEvidence,
 } from "../src/shared/guidance-matching.ts";
 import { ShaperSchema, ShapingConfigSchema, type ResolvedShaper } from "../src/shared/shaping.ts";
@@ -134,7 +134,7 @@ test("a configured read returns every reviewable node over all pages, with the e
   assert.equal(reply.decisions?.digest, "absent");
   assert.equal(reply.review?.counts.unreviewed, 3);
   assert.equal(reply.evidence?.package?.repository, "repo");
-  assert.equal(reply.notice, GUIDANCE_CHOICES_NOT_APPLIED_NOTICE);
+  assert.equal(reply.notice, GUIDANCE_CHOICES_APPLY_NOTICE);
   assert.deepEqual(calls, ["versions", "nodes", "nodes"], "two pages of two rows and one");
   assert.deepEqual(seen, [{}], "no description yet");
   assert.ok(!existsSync(join(target.checkout, ".agents")), "a read writes nothing");
@@ -222,7 +222,7 @@ test("a save writes only the confirmed changes, keeps lost IDs and never touches
     ...SAVE, expectedDigest: read.decisions!.digest, set: { "technology/service/rest/java": false }, description: "A reviewed description.",
   }, { selector: ONE, call: catalog(RELEASES) });
   assert.ok(saved.saved && saved.changed, JSON.stringify(saved));
-  assert.equal(saved.notice, GUIDANCE_CHOICES_NOT_APPLIED_NOTICE);
+  assert.equal(saved.notice, GUIDANCE_CHOICES_APPLY_NOTICE);
   const after = await readDecisions(target.checkout);
   assert.ok(after.state === "valid");
   assert.deepEqual(after.file.decisions, { "business-domain/payments": false, "technology/service/rest/go": true, "technology/service/rest/java": false });

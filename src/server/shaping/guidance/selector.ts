@@ -1,5 +1,5 @@
 import { GUIDANCE_MATCHING_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { guidanceEvidencePolicy, type GuidanceEvidencePolicy, type GuidanceMatchingSetting } from "@shared/guidance-matching.ts";
+import { guidanceEvidencePolicy, optsInToGuidanceMatching, type GuidanceEvidencePolicy, type GuidanceMatchingSetting } from "@shared/guidance-matching.ts";
 import { resolveShapers, SHAPING_LIMITS, type ResolvedShaper, type ShapingConfig, type DiscoveredShaper } from "@shared/shaping.ts";
 import { taskKindLaunchesHarness } from "@shared/task.ts";
 import { TASK_KINDS } from "@shared/types.ts";
@@ -50,7 +50,7 @@ export async function optedInSelector(repositoryName: string, deps: SelectorLook
   }
   const resolved = [...byId.values()];
   const opted = resolved.filter((entry): entry is ResolvedShaper & { shaper: ShaperOf<"mcp"> } =>
-    entry.shaper.stage === "select" && entry.shaper.transport.type === "mcp" && entry.shaper.guidanceMatching?.enabled === true);
+    optsInToGuidanceMatching(entry.shaper));
   if (opted.length === 0) return { kind: "none" };
   if (opted.length > 1) return { kind: "ambiguous", ids: opted.map((entry) => entry.shaper.id).slice(0, SHAPING_LIMITS.overlapListed) };
   const only = opted[0]!;

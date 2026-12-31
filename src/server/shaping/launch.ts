@@ -233,7 +233,8 @@ export async function shapeLaunch(input: LaunchShapingInput, deps: LaunchShaping
       console.warn("[shaping] the shaping step failed; launching without its context:", message);
       return { summary: stepRecord("failed", `The shaping step failed: ${message}`, startedAt, durationMs), section: "" };
     }
-    const shaped = recordLimit(run, allowance, config.limits.totalBytes);
+    // The run's own total: larger than the configured one while the guidance integration applies.
+    const shaped = recordLimit(run, allowance, run.totalBytes ?? config.limits.totalBytes);
     // Its own short bound past the step's deadline, so an engine that answered just in time still
     // gets its check, and a check that never settles drops the section rather than hold the launch.
     // A check that answers "does not fit" is a size limit, recorded as truncation like any other cut.

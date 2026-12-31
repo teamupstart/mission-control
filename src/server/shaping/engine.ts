@@ -26,6 +26,7 @@ import {
   utf8Length,
   type DiscoveredShaper,
   type ResolvedShaper,
+  type Shaper,
   type ShapingCallRecord,
   type ShapingConfig,
   type ShapingContext,
@@ -56,6 +57,14 @@ import {
 import { carriedWorkUnitId } from "./transports/carriers.ts";
 import { resolveRoutedSkill, type RoutedSkillResolver } from "./skills.ts";
 import { deliveredOverlap, planOverlap, type OverlapPlan } from "./overlap.ts";
+import {
+  GUIDANCE_DISPATCH, GuidanceReplyEntryExtraSchema, guidanceEvidencePolicy, optsInToGuidanceMatching, type GuidanceDeliveryRecord,
+} from "@shared/guidance-matching.ts";
+import { SHAPING_LIMIT_RANGES } from "@shared/shaping.ts";
+import { ambiguousGuidance, createGuidanceCall, internalGuidanceFailure, type GuidanceCall, type GuidanceDispatchDeps, type GuidanceIntegration, type GuidanceOutcome } from "./guidance/dispatch.ts";
+import { guidanceMatchingFlagsOn } from "./guidance/selector.ts";
+import type { ReplyEntry } from "./guidance/snapshot.ts";
+import type { ShaperOf } from "./transports/types.ts";
 
 /**
  * `shapeTask`: the only caller of the transports. It decides nothing about which shapers exist
@@ -126,6 +135,65 @@ export interface ShapeTaskDeps {
   enabled?: boolean;
   /** How a routed skill's name is checked against Mission Control's catalog. */
   resolveSkill?: RoutedSkillResolver;
+  /** Overrides the two guidance-matching switches (the preview flag and Task shaping), for tests. */
+  guidanceMatching?: boolean;
+  /** The cached dispatch's store, clock and collectors, for tests. */
+  guidance?: GuidanceDispatchDeps;
+}
+
+/**
+ * The selectors cached dispatch applies to: each `select`-stage `mcp` shaper whose manifest opts in,
+ * while the preview flag is on. With the flag off this is empty and reads nothing else. Which one
+ * serves a repository is decided per repository (`guidanceRouting`).
+ */
+export function optedInGuidanceSelectors(resolved: readonly ResolvedShaper[], flagsOn: boolean): Map<string, GuidanceIntegration> {
+  const opted = new Map<string, GuidanceIntegration>();
+  if (!flagsOn) return opted;
+  for (const entry of resolved) {
+    if (!optsInToGuidanceMatching(entry.shaper) || !entry.shaper.guidanceMatching) continue;
+    const setting = entry.shaper.guidanceMatching;
+    opted.set(entry.shaper.id, { shaperId: entry.shaper.id, setting, policy: guidanceEvidencePolicy(setting) });
+  }
+  return opted;
+}
+
+/**
+ * For each repository, the one opted-in selector that applies to it, or the ids of all of them when
+ * more than one does. Ambiguity is per repository, as in setup (`./guidance/selector.ts`): two
+ * selectors scoped to different repositories each serve their own. An ambiguous repository is
+ * served by neither, with a warning, so a saved choice is never silently bypassed.
+ */
+export function guidanceRouting(
+  resolved: readonly ResolvedShaper[],
+  opted: ReadonlyMap<string, GuidanceIntegration>,
+  repositories: readonly { slot: string; name: string }[],
+): Map<string, { integration: GuidanceIntegration } | { ambiguous: string[] }> {
+  const routing = new Map<string, { integration: GuidanceIntegration } | { ambiguous: string[] }>();
+  for (const repo of repositories) {
+    const ids = resolved.filter((entry) => opted.has(entry.shaper.id) && entry.repositories.includes(repo.name)).map((entry) => entry.shaper.id);
+    if (ids.length === 1) routing.set(repo.slot, { integration: opted.get(ids[0]!)! });
+    else if (ids.length > 1) routing.set(repo.slot, { ambiguous: ids.slice(0, SHAPING_LIMITS.overlapListed) });
+  }
+  return routing;
+}
+
+interface RunOptions {
+  opted: Map<string, GuidanceIntegration>;
+  /**
+   * Every shaper whose claim on a repository counts when deciding which opted-in selector serves it.
+   * A launch's own resolved shapers; for a dry run, the shaper under test and every shaper a launch
+   * would resolve, so a dry run reports an ambiguous repository as a launch would.
+   */
+  claimants: readonly ResolvedShaper[];
+  guidance: GuidanceDispatchDeps;
+}
+
+function runOptions(resolved: readonly ResolvedShaper[], deps: ShapeTaskDeps, dryRun: boolean, claimants: readonly ResolvedShaper[] = resolved): RunOptions {
+  return {
+    opted: optedInGuidanceSelectors(claimants, deps.guidanceMatching ?? guidanceMatchingFlagsOn()),
+    claimants,
+    guidance: { ...(dryRun ? { persist: false } : {}), ...deps.guidance },
+  };
 }
 
 /** A fresh empty run for every caller: nothing a caller does to one can leak into the next. */
@@ -148,7 +216,7 @@ export async function shapeTask(input: ShapeTaskInput, deps: ShapeTaskDeps = {})
       kind: input.context.kind, repositories: input.context.repositories, ...(input.turn ? { turn: input.turn } : {}),
     });
     if (resolved.length === 0) return emptyRun();
-    return await runShaping(resolved, input, config, deps.transports ?? SHAPING_TRANSPORT_CALLS, deps.resolveSkill ?? resolveRoutedSkill);
+    return await runShaping(resolved, input, config, deps.transports ?? SHAPING_TRANSPORT_CALLS, deps.resolveSkill ?? resolveRoutedSkill, runOptions(resolved, deps, false));
   } catch (error) {
     console.warn("[shaping] the shaping step failed unexpectedly:", error);
     return emptyRun();
@@ -167,9 +235,13 @@ export async function dryRunShaper(id: string, input: ShapeTaskInput, deps: Shap
     kind: input.context.kind, repositories: input.context.repositories,
   });
   if (!found.ok) return found;
+  // Only the shaper under test runs, but the others a launch would resolve still claim repositories:
+  // two opted-in selectors on one repository are ambiguous here exactly as at launch.
+  const launched = resolveShapers(config, discovered, { kind: input.context.kind, repositories: input.context.repositories });
+  const claimants = [found.resolved, ...launched.filter((entry) => entry.shaper.id !== found.resolved.shaper.id)];
   return {
     ok: true,
-    run: await runShaping([found.resolved], input, config, deps.transports ?? SHAPING_TRANSPORT_CALLS, deps.resolveSkill ?? resolveRoutedSkill),
+    run: await runShaping([found.resolved], input, config, deps.transports ?? SHAPING_TRANSPORT_CALLS, deps.resolveSkill ?? resolveRoutedSkill, runOptions([found.resolved], deps, true, claimants)),
   };
 }
 
@@ -177,6 +249,15 @@ export async function dryRunShaper(id: string, input: ShapeTaskInput, deps: Shap
 export function shaperSha256(resolved: Pick<ResolvedShaper, "stored" | "sha256">): string | null {
   if (resolved.sha256) return resolved.sha256;
   return resolved.stored ? createHash("sha256").update(canonicalJson(resolved.stored)).digest("hex") : null;
+}
+
+/** One call's part in cached dispatch: its guidance call, once made, and how it ended. */
+interface GuideState {
+  call: GuidanceCall | null;
+  /** The call settled through `received` or answered from the cache: nothing is left to do. */
+  settled: boolean;
+  /** The error name the selector's failure led with, such as `unknown_version`. */
+  code: string | null;
 }
 
 interface CallResult {
@@ -188,6 +269,8 @@ interface CallResult {
   summary: string | null;
   /** The reply said it was truncated as a whole, whether or not any entry says so. */
   truncated: boolean;
+  /** The opted-in guidance selector's record for this repository, and each entry's delivery tier. */
+  guidance?: { record: GuidanceDeliveryRecord; tiers: number[] };
 }
 
 /** `fn` over `items`, at most `limit` at a time, results in the items' order. */
@@ -274,7 +357,9 @@ async function runShaping(
   config: ShapingConfig,
   transports: ShapingTransportCalls,
   resolveSkill: RoutedSkillResolver,
+  options: RunOptions = { opted: new Map(), claimants: resolved, guidance: {} },
 ): Promise<ShapingRun> {
+  const { opted } = options;
   // Elapsed time and every budget come from the monotonic clock, so a wall-clock correction
   // during the step neither discards an on-time reply nor skips a stage with time left. The
   // wall clock only stamps the record, and the epoch deadline handed to transports.
@@ -291,6 +376,12 @@ async function runShaping(
   const workUnitId = carriedWorkUnitId(input.workUnitId);
   const repositories = orderRepositories(input.context.repositories);
   const multiRepo = repositories.length > 1;
+  const routing = guidanceRouting(options.claimants, opted, repositories);
+  /** The opted-in selector that serves `slot` when it is `shaperId`, and null otherwise. */
+  const servedBy = (shaperId: string, slot: string): GuidanceIntegration | null => {
+    const route = routing.get(slot);
+    return route && "integration" in route && route.integration.shaperId === shaperId ? route.integration : null;
+  };
   const hashes = new Map(resolved.map((entry) => [entry.shaper.id, shaperSha256(entry)]));
   const facts = repositories.map((): ShapingFacts | null => null);
   const summaries = repositories.map((): string | null => null);
@@ -311,7 +402,8 @@ async function runShaping(
       // Facts only: a summary is text about the repository, not something a selector can tell two repositories apart by.
       hasFacts: Object.keys(facts[position] ?? {}).length > 0,
     })),
-    calls: results.flatMap((call, index) => call.stage === "select" || call.stage === "route" ? [{
+    // The opted-in guidance selector is scoped per repository, never intersected: each repository keeps its own rules, labelled.
+    calls: results.flatMap((call, index) => (call.stage === "select" && !opted.has(call.resolved.shaper.id)) || call.stage === "route" ? [{
       index, stage: call.stage, shaperId: call.resolved.shaper.id, slot: call.repo.slot, outcome: call.result.record.outcome,
       entries: call.result.entries, skills: call.result.skills.map((skill) => skill.name),
     }] : []),
@@ -333,7 +425,58 @@ async function runShaping(
     ...(stage === "route" ? { guidance: (guidanceBySlot?.get(target) ?? []).slice(0, SHAPING_LIMITS.guidanceIds) } : {}),
   });
 
+  /** The guidance selector's entries as a call's result: the tier of each rides beside it for the allocator. */
+  const withGuidance = (result: CallResult, out: GuidanceOutcome, titles: ReadonlyMap<string, string | null> = new Map()): CallResult => ({
+    ...result,
+    // The title travels with the entry, from the reply or as the snapshot kept it, so a cached entry is labelled as a fresh one.
+    entries: out.entries.map((item) => ({ id: item.id, title: item.title ?? titles.get(item.id) ?? null, path: item.path, body: item.body, truncated: item.truncated })),
+    guidance: { record: out.record, tiers: out.entries.map((item) => item.tier) },
+  });
+
+  // A repository's name in records: with its slot when two attached worktrees share the name.
+  const nameCounts = new Map<string, number>();
+  for (const repo of repositories) nameCounts.set(repo.name, (nameCounts.get(repo.name) ?? 0) + 1);
+  const slotLabel = (slot: string): string => {
+    const repo = repositories.find((candidate) => candidate.slot === slot)!;
+    return (nameCounts.get(repo.name) ?? 0) > 1 ? `${repo.name} (${slot})` : repo.name;
+  };
+
+  /** The opted-in selector this call is, when it serves the call's repository: cached dispatch answers it. */
+  const guided = (stage: ShapingStage, entry: ResolvedShaper, slot: string): GuidanceIntegration | null =>
+    stage === "select" && entry.shaper.transport.type === "mcp" ? servedBy(entry.shaper.id, slot) : null;
+
   const callOne = async (stage: ShapingStage, entry: ResolvedShaper, repoIndex: number): Promise<CallResult> => {
+    const guide: GuideState = { call: null, settled: false, code: null };
+    const started = performance.now();
+    try {
+      const result = await callOneInner(stage, entry, repoIndex, guide);
+      if (!guide.call || guide.settled) return result;
+      // No usable reply: what the repository's snapshot already holds is still delivered, and the rest is kept for later.
+      const outcome = result.record.outcome;
+      const kind = outcome === "timed_out" || outcome === "unavailable" ? outcome : "failed";
+      const out = await guide.call.failed({ kind, reason: result.record.reason ?? "", ...(guide.code ? { code: guide.code } : {}) });
+      return withGuidance(result, out);
+    } catch (error) {
+      // Cached dispatch reads files, a cache and Git. Whatever it throws stays with this one selector
+      // and repository: the call is failed, the record says so, and every other shaper runs as before.
+      // Only the opted-in path is caught here; every other call never throws (see `callTransport`).
+      if (!(stage === "select" && opted.has(entry.shaper.id))) throw error;
+      console.warn(`[guidance-cache] guidance for one repository failed unexpectedly: ${error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "not an error"}`);
+      const repo = repositories[repoIndex]!;
+      const out = internalGuidanceFailure(entry.shaper.id, slotLabel(repo.slot));
+      return withGuidance({
+        record: {
+          shaper: entry.shaper, origin: entry.origin, sha256: hashes.get(entry.shaper.id) ?? null, repo: repo.name,
+          outcome: "failed", reason: bounded(out.note), durationMs: Math.round(performance.now() - started), version: null, redacted: false,
+        },
+        entries: [], skills: [], facts: null, summary: null, truncated: false,
+      }, out);
+    } finally {
+      guide.call?.release();
+    }
+  };
+
+  const callOneInner = async (stage: ShapingStage, entry: ResolvedShaper, repoIndex: number, guide: GuideState): Promise<CallResult> => {
     const repo = repositories[repoIndex]!;
     const callStart = performance.now();
     // `redacted`: the transport removed a credential value from what this record was built from.
@@ -351,7 +494,9 @@ async function runShaping(
     const left = deadlineMono - callStart;
     // Whole milliseconds: the request's `limits.deadlineMs` is an integer on the wire, and a
     // floor keeps the call inside the step's monotonic deadline rather than past it.
-    const timeoutMs = Math.floor(Math.min(entry.shaper.timeoutMs ?? config.limits.timeoutMs, left));
+    let timeoutMs = Math.floor(Math.min(entry.shaper.timeoutMs ?? config.limits.timeoutMs, left));
+    // When the transport was started: after the guidance selector's Gather and cache read, when it has them.
+    let transportStart = callStart;
     // A call that would start with no usable budget is not started at all: the step's deadline
     // and an earlier call's own timeout fall due together, and either can fire first.
     if (run.signal.aborted || timeoutMs <= MIN_CALL_MS) return stopped();
@@ -380,6 +525,36 @@ async function runShaping(
       return empty("failed", `The task's context is outside the shaping protocol's bounds, so this shaper was not called. ${at}${issue?.message ?? "The request is not valid."}`);
     }
 
+    // The opted-in guidance selector: fresh evidence, the saved choices and the repository's
+    // snapshot first. A complete unconditional hit is answered here with no call.
+    let guidanceArguments: Record<string, unknown> | undefined;
+    const route = stage === "select" && opted.has(entry.shaper.id) ? routing.get(repo.slot) : undefined;
+    if (route && "ambiguous" in route) {
+      // Two opted-in selectors claim this repository: neither is called, rather than one called without its saved choices.
+      guide.settled = true;
+      const out = ambiguousGuidance(entry.shaper.id, slotLabel(repo.slot), route.ambiguous);
+      return withGuidance({ record: record("degraded", out.note), entries: [], skills: [], facts: null, summary: null, truncated: false }, out);
+    }
+    const integration = guided(stage, entry, repo.slot);
+    if (integration) {
+      guide.call = createGuidanceCall({
+        integration, shaper: entry.shaper as ShaperOf<"mcp">, request: wire.data,
+        repo: { name: repo.name, label: slotLabel(repo.slot), path: repo.path }, signal: run.signal, deps: options.guidance,
+      });
+      const prepared = await guide.call.prepare();
+      if (prepared.kind === "skip") {
+        guide.settled = true;
+        const out = prepared.outcome;
+        return withGuidance({
+          record: record(out.degraded ? "degraded" : "ok", out.note), entries: [], skills: [], facts: null, summary: null, truncated: false,
+        }, out);
+      }
+      guidanceArguments = prepared.arguments;
+      transportStart = performance.now();
+      timeoutMs = Math.floor(Math.min(entry.shaper.timeoutMs ?? config.limits.timeoutMs, deadlineMono - transportStart));
+      if (run.signal.aborted || timeoutMs <= MIN_CALL_MS) return stopped();
+    }
+
     // The call's own deadline is exact: its signal is aborted at `timeoutMs`, and a reply that
     // arrives after it contributes nothing. The short grace that follows only lets a transport
     // say why it stopped; the call is abandoned at its end even if the transport ignores the
@@ -403,6 +578,7 @@ async function runShaping(
         callTransport(wire.data, entry.shaper, {
           deadline, timeoutMs, signal: call.signal, scope, root: entry.root, trace: input.trace ?? null, workUnitId,
           settled: () => { producedAt ??= performance.now(); },
+          ...(guidanceArguments ? { guidanceArguments } : {}),
         }, transports).then((settled) => {
           settledAt = performance.now();
           return settled;
@@ -422,7 +598,7 @@ async function runShaping(
     }
     if (reply === "abandoned") return run.signal.aborted ? stopped() : timedOut();
     // The transport's own moment first, then the engine's, then now: each is earlier than this read.
-    const late = (producedAt ?? settledAt ?? performance.now()) - callStart > timeoutMs;
+    const late = (producedAt ?? settledAt ?? performance.now()) - transportStart > timeoutMs;
     // The call's deadline applies to every reply, not only to data. A busy event loop can let a
     // transport settle after the deadline before the overdue timer runs: whatever it says then
     // is a timeout, keeping the transport's own timeout diagnostic when it gave one.
@@ -431,7 +607,10 @@ async function runShaping(
       return reply.kind === "timed_out" ? empty("timed_out", reply.reason, reply.redacted === true) : timedOut();
     }
     let redacted = reply.redacted === true;
-    if (reply.kind !== "data") return empty(reply.kind, reply.reason, redacted);
+    if (reply.kind !== "data") {
+      guide.code = reply.code ?? null;
+      return empty(reply.kind, reply.reason, redacted);
+    }
 
     // Every reason below is built from text the shaper wrote, so it is scrubbed of what the
     // transport handed the shaper before it is recorded, and before it is cut to length.
@@ -457,7 +636,10 @@ async function runShaping(
     // a launch argument, and an argument holding NUL refuses to start the worker at all.
     withoutNul(value);
     const error = replyError(value);
-    if (error !== null) return empty("failed", scrub(error), redacted);
+    if (error !== null) {
+      guide.code = /^([a-z][a-z0-9_]{1,63}):/.exec(error)?.[1] ?? null;
+      return empty("failed", scrub(error), redacted);
+    }
     // A router answers with skills, every other stage with entries: one schema each, so a router
     // that sends guidance, or a selector that sends skills, is refused rather than half-read.
     const parsed = stage === "route"
@@ -475,6 +657,24 @@ async function runShaping(
     if (result.version != null && holdsNamed(result.version)) redacted = true;
     const version = result.version == null ? null
       : redact(result.version, { identifier: true }).slice(0, SHAPING_LIMITS.versionChars);
+    if (guide.call) {
+      // The reply's coverage and each entry's ordinal and digest are read from the reply as sent:
+      // the generic result schema keeps only the fields every selector shares.
+      guide.settled = true;
+      const raw = value as { guidance?: unknown };
+      const extras = Array.isArray(raw.guidance) ? raw.guidance : [];
+      const replyEntries: ReplyEntry[] = (result.guidance ?? []).map((item, at) => {
+        const extra = GuidanceReplyEntryExtraSchema.safeParse(extras[at] ?? {}).data ?? {};
+        return { id: item.id, path: item.path ?? null, title: item.title ?? null, body: item.body, truncated: item.truncated === true, ...extra };
+      });
+      const out = await guide.call.received(value, replyEntries);
+      const titles = new Map((result.guidance ?? []).map((item) => [item.id, item.title ?? null] as const));
+      const degraded = out.degraded || result.degraded === true;
+      return withGuidance({
+        record: record(degraded ? "degraded" : "ok", [dropped, notes, out.note].filter(Boolean).join(" ") || null, version, redacted),
+        entries: [], skills: [], facts: null, truncated: result.truncated === true, summary: null,
+      }, out, titles);
+    }
     // What redaction dropped leads the reason: a reason is held to `reasonChars`, and the shaper's
     // own notes can fill it, so a diagnostic placed after them could be cut while the record
     // still says `redacted`.
@@ -507,7 +707,10 @@ async function runShaping(
       group: string; groupBytes: number; body: string; overhead: number; keys: string[];
       share?: { key: string; part: string; overheadFor: (parts: readonly string[]) => number };
       entry: Omit<ShapingInjectedEntry, "body" | "truncated" | "omittedBytes">; slot: string; sourceTruncated: boolean;
+      whole?: boolean;
     }> = [];
+    // Each opted-in selector's candidates, placed where its first call sits, in fair turns (below).
+    const guidanceCandidates = new Map<string, { at: number; list: Array<{ candidate: (typeof candidates)[number]; tier: number; rank: number; repoAt: number }> }>();
     // What an entry's heading and record name: a repository's own name, or every repository an entry
     // that all of them chose in the same words speaks for.
     const nameBySlot = new Map(repositories.map((repo) => [repo.slot, repo.name]));
@@ -518,7 +721,11 @@ async function runShaping(
       // any other call delivers every entry it returned, for its own repository.
       const planned = stage === "select" ? plan?.entries.get(index) : undefined;
       const delivered = planned ? planned.map((at) => result.entries[at]!) : result.entries;
-      for (const item of delivered) {
+      const tiers = result.guidance?.tiers;
+      const guidanceCall = stage === "select" && servedBy(shaper.shaper.id, repo.slot) !== null;
+      if (guidanceCall && !guidanceCandidates.has(shaper.shaper.id)) guidanceCandidates.set(shaper.shaper.id, { at: candidates.length, list: [] });
+      const group = guidanceCandidates.get(shaper.shaper.id);
+      delivered.forEach((item, position) => {
         const entry = {
           shaperId: shaper.shaper.id, label: shaper.shaper.label, stage: shaper.shaper.stage, repo: repo.name,
           id: item.id, title: item.title, path: item.path,
@@ -526,7 +733,7 @@ async function runShaping(
         // "\n\n" before the heading and "\n" after it, as `composeShapingSection` joins them.
         const overheadFor = (named: readonly string[]) =>
           utf8Length(shapingEntryHeading({ label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: scopeOf(named) }, multiRepo)) + 3;
-        candidates.push({
+        const candidate: (typeof candidates)[number] = {
           group: shaper.shaper.id,
           groupBytes: shaper.shaper.maxBytes ?? config.limits.maxBytes,
           body: item.body,
@@ -542,10 +749,31 @@ async function runShaping(
           // The same entry in the same words for another repository joins the one already kept, so it
           // is said once for both, and costs only the longer heading. Each repository's copy is
           // allocated where its own reply puts it, so each reply's priorities hold under a tight budget.
-          ...(planned ? { share: { key: `${shaper.shaper.id}\u0000${item.id}\u0000${item.body}`, part: repo.slot, overheadFor } } : {}),
-        });
-      }
+          ...(planned || (guidanceCall && multiRepo) ? { share: { key: `${shaper.shaper.id}\u0000${item.id}\u0000${item.body}`, part: repo.slot, overheadFor } } : {}),
+        };
+        if (!guidanceCall) {
+          candidates.push(candidate);
+          return;
+        }
+        // Whole entries only, in the integration's own room, labelled with every repository that chose the same words.
+        candidate.whole = true;
+        candidate.groupBytes = guidanceGroupBytes(shaper.shaper);
+        const repoAt = repositories.findIndex((candidateRepo) => candidateRepo.slot === repo.slot);
+        const tier = tiers?.[position] ?? 2;
+        const rank = group!.list.filter((other) => other.repoAt === repoAt && other.tier === tier).length;
+        group!.list.push({ candidate, tier, rank, repoAt });
+      });
     });
+    // Globals and unconditional rules ahead of task rules, reviewed before inferred within each, and
+    // repositories taking turns within a tier, so no repository's rules crowd out another's.
+    // Spliced from the last position first, so each earlier position still names where its block
+    // goes. Two blocks at one position (no other candidate between their first calls) are spliced
+    // later-declared first, so the earlier-declared selector's block ends up ahead, in pipeline order.
+    const blocks = [...guidanceCandidates.values()].map((block, order) => ({ ...block, order }));
+    for (const { at, list } of blocks.sort((a, b) => b.at - a.at || b.order - a.order)) {
+      list.sort((a, b) => a.tier - b.tier || a.rank - b.rank || a.repoAt - b.repoAt);
+      candidates.splice(at, 0, ...list.map((entry) => entry.candidate));
+    }
     const budget = allocateBudget(candidates, Math.max(0, totalBytes - reserve - utf8Length(SHAPING_SECTION_PREAMBLE)));
     const kept: Array<ShapingInjectedEntry & { slot: string; slots: string[] }> = budget.kept.map((slot) => {
       // The repositories that really got this entry: its own, and those whose identical copy joined it.
@@ -561,12 +789,22 @@ async function runShaping(
   }
 
   // The launch may lower the total, never raise it: the section fits the smaller of the two.
-  const launchCap = input.maxSectionBytes;
-  const totalBytes = typeof launchCap === "number" && Number.isFinite(launchCap)
-    ? Math.min(config.limits.totalBytes, Math.max(0, Math.floor(launchCap)))
-    : config.limits.totalBytes;
   const callsFor = (stage: ShapingStage) => resolved.filter((entry) => entry.shaper.stage === stage).flatMap((entry) =>
     repositories.flatMap((repo, index) => entry.repositories.includes(repo.name) ? [{ entry, index }] : []));
+  // While the guidance integration applies, its room and the section's default to 64 KiB. A limit
+  // the operator set to anything but the default is kept, so a tighter setting always wins.
+  const integrationApplies = callsFor("select").some(({ entry, index }) => servedBy(entry.shaper.id, repositories[index]!.slot) !== null);
+  const configuredTotal = integrationApplies && config.limits.totalBytes === SHAPING_LIMIT_RANGES.totalBytes.default
+    ? GUIDANCE_DISPATCH.sectionBytes
+    : config.limits.totalBytes;
+  /** An opted-in selector's room across the repositories it serves. */
+  const guidanceGroupBytes = (shaper: Shaper): number =>
+    shaper.maxBytes ?? (config.limits.maxBytes === SHAPING_LIMIT_RANGES.maxBytes.default ? GUIDANCE_DISPATCH.groupBytes : config.limits.maxBytes);
+  // The launch may lower the total, never raise it: the section fits the smaller of the two.
+  const launchCap = input.maxSectionBytes;
+  const totalBytes = typeof launchCap === "number" && Number.isFinite(launchCap)
+    ? Math.min(configuredTotal, Math.max(0, Math.floor(launchCap)))
+    : configuredTotal;
   // While a router applies, its skills' room is set aside before any entry is allocated, so
   // guidance that fills the total cannot crowd them out. With no router nothing is reserved, and
   // the allocation is exactly what it was before routing existed.
@@ -636,7 +874,10 @@ async function runShaping(
     // de-duplication, so a dropped duplicate's truncation is not lost with it.
     ...results.filter(({ result }) => result.truncated || result.entries.some((entry) => entry.truncated))
       .map(({ resolved: shaper }) => shaper.shaper.id),
+    // The guidance integration left whole entries out at its per-repository limit.
+    ...results.filter(({ result }) => (result.guidance?.record.counts.cut ?? 0) > 0).map(({ resolved: shaper }) => shaper.shaper.id),
   ]);
+  const guidanceRecords = guidanceDelivery();
   // The comparison once every stage has settled: its record, and the calls it could not count.
   const comparison = overlapPlan();
   const announcedNames = routed.skills.filter((skill) => skill.state === "announced").map((skill) => skill.name);
@@ -657,11 +898,38 @@ async function runShaping(
     summary: summary && {
       ...summary, bytes: utf8Length(section), ...(routerApplies ? { skills: routed.skills } : {}),
       ...(overlap ? { overlap } : {}),
+      ...(guidanceRecords.length > 0 ? { guidance: guidanceRecords } : {}),
     },
     section,
     entries,
     skills: routed.skills,
+    // Before any launch ceiling: what the configuration and the integration allowed.
+    totalBytes: configuredTotal,
   };
+
+  /**
+   * Each repository's guidance record once the section is allocated: how many of its entries
+   * reached turn one, what the budget left out, and what set the room it had.
+   */
+  function guidanceDelivery(): GuidanceDeliveryRecord[] {
+    return results.flatMap(({ repo, result, resolved: shaper }) => {
+      const record = result.guidance?.record;
+      if (!record) return [];
+      const groupBytes = guidanceGroupBytes(shaper.shaper);
+      const ceilingSource = typeof launchCap === "number" && Number.isFinite(launchCap) && launchCap < configuredTotal ? "launch" as const
+        : configuredTotal === GUIDANCE_DISPATCH.sectionBytes && groupBytes === GUIDANCE_DISPATCH.groupBytes ? "integration" as const : "configured" as const;
+      const delivered = allocation.entries.filter((entry) => entry.shaperId === shaper.shaper.id && entry.slots.includes(repo.slot)).length;
+      const left = result.entries.length - delivered;
+      const warnings = [...record.warnings];
+      if (left > 0 && warnings.length < GUIDANCE_DISPATCH.warnings) {
+        warnings.push({ code: "budget", message: `${left} ${left === 1 ? "entry" : "entries"} did not fit in turn one's room for task context and ${left === 1 ? "was" : "were"} left out whole.` });
+      }
+      return [{
+        ...record, counts: { ...record.counts, delivered }, warnings,
+        ceiling: { bytes: Math.min(totalBytes, groupBytes), source: ceilingSource },
+      }];
+    });
+  }
 
   /**
    * Every router's skills, merged, checked and fitted into what the task context left of the

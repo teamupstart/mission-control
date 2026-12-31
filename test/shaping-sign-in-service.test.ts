@@ -234,6 +234,9 @@ interface HarnessOptions {
   redirectUri?: string;
   inUse?: SignInUse[];
   start?: boolean;
+  beforeNewSignIn?: (connection: string) => Promise<void | { keepInMemory?: boolean }>;
+  onSignInEnded?: (connection: string) => void;
+  afterNewSignIn?: (connection: string) => void;
 }
 
 async function harness(t: TestContext, options: HarnessOptions = {}): Promise<Harness> {
@@ -257,6 +260,9 @@ async function harness(t: TestContext, options: HarnessOptions = {}): Promise<Ha
     clearTimer: clock.clearTimer,
     flowTimeoutMs: 2_000,
     warn: (message) => warnings.push(message),
+    ...(options.beforeNewSignIn ? { beforeNewSignIn: options.beforeNewSignIn } : {}),
+    ...(options.onSignInEnded ? { onSignInEnded: options.onSignInEnded } : {}),
+    ...(options.afterNewSignIn ? { afterNewSignIn: options.afterNewSignIn } : {}),
   });
   clock.idle = () => svc.idle();
   const changes: ShapingSignInView[][] = [];
@@ -372,6 +378,237 @@ const signedOutOf = (regs: Harness["regs"]) => regs.read()?.signedOut ?? assert.
 const clientIds = (regs: Harness["regs"]) => clientsOf(regs).map((client) => client.clientId);
 
 // ---- tests ----
+
+test("a new sign-in's hook runs before its token is stored or handed out, and a refresh never runs it", async (t) => {
+  const records = createMemorySignInStore();
+  const seen: Array<{ connection: string; stored: boolean; token: string | null }> = [];
+  let h!: Harness;
+  h = await harness(t, {
+    store: controlledStore("memory", records),
+    beforeNewSignIn: async (connection) => {
+      seen.push({ connection, stored: (await records.read(connection)) !== null, token: tokenOf(h, target(h.fake)) });
+    },
+  });
+  const context = target(h.fake);
+  h.svc.setInUse([use(context)]);
+  const { id } = await signIn(h, context);
+  assert.deepEqual(seen, [{ connection: id, stored: false, token: null }], "the hook ran first, with nothing of the new sign-in usable yet");
+  assert.ok(tokenOf(h, context), "then the sign-in completed");
+  await h.clock.advance(46 * MINUTE);
+  assert.equal(refreshesSeen(h.fake).length, 1);
+  assert.equal(seen.length, 1, "a refresh is not a new sign-in");
+  await signIn(h, context);
+  assert.equal(seen.length, 2, "signing in again is");
+});
+
+test("every new interactive sign-in replaces the connection's generation, with no guidance hook at all, and a refresh never does", async (t) => {
+  const regs = memoryRegistrations();
+  const h = await harness(t, { regs });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  assert.equal(h.svc.generation(id), null, "a connection never signed in has no generation");
+  await signIn(h, context);
+  const first = h.svc.generation(id);
+  assert.match(first ?? "", /^[0-9a-f]{32}$/);
+  assert.equal(regs.read()?.generations?.[id], first, "kept in the sign-in settings, in the daemon's own database");
+  await h.clock.advance(46 * MINUTE);
+  assert.equal(refreshesSeen(h.fake).length, 1);
+  assert.equal(h.svc.generation(id), first, "a refresh keeps it");
+  await signIn(h, context);
+  const second = h.svc.generation(id);
+  assert.ok(second && second !== first, "a second sign-in replaces it");
+});
+
+test("the generation is replaced before the new sign-in's hook runs, and is unknown while it cannot be saved", async (t) => {
+  const regs = memoryRegistrations();
+  const seen: Array<string | null | undefined> = [];
+  let h!: Harness;
+  h = await harness(t, { regs, beforeNewSignIn: async (connection) => { seen.push(h.svc.generation(connection)); } });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  await signIn(h, context);
+  assert.equal(seen[0], h.svc.generation(id), "the hook already saw the new generation");
+  regs.failWrites = true;
+  await signIn(h, context);
+  assert.equal(seen[1], undefined, "a generation that could not be saved is unknown, never the old one");
+  assert.equal(h.svc.generation(id), undefined);
+  regs.failWrites = false;
+  await settle(h);
+  await signIn(h, context);
+  assert.match(h.svc.generation(id) ?? "", /^[0-9a-f]{32}$/, "known again once one is saved");
+});
+
+/** The guidance hook's answer in the double fault: the generation unsaved and the old epoch possibly surviving. */
+const survivingEpochWhile = (regs: { failWrites: boolean }) => async (): Promise<void | { keepInMemory: boolean }> => (regs.failWrites ? { keepInMemory: true } : undefined);
+
+test("with guidance off, a sign-in whose generation cannot be saved is stored as it always was", async (t) => {
+  const records = createMemorySignInStore();
+  const regs = memoryRegistrations();
+  const h = await harness(t, { store: controlledStore("keychain", records), regs });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  await signIn(h, context);
+  regs.failWrites = true;
+  await signIn(h, context);
+  const token = tokenOf(h, context);
+  await settle(h);
+  assert.equal(viewOf(h, id)?.storage, "keychain", "stored, not memory-only");
+  assert.equal(viewOf(h, id)?.reason, null);
+  assert.equal((await records.read(id))?.accessToken, token);
+  assert.equal(h.svc.generation(id), undefined, "cached guidance still treats the connection as unknown for this run");
+  regs.failWrites = false;
+  const second = await restarted(t, h, records, [use(context)]);
+  assert.deepEqual(second.svc.accessToken(context), { ok: true, token }, "and a restart keeps it signed in");
+});
+
+test("a new sign-in whose generation cannot be saved while the previous epoch may survive is kept in memory only, and the previous account's stored record is removed", async (t) => {
+  const records = createMemorySignInStore();
+  const regs = memoryRegistrations();
+  const h = await harness(t, { store: controlledStore("keychain", records), regs, beforeNewSignIn: survivingEpochWhile(regs) });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  await signIn(h, context);
+  const previous = await records.read(id);
+  assert.ok(previous, "account A's sign-in is stored");
+  const generationA = h.svc.generation(id);
+
+  // Account B signs in while the daemon's settings refuse every write.
+  regs.failWrites = true;
+  await signIn(h, context);
+  const token = tokenOf(h, context);
+  assert.ok(token && token !== previous.accessToken, "B's sign-in completed and is usable now: never refused");
+  await settle(h);
+  assert.equal(viewOf(h, id)?.storage, "memory");
+  assert.equal(viewOf(h, id)?.reason, SIGN_IN_REASONS.memoryOnly, "the row says a restart will need a new sign-in");
+  assert.equal(await records.read(id), null, "neither B's record nor A's is left for a restart to load");
+  assert.equal(h.svc.generation(id), undefined, "and cached guidance treats the connection as unknown meanwhile");
+
+  // After a restart nobody is signed in on the connection, so A's generation can lead to no one's cache.
+  regs.failWrites = false;
+  assert.equal(regs.read()?.generations?.[id], generationA, "the settings still name A's generation");
+  const second = await restarted(t, h, records, [use(context)]);
+  assert.deepEqual(second.svc.accessToken(context), { ok: false, reason: "signedOut" });
+});
+
+for (const recovers of [true, false]) {
+  test(`a sign-in kept in memory for an unsaved generation is stored only under a generation of its own, never the previous account's, through refreshes and a restart, with the old record's removal refused (settings ${recovers ? "recover" : "stay broken"})`, async (t) => {
+    const records = createMemorySignInStore();
+    const store = controlledStore("keychain", records);
+    const regs = memoryRegistrations();
+    const h = await harness(t, { store, regs, beforeNewSignIn: survivingEpochWhile(regs) });
+    const context = target(h.fake);
+    const id = connectionId(context);
+    h.svc.setInUse([use(context)]);
+    await signIn(h, context);
+    const a = (await records.read(id))!;
+    const generationA = h.svc.generation(id);
+
+    // B signs in while the settings refuse writes and the store refuses to remove A's record.
+    regs.failWrites = true;
+    store.failRemoves = true;
+    await signIn(h, context);
+    const b = tokenOf(h, context)!;
+    assert.notEqual(b, a.accessToken);
+    await settle(h);
+    assert.equal(viewOf(h, id)?.storage, "memory");
+
+    // B's token is refreshed.
+    if (recovers) regs.failWrites = false;
+    await h.clock.advance(46 * MINUTE);
+    assert.equal(refreshesSeen(h.fake).length, 1, "B was refreshed");
+    await settle(h);
+    const refreshed = tokenOf(h, context);
+    assert.ok(refreshed && refreshed !== b, "B's refreshed token is in use");
+    const stored = await records.read(id);
+    if (recovers) {
+      // The refresh first saved a generation of B's own, and only then stored B: never under A's.
+      const generationB = h.svc.generation(id);
+      assert.ok(generationB && generationB !== generationA, "B now has a generation of its own");
+      assert.equal(stored?.accessToken, refreshed, "B is stored once its generation is saved");
+      assert.equal(viewOf(h, id)?.storage, "keychain");
+      const second = await restarted(t, h, records, [use(context)], { failRemoves: true });
+      assert.deepEqual(second.svc.accessToken(context), { ok: true, token: refreshed });
+      assert.equal(second.svc.generation(id), generationB, "after a restart B loads under B's generation, so A's epoch is never trusted for B");
+      return;
+    }
+    assert.equal(stored?.accessToken, a.accessToken, "nothing of B, before or after its refresh, reached the store");
+    assert.equal(viewOf(h, id)?.storage, "memory");
+    assert.equal(h.svc.generation(id), undefined, "and cached guidance still treats the connection as unknown");
+
+    regs.failWrites = false;
+    assert.equal(regs.read()?.generations?.[id], generationA, "the settings still name A's generation");
+    const second = await restarted(t, h, records, [use(context)], { failRemoves: true });
+    const after = second.svc.accessToken(context);
+    {
+      // Settings that never took a write could not list the sign-out: A's own record loads, under A's
+      // own generation. B's credentials are nowhere, so no one is under an account's generation but that account.
+      assert.deepEqual(after, { ok: true, token: a.accessToken }, "only A's own token, never B's");
+      assert.equal(second.svc.generation(id), generationA, "and it sits under A's own generation");
+    }
+  });
+}
+
+test("sign-in settings written before generations existed still read, with no generation", () => {
+  const legacy = ShapingSignInConfigSchema.parse({ clients: [], signedOut: [], signedOutOverflow: false });
+  assert.equal(legacy.generations, undefined);
+  const withOne = ShapingSignInConfigSchema.parse({ generations: { ["a".repeat(32)]: "b".repeat(32) } });
+  assert.equal(withOne.generations?.["a".repeat(32)], "b".repeat(32));
+});
+
+test("a new sign-in's closing hook runs once its record is kept and the new token is usable, never earlier, and not on a refresh", async (t) => {
+  const records = createMemorySignInStore();
+  const order: string[] = [];
+  let h!: Harness;
+  h = await harness(t, {
+    store: controlledStore("memory", records),
+    beforeNewSignIn: async () => { order.push(`before token=${tokenOf(h, target(h.fake)) === null ? "none" : "old"}`); },
+    afterNewSignIn: (connection) => { order.push(`after ${connection === connectionId(target(h.fake)) ? "same" : "other"} token=${tokenOf(h, target(h.fake)) ? "new" : "none"}`); },
+  });
+  const context = target(h.fake);
+  h.svc.setInUse([use(context)]);
+  await signIn(h, context);
+  const first = tokenOf(h, context);
+  await signIn(h, context);
+  assert.notEqual(tokenOf(h, context), first);
+  assert.deepEqual(order, ["before token=none", "after same token=new", "before token=old", "after same token=new"],
+    "the previous account's token was still usable while the second sign-in's hook ran; the closing hook ran only once the new one replaced it");
+  await h.clock.advance(46 * MINUTE);
+  assert.equal(order.length, 4, "a refresh runs neither hook");
+});
+
+test("signing out tells the ended hook at once, with the token already withdrawn, and a refresh does not", async (t) => {
+  const ended: Array<{ connection: string; token: string | null }> = [];
+  let h!: Harness;
+  h = await harness(t, { onSignInEnded: (connection) => { ended.push({ connection, token: tokenOf(h, target(h.fake)) }); } });
+  const context = target(h.fake);
+  h.svc.setInUse([use(context)]);
+  const { id } = await signIn(h, context);
+  await h.clock.advance(46 * MINUTE);
+  assert.equal(refreshesSeen(h.fake).length, 1);
+  assert.deepEqual(ended, [], "neither a sign-in nor a refresh ends it");
+  assert.equal(await h.svc.signOut(id), true);
+  assert.deepEqual(ended, [{ connection: id, token: null }]);
+});
+
+test("a new sign-in whose hook fails is not kept: nothing is stored or handed out, and what was received is revoked", async (t) => {
+  const records = createMemorySignInStore();
+  const h = await harness(t, { store: controlledStore("memory", records), beforeNewSignIn: async () => { throw new Error("old epoch kept"); } });
+  const context = target(h.fake);
+  h.svc.setInUse([use(context)]);
+  const answer = await begun(h, context);
+  const back = await authorize(answer.authorizationUrl);
+  const done = await h.svc.complete(callback(back));
+  assert.deepEqual(done, { ok: false, code: "not_kept", reason: SIGN_IN_COMPLETE_REFUSALS.not_kept });
+  await settle(h);
+  assert.equal(tokenOf(h, context), null);
+  assert.equal(await records.read(answer.connection), null);
+  assert.ok(revokedTokens(h.fake).some((token) => token?.startsWith("fake-")), "the tokens it received were revoked");
+  assert.ok(h.warnings.some((warning) => warning.includes("old epoch kept")));
+});
 
 test("connectionId is the first 32 hex characters of the SHA-256 of the target's canonical JSON, and is final", () => {
   // Expected values computed outside Node, with
@@ -1662,7 +1899,8 @@ test("a full signed-out list is never trimmed: one more sign-out fails closed un
   assert.deepEqual(signedOutOf(regs), listed, "the start's refused removals keep every entry");
   await h.svc.signOut(id);
   await settle(h);
-  assert.deepEqual(regs.read(), { clients: regs.read()!.clients, signedOut: listed, signedOutOverflow: true }, "no entry dropped to make room");
+  // The sign-ins' own generations ride along in the same key; what this test holds is the list and the mark.
+  assert.deepEqual(regs.read(), { clients: regs.read()!.clients, signedOut: listed, signedOutOverflow: true, generations: regs.read()!.generations }, "no entry dropped to make room");
 
   // Fail closed: no stored record loads, not even one never signed out.
   const second = await restarted(t, h, records, [use(a), use(b)], { failRemoves: true });

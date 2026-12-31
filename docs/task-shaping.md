@@ -1648,13 +1648,16 @@ for the slot holds none and gives up at its deadline.
 ## Guidance matching
 
 Guidance matching lets a person review, during [repository setup](repo-setup.md), which shared
-guidance a repository belongs to, and saves each answer in the repository. It is generic: it
+guidance a repository belongs to, and saves each answer in the repository. Launches then send those
+answers to the selector and keep what it says in a local cache for up to three days
+([cached dispatch](#cached-dispatch)). It is generic: it
 names no organization, tool, URL or catalog. Everything specific to one organization comes from
 the manifest of the selector that opts in.
 
 **Two switches, and both must be on.** With either one off, setup, Gather and launches behave as
 they did before this feature, apart from [the retired flat-facts step](repo-setup.md#the-setup-check),
-which has no switch. Saved choices are not applied at launch while the flag is off.
+which has no switch. Saved choices are not applied at launch while either is off: the selector is
+called exactly as before, with no tracked-file inventory, no cache and no new warning.
 
 | Switch | Where | Off means |
 | --- | --- | --- |
@@ -1723,10 +1726,10 @@ choice. The package is what a later launch would send.
   untracked file, or falls back to walking the directory when Git is unavailable. Secrets,
   contacts, URLs, absolute paths and sensitive names are filtered by default and counted without
   being named.
-- **Gather.** `gatherGuidanceEvidence` (`src/server/shaping/guidance/gather.ts`) runs the same
-  collector only when both switches are on and an opted-in selector applies, and keeps the package
-  in the run's own scope, never in a shaper's result. Launches do not call it yet: a later phase
-  wires it into dispatch. With no opted-in selector it does no inventory and keeps no cache.
+- **Gather.** Every launch the integration applies to runs the same collector with the same policy
+  in each attached worktree ([cached dispatch](#cached-dispatch)), and hands the package only to the
+  opted-in selector's call, never to a shaper's result, the prompt, a record or a log. With no
+  opted-in selector it does no inventory and keeps no cache.
 
 ### The setup tools
 
@@ -1780,7 +1783,180 @@ separate file from the flat `.agents/repo-facts.json`, which setup never writes.
 - `reviewed_release` is the last release whose new nodes all have an answer and whose changed nodes
   were all re-answered in the save that advanced it. A save that leaves one open keeps the earlier
   release, so that node shows as new or changed again next time.
-- Choices are recorded but not applied at launch yet. Setup says so when it saves them.
+- Choices apply from the next launch while both switches are on. Setup says so when it saves them.
 - To roll back, switch the flag or the integration off. Both files stay as they are, so the saved
-  choices are retained. They take effect at launch only once a later phase applies them, and then
-  only while both switches are on.
+  choices are retained, and the same choices apply again when both switches are back on.
+
+### Cached dispatch
+
+While both switches are on, each attached repository is served by the one opted-in selector that
+applies to it, through `src/server/shaping/guidance/dispatch.ts`. Two opted-in selectors scoped to
+different repositories each serve their own. A repository that two or more opted-in selectors claim
+is ambiguous: neither is called for it, and its record warns (`ambiguous`), so no selector is ever
+called there without its saved choices. Every other shaper, the skill router, direct file includes
+and the flat facts are untouched. With either switch off the selector is called exactly as before.
+
+**On every launch, per repository.**
+
+1. Read `.agents/guidance-decisions.json` and collect fresh evidence in the worktree. The two
+   files are read independently: a missing decisions file leaves every node unassessed, a malformed
+   one (or one for another catalog) suppresses all node guidance, even on a warm hit, and keeps only
+   global guidance. The flat facts file keeps its own skip-and-note rule.
+2. Open the repository's snapshot and apply the saved choices first: a saved no excludes a node
+   whatever was inferred, a saved yes qualifies it with no repository check, and only a node with no
+   saved choice may use an inferred result. A saved choice for an ID outside the release does
+   nothing, is never applied to another node, and is reported with its ID (saved no first, at most 16
+   named). The file is never changed at launch.
+3. Make **no call** when the snapshot answers everything: every node has a result or a saved
+   choice, no qualified node has a task condition to score, and every body to deliver is held.
+   Otherwise make one call of the selector's tool with its usual `task` and `repo`, plus `catalog`,
+   `decisions`, `evidence`, and, when resuming, `continuation` (the snapshot's pinned release,
+   digest, window and completed results, and `held`, the bodies already kept). After an expired
+   snapshot the fresh call sends `assessed_since`, so no score from the old window is reused.
+4. Merge only a coherent reply: every ordinal in range, no node with two results or both a result
+   and an open check, an ID map that agrees with every entry and with earlier pages, and an
+   unchanged pin on a resume. Every body is checked against its digest before it is delivered or
+   kept: one that is cut, has no digest or does not match is withheld and counted, never delivered.
+   A reply whose assessment window has already closed (the selector's expiry, or 72 hours from its
+   first assessment, whichever is sooner) is not used at all, and neither is a snapshot whose window
+   closed while the call ran, whether the call answered, timed out or failed: the launch warns
+   (`expired`) and the next one asks for a fresh assessment. A reply with no coverage
+   record, or an incoherent one, is not an answer: it cannot show that the saved choices were applied,
+   and a saved yes it left out could not be told from a rejection. None of its guidance is used. The
+   launch delivers what the repository's snapshot already answers, with the saved choices applied,
+   warns, and retries later with backoff. There is no other request format and no fallback.
+5. Apply the saved choices again, then deliver.
+
+**What crosses the network.** The tool names, headers and authentication are the manifest's, as
+for any `mcp` shaper. The request is the selector's usual one: `task`, with the task and its folded
+metadata, and `repo`, with the repository's name, its `AGENTS.md` summary and, when a gatherer
+returned them, its flat facts (`repo.facts`), as every `mcp` shaper has always received them. Cached
+dispatch adds only `catalog`, `decisions` (the saved choices), `evidence` (the sanitized package above)
+and, on a resume, `continuation` or `assessed_since`. The evidence and decisions never carry flat facts,
+file includes or absolute paths, and the selector may ignore `repo.facts` for matching.
+
+**The cache.** `<state home>/cache/guidance/`, owner-only (folder `0700`, files `0600`), one
+snapshot and at most one retry file per partition, each written as a finished temporary file renamed
+into place. A file with the wrong owner or mode, a corrupt or oversized file, or a body that fails
+its digest is a miss and is removed. A link is never followed or read: it is a miss, left in place,
+and the next write for that partition replaces the link itself, never what it points to. At most 64 snapshots and 16 MiB together, 1 MiB each;
+the least recently used snapshot goes first, whole, with its retry file.
+
+- **Partition.** A digest of the declared **Caller identity** (`{caller.user}`), the
+  manifest's headers resolved exactly as the call sends them (so a header-declared caller identity,
+  such as `x-caller-id: {caller.user}` or one that names `{caller.agent}`, separates two identities
+  on one machine; a header that names `{caller.conversation}` partitions per task), for a local server
+  the values of the variables its manifest passes through (`env`), as the server receives them, the
+  sign-in connection and its sign-in epoch, the server, the tool, the configured
+  catalog, the schema, and the repository by Git's common directory, so pooled worktrees share it.
+  Values are never written, only the digest.
+- **Signed-in selectors.** A sign-in carries no account identity Mission Control can read, so each
+  sign-in connection has a random epoch, kept owner-only beside the cache
+  (`sign-in-<connection>.json`). Every new interactive sign-in rotates it before its token can be
+  used, every sign-out or ended sign-in rotates it at once, and a refresh never does, so the next
+  account to sign in starts a new partition and never reads what the previous one was told. While a sign-in is not usable the cache is not read. An epoch
+  that cannot be written leaves the connection uncached, and the old one is removed, never reused. If
+  the old one cannot be removed either, a new sign-in to that connection is not kept (`not_kept`) until
+  the state folder is writable again, so the old partition can never be reached, even after a restart.
+  While a new sign-in completes, the previous account's token is still usable, so the connection is
+  held uncached from the rotation until the new record is kept: nothing told to the previous account
+  in that window lands in the new partition.
+- **Only while active.** All of this applies only to a connection that an opted-in selector signs in
+  through, while the preview flag is on. For any other sign-in, Mission Control only removes an epoch
+  file left from an earlier active period. It creates no cache file and never refuses a sign-in.
+- **Sign-in generation.** Every new interactive sign-in also replaces the connection's sign-in
+  generation, a random id kept in the sign-in settings in the daemon's database (`shaping.signIn`,
+  optional `generations`), whether or not cached guidance is in use, and a refresh never does. An
+  epoch names the generation it was written under and is trusted only while that is still the
+  connection's generation. So an epoch an earlier account left behind, even one whose file could not
+  be removed while the feature was off, is never trusted after the next sign-in, across restarts
+  too. Settings written before generations existed read as no generation; the next sign-in gives the
+  connection one. While the generation is not known (the settings cannot be read, or the last new
+  sign-in's generation could not be saved) nothing is cached for the connection. A sign-in whose
+  generation cannot be saved is otherwise stored exactly as before, with the feature on or off: with
+  the previous account's epoch gone (an active hold replaces or removes it, or refuses the sign-in; an
+  inactive sign-in removes it), no stored sign-in can reach the old partition. Only when the previous
+  epoch's file also cannot be removed is the new sign-in kept in memory only, with the usual "a restart
+  will need a new sign-in" reason. Mission Control then tries to remove the previous account's stored
+  record and to list the connection as signed out, each retried as usual if refused, so that a restart
+  loads no sign-in for the connection. If neither has succeeded by the next restart (the store refused
+  the removal and the settings took no write since), the previous account's own record loads again,
+  under its own generation: that account sees only its own cache, and the new account's credentials
+  were never stored. Its refreshes try to save a generation of its own and store it only once one is
+  saved. A launch reading an epoch while a sign-in holds or
+  rotates the connection starts over rather than reopening it.
+- **Kept.** The pinned release, index digest and scope, the window, the ordinal to ID map, the
+  inferred repository results with their assessment times, which nodes are global, each qualified
+  node's task condition and threshold from the catalog, and verified bodies. **Never kept:** the
+  task, its folded metadata or labels, any task verdict, the evidence, credentials, or a copy of the
+  saved choices. Only the `reviewed_release` tag a snapshot started under is recorded.
+- **Lifetime.** At most 72 hours from the first assessment, and never past the selector's own
+  expiry. Reads, retries, restarts, evidence edits and ordinary releases never extend or end it: a
+  release published meanwhile is picked up at expiry. One event ends it early: a saved
+  `reviewed_release` newer than the snapshot's release. The next snapshot records that review, so one
+  setup run causes at most one refresh, even after a server rollback.
+- **Partial and lost replies.** Completed results in a partial reply are kept, the rest stay open,
+  and a retry time is saved (30 seconds doubling to 15 minutes, with jitter). Before it, launches use
+  what they have and warn; the first launch after it resumes only the open checks on the pinned
+  release. A task check, a confirmed match whose body is missing or an unknown task condition is
+  asked at once, never held back by the backoff. A timeout or temporary failure keeps completed
+  work and still delivers what the snapshot answers. Only a confirmed loss (`unknown_version` or
+  `invalid_cursor` on a resume) discards the snapshot, with a warning, so the next launch starts fresh.
+- **Concurrent launches** of one repository wait for the one already asking, then look again, so a
+  cold repository is assessed once. Task checks stay separate.
+
+**Delivery.** Each repository keeps what was chosen for it: the opted-in selector is never
+intersected across repositories. The same rule in the same words is said once, labelled with every
+repository that chose it, and differing text stays separate; each repository's call record keeps its
+own release. Globals and unconditional rules come before task rules, reviewed before inferred,
+repositories take turns within a tier, and each entry is whole or left out, never cut. A body the
+selector itself cut to its entry limit is withheld and counted, never delivered as the whole rule. One
+repository delivers at most 32 entries and 32 KiB. The integration's room is 64 KiB across all
+repositories, and the section's total is 64 KiB including headings, other shapers and the 3 KiB
+skills reserve, unless **Settings > Task shaping** sets a total or per-shaper limit other than the
+default, or the shaper sets its own `maxBytes`, which then wins. A launch's delivery path can lower
+it further. The router is told only the delivered IDs, as before.
+
+**The record.** The launch record's `guidance` field has one entry per repository: where the
+guidance came from (`cache` with no call, `selector`, `selector-uncached` or `none`), the release,
+whether coverage is complete, partial or unknown, when the snapshot was assessed and expires, when
+open checks resume, counts of chosen, delivered, cut and withheld entries, open nodes and unanswered
+task checks (`null` where unknown, which is not zero), the unused saved choices, and each warning in
+a fixed sentence. The Task context card, its review and the dry run show the same words. A launch
+goes ahead with its warnings even when nothing fit. A dry run reads the cache but never changes what
+it holds: it writes no snapshot, retry or epoch file, so no answer, window or retry time changes. Like
+any read, it does mark the snapshot it read as recently used (the file's timestamps), which only
+affects which snapshot is evicted first when the store is full. It also says when no checkout was
+available, so saved choices and evidence were not used.
+
+**Switching on, checking and rolling back.**
+
+1. Turn on `guidance-matching` (**Settings > Feature flags**) and set `guidanceMatching.enabled` in
+   the selector's manifest. The selector's tool must answer with a `coverage` record. A reply
+   without one is never used and the launch warns (`not-applied`): with no snapshot for the
+   repository nothing from that selector is delivered, and with a snapshot that is still valid its
+   answers are delivered, with the saved choices applied, until it expires.
+2. Check a deployment with a dry run of the selector over a repository: the result names the
+   release and the coverage. Then launch a task and read the Task context card.
+3. To roll back, switch off the flag or the integration, then delete `<state home>/cache/guidance/`
+   before downgrading Mission Control. Keep `.agents/guidance-decisions.json` and
+   `.agents/repo-facts.json`. Switch the integration off before rolling the selector's server back
+   to a build that cannot honor saved choices.
+
+**Observed cost, local fixtures only.** Measured on 2026-12-30 at 22:48 UTC on an Apple M5 Pro
+running macOS 27.3 and Node.js 24.19.0, with the load average between 120 and 150 from other work on
+the machine, by running two tests of `test/guidance-dispatch.test.ts` on their own:
+
+```sh
+node --test --test-reporter=spec --import ./test/setup-state.mjs --import tsx \
+  --test-name-pattern="a cold launch sends saved choices and evidence once|reads never extend a snapshot" \
+  test/guidance-dispatch.test.ts
+```
+
+"a cold launch sends saved choices and evidence once" runs 20 launches (one cold, 19 warm, one
+selector call in all) in 8.2 s, and "reads never extend a snapshot" runs 73 launches (two selector
+calls) in 18.4 s: about 0.25 to 0.41 s per launch of local work (Git inventory, evidence and the
+cache) over one small fixture repository with two tracked files. The selector is the in-process fake, so no
+network or model time is included. A warm hit makes no selector call. These are not live
+measurements, depend heavily on the machine's load, set no service target, and the selector's own
+cost is the server's.

@@ -269,7 +269,7 @@ export async function shapeLaunch(input: LaunchShapingInput, deps: LaunchShaping
  * delivered: each shaper keeps its outcome, and an answer that had entries reads as truncated,
  * as the record does. `state` is the record's own unless the caller says otherwise.
  */
-function withoutDeliveredSection(summary: TaskShaping, reason: string, state: TaskShaping["state"] = summary.state): TaskShaping {
+export function withoutDeliveredSection(summary: TaskShaping, reason: string, state: TaskShaping["state"] = summary.state): TaskShaping {
   return {
     ...summary,
     state,
@@ -288,6 +288,10 @@ function withoutDeliveredSection(summary: TaskShaping, reason: string, state: Ta
           ...(summary.overlap.skills ? { skills: { ...summary.overlap.skills, kept: 0 } } : {}),
         },
       }
+      : {}),
+    // Each repository's guidance record keeps what it chose and left out, but none of it was delivered.
+    ...(summary.guidance
+      ? { guidance: summary.guidance.map((delivery) => (delivery.counts.delivered ? { ...delivery, counts: { ...delivery.counts, delivered: 0 } } : delivery)) }
       : {}),
   };
 }

@@ -671,8 +671,9 @@ export const GUIDANCE_DISPATCH = Object.freeze({
   held: 4096,
   /** IDs a warning names. The count is always given. */
   listedIds: 16,
-  /** Warnings one repository's record carries. */
+  /** Warnings one repository's record carries, and the characters of one warning's message. */
   warnings: 16,
+  warningChars: 500,
   /** Snapshots one store keeps, the bytes of one, and of all of them. Least recently used go first. */
   storeSnapshots: 64,
   snapshotBytes: 1024 * KIB,
@@ -787,7 +788,7 @@ export const GuidanceDeliveryRecordSchema = z.object({
   }),
   /** Up to 16 of the unused IDs, saved no first. */
   unused: z.array(z.string().max(GUIDANCE_LIMITS.idChars)).max(GUIDANCE_DISPATCH.listedIds),
-  warnings: z.array(z.object({ code: z.enum(GUIDANCE_DELIVERY_WARNINGS), message: z.string().max(500) })).max(GUIDANCE_DISPATCH.warnings),
+  warnings: z.array(z.object({ code: z.enum(GUIDANCE_DELIVERY_WARNINGS), message: z.string().max(GUIDANCE_DISPATCH.warningChars) })).max(GUIDANCE_DISPATCH.warnings),
   /** The room the integration had for this launch, and what set it. */
   ceiling: z.object({ bytes: z.number().int().nonnegative(), source: z.enum(["integration", "configured", "launch"]) }).optional(),
 });
@@ -805,7 +806,7 @@ export function guidanceReleaseNewer(a: string, b: string): boolean {
   const right = parse(b);
   if (!left || !right) return true;
   for (let part = 1; part <= 3; part++) {
-    const difference = Number(left[part]) - Number(right[part]);
+    const difference = compareDigits(left[part]!, right[part]!);
     if (difference !== 0) return difference > 0;
   }
   if (left[4] === undefined) return right[4] !== undefined;
@@ -829,12 +830,20 @@ function comparePrerelease(a: string, b: string): number {
     if (x === y) continue;
     const xNumeric = /^\d+$/.test(x);
     const yNumeric = /^\d+$/.test(y);
-    if (xNumeric && yNumeric) return Number(x) - Number(y);
+    if (xNumeric && yNumeric) return compareDigits(x, y);
     if (xNumeric) return -1;
     if (yNumeric) return 1;
     return x < y ? -1 : 1;
   }
   return 0;
+}
+
+/** Two runs of decimal digits compared exactly, at any length: `Number` would round past 2^53. */
+function compareDigits(a: string, b: string): number {
+  const x = a.replace(/^0+(?=\d)/, "");
+  const y = b.replace(/^0+(?=\d)/, "");
+  if (x.length !== y.length) return x.length - y.length;
+  return x === y ? 0 : x < y ? -1 : 1;
 }
 
 function hoursPhrase(ms: number): string {

@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import {
@@ -9,6 +8,7 @@ import {
 import { canonicalJson, shaperSignInTarget, type ShapingRequest } from "@shared/shaping.ts";
 import { readToken } from "@shared/harness-runtime.mjs";
 import { collectGuidanceEvidence } from "../guidance-evidence/collector.ts";
+import { run } from "../../util/exec.ts";
 import { shaperCommandEnv } from "../transports/command.ts";
 import { resolveReferenceMap } from "../references.ts";
 import { signInFor } from "../transports/remote.ts";
@@ -19,7 +19,7 @@ import { guidanceSignInEpoch } from "./sign-in-epoch.ts";
 import { readDecisions, type DecisionsRead } from "./decisions-store.ts";
 import {
   capForRepository, continuationOf, GUIDANCE_STORE_SCHEMA, mergeReply, nextRetry, planCall, resolveLocally,
-  type GuidanceRetry, type GuidanceSnapshot, type LocalResolution, type ReplyEntry, type ResolvedEntry,
+  type GuidanceRetry, type GuidanceSelectorArguments, type GuidanceSnapshot, type LocalResolution, type ReplyEntry, type ResolvedEntry,
 } from "./snapshot.ts";
 
 /**
@@ -77,7 +77,7 @@ export interface GuidanceOutcome {
 
 export type GuidancePreparation =
   | { kind: "skip"; outcome: GuidanceOutcome }
-  | { kind: "call"; arguments: Record<string, unknown> };
+  | { kind: "call"; arguments: GuidanceSelectorArguments };
 
 export interface GuidanceCall {
   prepare(): Promise<GuidancePreparation>;
@@ -105,20 +105,29 @@ function digest(value: unknown): string {
 }
 
 /** Git's common directory: the same for a main checkout and every worktree cut from it. */
-export function gitCommonDir(path: string): Promise<string | null> {
-  return new Promise((done) => {
-    execFile("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 2_000, windowsHide: true }, (error, stdout) => {
-      if (error) { done(null); return; }
-      const dir = String(stdout).trim();
-      if (!dir) { done(null); return; }
-      realpath(dir).then(done, () => done(dir));
-    });
-  });
+export async function gitCommonDir(path: string): Promise<string | null> {
+  const result = await run("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeoutMs: 2_000 }).catch(() => null);
+  if (!result || result.code !== 0) return null;
+  const dir = result.stdout.trim();
+  if (!dir) return null;
+  return realpath(dir).catch(() => dir);
 }
 
 function listed(ids: readonly string[]): string {
   const shown = ids.slice(0, GUIDANCE_DISPATCH.listedIds);
   return `${shown.join(", ")}${ids.length > shown.length ? ` and ${ids.length - shown.length} more` : ""}`;
+}
+
+/**
+ * A warning's message within the record's bound: a list of long IDs, a parse reason or a list of
+ * shaper IDs can run past it, and one long sentence must never make the record unreadable.
+ */
+export function boundedWarning(message: string): string {
+  const max = GUIDANCE_DISPATCH.warningChars;
+  if (message.length <= max) return message;
+  const cut = message.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${space > max / 2 ? cut.slice(0, space) : cut}…`;
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -164,7 +173,8 @@ function partitionKey(
     // The connection and the epoch of its current sign-in: a new sign-in, whoever makes it, starts a new partition.
     signIn: target ? { connection: connectionId(target), epoch } : null,
     server: server.type === "http" ? { url: server.url } : { command: server.command, args: server.args, env: passed },
-    tool: shaper.transport.tool, catalog: setting.catalog ?? null, coverage: 1, repository,
+    // The content pin the request sends: a changed pin starts a new partition instead of reusing the old release's answers.
+    tool: shaper.transport.tool, version: shaper.version ?? null, catalog: setting.catalog ?? null, coverage: 1, repository,
   });
 }
 
@@ -236,7 +246,7 @@ export function createGuidanceCall(input: {
   let releaseClaim: (() => void) | null = null;
 
   const warn = (code: GuidanceDeliveryWarning, message: string) => {
-    if (warnings.length < GUIDANCE_DISPATCH.warnings && !warnings.some((warning) => warning.code === code)) warnings.push({ code, message });
+    if (warnings.length < GUIDANCE_DISPATCH.warnings && !warnings.some((warning) => warning.code === code)) warnings.push({ code, message: boundedWarning(message) });
   };
 
   const outcome = (parts: {
@@ -297,8 +307,13 @@ export function createGuidanceCall(input: {
     retry = await store.readRetry(key);
     if (!stored) return;
     if (stored.deadline <= now()) {
-      // Never used past its window. The next request starts fresh and skips any score from it.
+      // Never used past its window. The next request starts fresh and skips any score from it, and
+      // the backoff of the window that ended does not carry into the new one.
       expiredAt = stored.expiresAt;
+      if (retry) {
+        retry = null;
+        if (persist) await store.removeRetry(key);
+      }
       return;
     }
     if (catalog !== null && stored.catalog !== catalog) return;
@@ -319,7 +334,8 @@ export function createGuidanceCall(input: {
       waited = true;
       await Promise.race([inflight.get(key), new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))]);
     }
-    if (key) {
+    // A launch cancelled while it waited takes no claim, so it can never end the live one's.
+    if (key && !signal.aborted) {
       let done!: () => void;
       inflight.set(key, new Promise<void>((resolve) => { done = resolve; }));
       const mine = inflight.get(key);
@@ -385,7 +401,10 @@ export function createGuidanceCall(input: {
       await loadSnapshot();
 
       if (decisionsFile.state === "invalid") {
-        warn("decisions-invalid", `${decisionsFile.reason} Guidance that depends on saved choices was left out; global guidance was kept.`);
+        // Not called: a call could not apply the saved choices, so it could deliver a node they say no to.
+        warn("decisions-invalid", snapshot
+          ? `${decisionsFile.reason} Guidance that depends on saved choices was left out; the cached global guidance was kept.`
+          : `${decisionsFile.reason} The selector was not called, so nothing from it was delivered for this repository until the file is fixed or setup is run again.`);
         const globalsOnly = snapshot ? resolveLocally(snapshot, {}) : null;
         if (globalsOnly) globalsOnly.deliverable = globalsOnly.deliverable.filter((entry) => entry.tier === 0);
         return { kind: "skip", outcome: { ...fromCache(globalsOnly, "The decisions file could not be used, so the selector was not called.", "cache", 0), degraded: true } };
@@ -393,7 +412,10 @@ export function createGuidanceCall(input: {
 
       let resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
       let plan = planCall(resolution, retry?.at ?? null, now());
-      if (plan.call && await claim()) {
+      // Only a call that writes the repository's shared answers is coalesced: a launch that needs
+      // just its own task checks makes its call at once, rather than waiting out another's round trip.
+      const taskOnly = plan.call && plan.why === "task" && resolution !== null && resolution.unassessed === 0;
+      if (plan.call && !taskOnly && await claim()) {
         // Another launch finished an assessment meanwhile.
         await loadSnapshot();
         resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
@@ -409,7 +431,7 @@ export function createGuidanceCall(input: {
       if (evidenceMissing) {
         warn("no-evidence", "The repository's evidence could not be collected, so repository checks rest on its name and summary.");
       }
-      const args: Record<string, unknown> = {
+      const args: GuidanceSelectorArguments = {
         ...(catalog !== null ? { catalog, decisions } : {}),
         ...(evidence ? { evidence } : {}),
         ...(snapshot ? { continuation: continuationOf(snapshot) } : {}),

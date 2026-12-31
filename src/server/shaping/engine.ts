@@ -63,7 +63,7 @@ import {
 import { SHAPING_LIMIT_RANGES } from "@shared/shaping.ts";
 import { ambiguousGuidance, createGuidanceCall, internalGuidanceFailure, type GuidanceCall, type GuidanceDispatchDeps, type GuidanceIntegration, type GuidanceOutcome } from "./guidance/dispatch.ts";
 import { guidanceMatchingFlagsOn } from "./guidance/selector.ts";
-import type { ReplyEntry } from "./guidance/snapshot.ts";
+import type { GuidanceSelectorArguments, ReplyEntry } from "./guidance/snapshot.ts";
 import type { ShaperOf } from "./transports/types.ts";
 
 /**
@@ -527,7 +527,7 @@ async function runShaping(
 
     // The opted-in guidance selector: fresh evidence, the saved choices and the repository's
     // snapshot first. A complete unconditional hit is answered here with no call.
-    let guidanceArguments: Record<string, unknown> | undefined;
+    let guidanceArguments: GuidanceSelectorArguments | undefined;
     const route = stage === "select" && opted.has(entry.shaper.id) ? routing.get(repo.slot) : undefined;
     if (route && "ambiguous" in route) {
       // Two opted-in selectors claim this repository: neither is called, rather than one called without its saved choices.
@@ -916,10 +916,12 @@ async function runShaping(
       const record = result.guidance?.record;
       if (!record) return [];
       const groupBytes = guidanceGroupBytes(shaper.shaper);
-      const ceilingSource = typeof launchCap === "number" && Number.isFinite(launchCap) && launchCap < configuredTotal ? "launch" as const
+      // The launch sets the room only when its cap is below both the section's and the selector's own.
+      const ceilingSource = typeof launchCap === "number" && Number.isFinite(launchCap) && launchCap < Math.min(configuredTotal, groupBytes) ? "launch" as const
         : configuredTotal === GUIDANCE_DISPATCH.sectionBytes && groupBytes === GUIDANCE_DISPATCH.groupBytes ? "integration" as const : "configured" as const;
       const delivered = allocation.entries.filter((entry) => entry.shaperId === shaper.shaper.id && entry.slots.includes(repo.slot)).length;
-      const left = result.entries.length - delivered;
+      // Only what the budget dropped: an entry skipped because another shaper already said the same words is not a cut.
+      const left = allocation.budget.dropped.filter((drop) => drop.item.group === shaper.shaper.id && drop.item.slot === repo.slot).length;
       const warnings = [...record.warnings];
       if (left > 0 && warnings.length < GUIDANCE_DISPATCH.warnings) {
         warnings.push({ code: "budget", message: `${left} ${left === 1 ? "entry" : "entries"} did not fit in turn one's room for task context and ${left === 1 ? "was" : "were"} left out whole.` });

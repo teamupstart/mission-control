@@ -1801,7 +1801,10 @@ and the flat facts are untouched. With either switch off the selector is called 
 1. Read `.agents/guidance-decisions.json` and collect fresh evidence in the worktree. The two
    files are read independently: a missing decisions file leaves every node unassessed, a malformed
    one (or one for another catalog) suppresses all node guidance, even on a warm hit, and keeps only
-   global guidance. The flat facts file keeps its own skip-and-note rule.
+   the global guidance a snapshot already holds. The selector is not called while it stays
+   unreadable, because a call could not apply the saved choices, so a cold repository gets nothing
+   from the selector until the file is fixed or setup runs again, and the warning says so. The flat
+   facts file keeps its own skip-and-note rule.
 2. Open the repository's snapshot and apply the saved choices first: a saved no excludes a node
    whatever was inferred, a saved yes qualifies it with no repository check, and only a node with no
    saved choice may use an inferred result. A saved choice for an ID outside the release does
@@ -1847,7 +1850,8 @@ the least recently used snapshot goes first, whole, with its retry file.
   such as `x-caller-id: {caller.user}` or one that names `{caller.agent}`, separates two identities
   on one machine; a header that names `{caller.conversation}` partitions per task), for a local server
   the values of the variables its manifest passes through (`env`), as the server receives them, the
-  sign-in connection and its sign-in epoch, the server, the tool, the configured
+  sign-in connection and its sign-in epoch, the server, the tool, the shaper's configured content
+  pin (`version`, so a changed pin never reuses the old release's answers), the configured
   catalog, the schema, and the repository by Git's common directory, so pooled worktrees share it.
   Values are never written, only the digest.
 - **Signed-in selectors.** A sign-in carries no account identity Mission Control can read, so each
@@ -1870,8 +1874,9 @@ the least recently used snapshot goes first, whole, with its retry file.
   epoch names the generation it was written under and is trusted only while that is still the
   connection's generation. So an epoch an earlier account left behind, even one whose file could not
   be removed while the feature was off, is never trusted after the next sign-in, across restarts
-  too. Settings written before generations existed read as no generation; the next sign-in gives the
-  connection one. While the generation is not known (the settings cannot be read, or the last new
+  too. A connection with no generation, signed in before generations existed or whose entry made room
+  for newer ones (the settings keep 256), is given one the first time cached guidance needs it, so no
+  epoch is ever written or trusted under no generation. While the generation is not known (the settings cannot be read, or the last new
   sign-in's generation could not be saved) nothing is cached for the connection. A sign-in whose
   generation cannot be saved is otherwise stored exactly as before, with the feature on or off: with
   the previous account's epoch gone (an active hold replaces or removes it, or refuses the sign-in; an
@@ -1883,8 +1888,12 @@ the least recently used snapshot goes first, whole, with its retry file.
   the removal and the settings took no write since), the previous account's own record loads again,
   under its own generation: that account sees only its own cache, and the new account's credentials
   were never stored. Its refreshes try to save a generation of its own and store it only once one is
-  saved. A launch reading an epoch while a sign-in holds or
-  rotates the connection starts over rather than reopening it.
+  saved. A new sign-in whose own record the store refuses to write is kept in memory only, as
+  always, and the previous account's record stays stored: that sign-in caches nothing in this run,
+  so nothing is ever left in the partition the previous record loads under after a restart, and its
+  next refresh saves a generation of its own before it is stored. A launch reading an epoch while a
+  sign-in holds or rotates the connection starts over rather than reopening it, and a sign-out whose
+  rotation runs late never closes or reopens a connection a newer sign-in holds.
 - **Kept.** The pinned release, index digest and scope, the window, the ordinal to ID map, the
   inferred repository results with their assessment times, which nodes are global, each qualified
   node's task condition and threshold from the catalog, and verified bodies. **Never kept:** the
@@ -1896,14 +1905,16 @@ the least recently used snapshot goes first, whole, with its retry file.
   `reviewed_release` newer than the snapshot's release. The next snapshot records that review, so one
   setup run causes at most one refresh, even after a server rollback.
 - **Partial and lost replies.** Completed results in a partial reply are kept, the rest stay open,
-  and a retry time is saved (30 seconds doubling to 15 minutes, with jitter). Before it, launches use
+  and a retry time is saved (30 seconds doubling to 15 minutes, with jitter; an expired snapshot's
+  retry time goes with it, so a fresh window starts at 30 seconds). Before it, launches use
   what they have and warn; the first launch after it resumes only the open checks on the pinned
   release. A task check, a confirmed match whose body is missing or an unknown task condition is
   asked at once, never held back by the backoff. A timeout or temporary failure keeps completed
   work and still delivers what the snapshot answers. Only a confirmed loss (`unknown_version` or
   `invalid_cursor` on a resume) discards the snapshot, with a warning, so the next launch starts fresh.
 - **Concurrent launches** of one repository wait for the one already asking, then look again, so a
-  cold repository is assessed once. Task checks stay separate.
+  cold repository is assessed once. A launch that needs only its own task checks calls at once,
+  without waiting, and a launch cancelled while it waits takes no claim.
 
 **Delivery.** Each repository keeps what was chosen for it: the opted-in selector is never
 intersected across repositories. The same rule in the same words is said once, labelled with every
@@ -1922,7 +1933,7 @@ guidance came from (`cache` with no call, `selector`, `selector-uncached` or `no
 whether coverage is complete, partial or unknown, when the snapshot was assessed and expires, when
 open checks resume, counts of chosen, delivered, cut and withheld entries, open nodes and unanswered
 task checks (`null` where unknown, which is not zero), the unused saved choices, and each warning in
-a fixed sentence. The Task context card, its review and the dry run show the same words. A launch
+a fixed sentence of at most 500 characters, cut at a word when a long list of IDs would run past it. The Task context card, its review and the dry run show the same words. A launch
 goes ahead with its warnings even when nothing fit. A dry run reads the cache but never changes what
 it holds: it writes no snapshot, retry or epoch file, so no answer, window or retry time changes. Like
 any read, it does mark the snapshot it read as recently used (the file's timestamps), which only

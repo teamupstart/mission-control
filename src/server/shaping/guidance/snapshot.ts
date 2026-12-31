@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   GUIDANCE_DISPATCH, GuidanceCatalogNameSchema, GuidanceIdSchema, GuidanceReleaseSchema,
-  type GuidanceCoverage,
+  type GuidanceCoverage, type GuidanceEvidence,
 } from "@shared/guidance-matching.ts";
 
 /**
@@ -186,13 +186,28 @@ export function planCall(resolution: LocalResolution | null, retryAt: number | n
 }
 
 /** The `continuation` a resume sends: the fields the selector reads, plus the bodies this client holds. */
-export function continuationOf(snapshot: GuidanceSnapshot): Record<string, unknown> {
+export function continuationOf(snapshot: GuidanceSnapshot) {
   return {
-    schema: 1, catalog: snapshot.catalog, version: snapshot.release, index_sha256: snapshot.indexSha256, scope: snapshot.scope,
+    schema: 1 as const, catalog: snapshot.catalog, version: snapshot.release, index_sha256: snapshot.indexSha256, scope: snapshot.scope,
     started_at: snapshot.startedAt, expires_at: snapshot.expiresAt, assessed: snapshot.assessed,
     mapping_from: snapshot.mappingFrom, cursor: snapshot.cursor,
     held: snapshot.bodies.map((body) => body.ordinal).slice(0, GUIDANCE_DISPATCH.held),
   };
+}
+
+export type GuidanceContinuation = ReturnType<typeof continuationOf>;
+
+/**
+ * What an opted-in selector's request adds to the shaper's own arguments, by its version 1
+ * contract: named here once so a renamed or mistyped key fails to compile instead of reaching the server.
+ */
+export interface GuidanceSelectorArguments {
+  readonly catalog?: string;
+  readonly decisions?: Readonly<Record<string, boolean>>;
+  readonly evidence?: GuidanceEvidence;
+  readonly continuation?: GuidanceContinuation;
+  /** The window of a snapshot that expired: the fresh assessment skips any server score from it. */
+  readonly assessed_since?: string;
 }
 
 /** One entry of a reply, with the ordinal and digest an opted-in selector's entry adds. */

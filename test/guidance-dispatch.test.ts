@@ -1039,7 +1039,7 @@ test("a stale epoch whose removal failed while the feature was off is never trus
   }
 });
 
-test("a legacy sign-in with no generation keeps its cache until the next sign-in gives it one, and an unknown generation caches nothing", async () => {
+test("an epoch left under no generation is never trusted once the connection is given one, and an unknown generation caches nothing", async () => {
   const { configureGuidanceSignInGenerations, forgetGuidanceSignInEpochs, guidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
   const dir = join(realpathSync(tempDir("guidance-generation-legacy-")), "cache");
   const store = guidanceCacheStore(dir);
@@ -1051,8 +1051,8 @@ test("a legacy sign-in with no generation keeps its cache until the next sign-in
     // An epoch file from before generations existed: no generation field at all.
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(dir, `sign-in-${connection}.json`), JSON.stringify({ store: 1, connection, epoch: "c".repeat(64) }), { mode: 0o600 });
-    assert.equal(await guidanceSignInEpoch(connection, store), "c".repeat(64), "a legacy record with no generation keeps the legacy epoch");
-    // The next interactive sign-in gives the connection a generation: the legacy epoch is no longer trusted.
+    // The daemon gives a connection with no generation one on first use (`guidanceGeneration`), and
+    // so does its next interactive sign-in: an epoch written under none is passed over either way.
     generation = "3".repeat(32);
     forgetGuidanceSignInEpochs();
     const next = await guidanceSignInEpoch(connection, store);
@@ -1320,4 +1320,176 @@ test("the missing-evidence warning appears only on a launch that calls the selec
   const warm = await launch();
   assert.equal(records(warm)[0]!.source, "cache");
   assert.ok(!records(warm)[0]!.warnings.some((warning) => warning.code === "no-evidence"), "not said when no repository check ran");
+});
+
+test("a warning that lists many long unused IDs stays within the record's bound, and the record still parses", async () => {
+  const { GuidanceDeliveryRecordSchema, GUIDANCE_DISPATCH } = await import("../src/shared/guidance-matching.ts");
+  const h = harness();
+  const repo = repository();
+  const gone = Object.fromEntries(Array.from({ length: 20 }, (_, at) => [`business-domain/cross-cutting/core-engineering-${String(at).padStart(2, "0")}`, true]));
+  saveDecisions(repo, gone);
+  const run = await h.launch([repo]);
+  const [record] = records(run);
+  assert.equal(record!.counts.unused, 20);
+  const unused = record!.warnings.find((warning) => warning.code === "unused-decisions");
+  assert.ok(unused, "the unused saved choices are reported");
+  assert.ok(unused.message.length <= GUIDANCE_DISPATCH.warningChars, `${unused.message.length} characters`);
+  assert.match(unused.message, /…$/, "cut visibly");
+  assert.equal(GuidanceDeliveryRecordSchema.safeParse(record).success, true, "the record parses");
+});
+
+test("launches that need only their own task checks call at once, without waiting for each other", async () => {
+  const h = harness({
+    releases: { "v1.0.0": [{ id: "global", kind: "global" }, { id: "technology/http-validation", task_criteria: "The task changes HTTP validation.", task_threshold: 0.7 }] },
+    taskJudge: () => true,
+  });
+  const repo = repository();
+  await h.launch([repo]);
+  const base = h.transports.mcp;
+  let active = 0;
+  let peak = 0;
+  const slow = (async (...args: Parameters<typeof base>) => {
+    active++;
+    peak = Math.max(peak, active);
+    // Long enough that every launch's preparation finishes while the others are still in their call.
+    await new Promise((done) => setTimeout(done, 1500));
+    try { return await base(...args); } finally { active--; }
+  }) as typeof base;
+  h.transports = { command: slow, mcp: slow, http: slow, builtin: slow } as unknown as ShapingTransportCalls;
+  const [a, b, c] = await Promise.all([h.launch([repo]), h.launch([repo]), h.launch([repo])]);
+  assert.equal(h.fake.stats.calls, 4);
+  assert.equal(peak, 3, "the three task-only calls ran together");
+  for (const run of [a, b, c]) assert.deepEqual(ids(run), ["global", "technology/http-validation"]);
+});
+
+test("a launch cancelled while it waits for another's assessment takes no claim, so a third still waits for the first", async () => {
+  const { createGuidanceCall } = await import("../src/server/shaping/guidance/dispatch.ts");
+  const { guidanceEvidencePolicy } = await import("../src/shared/guidance-matching.ts");
+  const h = harness();
+  const repo = repository();
+  const shaper = selectorShaper() as Parameters<typeof createGuidanceCall>[0]["shaper"];
+  const request = {
+    protocol: 1, stage: "select", task: "Add a refund endpoint", repo: { name: basename(repo) },
+    context: { taskId: null, title: "", kind: "ship", harness: null, runtime: null, afterWork: null, labels: [], priority: null, repositories: [], target: "repo-01", caller: { user: "operator-1", agent: null, conversation: null } },
+    limits: { maxBytes: 4096, deadlineMs: 10_000 },
+  } as unknown as ShapingRequest;
+  const call = (signal: AbortSignal) => createGuidanceCall({
+    integration: { shaperId: shaper.id, setting: SETTING, policy: guidanceEvidencePolicy(SETTING) }, shaper, request,
+    repo: { name: basename(repo), label: basename(repo), path: repo }, signal,
+    deps: { store: h.store, now: () => h.clock.now, random: () => 1 },
+  });
+  const first = call(new AbortController().signal);
+  assert.equal((await first.prepare()).kind, "call", "the first launch claims the cold assessment");
+  const cancel = new AbortController();
+  const second = call(cancel.signal);
+  const waiting = second.prepare();
+  cancel.abort();
+  await waiting;
+  second.release();
+  const third = call(new AbortController().signal);
+  let settled = false;
+  const pending = third.prepare().then((value) => { settled = true; return value; });
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal(settled, false, "the first launch's claim is still in force");
+  first.release();
+  assert.equal((await pending).kind, "call");
+  third.release();
+});
+
+test("a snapshot dropped at expiry takes its backoff with it: the fresh window's first retry is 30 seconds away", async () => {
+  const nodes = [{ id: "global", kind: "global" }, ...Array.from({ length: 100 }, (_, at) => ({ id: `technology/n${String(at).padStart(3, "0")}` }))];
+  const h = harness({ releases: { A: nodes }, perCall: 10, judge: () => false });
+  const repo = repository();
+  for (let launch = 0; launch < 4; launch++) {
+    await h.launch([repo]);
+    h.clock.now += 20 * 60_000;
+  }
+  const backedOff = (await h.launch([repo]));
+  assert.ok(records(backedOff)[0]!.retryAt! - h.clock.now > 60_000, "several attempts in, the wait has grown");
+  h.clock.now = START + 72 * HOUR;
+  const fresh = await h.launch([repo]);
+  assert.equal(records(fresh)[0]!.coverage, "partial");
+  assert.equal(records(fresh)[0]!.retryAt! - h.clock.now, 30_000, "a new window starts from the first step");
+});
+
+test("a malformed decisions file on a cold repository calls nothing, delivers nothing from the selector, and says so", async () => {
+  const h = harness();
+  const repo = repository();
+  mkdirSync(join(repo, ".agents"), { recursive: true });
+  writeFileSync(join(repo, ".agents", "guidance-decisions.json"), "{ not json");
+  const run = await h.launch([repo]);
+  assert.equal(h.fake.stats.calls, 0);
+  assert.deepEqual(ids(run), []);
+  const warning = records(run)[0]!.warnings.find((entry) => entry.code === "decisions-invalid");
+  assert.match(warning?.message ?? "", /not called, so nothing from it was delivered/);
+  assert.doesNotMatch(warning?.message ?? "", /global guidance was kept/);
+});
+
+test("a changed content pin starts a new partition, and returning to the old one reuses its own", async () => {
+  const two = { "v1.0.0": UNCONDITIONAL["v1.0.0"], "v1.1.0": UNCONDITIONAL["v1.0.0"] };
+  const pinned = (version: string) => ShaperSchema.parse({ ...selectorShaper(), version });
+  const h = harness({ releases: two });
+  const repo = repository();
+  const first = await h.launch([repo], { config: configFor(pinned("v1.0.0")) });
+  assert.equal(records(first)[0]!.release, "v1.0.0");
+  const moved = await h.launch([repo], { config: configFor(pinned("v1.1.0")) });
+  assert.equal(h.fake.stats.calls, 2, "the new pin is asked, not answered from the old release");
+  assert.equal(records(moved)[0]!.release, "v1.1.0");
+  const back = await h.launch([repo], { config: configFor(pinned("v1.0.0")) });
+  assert.equal(h.fake.stats.calls, 2);
+  assert.equal(records(back)[0]!.source, "cache");
+  assert.equal(records(back)[0]!.release, "v1.0.0");
+});
+
+test("a sign-out whose rotation runs late never closes or reopens a connection a newer sign-in holds", async () => {
+  const { configureGuidanceSignInGenerations, forgetGuidanceSignInEpochs, guidanceSignInEpoch, guidanceSignInHooks } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  configureGuidanceSignInGenerations(() => "a1".repeat(16));
+  const store = guidanceCacheStore(join(realpathSync(tempDir("guidance-epoch-late-sign-out-")), "cache"));
+  const connection = "e6".repeat(16);
+  try {
+    // The sign-out's activity check is held until the new sign-in has its hold.
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    let asked = 0;
+    const hooks = guidanceSignInHooks(async () => { if (asked++ === 0) await gate; return true; }, store);
+    hooks.onSignInEnded(connection);
+    await hooks.beforeNewSignIn(connection);
+    const held = (await store.readEpoch(connection))?.epoch;
+    release();
+    await new Promise((done) => setTimeout(done, 50));
+    assert.equal(await guidanceSignInEpoch(connection, store), null, "still held: the late sign-out did not open it");
+    assert.equal((await store.readEpoch(connection))?.epoch, held, "and it did not replace the held sign-in's epoch");
+    hooks.afterNewSignIn(connection);
+    assert.equal(await guidanceSignInEpoch(connection, store), held, "released: the new sign-in's own epoch opens");
+  } finally {
+    configureGuidanceSignInGenerations(() => null);
+    forgetGuidanceSignInEpochs();
+  }
+});
+
+test("the record names the limit that really set the room: a selector's own tighter limit, not a looser launch cap", async () => {
+  const h = harness({ releases: sized(3, 3 * 1024) });
+  const repo = repository();
+  const shaper = ShaperSchema.parse({ ...selectorShaper(), maxBytes: 8 * 1024 });
+  const run = await h.launch([repo], { config: configFor(shaper), maxSectionBytes: 32 * 1024 });
+  const [record] = records(run);
+  assert.deepEqual(record!.ceiling, { bytes: 8 * 1024, source: "configured" });
+  const tighter = await h.launch([repo], { config: configFor(shaper), maxSectionBytes: 5 * 1024 });
+  assert.deepEqual(records(tighter)[0]!.ceiling, { bytes: 5 * 1024, source: "launch" }, "a launch cap below both is named");
+});
+
+test("an entry another shaper already delivered in the same words is not reported as a budget cut", async () => {
+  const h = harness();
+  const repo = repository();
+  const selector = selectorShaper();
+  // A gatherer ahead of the selector that says the same rules, as today's request gets them.
+  const { guidanceMatching: _optIn, ...plain } = selector;
+  const gatherer = ShaperSchema.parse({ ...plain, id: "same-words", label: "Same words", stage: "gather" });
+  const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [gatherer, selector], overrides: { [gatherer.id]: true, [selector.id]: true } });
+  const run = await h.launch([repo], { config });
+  const [record] = records(run);
+  assert.ok(record, "the selector's record is kept");
+  assert.ok(run.entries.some((entry) => entry.shaperId === gatherer.id), "the gatherer's copies were delivered");
+  assert.ok(!record.warnings.some((warning) => warning.code === "budget"), "the selector's duplicates were not cut for room");
 });

@@ -227,8 +227,13 @@ export function guidanceSignInHooks(active: (connection: string) => Promise<bool
       // Closed in memory at once; the new epoch, or the old one's removal, reaches disk in the background.
       changed(connection);
       epochs.set(connection, "closed");
+      const seen = changes.get(connection) ?? 0;
       void (async () => {
-        if (await isActive(connection)) await rotateGuidanceSignInEpoch(connection, store);
+        const active = await isActive(connection);
+        // A newer sign-in held or rotated the connection meanwhile: its rotation replaces the old
+        // epoch, and this late one must never close or reopen what that sign-in holds.
+        if ((changes.get(connection) ?? 0) !== seen) return;
+        if (active) await rotateGuidanceSignInEpoch(connection, store);
         else await dropGuidanceSignInEpoch(connection, store);
       })().catch((error: unknown) => {
         warn(`[guidance-cache] the epoch of an ended sign-in could not be rotated: ${error instanceof Error ? error.message : String(error)}`);

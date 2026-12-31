@@ -96,7 +96,8 @@ export function guidanceCacheStore(dir: string = defaultGuidanceCacheDir()): Gui
     const file = path.join(folder, name);
     let handle;
     try {
-      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      // Never followed, and never waited on: a FIFO in the folder must not stall the partition's queue.
+      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch {
       return undefined;
     }

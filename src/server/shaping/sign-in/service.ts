@@ -201,6 +201,13 @@ export interface ShaperSignInService {
    * read or this run could not save the last new sign-in's generation. Read from the settings each time.
    */
   generation(connection: string): string | null | undefined;
+  /**
+   * The generation cached guidance writes and trusts epochs under: as `generation`, except that a
+   * connection with none (signed in before generations existed, or whose entry made room for newer
+   * ones) is given one now. So no epoch is ever written or trusted under no generation, and one left
+   * under an entry that was later dropped never matches again. Undefined when it cannot be saved.
+   */
+  guidanceGeneration(connection: string): string | undefined;
 }
 
 interface Pending {
@@ -577,6 +584,12 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
     return value.generations?.[id] ?? null;
   };
 
+  const guidanceGeneration = (id: string): string | undefined => {
+    const known = generation(id);
+    if (known !== null) return known;
+    return rotateGeneration(id) ? generation(id) ?? undefined : undefined;
+  };
+
   /**
    * Lists the connection as signed out, before the store is asked to remove its record, so a
    * restart never loads that record whatever the store answers. A full list sets the overflow
@@ -730,6 +743,14 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
         storage = "memory";
         reason = "memoryOnly";
         warn(`a sign-in is kept in memory only: ${error instanceof Error ? error.message : String(error)}`);
+        if (newSignIn) {
+          // The previous account's record is still stored and loads after a restart, under the
+          // generation this sign-in was just given. So this sign-in caches nothing in this run, and
+          // its epoch's partition stays empty for whoever loads under that generation. Its next
+          // refresh saves a generation of its own before it is stored, as a held sign-in's does.
+          unsavedGenerations.add(conn.id);
+          heldInMemory.add(conn.id);
+        }
       }
     }
     if (!stillWanted()) {
@@ -1386,5 +1407,6 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
     },
     idle,
     generation,
+    guidanceGeneration,
   };
 }

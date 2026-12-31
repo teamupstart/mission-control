@@ -2,7 +2,7 @@
 // permissions refused, corruption and tampering rejected, whole-snapshot eviction, and a reply
 // merged only when every list agrees with its release.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { GUIDANCE_DISPATCH, GuidanceCoverageSchema, guidanceReleaseNewer } from "../src/shared/guidance-matching.ts";
@@ -110,6 +110,35 @@ test("releases compare by semantic version, and an unreadable tag counts as newe
   assert.equal(guidanceReleaseNewer("v1.0.0-rc.2", "v1.0.0-rc.10"), false);
   assert.equal(guidanceReleaseNewer("v1.0.0-rc.1.1", "v1.0.0-rc.1"), true);
   assert.equal(guidanceReleaseNewer("v1.0.0-beta", "v1.0.0-1"), true, "an alphanumeric identifier ranks above a numeric one");
+  // Numbers past 2^53 compare exactly, as digits, in the version and in a prerelease.
+  assert.equal(guidanceReleaseNewer("v9007199254740993.0.0", "v9007199254740992.0.0"), true);
+  assert.equal(guidanceReleaseNewer("v9007199254740992.0.0", "v9007199254740993.0.0"), false);
+  assert.equal(guidanceReleaseNewer("v1.0.0-rc.9007199254740993", "v1.0.0-rc.9007199254740992"), true);
+  assert.equal(guidanceReleaseNewer("v10.0.0", "v9.0.0"), true, "a longer number is larger");
+});
+
+test("a section that did not reach turn one reports no guidance entry as delivered, and keeps the rest of each record", async () => {
+  const { withoutDeliveredSection } = await import("../src/server/shaping/launch.ts");
+  const record = {
+    repository: "r", shaper: "s", release: "v1.0.0", source: "cache", calls: 0, coverage: "complete", assessedAt: 1, expiresAt: 2, retryAt: null,
+    counts: { candidates: 3, delivered: 2, cut: 1, withheld: 0, outstanding: 0, taskUnanswered: 0, unused: 0 }, unused: [], warnings: [],
+  };
+  const summary = TaskShapingSchema.parse({ state: "ok", at: 1, durationMs: 1, entries: 2, bytes: 10, truncated: false, shapers: [], guidance: [record] });
+  const rejected = withoutDeliveredSection(summary, "the pane paste would not fit");
+  assert.equal(rejected.guidance?.[0]?.counts.delivered, 0);
+  assert.deepEqual({ ...rejected.guidance?.[0]?.counts, delivered: 2 }, record.counts, "every other count is kept");
+});
+
+test("a FIFO where a cache file should be is never waited on: the read is a miss", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = join(realpathSync(tempDir("guidance-store-fifo-")), "cache", "guidance");
+  const store = guidanceCacheStore(dir);
+  assert.equal(await store.writeSnapshot(merged()), true);
+  const file = join(dir, `${KEY}.json`);
+  rmSync(file);
+  execFileSync("mkfifo", ["-m", "600", file]);
+  const read = await Promise.race([store.readSnapshot(KEY), new Promise((done) => setTimeout(() => done("blocked"), 2_000))]);
+  assert.equal(read, null);
 });
 
 test("the store writes owner-only files, rejects tampering, and evicts whole least recently used snapshots", async () => {
@@ -162,7 +191,9 @@ test("the selector's own arguments are added to the request, never in place of i
   };
   const plain = mcpToolArguments(request, "folded");
   assert.deepEqual(Object.keys(plain).sort(), ["repo", "task"]);
-  const guided = mcpToolArguments(request, "folded", { catalog: "c", decisions: { a: true }, task: "replaced?", repo: { name: "x" } });
+  // A mistyped extra could only arrive past the type, as from a selector-side fixture: it still never replaces the request's own.
+  const colliding = { catalog: "c", decisions: { a: true }, task: "replaced?", repo: { name: "x" } } as unknown as Parameters<typeof mcpToolArguments>[2];
+  const guided = mcpToolArguments(request, "folded", colliding);
   assert.equal(guided.task, plain.task);
   assert.deepEqual(guided.repo, plain.repo);
   assert.equal(guided.catalog, "c");

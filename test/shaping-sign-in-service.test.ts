@@ -3051,3 +3051,45 @@ test("signInUses groups the known shapers by connection, registered and discover
   const uses = signInUses(config, discovered);
   assert.deepEqual(uses.map((entry) => [entry.target.scope, entry.shapers]), [["mcp:one", ["a", "c"]], ["mcp:two", ["d"]]]);
 });
+
+test("a new sign-in whose own record the store refuses is unknown to cached guidance for this run, and its next refresh saves a generation of its own before it is stored", async (t) => {
+  const store = controlledStore("keychain");
+  const regs = memoryRegistrations();
+  const h = await harness(t, { store, regs });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  await signIn(h, context);
+  const first = h.svc.generation(id);
+  store.failWrites = true;
+  await signIn(h, context);
+  await settle(h);
+  assert.equal(viewOf(h, id)?.storage, "memory", "kept in memory only, as always");
+  assert.equal(h.svc.generation(id), undefined, "nothing is cached for it: the previous record could load under its generation after a restart");
+  assert.notEqual(regs.read()?.generations?.[id], first, "the settings name the new sign-in's generation, never the previous one's");
+  store.failWrites = false;
+  const saved = regs.read()?.generations?.[id];
+  await h.clock.advance(46 * MINUTE);
+  assert.equal(refreshesSeen(h.fake).length, 1);
+  await settle(h);
+  const refreshed = h.svc.generation(id);
+  assert.match(refreshed ?? "", /^[0-9a-f]{32}$/, "known again once the refresh saved one");
+  assert.notEqual(refreshed, saved, "a generation of its own, not the one the previous record loads under");
+  assert.equal(viewOf(h, id)?.storage, "keychain", "and only then stored");
+});
+
+test("cached guidance gives a connection with no generation one on first use, so no epoch is ever trusted under none", async (t) => {
+  const regs = memoryRegistrations();
+  const h = await harness(t, { regs });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  assert.equal(h.svc.generation(id), null, "no generation yet");
+  const given = h.svc.guidanceGeneration(id);
+  assert.match(given ?? "", /^[0-9a-f]{32}$/);
+  assert.equal(h.svc.generation(id), given, "saved, and stable from then on");
+  assert.equal(h.svc.guidanceGeneration(id), given);
+  regs.failWrites = true;
+  const other = "f0".repeat(16);
+  assert.equal(h.svc.guidanceGeneration(other), undefined, "one that cannot be saved leaves the connection unknown, never none");
+});

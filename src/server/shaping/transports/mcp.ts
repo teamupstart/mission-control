@@ -20,6 +20,7 @@ import {
   noteSignInRefused, SIGN_IN_REFUSED_REPLY, signInFor, withoutOwnedHeaders, type SignInGrant,
 } from "./remote.ts";
 import type { ShaperOf, ShapingTransport, TransportContext, TransportReply } from "./types.ts";
+import type { GuidanceSelectorArguments } from "../guidance/snapshot.ts";
 
 /**
  * The `mcp` transport: one `tools/call` per repository on an MCP server, started as a local
@@ -98,7 +99,7 @@ export function foldedContextBlock(context: ShapingContext): string {
 export function mcpToolArguments(
   request: ShapingRequest,
   delivery: "folded" | "argument",
-  guidance?: Readonly<Record<string, unknown>>,
+  guidance?: GuidanceSelectorArguments,
 ): Record<string, unknown> {
   const base = mcpBaseArguments(request, delivery);
   // The guidance selector's own inputs never replace the request's: `task`, `repo` and `version` stay as built.

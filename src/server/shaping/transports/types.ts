@@ -1,5 +1,6 @@
 import type { Shaper, ShapingRequest, ShapingTransportId } from "@shared/shaping.ts";
 import type { CarriedTraceContext } from "../../agent-trace-context.ts";
+import type { GuidanceSelectorArguments } from "../guidance/snapshot.ts";
 
 /**
  * The launch's W3C trace context, `{ traceparent, tracestate? }`. It is handed to every call of
@@ -96,7 +97,7 @@ export interface TransportContext {
    * saved choices, evidence and continuation the opted-in selector takes, added to the tool's arguments.
    * Absent for every other call, which is then exactly what it always was.
    */
-  readonly guidanceArguments?: Readonly<Record<string, unknown>>;
+  readonly guidanceArguments?: GuidanceSelectorArguments;
 }
 
 export type ShaperOf<Id extends ShapingTransportId> = Shaper & { transport: Extract<Shaper["transport"], { type: Id }> };

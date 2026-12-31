@@ -3815,6 +3815,8 @@ export interface InspectorPr {
   /** Consecutive empty GitHub reviews, independent of reply and GitHub failures. */
   emptyReviewBytes?: number | null;
   emptyReviewCount?: number;
+  /** This PR needs serial Gemini calls for prompts above the serial window, across heads. */
+  geminiSerial?: boolean;
   /** Epoch ms before which this PR is not retried. Null when due or blocked as too large. */
   nextAttemptAt: number | null;
   /**

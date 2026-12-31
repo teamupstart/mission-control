@@ -1655,9 +1655,9 @@ for the slot holds none and gives up at its deadline.
 ## Guidance matching
 
 Guidance matching lets a person review, during [repository setup](repo-setup.md), which shared
-guidance a repository belongs to, and saves each answer in the repository. Launches then send those
-answers to the selector and keep what it says in a local cache for up to three days
-([cached dispatch](#cached-dispatch)). It is generic: it
+guidance a repository belongs to, and saves each answer in the repository. A launch that calls the
+opted-in selector sends those answers, and keeps what it says in a local cache for up to three days
+([cached dispatch](#cached-dispatch)); a launch the local cache fully answers sends nothing. It is generic: it
 names no organization, tool, URL or catalog. Everything specific to one organization comes from
 the manifest of the selector that opts in.
 

@@ -4692,6 +4692,14 @@ body {
 .pulse-working .pulse-dot {
   background: var(--working);
 }
+/* The colour a card already takes while a workflow run holds its session. */
+.pulse-workflows .pulse-n,
+.pulse-workflows.pulse-btn:hover .pulse-n {
+  color: var(--held);
+}
+.pulse-workflows .pulse-dot {
+  background: var(--held);
+}
 /* Clickable pulse segments take hover and focus affordances. Only the trailing segment
    rounds its right edge: a rounded corner in the middle of the pill reads as a second pill. */
 .pulse-btn {

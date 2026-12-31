@@ -25,7 +25,7 @@ import type { BindingRow, CopyRepo, MemberState, ResultRow, RunPullRequest, RunR
 import { V2Tend, type TendParts } from "./tend.ts";
 import { V2_TIMES } from "./times.ts";
 import { leftovers, type Leftovers } from "./leftovers.ts";
-import { notesOf, openFindings, runDetails, runSummary, type Named } from "./view.ts";
+import { notesOf, openFindings, runDetails, runSummary, type AtWork, type Named } from "./view.ts";
 
 // The loop. Read what is stored, ask `decide`, write the next action down, and carry it out. Every
 // event ends here, and so does the sweep, so a missed event costs a few seconds and nothing else.
@@ -63,6 +63,8 @@ export class V2Engine {
   readonly store: V2Store;
   readonly now: () => number;
   private readonly copying = new Map<string, Promise<void>>();
+  /** The rows whose member is at work now. In memory only: after a restart they all start again. */
+  private readonly working = new Set<string>();
   private readonly lookingAfter = new Set<Promise<void>>();
   private readonly deciding = new Set<string>();
   private readonly again = new Set<string>();
@@ -106,7 +108,11 @@ export class V2Engine {
 
   summary(run: RunRow): WorkflowRunSummary {
     const binding = this.store.bindings.get(run.bindingId)!;
-    return runSummary(run, binding, this.named(run.workflowVersionId), this.store.resultsOf(run.id), this.store.askedAt(run));
+    return runSummary(run, binding, this.named(run.workflowVersionId), this.store.resultsOf(run.id), this.store.askedAt(run), this.atWork(run));
+  }
+
+  private atWork(run: RunRow): AtWork {
+    return { copying: this.copying.has(run.id), rows: this.working };
   }
 
   details(runId: string): WorkflowV2RunDetails | null {
@@ -116,7 +122,7 @@ export class V2Engine {
     const session = this.sessionOf(binding);
     return runDetails({
       store: this.store, evidence: this.deps.evidence, run, binding, session,
-      named: this.named(run.workflowVersionId), inHand: this.tend.waiting(binding),
+      named: this.named(run.workflowVersionId), inHand: this.tend.waiting(binding), atWork: this.atWork(run),
     });
   }
 
@@ -478,7 +484,15 @@ export class V2Engine {
     return {
       binding, run, round, version, workflowName: name, session: this.sessionOf(binding), task: this.taskOf(binding),
       settle: (row, outcome) => this.settle(row, outcome),
+      atWork: (row, on) => this.setAtWork(row, on),
     };
+  }
+
+  private setAtWork(row: ResultRow, on: boolean): void {
+    if (this.working.has(row.id) === on) return;
+    if (on) this.working.add(row.id);
+    else this.working.delete(row.id);
+    if (!this.stopped) this.publish(row.runId);
   }
 
   private settle(row: ResultRow, outcome: MemberOutcome): void {

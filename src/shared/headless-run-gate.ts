@@ -47,6 +47,12 @@ const RUNS_NEXT_STRING = /(?:\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c|\beval)\s*$/;
 const SHELL_READS_TEXT = /(?:\|&?\s*(?:(?:sudo|env|nohup|time|command|exec)(?:\s+-\S+)*\s+)*(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|xargs)(?=$|[\s;&|)<])|(?:\b(?:(?:ba|z|da|k)?sh|source)|(?:^|[;&|]\s*)\.)(?=[\s<])[^;&|\n]*<(?:<<|\())/m;
 
 /**
+ * A command that runs text held elsewhere in it: a variable in command position (`c='...'; $c`), `eval` or
+ * `-c` given a variable, `watch` and `tmux send-keys`.
+ */
+const RUNS_HELD_TEXT = /(?:^|[;&|({]|\b(?:then|do|else|exec|sudo|nohup|time|command|env)\b)\s*(?:"?\$\{?[A-Za-z_@*]|(?:watch|tmux\s+send(?:-keys)?)(?=\s))|(?:\beval|\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c)\s+"?\$\{?[A-Za-z_@*]/m;
+
+/**
  * Drops heredoc bodies, which are data unless the line that opens one hands it to a shell. An unquoted
  * delimiter still expands substitutions, so a body line holding one is kept.
  */
@@ -74,7 +80,7 @@ function withoutHeredocBodies(command: string): string {
  * The command without the text a shell only carries: comments, heredoc bodies and quoted strings of more
  * than one word. A quoted single word stays, since the shell joins it (`r"u"n`), as do a string handed to
  * `bash -c` or `eval`, a double-quoted string with a substitution and a quoted path to `mctl`. When a shell
- * reads the command's own output or input, every quoted string stays.
+ * reads the command's own output or input, or the command runs text it holds, every quoted string stays.
  */
 function executableText(command: string): string {
   // One pass, so a quote inside a comment and a `#` inside quotes are each read for what they are.
@@ -88,8 +94,8 @@ function executableText(command: string): string {
     if (RUNS_NEXT_STRING.test(whole.slice(0, at))) return found;
     return /\/mctl(?:\.mjs)?$/.test(inner) ? "mctl" : " ";
   });
-  // Looked for with the quoted text gone, so a `| sh` that is only mentioned does not count.
-  return SHELL_READS_TEXT.test(stripped) ? source : stripped;
+  // Looked for with the quoted text gone, so a `| sh` or `$cmd` that is only mentioned does not count.
+  return SHELL_READS_TEXT.test(stripped) || RUNS_HELD_TEXT.test(stripped) ? source : stripped;
 }
 
 /**

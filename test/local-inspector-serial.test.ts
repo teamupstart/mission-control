@@ -2,7 +2,8 @@
 // comparison, including the last synthesis, can spend the workflow's pass edge.
 import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
@@ -40,7 +41,7 @@ const { seed, graph, capture, enableLocalInspector, localExecutor, repository, D
   await import("./helpers/local-inspector-accounting-fixture.ts");
 const { openDb, closeDb } = await import("../src/server/db.ts");
 const { fingerprint } = await import("../src/server/inspector/marker.ts");
-const { workflowJson } = await import("../src/server/workflows/store.ts");
+const { workflowJson, WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { RepositoryReview, RepositoryWorkloadFailure } = await import("../src/server/workflows/repository-review.ts");
 const { WorkflowEngine } = await import("../src/server/workflows/engine.ts");
 const { WorkflowCommandArtifactService } = await import("../src/server/workflows/command-artifacts.ts");
@@ -3846,7 +3847,6 @@ for (const cutoff of ["launch ceiling", "absolute deadline"]) test("automatic re
 });
 
 test("automatic recovery refuses a missing persisted wake and keeps the merge hold", async t => {
-  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
   const park = WorkflowStore.prototype.waitForInspector;
   let lostWake = false;
   t.mock.method(WorkflowStore.prototype, "waitForInspector", function (this: InstanceType<typeof WorkflowStore>,
@@ -4181,4 +4181,248 @@ for (const returned of [false, true]) test("automatic recovery fences pending ow
   assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
   store.finishAttempt(owner.attempt, { state: "error" });
   assert.equal(store.checkRunsSpent(runId, "inspector", null), returned ? 1 : 0);
+});
+
+test("a second synthetic review uses its moved parent and dirty checkout, not the first lease", async () => {
+  const { captureReviewSnapshot } = await import("../src/server/git/review-snapshot.ts");
+  const source = repository();
+  const snapshot = async () => {
+    const result = await captureReviewSnapshot(source.repo);
+    assert.ok(result.ref);
+    return { ...source, head: result.commitOid, tree: result.treeOid };
+  };
+  writeFileSync(join(source.repo, "submitted.txt"), "submitted first\n");
+  const id = "fresh-parent";
+  const first = await directReview(id, await snapshot(), [], "auto-reviewer-clean");
+  assert.equal((await first.replay(true)).kind, "accepted");
+  execFileSync("git", ["-C", source.repo, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+    "-c", "commit.gpgsign=false", "commit", "-qam", "move"]);
+  writeFileSync(join(source.repo, "submitted.txt"), "submitted second\n");
+  const next = await snapshot();
+  const second = await directReview(id, next, [], "auto-reviewer-clean", { resubmit: first.store });
+  assert.equal((await second.replay(true)).kind, "accepted");
+  assert.ok(second.requests.length > 0);
+  assert.notEqual(first.requests[0]!.artifact.digest, second.requests[0]!.artifact.digest);
+});
+
+test("an interrupted synthetic commit read stops as a deadline without calling the snapshot retry hook", async t => {
+  const { captureReviewSnapshot } = await import("../src/server/git/review-snapshot.ts");
+  const id = "synthetic-deadline", runId = "run-" + id, submissionId = "submission-" + id;
+  const source = repository();
+  writeFileSync(join(source.repo, "submitted.txt"), "dirty\n");
+  const snapshot = await captureReviewSnapshot(source.repo);
+  assert.ok(snapshot.ref);
+  const store = seed(id, source.repo, singleInspectorGraph());
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
+  await capture(store, submissionId, { ...source, head: snapshot.commitOid, tree: snapshot.treeOid }, true, "reviewer-v1");
+  store.setRunState(runId, "running", "persona_review", null);
+  // Let run() classify an actual signal exit. Only interrupt the synthetic proof read.
+  let interrupted = 0;
+  const exec = childProcess.execFile;
+  const hook = t.mock.method(childProcess, "execFile", (...args: Parameters<typeof exec>) => {
+    const argv = args[1];
+    if (argv?.includes(source.repo) && argv.slice(-3).join(" ") === "cat-file commit " + snapshot.commitOid) {
+      interrupted++;
+      args[0] = process.execPath;
+      args[1] = ["-e", "process.kill(process.pid, 'SIGKILL')"];
+    }
+    return exec(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  const retry = t.mock.fn(async () => {});
+  const engine = new WorkflowEngine(store, undefined, {
+    workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
+    repositoryExecutor: localExecutor(store, async () => assert.fail("unexpected model call")),
+    onInspectorSnapshotGap: retry,
+  });
+  engine.start();
+  t.after(() => engine.stop());
+  engine.activateSubmission(submissionId);
+  await t.waitFor(() => assert.ok(!engine.hasInFlightWork() && store.getRun(runId)?.status === "blocked"),
+    { timeout: 15_000 });
+  assert.equal(interrupted, 1);
+  assert.equal(retry.mock.callCount(), 0);
+  assert.equal(store.getRun(runId)?.currentPhase, "command_action_required");
+  assert.match(store.latestAttemptForNode(submissionId, "inspect")!.error!, /\(deadline\).*Check synthetic_read failed/);
+});
+
+for (const guard of ["repair budget", "inspector only", "exited owner", "wrong note key", "reattached", "eligible"] as const) {
+  test("snapshot retry eligibility after a committed stop: " + guard, async t => {
+    const { Registry } = await import("../src/server/registry.ts");
+    const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+    const id = "guard-" + guard.replaceAll(" ", "-"), runId = "run-" + id, submissionId = "submission-" + id;
+    const repo = tempDir("inspector-guard-");
+    const store = seed(id, repo, singleInspectorGraph());
+    const attempt = store.insertAttempt({ id, submissionId, nodeId: "inspect", state: "error",
+      attempt: 1, persona: null, inputFingerprint: id, now: 4 });
+    store.setSubmissionState(submissionId, "failed");
+    store.setRunState(runId, "blocked", "command_action_required", {
+      nodeId: "inspect", failedAttemptId: id, attempts: 1, error: "Snapshot refused",
+    });
+    if (guard === "reattached") store.appendEvent(runId, "binding_reattached", { priorNoteKey: "old", noteKey: "note-" + id });
+    const registry = new Registry();
+    registry.applyDiscovery([{ syntheticId: "session-" + id, agentSessionId: guard === "wrong note key" ? "other" : "note-" + id,
+      agent: "claude", name: "work", nameSource: "process", cwd: repo, gitBranch: "feature", gitRoot: repo, repoRoot: repo,
+      pid: 42, tty: "tty1", terminals: [], startedAt: 1 }]);
+    if (guard === "exited owner") registry.getSession("session-" + id)!.state = "exited";
+    const manager = new WorkflowManager(registry, store);
+    const publish = t.mock.method(registry, "upsertWorkflowRun");
+    const resubmit = t.mock.method(manager, "resubmit", async () => ({ ok: false, reason: "conflict", message: "fixture" }));
+    const latest = store.latestSubmission(runId)!;
+    const run = store.getRun(runId)!;
+    // Vary only the gate under test. The control has exactly one round left.
+    t.mock.method(store, "getRun", () => ({ ...run, maxRepairRounds: guard === "repair budget" ? 0 : 1 }));
+    if (guard === "inspector only") t.mock.method(store, "latestSubmission", () => ({ ...latest, mode: "inspector_only" }));
+    await manager.engine["onInspectorSnapshotGap"]!(runId, attempt, {
+      check: "merge_base", gapId: "deadbeef1234", synthetic: true, headMoved: false,
+    });
+    assert.equal(resubmit.mock.callCount(), guard === "eligible" ? 1 : 0);
+    assert.ok(publish.mock.calls.some(({ arguments: [summary] }) =>
+      summary.id === runId && summary.status === "blocked" && summary.phase === "command_action_required"));
+  });
+}
+
+for (const mode of ["fresh", "persistent", "unsent", "restart"] as const) {
+  test("a stacked parent squash triggers one fresh Inspector submission: " + mode, async t => {
+    const { Registry } = await import("../src/server/registry.ts");
+    const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+    const { setWorkflowPolicy, getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+    const { captureReviewSnapshot } = await import("../src/server/git/review-snapshot.ts");
+    const { createPendingTurn } = await import("../src/server/db.ts");
+    const { context } = await import("./helpers/local-inspector-accounting-fixture.ts");
+    const id = "stack-refresh-" + mode, runId = "run-" + id, submissionId = "submission-" + id;
+    const source = repository();
+    const { repo, head: parent, base } = source;
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=Fixture",
+      "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
+    const squash = git("commit-tree", source.tree, "-p", base, "-m", "squash");
+    writeFileSync(join(repo, "submitted.txt"), "submitted private-body\n");
+    const snapshot = await captureReviewSnapshot(repo);
+    assert.ok(snapshot.ref);
+    const policy = getWorkflowPolicy();
+    setWorkflowPolicy({ checksEnabled: true, repoAllowlist: [repo] });
+    t.after(() => { setWorkflowPolicy(policy); });
+    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: true });
+    applyFeatureFlagIntent({ kind: "flag", id: "workflow-session-recovery", enabled: true });
+    const store = seed(id, repo, singleInspectorGraph());
+    await capture(store, submissionId, { repo, base: parent, head: snapshot.commitOid, tree: snapshot.treeOid }, true, "reviewer-v1");
+    git("update-ref", "refs/remotes/origin/main", squash);
+    store.setRunState(runId, "running", "persona_review", null);
+    const registry = new Registry();
+    registry.applyDiscovery([{ syntheticId: "session-" + id, agentSessionId: "note-" + id, agent: "claude",
+      name: "work", nameSource: "process", cwd: repo, gitBranch: "feature", gitRoot: repo, repoRoot: repo,
+      pid: 42, tty: "tty1", terminals: [], startedAt: 1 }]);
+    let captures = 0, calls = 0, notes = 0;
+    const logs: string[] = [];
+    t.mock.method(console, "warn", (line: string) => logs.push(line));
+    t.mock.method(console, "info", (line: string) => logs.push(line));
+    const createManager = (store: InstanceType<typeof WorkflowStore>) => new WorkflowManager(registry, store, {
+      readIntentSnapshot: () => store.getRun(runId)!.intent!,
+      readContextRaw: async (_registry, binding) => {
+        captures++;
+        const fresh = await captureReviewSnapshot(repo);
+        const next = { ...context, evidence: { ...context.evidence, headSha: parent, headOid: parent,
+          reviewCommit: fresh.commitOid, contentTreeOid: fresh.treeOid } };
+        return { raw: next, context: next, repositoryCapture: { checkout: repo, sourceBase: mode === "fresh" ? base : parent },
+          boundary: { noteKey: binding.noteKey, sessionId: binding.sessionId!, headSha: parent, transcriptPath: null,
+            transcriptSize: 0, repositoryFingerprint: fresh.commitOid } };
+      },
+      compactContext: async raw => ({ ...context, evidence: raw.evidence }),
+      boundaryChanged: async () => false,
+      recoveryNoteOutbox: () => ({ submitWorkflowRecoveryNote: (_session, text) => {
+        notes++;
+        if (mode === "unsent") throw new Error("private failure details");
+        createPendingTurn({ id, noteKey: "note-" + id, text, now: Date.now() });
+        return { ok: true };
+      } }),
+      engine: { repositoryExecutor: localExecutor(store, async launch => {
+        calls++;
+        return respond(launch, "auto-reviewer-clean");
+      }) },
+    });
+    let manager = createManager(store);
+    let stopping: Promise<void> | undefined;
+    if (mode === "restart") {
+      // End the first engine's lifetime after the retry capture is durable but before its checks run.
+      const activate = manager.engine.activateSubmission.bind(manager.engine);
+      t.mock.method(manager.engine, "activateSubmission", (next: string) => {
+        activate(next);
+        if (next !== submissionId) stopping = manager.engine.stop();
+      });
+    }
+    manager.engine.start();
+    t.after(() => manager.engine.stop());
+    manager.engine.activateSubmission(submissionId);
+    if (mode === "restart") {
+      await t.waitFor(() => assert.ok(stopping), { timeout: 20_000 });
+      await stopping;
+      const retry = store.latestSubmission(runId)!;
+      assert.equal(retry.round, 2);
+      assert.equal(store.latestAttemptForNode(retry.id, "inspect")?.state, "queued");
+      manager = createManager(new WorkflowStore());
+      manager.engine.start();
+    }
+    await t.waitFor(() => {
+      const run = store.getRun(runId)!;
+      assert.ok(!manager.engine.hasInFlightWork() && ["completed", "blocked"].includes(run.status));
+    }, { timeout: 20_000 });
+    const run = store.getRun(runId)!;
+    const last = store.latestSubmission(runId)!;
+    const attempt = store.latestAttemptForNode(last.id, "inspect");
+    assert.equal(last.round, 2, JSON.stringify([run.currentPhase, run.gateState, logs]));
+    assert.equal(captures, 1);
+    assert.equal(logs.filter(line => line.includes("event=inspector_snapshot_retry")).length, 1);
+    assert.match(logs.join("\n"), /check=merge_base gapId=[a-f0-9]{12} synthetic=true headMoved=false/);
+    assert.doesNotMatch(logs.join("\n"), /private-body|private failure details|submitted.txt/);
+    assert.equal(store.getLocalInspectorComparison(last.id)?.mergeBase, base);
+    assert.equal(notes, mode === "fresh" ? 0 : 1);
+    if (mode === "fresh") {
+      assert.equal(run.status, "completed", JSON.stringify([run.gateState, logs]));
+      assert.equal(calls, 1);
+    } else {
+      assert.equal(calls, 0);
+      assert.equal(run.currentPhase, "command_action_required");
+      assert.match(attempt!.error!, /merge_base.*Gap [a-f0-9]{12}/);
+      const stop = store.listEvents(runId).findLast(event => event.kind === "command_action_required")!;
+      assert.partialDeepStrictEqual(stop.payload, { attemptId: attempt!.id, check: "merge_base",
+        gapId: /Gap ([a-f0-9]{12})/.exec(attempt!.error!)![1], synthetic: true, headMoved: false });
+      assert.equal(store.recoveryNoteRecorded(runId, run.currentPhase, 2), mode !== "unsent");
+      if (mode === "unsent") assert.match(attempt!.error!, /outbox failed to save/);
+    }
+  });
+}
+
+test("synthetic Git refusals report headMoved=null when the checkout HEAD no longer resolves", async t => {
+  const source = repository();
+  const review = await directReview("unavailable-head", { ...source, head: "short" }, []);
+  // Leave the sealed HEAD intact but point the disposable checkout at an unborn branch.
+  execFileSync("git", ["-C", source.repo, "symbolic-ref", "HEAD", "refs/heads/unborn"]);
+  const logs: string[] = [];
+  t.mock.method(console, "warn", (line: string) => logs.push(line));
+  const result = await review.replay(true);
+  assert.equal(result.kind, "incomplete");
+  assert.equal(result.reason, "incompatible");
+  const gapId = result.gapIds[0]!.slice(0, 12);
+  assert.deepEqual(result.snapshot, { check: "synthetic_head", gapId, synthetic: true, headMoved: null });
+  assert.ok(logs.some(line => line.includes("event=inspector_unit") &&
+    line.includes("check=synthetic_head gapId=" + gapId + " synthetic=true headMoved=null")));
+  assert.equal(review.requests.length, 0);
+});
+
+test("synthetic Git refusals report live HEAD movement without exposing Git output", async t => {
+  const logs: string[] = [];
+  t.mock.method(console, "warn", (line: string) => logs.push(line));
+  for (const [check, head] of [["synthetic_head", "short"], ["synthetic_read", "0".repeat(40)]] as const) {
+    const source = repository();
+    const review = await directReview(check, { ...source, head }, []);
+    execFileSync("git", ["-C", source.repo, "update-ref", "HEAD", source.base]);
+    const result = await review.replay(true);
+    assert.equal(result.kind, "incomplete");
+    assert.equal(result.reason, "incompatible");
+    assert.deepEqual(result.snapshot, { check, gapId: result.gapIds[0]!.slice(0, 12), synthetic: true, headMoved: true });
+    assert.equal(review.requests.length, 0);
+    assert.ok(logs.some(line => line.includes("check=" + check + " ") && line.includes("headMoved=true")));
+    assert.ok(logs.every(line => !line.includes(source.repo) && !line.includes("fatal:")));
+  }
 });

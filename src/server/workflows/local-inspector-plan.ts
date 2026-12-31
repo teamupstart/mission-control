@@ -8,7 +8,7 @@ import { DEFAULT_DIFF_BYTES, resolveMaxDiffBytes } from "../inspector/review-cor
 import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { cleanCrlf } from "./repository-artifact/line-endings.ts";
-import { enumerate, InventoryGap, openInventory, type Inventory, type Subject, type Core, type Entry } from "./local-inspector-inventory.ts";
+import { enumerate, incompatible, InventoryGap, openInventory, type Inventory, type Subject, type Core, type Entry } from "./local-inspector-inventory.ts";
 import { bodies, core, indexEdits, restoreLegacyContextLabels } from "./local-inspector-edits.ts";
 import { contentItem, renderAssignment, serialCapacity, sizingDigest, type ReviewCapacity } from "./local-inspector-assignment.ts";
 
@@ -223,7 +223,7 @@ async function* pack(store: Inventory, frame: Frame, patch: string | undefined, 
 // the entire raw blob cleans to that exact projection before translating any
 // offsets. Packed ranges arrive in order, including pieces of a split line.
 function worktreeOffsets(raw: Buffer, expected: string, id: string) {
-  if (sha256(cleanCrlf(raw)) !== expected) throw new InventoryGap("incompatible", id);
+  if (sha256(cleanCrlf(raw)) !== expected) incompatible("blob_digest", id);
   let pos = 0, projected = 0;
   return (start: number) => {
     // Old-only units use the first surviving byte as their worktree anchor.
@@ -234,7 +234,7 @@ function worktreeOffsets(raw: Buffer, expected: string, id: string) {
       projected++;
       pos++;
     }
-    throw new InventoryGap("incompatible", id);
+    incompatible("blob_offset", id);
   };
 }
 
@@ -335,7 +335,7 @@ export async function planLocalInspector(input: Options) {
       hash.update(sha256(JSON.stringify(entry)));
       if (!raw || gaps || entry.withheld === "body" || !entry.path || !entry.newDigest) continue;
       const blob = raw.get(entry.path);
-      if (!blob) throw new InventoryGap("incompatible", entry.id);
+      if (!blob) incompatible("blob_missing", entry.id);
       if (blob !== entry.newId) projections.set(entry.id, { blob, expected: entry.newDigest });
     }
     async function* generate(abort: AbortSignal) {
@@ -403,6 +403,6 @@ export async function planLocalInspector(input: Options) {
     const gap = signal.aborted ? new InventoryGap("deadline", error instanceof InventoryGap ? error.entryId : undefined) :
       error instanceof InventoryGap ? error :
       new InventoryGap(error instanceof RangeError || (error as { errcode?: number } | null)?.errcode === 13 ? "quota" : "enumeration");
-    return { kind: "refused" as const, reason: gap.reason, entryId: gap.entryId };
+    return { kind: "refused" as const, reason: gap.reason, entryId: gap.entryId, ...(gap.check && { check: gap.check }) };
   }
 }

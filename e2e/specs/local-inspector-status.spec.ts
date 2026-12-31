@@ -78,7 +78,7 @@ const INSPECTOR_GRAPH = {
 async function startLocalInspectorRun(
   page: Page,
   daemon: DaemonHandle,
-  options: { marker?: string; allowCommands?: boolean; recovery?: boolean; workflowName: string },
+  options: { marker?: string; allowCommands?: boolean; recovery?: boolean; retainReport?: boolean; workflowName: string },
 ): Promise<{ runId: string; sessionId: string }> {
   await setFlag(daemon, "local-inspector-opt-in", true);
   if (options.recovery) await setFlag(daemon, "local-inspector-recovery", true);
@@ -105,6 +105,11 @@ async function startLocalInspectorRun(
 
   const session = await dispatchIdleSession(page, daemon, options.marker ?? "");
   writeFileSync(join(session.cwd, "submitted.txt"), "submitted placeholder\n");
+  if (options.retainReport) {
+    // The retained local report is in the sealed worktree but outside publication.
+    mkdirSync(join(session.cwd, "docs/reports/result"), { recursive: true });
+    writeFileSync(join(session.cwd, "docs/reports/result/report.html"), "<!doctype html><title>Report</title>");
+  }
   git(daemon.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
 
   const { workflow } = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
@@ -401,4 +406,21 @@ test("Persona change requests fold stage header to Changes requested, while fail
   await expect(
     mixedStage.locator(".wf-pipeline-reviewer").filter({ hasText: "test" }).locator(".wf-pipeline-status"),
   ).toHaveText("Failed");
+});
+
+test("Runs names the snapshot check and explains an unsent note after one Inspector refresh", async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  await setFlag(daemon, "workflow-session-recovery", false);
+  const { runId } = await startLocalInspectorRun(dashboard, daemon, {
+    workflowName: "Snapshot refusal", recovery: true, retainReport: true,
+  });
+  await expect.poll(async () => {
+    const detail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+    return [detail.summary.round, detail.run.currentPhase];
+  }, { timeout: 30_000 }).toEqual([2, "command_action_required"]);
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+  const card = dashboard.getByRole("article").filter({ hasText: /Check publication_tree failed/ });
+  await expect(card).toContainText(/Gap [a-f0-9]{12}/);
+  await expect(card).toContainText("session recovery is disabled");
+  await capture(card, "snapshot-refusal");
 });

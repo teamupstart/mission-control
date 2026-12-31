@@ -30,7 +30,7 @@ import type { WorkflowStore } from "./store.ts";
 import { InspectorWaitPersisted, nextStep, recoveryLimits, subject, verifiedDeclaration, type CallerDeclaration, type FollowUp } from "./local-inspector-recovery.ts";
 import { canSplitInspectorUnit, planLocalInspector, type ReviewUnit } from "./local-inspector-plan.ts";
 import { declarationsInRange } from "./local-inspector-edits.ts";
-import { InventoryGap, type Entry } from "./local-inspector-inventory.ts";
+import { incompatible, InventoryGap, type Entry, type SnapshotCheck } from "./local-inspector-inventory.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { AssignmentGap, openInspectorLedger, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 import { contentItem, inspectorPromptJson, type Assignment, type Source, type ReviewCapacity } from "./local-inspector-assignment.ts";
@@ -75,6 +75,7 @@ interface Runtime extends SerialInspectorOptions {
   /** Read per call: a review can outlive the moment its pull request opens. */
   spendContext?: () => LlmSpendContext;
   repoRoot: string;
+  checkout?: string;
   round: number;
   segment: number;
 }
@@ -182,13 +183,32 @@ function replyCounts(reply?: InspectorUnit) {
 // Only a synthetic review commit can be outside the sealed object store. Phase 1
 // checks its exact object id, tree and parent before exposing any of its inputs.
 async function syntheticCommit(repo: string, head: string) {
-  if (!FULL_SHA.test(head)) throw new ReviewGap("incompatible");
+  if (!FULL_SHA.test(head)) incompatible("synthetic_head");
   const result = await run("git", ["-C", repo, "--no-replace-objects", "cat-file", "commit", head], {
     timeoutMs: 5000, maxBuffer: 1 << 20, env: { GIT_NO_LAZY_FETCH: "1", GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.allow", GIT_CONFIG_VALUE_0: "never" },
   });
-  if (result.code || result.overflowed || result.outcomeUnknown || result.stderr) throw new ReviewGap("incompatible");
+  if (result.outcomeUnknown) throw new InventoryGap("deadline", undefined, "synthetic_read");
+  if (result.code !== 0 || result.overflowed || result.stderr) incompatible("synthetic_read");
   return Buffer.from(result.stdout);
+}
+
+export interface SnapshotRefusal {
+  check: SnapshotCheck;
+  gapId: string;
+  synthetic: boolean | null;
+  headMoved: boolean | null;
+}
+
+// Compare the checkout with its captured HEAD, never with the synthetic child.
+// Diagnostic only: a moved checkout does not invalidate a sealed submission.
+async function headMoved(checkout: string, captured: string | null) {
+  if (!captured || !FULL_SHA.test(captured)) return null;
+  const result = await run("git", ["-C", checkout, "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"],
+    { timeoutMs: 5000, maxBuffer: 1024, env: { GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" } });
+  const current = result.stdout.trim();
+  return result.code === 0 && !result.outcomeUnknown && !result.overflowed && FULL_SHA.test(current)
+    ? current !== captured : null;
 }
 
 export type SerialReviewResult =
@@ -200,7 +220,7 @@ export type SerialReviewResult =
       followUp?: string;
     }
   | { kind: "inspector_wait_persisted" }
-  | { kind: "incomplete"; reason: string; gapIds: string[]; repair?: string; provider?: string };
+  | { kind: "incomplete"; reason: string; gapIds: string[]; snapshot?: SnapshotRefusal; repair?: string; provider?: string };
 
 export async function runSerialInspector(runtime: Runtime, input: SerialReviewInput): Promise<SerialReviewResult> {
   const { store, review, runId, nodeId, attemptId, submissionId, repoRoot, round, segment, context } = runtime;
@@ -273,7 +293,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
       snapshotCommit: comparison.head === lease.descriptor.head ? undefined : await syntheticCommit(repoRoot, comparison.head),
       goal, open, round, signal, reviewerEvidence: input.reviewerEvidence, model: execution.model, context, serial: true, capacity: runtime.capacity,
     });
-    if (inventory.kind === "refused") throw new ReviewGap(inventory.reason, inventory.entryId);
+    if (inventory.kind === "refused") throw new InventoryGap(inventory.reason, inventory.entryId, inventory.check);
     plan = inventory;
     if (runtime.automatic && !plan.unitCount) {
       for (const page of plan.pages()) for (const entry of page)
@@ -341,13 +361,22 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     }
     const gap = outer.signal.aborted ? new ReviewGap("deadline") : error instanceof ReviewGap ? error : error instanceof InventoryGap ? new ReviewGap(error.reason, error.entryId)
       : new ReviewGap(signal.aborted ? "interrupted" : "unverified");
-    if (gap instanceof AssignmentGap && gap.check === "missing_edit")
+    const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
+    const captured = lease?.descriptor.head ?? null;
+    const refusal: SnapshotRefusal | undefined = error instanceof InventoryGap && error.check ? {
+      check: error.check, gapId: id.slice(0, 12),
+      synthetic: captured && comparison.head ? comparison.head !== captured : null,
+      headMoved: await headMoved(runtime.checkout ?? repoRoot, captured).catch(() => null),
+    } : undefined;
+    if (refusal)
+      workflowLog("warn", { event: "inspector_unit", run: runId, submission: submissionId, attempt: attemptId,
+        role: "inventory", state: "stop", error: gap.code, ...refusal });
+    else if (gap instanceof AssignmentGap && gap.check === "missing_edit")
       workflowLog("warn", { event: "inspector_unit", role: "inventory", state: "stop", error: gap.code,
         check: gap.check, expected: gap.expected, received: gap.received, ...replyCounts(), reused: ledger?.reused ?? 0, retried: ledger?.retried ?? 0 });
     else if (runtime.automatic && !ledger)
       workflowLog("warn", { event: "inspector_unit", run: runId, role: "inventory", state: "stop", error: gap.code,
         check: "no_correction:inventory", ...replyCounts(), reused: 0, retried: 0 });
-    const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
     const repair = (gap.code === "authentication" || gap.code === "capability" || gap.code === "token_exhausted")
       && typeof gap.detail === "string"
       ? gap.detail
@@ -356,6 +385,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
       kind: "incomplete",
       reason: gap.code,
       gapIds: [id],
+      ...(refusal && { snapshot: refusal }),
       ...(repair ? { repair } : {}),
       ...(resolvedProvider ? { provider: resolvedProvider } : {}),
     };

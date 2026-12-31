@@ -376,6 +376,34 @@ test("an unrelated resident edit preserves a legacy Inbox reference name", async
   assert.equal(revision?.identity.referenceName, "Inbox");
 });
 
+test("a new reference name that sounds like the required wake word is refused, and one already saved still saves", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { VOICE_WAKE_WORD_FLAG } = await import("../src/shared/voice-wake-word.ts");
+  const setup = (enabled: boolean, wakeWordRequired: boolean) => {
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled }).ok);
+    setVoiceConfig({ wakeWord: "Houston", wakeWordRequired });
+  };
+  t.after(() => setup(false, false));
+  const name = "Release Captain";
+  const named = (referenceName: string, over = {}) => body(name, { identity: { name, referenceName }, ...over });
+  // Off at either end, the name is taken as before.
+  setup(false, true);
+  const created = await request("POST", "/api/residents/profiles", { settings: named("Houston") });
+  assert.equal(created.status, 201);
+  const profile = created.json as unknown as ResidentProfile;
+  setup(true, true);
+  assert.deepEqual(await request("POST", "/api/residents/profiles", { settings: body("Other", { identity: { name: "Other", referenceName: "Hueston" } }) }),
+    { status: 400, json: { error: "“Hueston” sounds the same as the wake word “Houston”. Choose another reference name, or change the wake word in Settings > Voice > Listening." } });
+  const kept = await request("PATCH", `/api/residents/profiles/${profile.id}`, {
+    expectedRevision: 1, settings: named("Houston", { instructions: { markdown: "Watch it." } }),
+  });
+  assert.equal(kept.status, 200, "an unrelated edit re-sends the name it read back");
+  const moved = await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 2, settings: named("Scout") });
+  assert.equal(moved.status, 200);
+  assert.equal((await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 3, settings: named("Houston") })).status, 400);
+});
+
 test("a voice practice call sign is refused as a reference name, but one saved before the reservation still saves", async () => {
   const refusal = (name: string) => `${name} is reserved for the voice practice agents, so no other agent can take it. Choose another reference name.`;
   const created = await request("POST", "/api/residents/profiles", { settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: " echo " } }) });

@@ -4692,6 +4692,14 @@ body {
 .pulse-working .pulse-dot {
   background: var(--working);
 }
+/* The colour a card already takes while a workflow run holds its session. */
+.pulse-workflows .pulse-n,
+.pulse-workflows.pulse-btn:hover .pulse-n {
+  color: var(--held);
+}
+.pulse-workflows .pulse-dot {
+  background: var(--held);
+}
 /* Clickable pulse segments take hover and focus affordances. Only the trailing segment
    rounds its right edge: a rounded corner in the middle of the pill reads as a second pill. */
 .pulse-btn {
@@ -49590,6 +49598,11 @@ body.foreman-sidecar-open .modal-backdrop {
 .vi-push-to-talk.vi-hold-blocked {
   --vi: var(--voice-call);
 }
+/* Waiting for the wake word is quieter than Listening: a softer color, no glow, and dashes where a
+   style has only an icon or a line. Hearing it fills that style in. */
+.vi-listening.vi-wake-waiting {
+  --vi: color-mix(in oklab, var(--voice-listening) 40%, var(--voice-muted));
+}
 .vi { color: var(--vi); -webkit-app-region: no-drag; }
 button.vi { cursor: pointer; }
 .vi svg {
@@ -49646,6 +49659,9 @@ button.vi { cursor: pointer; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) { display: inline; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) svg { color: var(--vi); }
 .vi-floating:is(.vi-muted, .vi-waiting-for-key) { box-shadow: var(--shadow); border-color: var(--border); }
+.vi-floating.vi-wake-waiting { box-shadow: var(--shadow); border-style: dashed; }
+.vi-floating.vi-wake-heard { box-shadow: var(--shadow), 0 0 0 6px color-mix(in oklab, var(--vi) 32%, transparent); }
+.vi-floating.vi-wake-heard:not(:hover, :focus-visible) { background: var(--vi); color: var(--panel); }
 .app > .vi-floating:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
 .app:has(.voice-card-stack[data-zone], .voice-card-stack[data-compact-lane]) > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
   max-width: 220px;
@@ -49703,6 +49719,10 @@ button.vi { cursor: pointer; }
   -webkit-app-region: drag;
 }
 .vi-edge-line:is(.vi-muted, .vi-waiting-for-key) { box-shadow: none; background: var(--border); }
+.vi-edge-line.vi-wake-waiting {
+  box-shadow: none; background: repeating-linear-gradient(90deg, var(--vi) 0 10px, transparent 10px 18px);
+}
+.vi-edge-line.vi-wake-heard { box-shadow: 0 0 20px 4px var(--vi); }
 .vi-edge {
   position: absolute; top: 100%; left: 50%; transform: translateX(-50%); pointer-events: auto;
   display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
@@ -49715,6 +49735,12 @@ button.vi { cursor: pointer; }
   border: 1px solid color-mix(in oklab, var(--vi) 55%, var(--border));
 }
 .vi-composer:is(.vi-muted, .vi-waiting-for-key) { background: var(--panel-2); border-color: var(--border); }
+.vi-composer.vi-wake-waiting { background: var(--panel-2); border-style: dashed; }
+.vi-composer.vi-wake-heard { background: var(--vi); border-color: var(--vi); color: var(--panel); }
+/* The text styles light up as a filled label. */
+.vi:is(.vi-status-line, .vi-topbar).vi-wake-heard { background: color-mix(in oklab, var(--vi) 22%, var(--panel)); }
+.vi:is(.vi-status-line, .vi-topbar).vi-wake-heard :is(.vi-word, .tb-label) { color: var(--fg); }
+.vi-edge.vi-wake-heard { background: var(--vi); color: var(--panel); }
 .vi-settings { border: 0; min-width: 0; padding: 0; }
 .vi-choice { padding: 10px 0; border-bottom: 1px solid var(--border-soft); }
 .vi-choice label { cursor: pointer; }

@@ -29,6 +29,9 @@ const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
 const { heldPracticeCallSign, isReservedCallSign, VOICE_PRACTICE_IDENTITY_REFUSAL, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES, reservedCallSignRefusal, voicePracticeIntent } =
   await import("../src/shared/voice-practice.ts");
 const { buildApp } = await import("../src/server/routes.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { setVoiceConfig } = await import("../src/server/voice/config.ts");
+const { VOICE_WAKE_WORD_FLAG } = await import("../src/shared/voice-wake-word.ts");
 const { allocateCallSign } = await import("../src/server/voice/call-sign-allocation.ts");
 
 after(() => {
@@ -293,4 +296,49 @@ test("New call sign renames only a holder of a practice name, and only when aske
   assert.equal((await replace("t-plain")).status, 409);
   assert.equal(registry.getTask("t-plain")!.callSign, "Marlowe");
   assert.equal((await replace("t-missing")).status, 404);
+});
+
+const WAKE_REFUSAL = (name: string) =>
+  `“${name}” sounds the same as the wake word “Houston”. Choose another call sign, or change the wake word in Settings > Voice > Listening.`;
+const wakeWord = (enabled: boolean, wakeWordRequired: boolean) => {
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled }).ok);
+  setVoiceConfig({ wakeWord: "Houston", wakeWordRequired });
+};
+
+test("a new call sign that sounds like the required wake word is refused, by create, edit and the route", async (t) => {
+  t.after(() => wakeWord(false, false));
+  wakeWord(true, true);
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  for (const name of ["Houston", "hueston", "Houston Two"]) {
+    assert.throws(() => tasks.create(ordinary(name)), (error) => error instanceof TaskCallSignReservedError && error.message === WAKE_REFUSAL(name));
+  }
+  registry.upsertTask(mkTask({ id: "t-wake", callSign: "Marlowe", status: "running", dispatchedAt: 5 }));
+  const app = buildApp({ registry, tasks, reviews: {} as never, queues: {} as never });
+  const response = await app.request("/api/tasks/t-wake/update", {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" }, body: JSON.stringify({ callSign: "Houston" }),
+  });
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: WAKE_REFUSAL("Houston") });
+  assert.equal(registry.getTask("t-wake")!.callSign, "Marlowe");
+  assert.equal((await tasks.update("t-wake", { callSign: "Juniper" })).ok, true);
+});
+
+test("a task that already sounds like the wake word still saves an unrelated edit", async (t) => {
+  t.after(() => wakeWord(false, false));
+  wakeWord(true, true);
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  registry.upsertTask(mkTask({ id: "t-held", callSign: "Houston", status: "backlog" }));
+  const saved = await tasks.update("t-held", { callSign: "Houston", priority: "high" });
+  assert.equal(saved.ok, true, saved.error);
+  assert.equal(registry.getTask("t-held")!.callSign, "Houston");
+});
+
+test("with the flag or the switch off no call sign is refused for the wake word", (t) => {
+  t.after(() => wakeWord(false, false));
+  for (const [flag, required] of [[false, true], [true, false]] as const) {
+    wakeWord(flag, required);
+    assert.equal(new TaskManager(new Registry()).create(ordinary("Houston")).callSign, "Houston", `flag ${flag}, switch ${required}`);
+  }
 });

@@ -2459,7 +2459,7 @@ export class SdkSupervisor {
       ...(owner
         ? [...intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)), ...guidanceSetupLaunchTools(owner.id)]
         : []),
-      ...(row.agent ? submitWorkTools(row.agent, sessionSubmitsWork(owner?.workflowId)) : []),
+      ...(row.agent ? submitWorkTools(row.agent, sessionSubmitsWork(owner?.workflowId, row.agentSessionId ?? row.id)) : []),
     ];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])

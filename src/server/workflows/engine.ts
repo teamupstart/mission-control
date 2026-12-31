@@ -1647,6 +1647,8 @@ export class WorkflowEngine {
       effortUnsupported,
     );
     if (!claimed) return;
+    // It has its slot and is running from here, which the run's live summary counts.
+    this.onRunChanged(run.id);
     if (effortUnsupported) {
       workflowLog("warn", {
         event: "persona_effort_unsupported",
@@ -2318,6 +2320,7 @@ export class WorkflowEngine {
     // attempt is running and a run cancel cannot reach it.
     const abort = new AbortController();
     this.checkAttemptAborts.set(claimed.id, abort);
+    this.onRunChanged(run.id);
     try {
       await this.runClaimedCheckAttempt(
         claimed,

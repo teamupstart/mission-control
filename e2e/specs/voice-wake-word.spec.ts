@@ -276,8 +276,11 @@ test("while a message counts down, a short breath after the wake word does not l
     const screen = await recordScreen(page);
 
     // The listener ended this phrase at the breath, before the message was said.
+    const indicator = page.locator("button.vi-status-line");
+    await expect(indicator).toContainText('Waiting for "Houston"');
     await speak(daemon, "Houston");
     await page.waitForTimeout(700);
+    await expect(indicator, "what follows the breath needs no word").toHaveAccessibleName("Voice: listening. Mute");
     const speech = await startSpeech(daemon);
     await transcriptSample(daemon, { phase: "audio", onset: speech.onset });
     await transcriptSample(daemon, { phase: "words", onset: speech.onset, text: "Steve, check the" });
@@ -298,6 +301,7 @@ test("while a message counts down, a short breath after the wake word does not l
     // The word alone does nothing, and what comes after the delay needs it again.
     await speak(daemon, "Houston");
     await page.waitForTimeout(2600);
+    await expect(indicator).toContainText('Waiting for "Houston"');
     await speak(daemon, "Steve, deploy the site");
     await expect(toTheAgent(page, "Steve").filter({ hasText: "deploy" })).toHaveCount(0);
     expect((await screen()).filter(text => /Houston|deploy/iu.test(text))).toEqual([]);

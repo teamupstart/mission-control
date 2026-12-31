@@ -394,3 +394,18 @@ test("toDecisionAnswers preserves legacy Other+Note with a selection and joins t
     }],
   );
 });
+
+test("while the wake word is needed, only hints that name the agent carry it", async () => {
+  const { QuestionVoiceHint, PlanVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const { WakeWordHintContext } = await import("../src/web/lib/agent-names.ts");
+  const draw = (hint: React.ReactElement) => renderToStaticMarkup(createElement(WakeWordHintContext.Provider, { value: "Houston" }, hint));
+  const radio = decisions[0]!;
+  const plan = { decisions: [radio], answered: 1, missing: -1, refused: false };
+  assert.match(draw(createElement(QuestionVoiceHint, { name: "Steve", mode: "named", decision: radio })), /Say <q>Houston, Steve, pick A<\/q> or <q>Houston, Steve, select A<\/q>/);
+  assert.match(draw(createElement(PlanVoiceHint, { ...plan, address: "Steve" })), /Say <q>Houston, Steve, submit<\/q>/);
+  assert.match(draw(createElement(PlanVoiceHint, { ...plan, address: "reply" })), /Say <q>reply, submit<\/q>/);
+  assert.match(draw(createElement(PlanVoiceHint, { ...plan, address: "Steve", unnamed: true })), /Say <q>submit<\/q>/);
+  assert.match(draw(createElement(QuestionVoiceHint, { name: "Steve", mode: "unnamed" })),
+    /Say your answer in your own words\. <q>Houston<\/q> and a call sign start a message\./);
+  assert.match(draw(createElement(QuestionVoiceHint, { name: "Echo", mode: "practice", decision: radio })), /Say <q>option B<\/q>\./);
+});

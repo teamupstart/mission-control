@@ -27,7 +27,10 @@ export type {
   ConversationRef,
   DeliveredPromptRef,
   EnsembleExternalWorkflowPort,
+  LocalPlanDefinitions,
+  LocalPlanReview,
   LocalPlanValidationStore,
+  PinnedLocalPlans,
   PinnedBinding,
   PullRequestWritingRead,
   PullRequestWritingReadResult,
@@ -37,6 +40,7 @@ export type {
   WorkflowLaunchTarget,
   WorkflowMovePort,
   WorkflowOwnership,
+  WorkflowRunRows,
   WorkflowPullRequestPort,
   WorkflowRuntimeMutation,
 } from "./port.ts";

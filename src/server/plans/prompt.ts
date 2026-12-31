@@ -91,7 +91,8 @@ export interface PlanSkillInvocations {
  */
 export function planContractAppendix(skills: PlanSkillInvocations, workflowBound = false, storage: "repository" | "local" = "repository", submits = false): string {
   if (storage === "local") {
-    const contract = taskCompletionContract("plan", workflowBound, "local")!;
+    const boundary = taskCompletionContract("plan", workflowBound, "local")!;
+    const contract = submits ? submitWorkContract(boundary) : boundary;
     return [PLAN_APPENDIX_MARKER,
       "This is a local plan-only task. Do not implement the plan. Invoke the html-plans skill:",
       skills.htmlPlans,
@@ -102,7 +103,8 @@ export function planContractAppendix(skills: PlanSkillInvocations, workflowBound
       "Schedule requested phases with create_task planInputs and planPrerequisites naming exact repoKey, planId, revision and Markdown files. Add only direct implementation task merge edges. Local artifact publication never releases those code edges.",
       "## Local plan completion handoff", ...contract.complete.map((item) => `- ${item}`),
       `Do not ${deferredImperativeList(contract)} for this local plan-only task.`,
-      workflowBound ? "Finish planning and yield. Foreman starts the selected automatic validation workflow; Manual bindings wait for explicit submission. The daemon publishes after that exact approved revision passes. No empty PR is needed." : "After approval and scheduling, call publish_plan for each exact local revision, report its receipt and task map, then end this turn.",
+      submits ? "Submit the saved plan with submit_work, before or after its final approval, and end your turn. If judges want changes, save a new revision, ask for its approval and submit again. The daemon publishes the approved revision once a review of exactly that revision has passed. No empty PR is needed."
+        : workflowBound ? "Finish planning and yield. Foreman starts the selected automatic validation workflow; Manual bindings wait for explicit submission. The daemon publishes after that exact approved revision passes. No empty PR is needed." : "After approval and scheduling, call publish_plan for each exact local revision, report its receipt and task map, then end this turn.",
       "Saving, previewing, dismissal, or an agent-authored approval string cannot publish. Mixed code-and-plan tasks retain their ordinary shipping workflow and merge prerequisites.",
     ].join("\n");
   }

@@ -273,19 +273,49 @@ test("a kept phrase does not join speech from a later capture", () => {
   const ended: string[] = [];
   const phrases = new WakePhrases({ nowUs: () => 0, setTimer: () => 0, clearTimer: () => {}, capturing: asked => asked === grant });
   const utterance = { id: "kept", text: "Houston, Steve", words: [], capturedAt: 0, backend: "fluidaudio" as const };
-  assert.ok(phrases.keep({ utterance, startUs: 0, onsetUs: 0, lead: "Steve", grant, afterUs: 0, deadlineUs: 2_000_000,
-    finish: async () => { ended.push("finish"); }, discard: () => { ended.push("discard"); } }));
-  phrases.start("cough", 500_000);
+  assert.ok(phrases.keepFinished({ utterance, startUs: 0, onsetUs: 0, lead: "Steve", grant, afterUs: 0, deadlineUs: 2_000_000,
+    finish: async () => { ended.push("finish"); }, discard: () => { ended.push("discard"); } }, 0));
+  phrases.start("cough", 500_000, 0);
   assert.equal(phrases.continues("cough")?.lead, "Steve");
   // A spoken reply ends the capture during the cough, and listening resumes under another grant.
   grant = "second";
   phrases.captureChanged();
   assert.deepEqual(ended, [], "its own words could still arrive");
-  phrases.finish("cough");
+  phrases.finish("cough", 0);
   assert.deepEqual(ended, ["discard"]);
-  phrases.start("later", 1_000_000);
+  phrases.start("later", 1_000_000, 0);
   assert.equal(phrases.continues("later"), undefined);
-  assert.equal(phrases.take("later", 1_000_000, "later"), undefined);
+  assert.equal(phrases.take("later", 1_000_000, "later", 0), undefined);
+});
+
+test("the indicator stays lit while a phrase waits for the rest, and goes out when it stops waiting", async t => {
+  t.after(() => config({ inputDevice: "built-in" }));
+  await config({ endOfSpeechMs: 800, inputDevice: "built-in" });
+  dashboard(t);
+  await countdown();
+  const lit = () => voiceStateStore.state().wakeWord?.heard;
+  const published: (boolean | undefined)[] = [];
+  t.after(voiceStateStore.onChange(state => { if (state.wakeWord?.heard !== published.at(-1)) published.push(state.wakeWord?.heard); }));
+  assert.equal(lit(), false);
+  await say("Houston");
+  assert.equal(lit(), true, "the rest needs no word");
+  await wait(300);
+  const next = phrase();
+  await next.start();
+  assert.equal(lit(), true);
+  await next.final("Steve, check the build");
+  assert.deepEqual([lit(), published], [false, [true, false]], "one message lights it once");
+
+  published.length = 0;
+  await say("Houston");
+  await wait(1300);
+  assert.deepEqual(published, [true, false], "nothing followed");
+
+  published.length = 0;
+  await say("Houston");
+  // Another microphone ends the capture while voice goes on listening.
+  await config({ inputDevice: "system-default" });
+  assert.deepEqual([voiceStateStore.state().mode, lit(), published.at(-1)], ["listening", false, false]);
 });
 
 test("when time runs out the kept phrase ends as it does without a countdown", async t => {

@@ -2,6 +2,7 @@ import { hasOperatorHandoffHold, mapUnfencedGoalLines } from "./goal.ts";
 import type { SessionGoal } from "./types.ts";
 import {
   workflowRunIsOpen,
+  type WorkflowEngine,
   type WorkflowHumanDecision,
   type WorkflowRun,
   type WorkflowRunIntentCurrency,
@@ -102,6 +103,8 @@ export interface SessionIntentRead {
 /** A live workflow run as the Intent tab shows it (contract C6, phase 3). */
 export interface SessionIntentRun extends WorkflowRunIntentCurrency {
   runId: string;
+  /** A V2 run reads the intent when a round starts, so there is never one to apply. Missing means `v1`. */
+  engine?: WorkflowEngine;
   workflowName: string;
   status: WorkflowRunStatus;
   /** The repository the run reviews, for a conversation with more than one. */
@@ -144,6 +147,7 @@ export const INTENT_ADOPT_ERRORS = {
   noConversation: "This run's conversation cannot be read right now, so its intent was not applied.",
   stale: "The intent changed since you opened it. Review the current version and try again.",
   current: "This run already reviews the current intent.",
+  v2: "This session's workflow is a V2 workflow. It reads the intent when a round starts, so the change applies from the next round by itself.",
 } as const;
 
 export function isIntentActor(value: unknown): value is IntentActor {
@@ -324,6 +328,8 @@ export interface IntentProposalDetails {
   alternatives: IntentProposalAlternative[];
   /** The card offers "Stop asking about intent changes for this task". */
   canStopAsking: boolean;
+  /** A V2 workflow reviews the conversation, so a change applies from its next round. */
+  appliesNextRound?: boolean;
   outcome: IntentProposalOutcome | null;
   /** A Foreman card's blocking gaps (phase 4), shown above the two intents. Null on other cards. */
   gaps: string[] | null;

@@ -58,6 +58,7 @@ import {
   VOICE_HOLD_KEPT_TEXT,
   VOICE_HOLD_NOT_SENT_STEM,
   VOICE_RESEND_INSTRUCTION,
+  voiceResendInstruction,
   VOICE_SAY_IT_AGAIN,
   VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_HELD_REVISION_HEADER,
@@ -823,7 +824,7 @@ type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 const NOT_SENT_WHILE_SPEAKING = `Not sent: this was heard while a spoken reply played. ${VOICE_RESEND_INSTRUCTION}`;
 // A declined push-to-talk message always keeps its words in Recently heard, so it points to resend.
 const NOT_SENT_DECLINED: string = VOICE_HOLD_KEPT_TEXT.released;
-const NOT_SENT_CUT_OFF = `Not sent: a spoken reply started before you finished. ${VOICE_RESEND_INSTRUCTION}`;
+const NOT_SENT_CUT_OFF = "Not sent: a spoken reply started before you finished.";
 const NOT_SENT_FOCUS_UNCONFIRMED = `Not sent: Mission Control could not confirm which field to type this into. ${VOICE_RESEND_INSTRUCTION}`;
 
 /** The Recently heard sentence for a hold the listener discarded. */
@@ -1171,6 +1172,8 @@ export function registerVoiceUtteranceRoutes(
       backend: state.backend ?? "sherpa-onnx" }, roster);
     if (result === "accepted") return c.json({ accepted: true });
     const error = result === "off" ? "Voice is off. Turn it on in Settings > Voice."
+      : result === "no-wake-word" ? `Start the line with “${state.wakeWord}”.`
+      : result === "only-wake-word" ? `Type a line after “${state.wakeWord}”.`
       : result === "capacity" ? "Too many voice messages are waiting. Send or cancel some, then type the line again."
       : "A typed cancel only reaches the practice agents' own messages.";
     return c.json({ accepted: false, error }, 409);
@@ -1322,7 +1325,7 @@ export function registerVoiceUtteranceRoutes(
       if (words !== undefined && !voiceStateStore.spokenBeforeListeningStopped(capturedAt) && !router.heard.has(id)) {
         console.warn(`[voice] kept an Always-on phrase a spoken reply cut off revision=${logToken(submitted)}`);
         router.heard.record({ id, time: capturedAt, text: words, outcome: "ignored", matchedName: null,
-          pauseMs: null, rule: "cut-off", detail: NOT_SENT_CUT_OFF });
+          pauseMs: null, rule: "cut-off", detail: `${NOT_SENT_CUT_OFF} ${voiceResendInstruction(voiceStateStore.alwaysOnWakeWord())}` });
       }
     }
     if (disposition.kind === "rejected") {

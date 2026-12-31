@@ -2,6 +2,8 @@ import { withResidentLoopSchedule, type ResidentLoopScheduleEdit } from "@shared
 import { ensureResidentState, removeResidentState, residentStateDir } from "./state.ts";
 import { residentSpokenNameRefusal } from "@shared/voice-practice-names.ts";
 import { normalizeSpokenName } from "@shared/voice-names.ts";
+import { wakeWordNameRefusal } from "@shared/voice-wake-word.ts";
+import { requiredWakeWord } from "../voice/config.ts";
 import { residentProfileTasks, setResidentFallbackProblem } from "./store.ts";
 import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
@@ -333,7 +335,8 @@ function builtinRefusal(profile: ResidentProfile, verb: "edited" | "archived"): 
 }
 
 /**
- * Why a profile save cannot give the resident a reserved reference name.
+ * Why a profile save cannot give the resident a reserved reference name, or one that sounds like the
+ * required wake word.
  * Checked on save, never at launch, and only when the name changes,
  * so a profile saved with one before the names were reserved still saves and launches; voice
  * ignores that name (`activeReferenceName`).
@@ -342,7 +345,7 @@ function reservedReferenceNameProblem(settings: ResidentProfileRevision, previou
   const next = settings.identity.referenceName?.trim();
   if (!next) return null;
   if (previous && normalizeSpokenName(previous) === normalizeSpokenName(next)) return null;
-  return residentSpokenNameRefusal(next);
+  return residentSpokenNameRefusal(next) ?? wakeWordNameRefusal(next, requiredWakeWord(), "reference name");
 }
 
 export class ResidentManager {

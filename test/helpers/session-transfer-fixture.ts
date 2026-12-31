@@ -15,6 +15,7 @@ import { upsertSdkSession, setSdkSessionStatus } from "../../src/server/sdk/stor
 import type { SdkSupervisor } from "../../src/server/sdk/supervisor.ts";
 import type { HandoffDeps } from "../../src/server/sdk/handoff.ts";
 import type { DiscoveredSession } from "../../src/server/discovery/correlate.ts";
+import type { Session } from "../../src/shared/types.ts";
 import { mkTask, mkMuxHandle } from "./session-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./workflow-run-intent.ts";
 import { testRouterForManager } from "./workflow-engine-router.ts";
@@ -69,6 +70,20 @@ export function transferFixture(t: TestContext, options: { task?: boolean; workf
     store.setRunState(`run-${id}`, "blocked", "delivery_refused", null, startedAt + 1);
   }
   workflows.start();
+  const parts = transferParts(t, { registry, reviews, tasks, source, suffix, workflows: testRouterForManager(workflows, registry), processSnapshot: options.processSnapshot });
+  t.after(() => workflows.stop());
+  return { registry, tasks, reviews, workflows, store, source, task, bindings, ...parts,
+    counts: () => ({ ...parts.counts(), injections }) };
+}
+
+/** An embedded session that can be continued in a terminal, for whichever engine its workflow runs on. */
+export function transferParts(t: TestContext, { registry, reviews, tasks, source, suffix, workflows, processSnapshot }: {
+  registry: Registry; reviews: ReviewManager; tasks: TaskManager; source: Session; suffix: string;
+  workflows: ConstructorParameters<typeof SessionTransferCoordinator>[1]["workflows"];
+  processSnapshot?: typeof import("../../src/server/discovery/processes.ts").listProcessesSnapshot;
+}) {
+  const { id: sourceId, agentSessionId: nativeId } = source;
+  const cwd = source.cwd!;
   let prepared: PreparedResume | null = null;
   const processes = async () => {
     const owner = prepared ? resumeLeaseStatus(prepared.lease).owner : null;
@@ -76,11 +91,11 @@ export function transferFixture(t: TestContext, options: { task?: boolean; workf
     return owner ? [{ ...common, pid: owner.pid, ppid: 1, startMs: owner.startMs },
       { ...common, pid: 100001, ppid: owner.pid, startMs: 100 }] : [];
   };
-  const transfers = new SessionTransferCoordinator(registry, { workflows: testRouterForManager(workflows, registry), reviews,
+  const transfers = new SessionTransferCoordinator(registry, { workflows, reviews,
     settleTask: (id) => tasks.settleAfterFailedHandoff(id), taskBlocked: (id) => tasks.taskCleanupIsReserved(id),
-    processes, processSnapshot: options.processSnapshot });
+    processes, processSnapshot });
   transfers.start();
-  t.after(async () => { await transfers.stop(); await workflows.stop(); });
+  t.after(() => transfers.stop());
   let live = true;
   let launches = 0;
   let stops = 0;
@@ -104,8 +119,8 @@ export function transferFixture(t: TestContext, options: { task?: boolean; workf
     waitForSessionAtCwd: async () => null,
     settleTask: (id) => tasks.settleAfterFailedHandoff(id),
   };
-  return { registry, tasks, reviews, workflows, store, transfers, source, task, candidate, deps, supervisor, bindings,
-    processes, prepared: () => { assert.ok(prepared); return prepared; }, counts: () => ({ launches, stops, injections }),
+  return { transfers, candidate, deps, supervisor,
+    processes, prepared: () => { assert.ok(prepared); return prepared; }, counts: () => ({ launches, stops }),
     setLive: (value: boolean) => { live = value; },
     discover: (patch: Partial<DiscoveredSession> = {}) => {
       if (prepared && !resumeLeaseStatus(prepared.lease).owner) claimResumeLease(prepared.lease, 200001, 50);

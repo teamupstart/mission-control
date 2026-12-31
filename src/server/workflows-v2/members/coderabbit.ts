@@ -75,6 +75,7 @@ export function createCodeRabbit(deps: CodeRabbitDeps): RunSlot {
 
     return deps.checkouts.with(row.id, copy, () => processes.recorded(row.id), async (root) => {
       if (signal.aborted) return null;
+      round.atWork(row, true);
       const argv = codeRabbitReviewArgv(tuning.command ?? view.defaultCommand ?? DEFAULT_CODERABBIT_COMMAND, tuning.severity, base);
       line = formatCheckCommand(argv);
       const parser = new CodeRabbitResultParser(row.id, tuning.severity, paths);

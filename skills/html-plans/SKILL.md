@@ -74,11 +74,15 @@ apply only to plans owned by this Mission Control workflow.
 7. Local plan-only tasks use Local Plan Validation, another review-only workflow, or explicit
    None. PR actions and Inspector completion gates are incompatible. Call
    `get_plan_publication_context`: with a workflow, register evidence and yield for the selected
-   automatic/manual validation handoff; without one, call `publish_plan` after approval and any
+   automatic/manual validation handoff, or call `submit_work` when your launch text names it; without one, call `publish_plan` after approval and any
    requested scheduling. Read the exact revision's `readiness` through `read_plan`. A saved draft
    or approval alone never releases tasks. Mixed code-and-plan work keeps its normal merge edge.
-8. Before workflow handoff, register a gitignored UTF-8 evidence bundle with
-   `submit_workflow_evidence`, or attach it to `submit_work`, whichever your launch text names: the current root Markdown, phase context, decisions, and exact
+8. Before workflow handoff, give the judges the plan's text. When your launch text names
+   `submit_work`, Mission Control attaches the Markdown of a saved local plan itself, so attach only
+   what isn't in it, such as decisions a human made or a contract the plan relies on. Attach the
+   Markdown of a repository plan yourself.
+   Otherwise register a gitignored UTF-8 evidence bundle with
+   `submit_workflow_evidence`: the current root Markdown, phase context, decisions, and exact
    revision identity. Include every Markdown filename and its exact full saved content, without
    truncation. A local preview URL alone is not evidence that a Persona can inspect. Tool-less
    Personas receive the frozen text; incomplete text refuses local workflow publication.

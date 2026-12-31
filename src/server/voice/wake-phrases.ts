@@ -3,6 +3,11 @@ import { ONSET_TRANSIT_MS } from "./host-clock.ts";
 
 /** As many phrases as the live transcript remembers. A listener rarely has more than two unfinished. */
 const MAX_PHRASES = 100;
+/**
+ * How long an open phrase counts as being heard after its last report. It covers a pause and the final
+ * decode, and puts the voice indicator out when a listener stops without finishing its phrase.
+ */
+export const WAKE_PHRASE_HEARD_MS = 15_000;
 
 /** A phrase with the wake word and no message yet, kept for the phrase that may follow a short breath. */
 export interface KeptPhrase {
@@ -59,15 +64,16 @@ export function joinPhrases(first: KeptPhrase, next: VoiceUtterance, nextStartUs
  * Which unfinished phrases have had the wake word. Any other phrase is undecided. A phrase is named by
  * its listener, its capture grant without the timing suffix, and its speech start, so a countdown that
  * retimes the listener mid-phrase does not lose it. An open phrase stays open until it finishes: a
- * later decode can lose the word again, and a long phrase stops reporting its first words.
+ * later decode can lose the word again, and a long phrase stops reporting its first words. Only the
+ * reading the voice indicator shows, `heardUntil`, runs out.
  *
  * It also keeps at most one finished phrase that had the word and no message yet. While a message counts
  * down the listener ends a phrase after half a second, so “Houston”, a breath, “Steve, check the build”
  * arrives as two. The phrase that starts before the operator's own End-of-speech delay is over continues it.
  */
 export class WakePhrases {
-  /** The words after the wake word, as last heard, by phrase. */
-  private readonly phrases = new Map<string, string>();
+  /** The words after the wake word, as last heard, and when the phrase was last reported, by phrase. */
+  private readonly phrases = new Map<string, { words: string; at: number }>();
   /** The onsets of phrases that have not finished. One can start before the phrase ahead of it is transcribed. */
   private readonly starts = new Map<string, number>();
   private pause?: Pause;
@@ -78,31 +84,47 @@ export class WakePhrases {
 
   constructor(private readonly ports: Ports) {}
 
-  open(phrase: string, words: string): void {
+  open(phrase: string, words: string, now: number): void {
     this.phrases.delete(phrase);
-    this.phrases.set(phrase, words);
+    this.phrases.set(phrase, { words, at: now });
     if (this.phrases.size > MAX_PHRASES) this.phrases.delete(this.phrases.keys().next().value!);
   }
 
   /** The words after the wake word so far, or undefined while the phrase is undecided. */
   words(phrase: string): string | undefined {
-    return this.phrases.get(phrase);
+    return this.phrases.get(phrase)?.words;
+  }
+
+  /** An open phrase is still being spoken, though this report had no words to match. */
+  keep(phrase: string, now: number): void {
+    const open = this.phrases.get(phrase);
+    if (open) open.at = now;
+  }
+
+  /**
+   * When the last open phrase stops counting as heard, or null when none counts at `now`. A kept phrase
+   * counts until it is dropped: what follows it needs no wake word.
+   */
+  heardUntil(now: number): number | null {
+    const until = Math.max(...[...this.phrases.values()].map(({ at }) => at + WAKE_PHRASE_HEARD_MS),
+      this.pause ? now + Math.max(1, this.remainingMs(this.pause)) : -Infinity);
+    return until > now ? until : null;
   }
 
   /** A phrase began. It is open at once when it continues the kept one. */
-  start(phrase: string, onsetUs: number): void {
+  start(phrase: string, onsetUs: number, now: number): void {
     this.starts.set(phrase, onsetUs);
     if (this.starts.size > MAX_PHRASES) this.starts.delete(this.starts.keys().next().value!);
-    if (this.pause && !this.pause.next) this.settle(this.pause);
+    if (this.pause && !this.pause.next) this.settle(this.pause, now);
   }
 
-  finish(phrase: string): void {
+  finish(phrase: string, now: number): void {
     this.phrases.delete(phrase);
     this.starts.delete(phrase);
     // It ended with no words, as a cough does. The kept phrase waits on for whatever time it has left.
     if (this.pause?.next?.phrase === phrase) {
       this.pause.next = undefined;
-      this.settle(this.pause);
+      this.settle(this.pause, now);
     }
   }
 
@@ -110,11 +132,11 @@ export class WakePhrases {
    * Keep a finished phrase until `deadlineUs`. False when nothing can follow it any more, so the caller
    * finishes it itself.
    */
-  keep(kept: Omit<Pause, "next" | "timer">): boolean {
+  keepFinished(kept: Omit<Pause, "next" | "timer">, now: number): boolean {
     this.drop();
     if (!this.ports.capturing(kept.grant)) return false;
     const pause: Pause = { ...kept };
-    if (!this.follow(pause) && this.remainingMs(pause) <= 0) return false;
+    if (!this.follow(pause, now) && this.remainingMs(pause) <= 0) return false;
     this.pause = pause;
     this.keptIds.add(kept.utterance.id);
     if (this.keptIds.size > MAX_PHRASES) this.keptIds.delete(this.keptIds.values().next().value!);
@@ -142,11 +164,11 @@ export class WakePhrases {
   }
 
   /** The words of a phrase arrived: give up the kept phrase it continues. A retry of the same post gets it again. */
-  take(phrase: string, onsetUs: number, id: string): KeptPhrase | undefined {
+  take(phrase: string, onsetUs: number, id: string, now: number): KeptPhrase | undefined {
     const again = this.joined.get(id);
     if (again) return again;
     // A listener that reports no speech start still continues the phrase.
-    if (this.pause && !this.starts.has(phrase)) this.start(phrase, onsetUs);
+    if (this.pause && !this.starts.has(phrase)) this.start(phrase, onsetUs, now);
     const pause = this.pause;
     if (pause?.next?.phrase !== phrase) return;
     this.drop();
@@ -184,7 +206,7 @@ export class WakePhrases {
   }
 
   /** Bind the earliest unfinished phrase that started in time, and open it. */
-  private follow(pause: Pause): boolean {
+  private follow(pause: Pause, now: number): boolean {
     let next: Pause["next"];
     for (const [phrase, onsetUs] of this.starts) {
       if (onsetUs > pause.afterUs && onsetUs <= pause.deadlineUs && (!next || onsetUs < next.onsetUs)) next = { phrase, onsetUs };
@@ -193,14 +215,14 @@ export class WakePhrases {
     pause.next = next;
     if (pause.timer !== undefined) this.ports.clearTimer(pause.timer);
     pause.timer = undefined;
-    if (!this.phrases.has(next.phrase)) this.open(next.phrase, "");
+    if (!this.phrases.has(next.phrase)) this.open(next.phrase, "", now);
     return true;
   }
 
-  private settle(pause: Pause): void {
+  private settle(pause: Pause, now: number): void {
     // Only speech from its own capture continues it.
     if (!this.ports.capturing(pause.grant)) return this.discard(pause);
-    if (this.follow(pause)) return;
+    if (this.follow(pause, now)) return;
     // Speech that began too late ends the wait at once.
     const late = [...this.starts.values()].some(onsetUs => onsetUs > pause.deadlineUs);
     if (late || this.remainingMs(pause) <= 0) this.expire(pause);

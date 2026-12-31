@@ -20,6 +20,11 @@ opt-in. All new facts use the existing durable journal and independent audience 
 | Repair cause | Delivery plus causing attempt | Every contributing review can link to one packet without increasing its count |
 | Action result | Mutation route result, subject and logical operation/request id, scoped to audience | One operation count at its initial outcome; a later successful completion is a revision, not another operation |
 
+Run, submission, review and finding facts carry `engine`, `v1` or `v2`. It is an attribute of the
+fact and its span, not a metric label. [Workflows V2](workflows-v2.md) runs report these four facts
+through `src/server/telemetry/workflows-v2.ts`. A V2 submission is one round, and V2 findings have the
+category `unknown`, because its judges aren't asked for one.
+
 `persona_contract_outcome=accepted` and advisory `persona_verdict` events never contribute
 another review. A valid fail is a successful review of work that needs changes. Disabled
 and reused synthetic passes do not contribute reviews or provider executions. Results that

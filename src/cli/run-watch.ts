@@ -87,6 +87,7 @@ export function renderEvent(event: RunWatchEvent, name: string, paint: Paint, op
     case "report":
       return label("report") + oneLine(event.title) + (event.body ? `: ${oneLine(event.body)}` : "");
     case "workflow": {
+      if (event.label) return label("after work") + `${oneLine(event.workflow)}: ${oneLine(event.label)}`;
       const round = event.step ? `round ${event.step}${event.of ? `/${event.of}` : ""}` : null;
       const where = [event.phase ? oneLine(event.phase) : null, round].filter(Boolean).join(", ");
       return label("after work") + `${oneLine(event.workflow)}: ${oneLine(event.status)}` + (where ? ` (${where})` : "");

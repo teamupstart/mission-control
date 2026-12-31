@@ -47,6 +47,7 @@ import {
   insertReview,
   loadReview,
   loadPendingReviews,
+  moveOpenReview,
   reviewRevisedBy,
   transferPendingReviews,
   loadReviewContinuationCandidates,
@@ -691,6 +692,23 @@ export class ReviewManager {
       },
       publish: () => {
         if (settled) this.publishSettled(settled);
+      },
+    };
+  }
+
+  /**
+   * An open workflow card goes on under the session its conversation moved to. In two halves like
+   * `closeSuperseded`. Null when there is nothing to move.
+   */
+  moveCard(id: string, sessionId: string): { persist: () => void; publish: () => void } | null {
+    const review = this.registry.getReview(id);
+    if (!review || !isOutstandingReview(review) || review.sessionId === sessionId) return null;
+    return {
+      persist: () => moveOpenReview(id, sessionId),
+      publish: () => {
+        // An answer may have settled it between the commit and now.
+        const current = this.registry.getReview(id);
+        if (current && isOutstandingReview(current) && current.sessionId !== sessionId) this.registry.upsertReview({ ...current, sessionId });
       },
     };
   }

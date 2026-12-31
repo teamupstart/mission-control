@@ -2,6 +2,7 @@ import { envVar } from "../config.ts";
 import { runJob } from "../llm/jobs.ts";
 import { digestLines, eventLines, hasAnything, rollupLine, withoutAchievements } from "@shared/away-buffer.ts";
 import type { WorkflowRunRow } from "@shared/inbox/fold.ts";
+import { workflowNameOf } from "@shared/workflow-v2/label.ts";
 import type { AwayBuffer, AwayDigest } from "@shared/away-buffer.ts";
 import type { AwayAchievementLine } from "@shared/achievement-celebrations.ts";
 
@@ -114,7 +115,7 @@ export async function buildDigest(
 ): Promise<AwayDigest> {
   const cards = opts.workflowCards ?? [];
   const lines = cards.map(({ run, session, attention }) =>
-    `${run.workflowName} (${session.name}): ${attention.cause}`);
+    `${workflowNameOf(run)} (${session.name}): ${attention.cause}`);
   // Replace only the matching stop. Earlier waits and waits with no visible card
   // remain part of the window's history even when the preview has since been disabled.
   const covered = new Set(cards.flatMap(({ run, attention }) => [

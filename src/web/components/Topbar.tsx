@@ -22,6 +22,7 @@ import { FleetPauseControl } from "./FleetPauseControl.tsx";
 import type { AwayConfig } from "@shared/protocol.ts";
 import type { AwayBufferSummary } from "@shared/away-buffer.ts";
 import type { FleetCost, KeepAwakeStatus, Session } from "@shared/types.ts";
+import { workflowActivityTip, type WorkflowActivityTotals } from "@shared/workflow-activity.ts";
 import type { AlertSettings } from "../lib/alertSettings.ts";
 import { formatChord, useKeybindingHints, useKeybindings } from "../lib/keybindings.ts";
 import type { Tone } from "../lib/format.ts";
@@ -75,6 +76,13 @@ export interface TopbarProps {
   sessions: number;
   attention: number;
   working: number;
+  /**
+   * What is at work in workflows, over every run. Absent while the `top-bar-workflows` preview is
+   * off. Its figure counts runs, so a session at work under a running workflow adds one here and
+   * one to `working`.
+   */
+  workflows?: WorkflowActivityTotals;
+  onOpenWorkflows?: () => void;
   inbox: number;
   /**
    * Questions the operator chose "Remind me later" on that have not come back yet. Counted
@@ -272,6 +280,8 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
         sessions={isTopbarItemShown(layout, "sessions") ? props.sessions : null}
         attention={isTopbarItemShown(layout, "needYou") ? props.attention : 0}
         working={isTopbarItemShown(layout, "working") ? props.working : 0}
+        workflows={isTopbarItemShown(layout, "workflows") ? props.workflows ?? null : null}
+        onOpenWorkflows={props.onOpenWorkflows ?? (() => {})}
         // Under the preview the Inbox mark carries these, so the pulse draws none of them.
         inbox={props.inboxMark ? 0 : props.inbox}
         snoozed={props.inboxMark ? 0 : props.snoozed ?? 0}
@@ -481,8 +491,8 @@ function PulseStat({
   n?: number;
   label: string;
   tip: string;
-  /** A session tone, or `failed` for the one segment that counts work that never started. */
-  tone?: Tone | "failed";
+  /** A session tone, or `failed` for work that never started, or `workflows` for runs at work. */
+  tone?: Tone | "failed" | "workflows";
   onClick?: () => void;
 }): React.JSX.Element {
   const cls = `pulse-seg${tone ? ` pulse-${tone}` : ""}`;
@@ -527,6 +537,8 @@ function FleetPulse({
   sessions,
   attention,
   working,
+  workflows,
+  onOpenWorkflows,
   inbox,
   snoozed,
   toRead,
@@ -547,6 +559,9 @@ function FleetPulse({
   sessions: number | null;
   attention: number;
   working: number;
+  /** See `TopbarProps.workflows`. Null when the preview is off or the operator hid the figure. */
+  workflows: WorkflowActivityTotals | null;
+  onOpenWorkflows: () => void;
   /**
    * How many answers the operator owes - the attention fold's total, not a review count.
    *
@@ -617,6 +632,16 @@ function FleetPulse({
           label="working"
           tone="working"
           tip={`${working} session${working === 1 ? " is" : "s are"} working`}
+        />
+      )}
+      {/* Work that only waits for a slot or a retry draws nothing by itself: the tooltip names it. */}
+      {workflows !== null && workflows.runs > 0 && (
+        <PulseStat
+          n={workflows.runs}
+          label="in workflows"
+          tone="workflows"
+          onClick={onOpenWorkflows}
+          tip={workflowActivityTip(workflows)}
         />
       )}
       {inboxUnavailable && (

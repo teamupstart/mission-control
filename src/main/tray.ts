@@ -40,7 +40,7 @@ export function showVoiceMuteError(message: string, speechJob?: string): void {
 }
 
 export function setTrayVoice(state: TrayVoiceState): void {
-  const next = voiceTray(state.mode, state.muted ?? state.mode === "muted", state.pushToTalkSession);
+  const next = voiceTray(state.mode, state.muted ?? state.mode === "muted", state.pushToTalkSession, state.wakeWord?.word);
   const stopExpired = !!stopErrorJob && stopErrorJob !== hotkeySpeechJob(state);
   if (next?.nextMuted !== presentation?.nextMuted || next?.action !== presentation?.action) {
     clearTimeout(muteConfirmation);

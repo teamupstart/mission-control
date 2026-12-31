@@ -125,7 +125,8 @@ export interface RoundRow {
   id: string;
   runId: string;
   round: number;
-  startedBy: V2RoundStarter;
+  /** Who started it, or the key of the ensemble's result it was started for. */
+  startedBy: V2RoundStarter | `ensemble:${string}`;
   summary: string;
   requestText: string;
   requestVersion: string | null;
@@ -301,6 +302,17 @@ export function typedByWorkflowV2(noteKey: string, fingerprints: readonly string
       WHERE b.note_key = ? AND m.state IN ('sending', 'sent', 'unsure')
         AND m.fingerprint IN (${fingerprints.map(() => "?").join(", ")}) LIMIT 1`,
   ).get(noteKey, ...fingerprints) !== undefined;
+}
+
+/** Whether a V2 run of a workflow the operator made finished, outside the sessions `exceptSql` selects. */
+export function authoredV2RunCompleted(db: DatabaseSync, exceptSql: string): boolean {
+  return db.prepare(`SELECT 1 FROM workflow2_runs r
+    JOIN workflow_versions v ON v.id = r.workflow_version_id
+    JOIN workflow_definitions w ON w.id = v.workflow_id
+    LEFT JOIN workflow2_bindings b ON b.id = r.binding_id
+    WHERE w.id NOT LIKE 'builtin-workflow%' AND r.state = 'finished'
+      AND (b.session_id IS NULL OR b.session_id NOT IN (${exceptSql}))
+    LIMIT 1`).get() !== undefined;
 }
 
 export const newV2Id = (): string => `${V2_ID_PREFIX}${randomUUID()}`;

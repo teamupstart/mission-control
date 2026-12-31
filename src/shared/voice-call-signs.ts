@@ -8,6 +8,7 @@
 import { normalizeSpokenName, validateSpokenName } from "./voice-names.ts";
 import { isReservedCallSign } from "./voice-practice-names.ts";
 import { isVoiceInboxName } from "./voice-inbox-command.ts";
+import { wakeWordNameRefusal } from "./voice-wake-word.ts";
 
 /**
  * The names an automatic call sign is drawn from: 100 everyday nouns of two syllables or
@@ -67,14 +68,17 @@ function startIndex(seed: string, size: number): number {
  *  3. otherwise null. The task is dispatched without a call sign rather than with one that can be
  *     heard as another agent's; the operator can still give it one.
  *
- * Reserved voice names are skipped even when they are the only names left.
+ * Reserved voice names, and a name that sounds like the required `wakeWord`, are skipped even when
+ * they are the only names left.
  */
 export function chooseAutoCallSign(
   claims: readonly CallSignClaim[],
   seed: string,
   dictionary: readonly string[] = AUTO_CALL_SIGN_DICTIONARY,
+  wakeWord?: string,
 ): string | null {
-  const names = dictionary.filter((name) => !isReservedCallSign(name) && !isVoiceInboxName(name));
+  const names = dictionary.filter((name) => !isReservedCallSign(name) && !isVoiceInboxName(name) &&
+    !wakeWordNameRefusal(name, wakeWord, "call sign"));
   if (names.length === 0) return null;
   const start = startIndex(seed, names.length);
   const order = names.map((_, i) => names[(start + i) % names.length]!);

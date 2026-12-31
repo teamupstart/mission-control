@@ -33,7 +33,6 @@ import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
 import { workflowNameOf } from "@shared/workflow-v2/label.ts";
 import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
-import type { WorkflowRunRows } from "../workflow-engines/index.ts";
 import { openEpisodesByKey } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { onePressShortcutsEnabled } from "./one-press.ts";
@@ -49,7 +48,7 @@ import { taskCanMessage, type HomeDispatchCaller, type TaskOrigin } from "./sess
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 import { shapingFor, type InboxShaping } from "./shaping.ts";
 import { subagentCountsFor } from "./subagent-state.ts";
-import { v2Rows, v2Stages } from "./workflow-v2.ts";
+import { v2Stages } from "./workflow-v2.ts";
 
 // Owner: P4. `GET /dispatch/inbox` (spec 7.7), and the counts the registration answer carries.
 // The inbox is a pure read: nothing here writes, so polling it records nothing (D48).
@@ -290,12 +289,6 @@ function workflowOfTask(
 
 const HISTORY_OUTCOMES = new Set<string>(["completed", "failed", "cancelled"]);
 
-/** The run's reviewers and Commands, whichever engine it is on. */
-function rowsOf(deps: Pick<HomeDispatchDeps, "workflowRouter">, runId: string): WorkflowRunRows {
-  const v2 = deps.workflowRouter?.runDetails(runId);
-  return v2 ? v2Rows(v2) : deps.workflowRouter?.runRows(runId) ?? { reviewers: [], checks: [] };
-}
-
 /**
  * The one history line about the workflow a task had before: how its run ended, the round it ended
  * in and its final checks. Read only for the one run of a task that is rebound and unfinished, so an
@@ -312,7 +305,7 @@ function historyOf(
     version: run.workflowVersion,
     outcome: replaced ? "replaced" : run.status as "completed" | "failed" | "cancelled",
     round: run.round > 0 ? run.round : null,
-    checks: rowsOf(deps, run.id).checks,
+    checks: deps.workflowRouter?.runRows(run.id).checks ?? [],
   };
 }
 
@@ -333,7 +326,7 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry" | "workf
   const stageLedgerState = !wantsLedger ? undefined : ledger ? "available"
     : stale ? "stale" : found?.kind === "corrupt" ? "corrupt" : "unavailable";
   const v2 = deps.workflowRouter?.runDetails(run.id);
-  const { reviewers, checks } = rowsOf(deps, run.id);
+  const { reviewers, checks } = deps.workflowRouter?.runRows(run.id) ?? { reviewers: [], checks: [] };
   return {
     workflowId: run.workflowId,
     slug: workflowSlug(workflowNameOf(run)),

@@ -54,8 +54,10 @@ export function createFinalizeDeps(deps: {
   const workflow: EnsembleWorkflowHandoffDeps = {
     acceptedReceipt: (bindingId, sourceKey, expectedHeadSha) =>
       handoff({ bindingId })?.acceptedExternalReceipt(bindingId, sourceKey, expectedHeadSha) ?? null,
+    // Without a binding's id a claim is still found by its key, in the engine of its version.
+    alwaysReleased: (bindingId, workflowVersionId) =>
+      handoff(bindingId ? { bindingId } : { workflowVersionId })?.reviewsWithoutDelivery === true,
     skipPending(bindingId, sourceKey, workflowVersionId) {
-      // Without a binding's id the claim is still found by its key, in the engine of its version.
       const port = handoff(bindingId ? { bindingId } : { workflowVersionId });
       if (!port) return { ok: false, detail: "Workflow handoff unavailable" };
       const result = port.skipExternalHandoff(bindingId, sourceKey);

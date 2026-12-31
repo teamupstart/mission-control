@@ -182,6 +182,8 @@ export type LocalPlanValidationStore = PinnedLocalPlans | ReviewedLocalPlans;
 
 /** Narrow external-orchestrator handoff surface (e.g., Ensembles). */
 export interface EnsembleExternalWorkflowPort {
+  /** Its workflows review a bound session by themselves, also when they only show their findings. */
+  readonly reviewsWithoutDelivery?: boolean;
   acceptedExternalReceipt(
     bindingId: string,
     sourceKey: string,
@@ -276,7 +278,7 @@ export interface WorkflowEnginePort {
   localPlanStore?(): LocalPlanValidationStore | null;
   /** Optional external-orchestrator handoff capability (Ensembles). */
   readonly externalHandoff?: EnsembleExternalWorkflowPort;
-  /** A V1 run's rows. V2's are drawn from `runDetails`. */
+  /** A run's reviewers and Commands, for the lists outside the dashboard. */
   runRows?(runId: string): WorkflowRunRows;
   /** What a V2 run's own page shows. V1's runs have a detail of another shape. */
   runDetails?(runId: string): WorkflowV2RunDetails | null;

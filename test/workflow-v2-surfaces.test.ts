@@ -128,6 +128,29 @@ test("the inbox, the workflow band and mctl's watch draw a V2 run in V2's words"
   assert.match(renderEvent(workflow, "Fix the parser", plain), /\(V2\).*Fixing round 1/);
 });
 
+test("the router reads a run's judges and Commands from either engine, and a stopped run's judge has failed", async () => {
+  const f = await createV2Fixture({ stages: [["Ann"], ["Ben"]] });
+  const { router } = await surfaces(f);
+  f.bind();
+  await f.submit();
+  const run = f.run();
+  const judges = () => router.runRows(run.id).reviewers.map(({ name, state }) => [name, state]);
+  assert.deepEqual(judges(), [["Ann", "running"], ["Ben", "queued"]]);
+
+  router.cancel(run.id, "stop-it");
+  assert.equal(f.run().state, "stopped");
+  assert.deepEqual(judges(), [["Ann", "failed"], ["Ben", "queued"]], "it isn't running any more, and it never passed");
+  const [ann] = router.runRows(run.id).reviewers;
+  assert.equal(ann!.endedAt, f.run().endedAt);
+
+  const row = (now: number) => v2BandView(router.runDetails(run.id)!, undefined, now).stages![0]!.rows[0]!;
+  assert.deepEqual([row(Date.now()).tone, row(Date.now()).meta.startsWith("stopped")], ["stopped", true]);
+  assert.equal(row(Date.now() + 3_600_000).meta, row(Date.now()).meta, "its time stands still");
+
+  seedTelemetryWorkflow("rows");
+  assert.deepEqual(router.runRows("r-rows"), router.v1.runRows!("r-rows"));
+});
+
 // ---- the tools agents use ----
 
 async function tools(f: V2Fixture) {

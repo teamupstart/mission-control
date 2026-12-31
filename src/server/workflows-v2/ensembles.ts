@@ -38,6 +38,8 @@ export function createEnsembleHandoff({ engine, bound, workflows }: {
   };
 
   return {
+    reviewsWithoutDelivery: true,
+
     acceptedExternalReceipt(bindingId, sourceKey) {
       const binding = claimOf(sourceKey);
       const accepted = binding?.id === bindingId ? handedOver(binding) : null;

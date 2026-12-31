@@ -15,7 +15,7 @@ import { noteKeyFor, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
 import {
   IntentProposalOpenError, type DeliveredPromptRef, type EnsembleExternalWorkflowPort, type WorkflowEnginePort, type WorkflowFacts, type WorkflowLaunchTarget, type WorkflowMovePort,
-  type WorkflowOwnership, type WorkflowPullRequestPort, type WorkflowRuntimeMutation,
+  type WorkflowOwnership, type WorkflowPullRequestPort, type WorkflowRunRows, type WorkflowRuntimeMutation,
 } from "../workflow-engines/port.ts";
 import { BOUND_ELSEWHERE, V2Bindings } from "./bindings.ts";
 import { cleanUp } from "./cleanup.ts";
@@ -40,6 +40,7 @@ import { createPullRequestWriting } from "./pull-request-writing.ts";
 import { createPullRequestLook } from "./pull-requests.ts";
 import { createRequestReader } from "./request.ts";
 import { ReviewCheckouts } from "./review-checkouts.ts";
+import { v2Rows } from "./rows.ts";
 import { V2Store, type BindingRow, type RunRow } from "./store.ts";
 import { V2_TIMES } from "./times.ts";
 import { bindingState } from "./view.ts";
@@ -220,6 +221,11 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   }
 
   runDetails(runId: string) { return this.run.details(runId); }
+
+  runRows(runId: string): WorkflowRunRows {
+    const details = this.run.details(runId);
+    return details ? v2Rows(details) : { reviewers: [], checks: [] };
+  }
 
   runReplaced(runId: string): boolean {
     return this.store.runs.get(runId)?.endedReason === BOUND_ELSEWHERE;

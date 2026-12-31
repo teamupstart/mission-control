@@ -35,7 +35,6 @@ import {
 import { AGENT_TYPES, type AgentType, type TaskStatus, type ThinkingLevel } from "@shared/types.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
-import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import type { EnsembleSubmissionClaims } from "@shared/protocol.ts";
 import { EnsembleStore } from "./store.ts";
 import { artifactAdapterFor, type ArtifactAdapterRegistry } from "./artifacts/index.ts";
@@ -116,7 +115,9 @@ export interface ReplacementTaskRequest {
 export interface EnsembleWorkflowHandoffDeps {
   /** Read only. A held reservation must never be resumed by a background wake. */
   acceptedReceipt(bindingId: string, sourceKey: string, expectedHeadSha: string): { runId: string; submissionId: string } | null;
-  /** Release only an unsubmitted Live claim when its operator explicitly skips it. */
+  /** Whether this claim is released on a skip whatever its delivery, because its workflow would review the session by itself. */
+  alwaysReleased(bindingId: string | null, workflowVersionId: string): boolean;
+  /** Release only an unsubmitted claim when its operator explicitly skips it. */
   skipPending(bindingId: string | null, sourceKey: string, workflowVersionId?: string): FinalizeStepResult;
   ensureBinding(input: {
     sessionId: string;
@@ -1188,8 +1189,7 @@ export class EnsembleEngine {
       if (state.run.status !== "finalizing") return { ok: false, detail: `run is ${state.run.status}, not finalizing` };
       if (skipWorkflowHandoff && state.run.workflowHandoff && state.run.workflowHandoff.state !== "submitted") {
         const { deliveryMode, bindingId, sourceKey, workflowVersionId } = state.run.workflowHandoff;
-        // A V2 workflow reviews by itself whatever its delivery, so its claim is always let go.
-        if ((deliveryMode === "live" || (bindingId && isWorkflowV2Id(bindingId))) && sourceKey) {
+        if (sourceKey && (deliveryMode === "live" || this.finalize?.workflow?.alwaysReleased(bindingId, workflowVersionId))) {
           const released = this.finalize?.workflow?.skipPending(bindingId, sourceKey, workflowVersionId);
           if (!released?.ok) return { ok: false, detail: released?.detail ?? "Cannot verify the pending workflow handoff." };
         }

@@ -193,6 +193,22 @@ for (const deliveryMode of ["live", "preview"] as const) {
   });
 }
 
+for (const deliveryMode of ["live", "preview"] as const) {
+  test(`skipping a ${deliveryMode} hand-over lets the session go when its binding was made but never written down`, async () => {
+    const f = await createV2Fixture({ stages: [["Ann"]], defaults: { deliveryMode } });
+    const e = await ensemble(f);
+    // The daemon went away between the two writes.
+    e.finalize.workflow = { ...e.real, ensureBinding: (input) => { e.real.ensureBinding(input); return { ok: false, reason: "other", detail: "Interrupted." }; } };
+    await e.decide();
+    assert.equal(e.run().workflowHandoff!.bindingId, null);
+    assert.equal(f.v2.bindings().length, 1);
+    await e.engine.resolveFinalization(e.run().id, true);
+    assert.equal(e.run().workflowHandoff!.state, "skipped");
+    assert.equal(f.v2.bindings().length, 0, "nothing reviews this session later on its own");
+    await e.v1.stop();
+  });
+}
+
 test("a review that has started can't be skipped as if it hadn't, and one you unbound isn't bound again", async () => {
   const f = await createV2Fixture({ stages: [["Ann"]] });
   const e = await ensemble(f);

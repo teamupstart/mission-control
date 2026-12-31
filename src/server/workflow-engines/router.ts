@@ -544,9 +544,9 @@ export class WorkflowEngineRouter {
     return null;
   }
 
-  /** A V1 run's reviewers and Commands. V2's are drawn from `runDetails`. */
+  /** A run's reviewers and Commands, from the engine it is on. */
   runRows(runId: string): WorkflowRunRows {
-    return this.v1.runRows?.(runId) ?? { reviewers: [], checks: [] };
+    return (isWorkflowV2Id(runId) ? this.v2 : this.v1)?.runRows?.(runId) ?? { reviewers: [], checks: [] };
   }
 
   /** What a V2 run's own page shows, or null for a V1 run and one that is gone. */

@@ -22,5 +22,6 @@ export type { WorkflowRunFilter } from "../workflows/mcp.ts";
 export { WorkflowImageEvidenceError } from "../workflows/evidence-error.ts";
 export { resolvePersonaExecution, resolveWorkflowNodeExecution } from "../workflows/persona-execution.ts";
 export { resolveReviewComparison, reviewChangedPaths } from "../workflows/review-comparison.ts";
+export { reviewerFailureClass, reviewerFailureFix } from "../workflows/round-rows.ts";
 export { boundedWorkflowTranscript } from "../workflows/transcript-bounds.ts";
 export type { WorkflowStore as WorkflowLibrary } from "../workflows/store.ts";

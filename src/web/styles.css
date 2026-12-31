@@ -48987,6 +48987,28 @@ body.foreman-sidecar-open .modal-backdrop {
   font-size: 12px;
   line-height: 1.5;
 }
+/* Guidance matching: one block per repository. Node IDs are long folder paths, so they wrap anywhere
+   rather than widening a narrow conversation column. */
+.task-context-guidance {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.task-context-guidance-repo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-context-guidance p,
+.task-context-guidance ul {
+  margin: 0;
+}
+.task-context-guidance-warnings li::marker {
+  color: var(--attention);
+}
 .task-context-shapers {
   display: flex;
   flex-direction: column;

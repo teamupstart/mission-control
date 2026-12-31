@@ -1586,6 +1586,10 @@ test("Pi's launch message uses the memory pointer its budget measured, even if a
 // ---- the route stage in turn one (Phase 7) ----
 
 function registerCommandShaper(id: string, stage: "select" | "route", args: string[]): void {
+  // These shapers are real processes. The step's default 10 s deadline can pass before a loaded
+  // machine has even started one, which would turn a correct launch into a timed-out one; none of
+  // these tests is about the deadline, so the step gets the most it may have.
+  assert.equal(shapingStore.applyShapingIntent({ kind: "settings", limits: { deadlineMs: 60_000 } }).ok, true);
   assert.equal(shapingStore.applyShapingIntent(ShapingIntentSchema.parse({ kind: "upsert", shaper: {
     id, label: id, stage, timeoutMs: 30_000, transport: { type: "command", command: process.execPath, args: [FIXTURE, ...args] },
   } })).ok, true);

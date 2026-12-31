@@ -1,9 +1,10 @@
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { SHAPER_SIGN_IN_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GUIDANCE_MATCHING_FLAG_ID, SHAPER_SIGN_IN_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { optsInToGuidanceMatching } from "@shared/guidance-matching.ts";
 import { PORT } from "@shared/harness-runtime.mjs";
 import {
   classifyShapers, shaperSignInTarget, ShapingSignInConfigSchema,
-  type DiscoveredShaper, type ShapingConfig, type ShapingSignInConfig, type SignInTarget,
+  type DiscoveredShaper, type Shaper, type ShapingConfig, type ShapingSignInConfig, type SignInTarget,
 } from "@shared/shaping.ts";
 import { getAppConfig, hasAppConfigRow, setAppConfig } from "../../db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../../feature-flags/index.ts";
@@ -13,6 +14,7 @@ import { connectionId } from "./connection.ts";
 import { begin, discover, exchange, refresh, revoke } from "./flow.ts";
 import { createShaperSignInService, type SignInRegistrations, type SignInUse } from "./service.ts";
 import { createSignInStore } from "./store.ts";
+import { configureGuidanceSignInGenerations, guidanceSignInHooks } from "../guidance/sign-in-epoch.ts";
 
 /** The route the authorization server sends the browser back to. Served by the daemon (Phase 6). */
 export const SIGN_IN_CALLBACK_PATH = "/api/shaping/sign-in/callback";
@@ -52,7 +54,12 @@ export const shaperSignIns = createShaperSignInService({
   redirectUri: signInRedirectUri(),
   enabled: shaperSignInEnabled,
   onEnabledChanged: (listener) => onFeatureFlagsChanged(() => listener()),
+  // Cached guidance's per-sign-in epoch, only while the integration is active for the connection.
+  ...guidanceSignInHooks((connection) => guidanceEpochActive(connection)),
 });
+
+// Cached guidance trusts an epoch only under the connection's current sign-in generation.
+configureGuidanceSignInGenerations((connection, options) => shaperSignIns.guidanceGeneration(connection, options));
 
 /**
  * The connections the known shapers name: every registered shaper this build knows and every
@@ -80,6 +87,37 @@ export function signInUses(config: ShapingConfig, discovered: readonly Discovere
 }
 
 let lastScan: readonly DiscoveredShaper[] = [];
+
+/**
+ * The sign-in connections of selectors opted in to guidance matching, while the preview flag and
+ * Task shaping are on. Empty otherwise, so a sign-in touches no guidance cache with the feature off.
+ */
+export function guidanceSignInConnections(config: ShapingConfig, discovered: readonly DiscoveredShaper[], flagsOn: boolean): Set<string> {
+  const connections = new Set<string>();
+  if (!flagsOn) return connections;
+  const add = (shaper: Shaper) => {
+    if (!optsInToGuidanceMatching(shaper)) return;
+    const target = shaperSignInTarget(shaper);
+    if (target) connections.add(connectionId(target));
+  };
+  const registered = new Set<string>();
+  for (const entry of classifyShapers(config)) {
+    registered.add(entry.stored.id);
+    if (entry.kind === "known") add(entry.shaper);
+  }
+  for (const entry of discovered) {
+    if (entry.state === "ok" && entry.shaper && !registered.has(entry.id)) add(entry.shaper);
+  }
+  return connections;
+}
+
+async function guidanceEpochActive(connection: string): Promise<boolean> {
+  const flagsOn = featureEnabled(GUIDANCE_MATCHING_FLAG_ID) && featureEnabled("task-shaping");
+  if (!flagsOn) return false;
+  const config = getShapingConfig();
+  const discovered = await discoverShapers({ config }).catch(() => lastScan);
+  return guidanceSignInConnections(config, discovered, true).has(connection);
+}
 
 /**
  * Tells the service what a scan of the shapers folder found. The daemon scans once at start;

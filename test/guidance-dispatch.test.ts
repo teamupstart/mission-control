@@ -1348,11 +1348,15 @@ test("launches that need only their own task checks call at once, without waitin
   const base = h.transports.mcp;
   let active = 0;
   let peak = 0;
+  // Every call waits until all three are in their calls together, or 10 s pass: calls that waited
+  // on each other never meet, and the peak stays at one.
+  let allIn!: () => void;
+  const together = Promise.race([new Promise<void>((done) => { allIn = done; }), new Promise<void>((done) => setTimeout(done, 10_000))]);
   const slow = (async (...args: Parameters<typeof base>) => {
     active++;
     peak = Math.max(peak, active);
-    // Long enough that every launch's preparation finishes while the others are still in their call.
-    await new Promise((done) => setTimeout(done, 1500));
+    if (active === 3) allIn();
+    await together;
     try { return await base(...args); } finally { active--; }
   }) as typeof base;
   h.transports = { command: slow, mcp: slow, http: slow, builtin: slow } as unknown as ShapingTransportCalls;
@@ -1584,9 +1588,12 @@ test("a late reply never puts back a snapshot a confirmed loss removed meanwhile
   let calls = 0;
   let releaseFirst!: () => void;
   const firstHeld = new Promise<void>((done) => { releaseFirst = done; });
+  let firstEntered!: () => void;
+  const entered = new Promise<void>((done) => { firstEntered = done; });
   const gated = (async (...args: Parameters<typeof base>) => {
     const mine = calls++;
     if (mine === 0) {
+      firstEntered();
       const reply = await base(...args);
       await firstHeld;
       return reply;
@@ -1596,7 +1603,8 @@ test("a late reply never puts back a snapshot a confirmed loss removed meanwhile
   }) as typeof base;
   h.transports = { command: gated, mcp: gated, http: gated, builtin: gated } as unknown as ShapingTransportCalls;
   const slow = h.launch([repo]);
-  await new Promise((done) => setTimeout(done, 300));
+  // The second launch starts only once the first is in its call, so it is never the one held.
+  await entered;
   const lost = await h.launch([repo]);
   assert.ok(records(lost)[0]!.warnings.some((warning) => warning.code === "release-lost"));
   assert.equal(snapshots().length, 0, "the confirmed loss removed it");

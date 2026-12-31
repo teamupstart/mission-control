@@ -29,6 +29,8 @@ test("a hibernated task is drawn with its blocker, its age and Resume", () => {
   assert.match(html, /Dependency<\/span><span class="bl-hib-blocker-reason">Needs the staging Stripe key/);
   assert.match(html, /Hibernated 3d ago/);
   assert.match(html, />Resume<\/button>/);
+  assert.match(html, />Mark done<\/button>/);
+  assert.match(html, />Cancel task<\/button>/);
   assert.match(html, /bl-hib-title">Migrate billing webhooks</);
   assert.match(html, /Its agent is stopped and uses no memory\./, "a clean hibernation says its memory is free");
   assert.doesNotMatch(html, /Could not resume/);
@@ -46,6 +48,8 @@ test("a failed resume shows its reason and offers Retry", () => {
   assert.match(html, /class="bl-hib-card is-failed"/);
   assert.match(html, /role="alert">Could not resume: its checkout \/wt\/x no longer exists\. Its worktree and conversation are kept\./);
   assert.match(html, />Retry<\/button>/);
+  assert.match(html, />Mark done<\/button>/);
+  assert.match(html, />Cancel task<\/button>/);
   assert.match(html, /See the note below: its agent may not have stopped cleanly\./);
 });
 

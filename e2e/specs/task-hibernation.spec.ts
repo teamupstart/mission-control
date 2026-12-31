@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { HIBERNATE_OPEN_RUN_REFUSAL } from "../../src/shared/hibernation.ts";
 import type { WorkflowRunSummary } from "../../src/shared/workflow.ts";
@@ -35,6 +36,7 @@ interface WireTask {
   status: string;
   sessionId: string | null;
   worktreePath: string | null;
+  closedHibernation?: { record: { sessionId: string; agentSessionId: string } | null } | null;
   hibernation?: { sessionId: string; agentSessionId: string; failure: { reason: string } | null } | null;
 }
 
@@ -56,14 +58,17 @@ async function putUi(daemon: DaemonHandle, body: Record<string, unknown>): Promi
   expect(response.ok, "the daemon accepted the UI preference").toBe(true);
 }
 
-async function dispatchIdle(page: Page, daemon: DaemonHandle, title: string): Promise<LiveSession> {
+async function dispatchIdle(page: Page, daemon: DaemonHandle, title: string, kind: "ship" | "scout" = "ship"): Promise<LiveSession> {
   const before = new Set((await sessions(daemon)).map((s) => s.id));
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
+  if (kind === "scout") await dialog.getByRole("combobox", { name: "Kind", exact: true }).selectOption(kind);
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
   await page.keyboard.press("Escape");
-  await dialog.getByPlaceholder("What should this agent do?").fill(`${title}: say hello`);
+  await dialog.getByPlaceholder("What should this agent do?").fill(
+    kind === "scout" ? `E2E_SCOUT_NO_SUBMIT ${title}` : `${title}: say hello`,
+  );
   await dialog.getByRole("button", { name: /Backlog details/ }).click();
   await dialog.getByPlaceholder("summarized from the task if left blank").fill(title);
   await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
@@ -313,4 +318,126 @@ test("a hibernated task's age keeps counting past its first hour", async ({ dash
   await expect(row).toContainText("Hibernated 2h ago");
   await page.clock.fastForward("03:00:00");
   await expect(row).toContainText("Hibernated 5h ago");
+});
+
+for (const [action, status] of [["Mark done", "done"], ["Cancel task", "cancelled"]] as const) {
+  test(`Close without resuming: ${action} after a failed Resume keeps local and ignored files`, async ({ dashboard: page, daemon }) => {
+    test.setTimeout(120_000);
+    const session = await dispatchIdle(page, daemon, `Parked ${status} task`);
+    await putUi(daemon, { layout: "board" });
+    await page.reload();
+    const cwd = session.cwd!;
+    writeFileSync(join(cwd, ".gitignore"), "local.secret\n");
+    writeFileSync(join(cwd, "local.secret"), "ignored work");
+    writeFileSync(join(cwd, "notes.txt"), "untracked work");
+    execFileSync("git", ["-C", cwd, "check-ignore", "local.secret"]);
+    await boardCard(page, session.name).getByRole("button", { name: "Pause controls: Running" }).click();
+    await page.getByRole("menuitem", { name: /^Hibernate/ }).click();
+    const row = page.getByRole("listitem", { name: `Hibernated task: ${session.name}` });
+    await expect(row.getByRole("button", { name: "Resume" })).toBeVisible();
+    await expect(row.getByRole("button", { name: action })).toBeEnabled();
+    const task = (await (await fetch(`${daemon.baseURL}/api/tasks`)).json() as WireTask[])
+      .find((t) => t.hibernation?.sessionId === session.id)!;
+    const aside = cwd + "-aside";
+    renameSync(cwd, aside);
+    try {
+      await row.getByRole("button", { name: "Resume" }).click();
+      await expect(row.getByRole("alert").first()).toContainText("no longer exists");
+      await shoot(page, row, `failed-${status}`);
+      if (status === "cancelled") {
+        await page.getByRole("navigation", { name: "The Line" }).getByRole("button", { name: /^Backlog,/ }).click();
+      }
+      const card = status === "cancelled"
+        ? page.getByRole("region", { name: "Backlog drawer" }).getByRole("listitem", { name: `Hibernated task: ${session.name}` })
+        : row;
+      await card.getByRole("button", { name: action }).click();
+      const dialog = page.getByRole("dialog", { name: /without resuming/i });
+      await expectContentClearsBorder(dialog);
+      await expect(dialog).toContainText("keep");
+      await expect(dialog).toContainText("Git-ignored");
+      await expect(dialog).toContainText(/uncommitted/i);
+      await shoot(page, dialog, `confirm-${status}`);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(card).toBeVisible();
+      await card.getByRole("button", { name: action }).click();
+      await dialog.getByRole("button", { name: action, exact: true }).click();
+      await expect(row).toHaveCount(0);
+      await expect(page.getByRole("region", { name: "Hibernated tasks" })).toHaveCount(0);
+    } finally {
+      renameSync(aside, cwd);
+    }
+    await daemon.shutdown();
+    await daemon.restart();
+    await page.reload();
+    await expect(page.getByText("No agent sessions detected")).toBeVisible();
+    const closed = await taskById(daemon, task.id);
+    expect(closed).toMatchObject({
+      status, sessionId: null, worktreePath: cwd,
+      closedHibernation: { record: { sessionId: session.id, agentSessionId: session.agentSessionId } },
+    });
+    expect(await fakeAgents(daemon)).toBe(0);
+    expect(readFileSync(join(cwd, "notes.txt"), "utf8")).toBe("untracked work");
+    expect(readFileSync(join(cwd, "local.secret"), "utf8")).toBe("ignored work");
+    await page.keyboard.press("Shift+P");
+    const sitrep = page.getByRole("dialog", { name: "Sitrep" });
+    const outcome = sitrep.locator(".report-row").filter({ hasText: task.title });
+    await expect(outcome).toContainText(status);
+    await expect(outcome).toContainText("Closed without resuming");
+    if (status === "cancelled") {
+      await outcome.getByRole("button", { name: "Reschedule" }).click();
+      await expect(outcome).toContainText("Git-ignored");
+      await outcome.getByRole("button", { name: "✕" }).click();
+    }
+    await outcome.getByRole("button", { name: "Clean up" }).click();
+    const warning = outcome.getByText(/including uncommitted, untracked and Git-ignored files/);
+    await expect(warning).toBeVisible();
+    const message = await outcome.getByText("Closed without resuming").boundingBox();
+    expect((await warning.boundingBox())!.y).toBeGreaterThanOrEqual(message!.y + message!.height);
+    expect(await outcome.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await shoot(page, sitrep, `outcome-${status}`);
+  });
+}
+
+test("a hibernated scout without a report stays parked on 409 until Mark done anyway", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  const session = await dispatchIdle(page, daemon, "Incomplete scout", "scout");
+  await putUi(daemon, { layout: "board" });
+  await page.reload();
+  await boardCard(page, session.name).getByRole("button", { name: "Pause controls: Running" }).click();
+  await page.getByRole("menuitem", { name: /^Hibernate/ }).click();
+  const row = page.getByRole("listitem", { name: `Hibernated task: ${session.name}` });
+  await row.getByRole("button", { name: "Mark done" }).click();
+  const dialog = page.getByRole("dialog", { name: "Mark done without resuming?" });
+  await expectContentClearsBorder(dialog);
+  const task = (await (await fetch(`${daemon.baseURL}/api/tasks`)).json() as WireTask[])
+    .find((t) => t.hibernation?.sessionId === session.id)!;
+  const close = async (name: string) => {
+    const response = page.waitForResponse(`**/api/tasks/${task.id}/close-hibernated`);
+    await dialog.getByRole("button", { name, exact: true }).click();
+    return response;
+  };
+
+  const refused = await close("Mark done");
+  expect(refused.status()).toBe(409);
+  const body = await refused.json();
+  expect(body).toMatchObject({
+    ok: false, confirmIncompleteScout: true,
+    problems: [expect.stringContaining("has not submitted a report")],
+  });
+  expect(body.error).toBe(body.problems[0]);
+  expect(await taskById(daemon, task.id)).toMatchObject({
+    status: "hibernated", hibernation: task.hibernation, worktreePath: session.cwd,
+  });
+  await expect(dialog.getByRole("alert")).toContainText(body.error);
+  await expect(dialog.getByRole("button", { name: "Mark done anyway" })).toBeEnabled();
+  await shoot(page, dialog, "scout-incomplete");
+  const confirmed = await close("Mark done anyway");
+  expect(confirmed.request().postDataJSON()).toMatchObject({ confirmIncompleteScout: true });
+  expect(confirmed.status()).toBe(200);
+  await expect(dialog).toBeHidden();
+  await expect(row).toHaveCount(0);
+  expect(await taskById(daemon, task.id)).toMatchObject({
+    status: "done", closedHibernation: { record: task.hibernation }, worktreePath: session.cwd,
+  });
 });

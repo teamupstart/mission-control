@@ -15127,8 +15127,7 @@ export function summarizeQueue(
  * `failed` and `cancelled` are in it because a merge UPGRADES them - the adopted decision
  * that a pull request which actually landed is the task's outcome, whatever was concluded
  * before anyone could see it merge. `hibernated` is NOT in it: the operator parked that task
- * and only their Resume moves it on, so a merge it shipped meanwhile waits until it is running
- * again (issue #1547). Only a merge does that; a closed-unmerged pull request
+ * and only the operator can resume or close it (issue #1547). Only a merge does that; a closed-unmerged pull request
  * changes nothing. `done` is not in it: its outcome is already recorded, and rewriting one
  * would overwrite what an operator typed. `backlog` is not either: a rescheduled task is
  * being re-run, so its previous attempt's merge is not this run's outcome.

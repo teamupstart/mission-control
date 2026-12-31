@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44909 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44927 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -101,8 +101,8 @@ status evidence, runtime options, and terminal integration.
 #### [Hibernated task](docs/sessions.md#hibernate-a-task-and-resume-it-later)
 
 A hibernated task's agent was stopped by the operator to free its memory. The task keeps its
-conversation, worktree and blocker in the Backlog until the operator resumes it, which reopens
-the same conversation in the same worktree.
+conversation, worktree and blocker in the Backlog. Resume reopens the conversation in the same
+worktree. Mark done and Cancel task close it without resuming and leave cleanup to the operator.
 
 #### [GitHub Inspector](docs/inspector-and-shipping.md#inspector-automated-pr-review)
 
@@ -1919,4 +1919,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "42a4aa1d79bfdeac50d19d6ba7adc7986f6fbbdafed71dc4571c09b0d33dfa88";
+export const COPILOT_DIGEST_HASH = "fdcf20af8a0a23bca2ddbce8600bb674d62e8d6bb3ee51e9e0a722bbac61a0cc";

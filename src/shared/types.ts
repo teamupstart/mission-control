@@ -17,7 +17,7 @@ import type { PauseState, SessionPause } from "./pause.ts";
 import type { ResidentProfile, ResidentRunSummary } from "./residents.ts";
 import type { TaskLaunchFailure } from "./launch-failure.ts";
 import type { TaskShaping } from "./shaping.ts";
-import type { TaskHibernation } from "./hibernation.ts";
+import type { ClosedHibernation, TaskHibernation } from "./hibernation.ts";
 import type { IntentProposalDetails } from "./intent.ts";
 import type { CheapAction, Divergence, SkipReason } from "./foreman.ts";
 import type { ForemanHealthStatus } from "./foreman-health.ts";
@@ -3054,6 +3054,8 @@ export interface Task {
    * did. Absent or null on every other task. See `@shared/hibernation.ts`.
    */
   hibernation?: TaskHibernation | null;
+  /** Closed without resuming. Preserve the conversation and leave cleanup to the operator. */
+  closedHibernation?: ClosedHibernation | null;
   /**
    * Set on a Report bug session: the failed task it was started to report. The session's own
    * identity, persisted on it, so a report session that itself fails to start never offers a

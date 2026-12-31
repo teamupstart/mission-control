@@ -826,3 +826,12 @@ test("inspector round 7: a how-to question is not split into an order", () => {
   assert.equal(startTimingFor("Could you create a task in MC and run it"), "now");
   assert.equal(startTimingFor("How do tasks work? Run this in Mission Control"), "now");
 });
+
+test("inspector round 8: a request of its own beside a how-to question still asks", () => {
+  assert.equal(startTimingFor("How do I reproduce this locally, and could you run the regression test in Mission Control in the meantime?"), "now");
+  assert.equal(startTimingFor("How do I reproduce this; please add a task to Mission Control"), "backlog");
+  for (const words of [
+    "How do I create a task in MC, and could you explain how to run it in MC?",
+    "How do I create a task in Mission Control, then run it in MC?",
+  ]) assert.equal(startTimingFor(words), null, words);
+});

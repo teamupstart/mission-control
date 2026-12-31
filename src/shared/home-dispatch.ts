@@ -240,6 +240,14 @@ const CLOCK_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\b\d{1,2}
 const INSTRUCTION_QUESTION = /^\W*(?:(?:how|what|where|why|which|who|when|does|did|is|are|was|were|explain|describe|if|whether)\b|do\s+(?:i|we|you|they|one|people|users)\b|tell me (?:how|what|where|why|whether)\b|(?:can|could|would|will|should|may|might)\s+(?:i|we|one|someone|anyone|it)\b)/i;
 /** A how-to question: all of it is asked, so no later part of the sentence is an order ("How do I ... and run it in MC"). */
 const HOW_TO = /^\W*(?:how\s+(?:do|does|did|can|could|should|would|to)\b|what\s+happens\b|do\s+(?:i|we)\b|(?:can|could|should|may|might)\s+(?:i|we)\b|(?:explain|describe|tell\s+me)\s+(?:how|what|why|where|whether)\b)/i;
+/** Where a how-to question gives way to a request of its own: ", and could you run ...", "; please add ...". */
+const OWN_REQUEST = /[,;]\s*(?:(?:and|but|so|also)\s+)?(?=(?:(?:can|could|would|will)\s+you|please)\b(?!\s+(?:please\s+)?(?:explain|tell|describe|show)\b))/i;
+/** The part of a sentence that can ask for work: all of it, or for a how-to question only a request of its own. */
+function askingPart(sentence: string): string {
+  if (!HOW_TO.test(sentence)) return sentence;
+  const own = OWN_REQUEST.exec(sentence);
+  return own === null ? "" : sentence.slice(own.index + own[0].length);
+}
 /** A time word: it makes "schedule" a request for later, and "later" itself is one. */
 const TIME_WORD = /\b(?:later|tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:evening|afternoon|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|wed|thu|fri|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s+(?:minutes?|hours?|days?|weeks?))\b/i;
 /** Whether `schedule` is followed, in its own clause, by a time or a clock time: "schedule it for tomorrow". */
@@ -422,7 +430,7 @@ function byDestination(sentence: string): string[] {
 export function startTimingFor(prompt: string): StartTiming | null {
   const sentences = withoutQuotedText(prompt)
     .split(/(?<=[.!?])(?=\s)|\n+/)
-    .filter((sentence) => !HOW_TO.test(sentence))
+    .map(askingPart)
     .flatMap(byDestination);
   const found = sentences.map((sentence, at) => {
     // A sentence that is only a run order belongs to the request just before it.

@@ -103,11 +103,11 @@ export class WakePhrases {
 
   /**
    * When the last open phrase stops counting as heard, or null when none counts at `now`. A kept phrase
-   * counts until it is dropped: what follows it needs no wake word.
+   * counts while it waits, because what follows needs no wake word. Once that starts it is open itself.
    */
   heardUntil(now: number): number | null {
     const until = Math.max(...[...this.phrases.values()].map(({ at }) => at + WAKE_PHRASE_HEARD_MS),
-      this.pause ? now + Math.max(1, this.remainingMs(this.pause)) : -Infinity);
+      this.pause && !this.pause.next ? now + Math.max(1, this.remainingMs(this.pause)) : -Infinity);
     return until > now ? until : null;
   }
 

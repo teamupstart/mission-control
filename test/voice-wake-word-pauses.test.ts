@@ -11,7 +11,7 @@ import { put } from "./helpers/voice-question.ts";
 // wake word then splits one message into two phrases (docs/voice.md, "Wake word"). These run on the real
 // clock, because the gap is measured on the listener's.
 const { voiceHostTimeUs } = await import("../src/server/voice/host-clock.ts");
-const { WakePhrases } = await import("../src/server/voice/wake-phrases.ts");
+const { WAKE_PHRASE_HEARD_MS, WakePhrases } = await import("../src/server/voice/wake-phrases.ts");
 
 const BREATH_MS = 700;
 const config = async (body: unknown) => assert.equal((await put("/api/voice/config", body)).status, 200);
@@ -316,6 +316,21 @@ test("the indicator stays lit while a phrase waits for the rest, and goes out wh
   // Another microphone ends the capture while voice goes on listening.
   await config({ inputDevice: "system-default" });
   assert.deepEqual([voiceStateStore.state().mode, lit(), published.at(-1)], ["listening", false, false]);
+});
+
+test("the phrase that follows a kept one lights the indicator for its own time, not until it ends", () => {
+  let nowMs = 0;
+  const phrases = new WakePhrases({ nowUs: () => nowMs * 1000, setTimer: () => 0, clearTimer: () => {}, capturing: () => true });
+  const utterance = { id: "kept", text: "Houston", words: [], capturedAt: 0, backend: "fluidaudio" as const };
+  assert.ok(phrases.keepFinished({ utterance, startUs: 0, onsetUs: 0, lead: "", grant: "grant", afterUs: 0, deadlineUs: 2_000_000,
+    finish: async () => {}, discard: () => {} }, 0));
+  nowMs = 1000;
+  phrases.start("rest", 1_000_000, nowMs);
+  // It is spoken well past the time the kept phrase would have waited.
+  nowMs = 5000;
+  assert.equal(phrases.heardUntil(nowMs), 1000 + WAKE_PHRASE_HEARD_MS);
+  nowMs = 1000 + WAKE_PHRASE_HEARD_MS;
+  assert.equal(phrases.heardUntil(nowMs), null, "its end never arrived");
 });
 
 test("when time runs out the kept phrase ends as it does without a countdown", async t => {

@@ -121,6 +121,8 @@ export function mergeSettingPayload(
       merged.inbox = { ...(merged.inbox as Record<string, unknown>), automaticSummaries: false };
     }
   }
+  // A backup without this key was made when nobody had chosen, and then V1 is the default.
+  if (entry.key === "workflows" && !Object.hasOwn(staged as object, "useV2ByDefault")) delete merged.useV2ByDefault;
   return entry.schema.parse(merged);
 }
 

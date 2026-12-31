@@ -294,6 +294,9 @@ export interface WorkflowEnginePort {
   readonly move: WorkflowMovePort;
   readonly pullRequests: WorkflowPullRequestPort;
 
+  /** Bind No-Mistakes Review if need be and review the work now, for **Ship it**. V1's route does its own. */
+  shipReview?(session: Session, requestId: string): WorkflowRuntimeMutation<{ run: { id: string } }>;
+
   // by run or pull request
   /**
    * Lists run summaries. When both `noteKey` and `sessionId` are given, returns runs matching

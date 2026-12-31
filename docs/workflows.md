@@ -535,6 +535,7 @@ Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
 automatic resumption, subject to the existing trust and execution settings. See
 [Built-in repair settings](#built-in-repair-settings) for the default limits and overrides.
+[Workflows V2](workflows-v2.md#built-in-workflows) has the same six workflows.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.

@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { Hono } from "hono";
+import type { V1WorkflowRouteDeps } from "../src/server/workflows/routes.ts";
+import type { WorkflowRunPage } from "../src/shared/workflow.ts";
+import { noteKeyOf } from "../src/server/foreman/queue-apply.ts";
 import { createV2Fixture } from "./helpers/workflow-v2.ts";
+import { routed } from "./helpers/workflow-v2-router.ts";
 import { OPEN_PR, attached, git, secondRepo, stepsV2, type StepFixture } from "./helpers/workflow-v2-steps.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -14,6 +19,8 @@ process.env.MISSION_HOME = home;
 const { closeDb } = await import("../src/server/db.ts");
 const { MERGED_NOTE } = await import("../src/server/workflows-v2/decide.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
+const { registerV1WorkflowRoutes } = await import("../src/server/workflows/routes.ts");
+const { encodeWorkflowRunCursor } = await import("../src/server/workflows/store.ts");
 const { completedWorkflowPrFor } = await import("../src/server/foreman/worker.ts");
 const { checkoutsOf, repoRootOfSlot, slotOfRepoRoot } = await import("../src/server/workflows-v2/checkouts.ts");
 
@@ -210,19 +217,61 @@ test("a finished run leaves later work alone, for Foreman too, and notes what th
   assert.deepEqual([f.store.allRuns().length, f.typed.length, f.card()], [1, 1, null], "no reminder, no new run, no card");
 
   const session = { ...f.session(), prUrl: "https://github.com/acme/app/pull/7", prState: "open" as const };
-  const runs = async () => f.v2.runs();
+  // Foreman asks the daemon for the session's runs, and gets this one next to V1's.
+  const { router, v1 } = await routed(f);
+  const app = new Hono();
+  registerV1WorkflowRoutes(app, {
+    workflowManager: () => v1, workflowRouter: () => router, requireFeature: () => async (_c, next) => { await next(); },
+    isOperatorDashboardRequest: () => true,
+  } as Partial<V1WorkflowRouteDeps> as V1WorkflowRouteDeps);
+  const listed = async (query: string) =>
+    (await (await app.request(`/api/workflow-runs?${query}`)).json() as WorkflowRunPage).items;
+  const runs = () => listed(`session=${encodeURIComponent(noteKeyOf(f.session()))}&limit=200`);
+  assert.deepEqual((await runs()).map((run) => [run.id, run.engine]), [[f.run().id, "v2"]]);
+  assert.deepEqual(await listed(`session=${encodeURIComponent(noteKeyOf(f.session()))}&status=running`), []);
+  assert.deepEqual(await listed("session=somebody-else"), []);
   assert.equal(await completedWorkflowPrFor({ workflowRuns: runs } as never, session as never), true);
   const missing = { ...session, task: { ...session.task!, repoPrs: [{ repoRoot: "/lib", primary: false, prUrl: null, prState: null, mergedAt: null }] } };
   assert.equal(await completedWorkflowPrFor({ workflowRuns: runs } as never, missing as never), false);
   // An older V1 run that published nothing changes nothing. A run that is still going, or a binding
   // that is over, does.
   const [done] = await runs();
-  const answer = (...listed: unknown[]) => completedWorkflowPrFor({ workflowRuns: async () => listed } as never, session as never);
+  const answer = (...given: unknown[]) => completedWorkflowPrFor({ workflowRuns: async () => given } as never, session as never);
   const older = { ...done!, id: "older", engine: "v1", publishedPrKey: null };
   assert.equal(await answer(older), false);
   assert.equal(await answer(older, done), true);
   assert.equal(await answer({ ...done!, id: "going", status: "running" }, done), false);
   assert.equal(await answer({ ...done!, bindingState: "archived" }), false);
+});
+
+test("one session's runs come in pages of the size asked for, both engines together, newest first", async () => {
+  type Listed = { id: string; engine: "v1" | "v2"; status: string; updatedAt: number };
+  const runs = (engine: "v1" | "v2", ...times: number[]): Listed[] => times.map((updatedAt) => ({ id: `${engine}-${updatedAt}`, engine, status: "completed", updatedAt }));
+  const v1Runs = runs("v1", 9, 6, 5, 1);
+  const app = new Hono();
+  registerV1WorkflowRoutes(app, {
+    workflowManager: () => ({
+      runPage: async ({ limit, cursor }: { limit: number; cursor: { updatedAt: number } | null }) => {
+        const rest = v1Runs.filter((run) => !cursor || run.updatedAt < cursor.updatedAt);
+        const items = rest.slice(0, limit);
+        const last = items.at(-1);
+        return { items, nextCursor: rest.length > limit && last ? encodeWorkflowRunCursor(last) : null };
+      },
+    }),
+    workflowRouter: () => ({ runs: () => runs("v2", 8, 7, 4, 3) }),
+    requireFeature: () => async (_c: unknown, next: () => Promise<void>) => { await next(); }, isOperatorDashboardRequest: () => true,
+  } as unknown as V1WorkflowRouteDeps);
+  for (const limit of [1, 2, 3, 200]) {
+    const seen: string[] = [];
+    for (let cursor: string | null = "", pages = 0; cursor !== null; pages += 1) {
+      assert.ok(pages < 10);
+      const page = await (await app.request(`/api/workflow-runs?session=s&limit=${limit}${cursor && `&cursor=${cursor}`}`)).json() as WorkflowRunPage;
+      assert.ok(page.items.length <= limit);
+      seen.push(...page.items.map((run) => run.id));
+      cursor = page.nextCursor;
+    }
+    assert.deepEqual(seen, ["v1-9", "v2-8", "v2-7", "v1-6", "v1-5", "v2-4", "v2-3", "v1-1"], `pages of ${limit}`);
+  }
 });
 
 test("a slot and its repository name each other, and nothing else gets one", async () => {

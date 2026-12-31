@@ -40,7 +40,7 @@ import {
   isImplementationTaskKind,
   isShippingTaskKind,
   providerOwnsTaskCompletion,
-  taskDefaultWorkflowId,
+  taskDefaultWorkflowId, BUILTIN_WORKFLOW_DEFAULTS,
   taskKindAllowsBacklog,
   taskKindBacklogRefusal,
   taskKindCreator,
@@ -183,7 +183,7 @@ test("resident is launched only from a profile: Dispatch does not offer it and i
   for (const kind of TASK_KINDS.filter((k) => k !== "resident")) {
     assert.equal(TASK_KIND_BEHAVIOR[kind].foremanInvite, true, `${kind} keeps the launch-time Foreman invite`);
   }
-  assert.equal(taskDefaultWorkflowId("resident", {}), null);
+  assert.equal(taskDefaultWorkflowId("resident", {}, BUILTIN_WORKFLOW_DEFAULTS.v1), null);
   assert.equal(taskKindBacklogRefusal("resident"), RESIDENT_TASK_REFUSAL);
   assert.equal(taskKindBacklogRefusal("chat"), TASK_KIND_BACKLOG_REFUSAL);
 });

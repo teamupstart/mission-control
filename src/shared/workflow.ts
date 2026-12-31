@@ -3,7 +3,7 @@ import type { OpeningChanges, PullRequestPublicationScope, PullRequestDraft, Pul
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
-import type { KindWorkflowDefaults } from "./task.ts";
+import { BUILTIN_WORKFLOW_DEFAULTS, type BuiltinWorkflowDefaults, type KindWorkflowDefaults } from "./task.ts";
 import { LLM_IMAGE_LIMITS, LLM_RUNNER_IDS, resolveLlmEffort } from "./llm.ts";
 import type { LlmRunnerId, ResolvedLlmEffort, ResolvedLlmRunner } from "./llm.ts";
 import type { RasterImageMimeType } from "./images.ts";
@@ -3719,7 +3719,7 @@ export interface WorkflowPolicy {
   repoAllowlist: string[];
   /**
    * The after-work Workflow each task kind preselects, overriding
-   * `BUILTIN_KIND_WORKFLOW_DEFAULTS` kind by kind. An absent kind follows the built-in, `null`
+   * `BuiltinWorkflowDefaults` kind by kind. An absent kind follows the built-in, `null`
    * is an explicit None, and a string is a workflow identity.
    *
    * The identity is resolved to its then-current immutable published version when the
@@ -3733,6 +3733,15 @@ export interface WorkflowPolicy {
    * alias for the Ship row (`WorkflowConfigSchema`).
    */
   kindWorkflowDefaults: KindWorkflowDefaults;
+  /**
+   * Whether the kinds without a row of their own, plans kept on this machine, repository setup and
+   * **Ship it** use V2's built-in workflows. It counts only while the `workflows-v2` flag is on.
+   *
+   * Missing means that nobody chose, which reads as V1. It has no default in the schema and is
+   * never filled in, so a later build can change what "nobody chose" means without overruling
+   * anyone who did. Resolve it through `builtinWorkflowDefaults`, never by reading it here.
+   */
+  useV2ByDefault?: boolean;
   retention: WorkflowRetentionConfig;
   /**
    * Machine-wide consent for running a configured command from a workflow.
@@ -3802,6 +3811,8 @@ export const WORKFLOW_CHECK_CONCURRENCY_LIMITS = { min: 1, max: 16 } as const;
 export interface WorkflowConfig extends WorkflowPolicy {
   /** Read-only policy used by the daemon to resolve these retention limits. */
   retentionMode: WorkflowRetentionMode;
+  /** Read-only. What a kind without a row follows right now, so the browser resolves it as the daemon does. */
+  builtinDefaults: BuiltinWorkflowDefaults;
   /** Read-only. Cleanup is paused until the operator saves valid retention limits. */
   retentionNeedsRepair?: boolean;
   /**
@@ -3840,7 +3851,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   // empty allowlist authorises nothing, so this changes nothing for a repository nobody named.
   liveEnabled: true,
   repoAllowlist: [],
-  // Every kind follows its built-in (`BUILTIN_KIND_WORKFLOW_DEFAULTS`) until an operator
+  // Every kind follows its built-in (`BuiltinWorkflowDefaults`) until an operator
   // sets a row, so an untouched install dispatches exactly as it always has.
   kindWorkflowDefaults: {},
   retention: {
@@ -3860,6 +3871,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = {
   ...DEFAULT_WORKFLOW_POLICY,
   retentionMode: "age-only",
+  builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1,
   checkCommands: [],
 };
 

@@ -32,9 +32,9 @@ import {
 import { parsePrUrl } from "./inspector/github.ts";
 import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
-import { v1DeliveredActionOwnsPrompt, type DeliveredPromptRef } from "./workflow-engines/index.ts";
+import { v1DeliveredActionOwnsPrompt, workflowEngineOfId, type DeliveredPromptRef } from "./workflow-engines/index.ts";
 import { heldBySnoozedPlan, questionsAwaitingOperator } from "@shared/async-input.ts";
-import { taskDefaultWorkflowId } from "@shared/task.ts";
+import { followedDefaults, taskDefaultWorkflowId } from "@shared/task.ts";
 import type { PauseRelease } from "./pause/release.ts";
 import { newPlanPolicy, taskPlanStorageLocked, planRevisionRecord, readPlanRevision, reserveTaskPlans, PlanStoreError } from "./plans/store.ts";
 import { publicationReceipt, validatePlanInputs, validatePlanInputDependencies, taskPlanInputProblem, taskPlanDiscovery } from "./plans/inputs.ts";
@@ -345,7 +345,7 @@ import { stopSession } from "./sdk/control.ts";
 import { renameDriverSession } from "./sdk/rename.ts";
 import { noteTaskDeparture, sessionTraceContext } from "./telemetry/index.ts";
 import { summariseTaskTitle } from "./task-title.ts";
-import { getWorkflowPolicy, resolveTaskWorkflowId } from "./workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy, resolveTaskWorkflowId } from "./workflows/config.ts";
 import { canonicalWorktreePath } from "./worktrees/path.ts";
 import { isTourDemoTask } from "./achievements/exclusions.ts";
 import { noteAchievementSignal } from "./achievements/signals.ts";
@@ -5633,13 +5633,13 @@ export class TaskManager {
           if (await taskPlanStorageLocked(t)) throw new PlanStoreError("Plan storage is locked after planning starts; existing plans cannot be moved");
         }
         const rows = getWorkflowPolicy().kindWorkflowDefaults;
-        if (patch.workflowId === undefined && (becomesPlan
-          || (planPolicy.storage !== (t.planPolicy?.storage ?? "repository")
+        const builtins = builtinWorkflowDefaults();
+        const storedAs = t.planPolicy?.storage ?? "repository";
+        const followed = becomesPlan ? builtins
+          : planPolicy.storage === storedAs ? undefined
             // A None plan row makes a stored null look like the default; it is an opt-out.
-            && t.workflowId !== null
-            && t.workflowId === taskDefaultWorkflowId("plan", rows, t.planPolicy?.storage ?? "repository")))) {
-          workflowId = taskDefaultWorkflowId("plan", rows, planPolicy.storage);
-        }
+            : followedDefaults(t.workflowId, t.workflowId ? workflowEngineOfId(t.workflowId) : null, "plan", rows, builtins, storedAs);
+        if (patch.workflowId === undefined && followed) workflowId = taskDefaultWorkflowId("plan", rows, followed, planPolicy.storage);
       }
       const roots = [patch.repoRoot ?? t.repoRoot, ...(patch.extraRepoRoots ?? t.extraRepos.map((r) => r.repoRoot))];
       validatePlanInputs(patch.planInputs ?? t.planInputs ?? [], roots);

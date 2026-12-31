@@ -31,6 +31,7 @@ import {
   SetWorkflowNodesDisabledSchema,
   SetWorkflowPersonaDirectiveSchema,
   SkipWorkflowStageSchema,
+  ShipReviewSchema,
   SubmitWorkflowSchema,
   UnarchiveWorkflowSchema,
   UpdateBuiltinWorkflowRoundLimitSchema,
@@ -54,8 +55,11 @@ import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-auth
 import { featureEnabled, type requireFeature as RequireFeatureFn } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import type { QueueManager } from "../queue.ts";
+import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { sessionControlActor, sessionControlCallerRefusal } from "../session-control.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl, type AuthorizeWorkflowDecision } from "../session-control-authorization.ts";
+import { offeredWorkflows } from "./config.ts";
+import { mergedPage } from "./mcp.ts";
 import { CommandArtifactReadError } from "./command-artifacts.ts";
 import { readSubmissionImageBody, WorkflowImageEvidenceError } from "./images.ts";
 import type {
@@ -81,6 +85,7 @@ const WORKFLOW_EVIDENCE_COVERAGE_BODY_MAX_BYTES =
 
 export interface V1WorkflowRouteDeps {
   workflowManager: () => WorkflowManager | null;
+  workflowRouter: () => Pick<WorkflowEngineRouter, "runs" | "shipReview"> | null;
   queues: QueueManager;
   authorizeSessionControl?: AuthorizeSessionControl;
   authorizeWorkflowDecision: AuthorizeWorkflowDecision;
@@ -132,6 +137,7 @@ export function workflowImageFailure(
 export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): void {
   const {
     workflowManager,
+    workflowRouter,
     queues,
     authorizeSessionControl,
     authorizeWorkflowDecision,
@@ -203,7 +209,7 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
     if (raw !== undefined && raw !== "true" && raw !== "false") {
       return c.json({ error: "includeArchived must be true or false" }, 400);
     }
-    return c.json(manager.list(raw === "true"));
+    return c.json(offeredWorkflows(manager.list(raw === "true")));
   });
 
   app.get("/api/workflows/status", (c) => {
@@ -479,14 +485,17 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
   app.post("/api/sessions/:id/workflow-review", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, SubmitWorkflowSchema);
+    const parsed = await parseBody(c, ShipReviewSchema);
     if (!parsed.ok) return parsed.res;
     const sessionId = c.req.param("id");
-    const result = await manager.startBuiltinReview(sessionId, parsed.data);
+    // V2 reviews what the session submits, so it has no use for images attached here.
+    const onV2 = workflowRouter()?.shipReview(sessionId, parsed.data.requestId, parsed.data.engine);
+    const started = onV2 ? null : await manager.startBuiltinReview(sessionId, parsed.data);
+    const result = onV2 ?? (started!.ok ? { ...started!, value: manager.presentRunResult(started!.value) } : started!);
     if (!result.ok) return workflowRuntimeFailure(c, result);
     const queue = queues.get(sessionId);
     if (queue) queues.setWrapupAnswer(queue.noteKey, "workflow:no-mistakes-review");
-    return c.json({ ...manager.presentRunResult(result.value), idempotent: result.idempotent ?? false });
+    return c.json({ ...result.value, idempotent: result.idempotent ?? false });
   });
   app.post("/api/workflow-bindings/:id/reattach", async (c) => {
     const manager = workflowManager();
@@ -528,13 +537,14 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
     if ((workflowId?.length ?? 0) > 200 || (session?.length ?? 0) > 200) {
       return c.json({ error: "filter is too long" }, 400);
     }
-    return c.json(await manager.runPage({
-      limit,
-      cursor,
-      status: rawStatus as (typeof WORKFLOW_RUN_STATUSES)[number] | undefined,
-      workflowId,
-      session,
-    }));
+    const status = rawStatus as (typeof WORKFLOW_RUN_STATUSES)[number] | undefined;
+    const page = await manager.runPage({ limit, cursor, status, workflowId, session });
+    // The pages come from V1's tables. Whoever asks for one session's runs, as Foreman does before it
+    // asks about wrapping up, also gets that session's V2 runs, in the same order and page size.
+    if (!session) return c.json(page);
+    const v2 = (workflowRouter()?.runs({ noteKey: session, sessionId: session }) ?? [])
+      .filter((run) => run.engine === "v2" && (!status || run.status === status) && (!workflowId || run.workflowId === workflowId));
+    return c.json(mergedPage(page, v2, cursor, limit));
   });
   app.get("/api/workflow-runs/:id/repository-queries", (c) => {
     const manager = workflowManager();

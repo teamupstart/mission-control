@@ -41,3 +41,13 @@ export function v2DraftDiagnostics(draft: WorkflowDraftGraph): WorkflowDiagnosti
 export function workflowListed(workflow: { engine?: WorkflowEngine | null }): boolean {
   return workflowEngineOf(workflow) !== "v2" || v2DoorClosed("dashboardLists") === null;
 }
+
+/**
+ * Whether a list offers this workflow. The V2 built-ins are there only while the `workflows-v2` flag
+ * is on, or where one is already chosen. A V2 workflow of your own is always in the lists.
+ */
+export function workflowOffered(
+  workflow: { id: string; engine?: WorkflowEngine | null; builtin?: boolean }, v2On: boolean, chosen: readonly (string | null | undefined)[] = [],
+): boolean {
+  return v2On || workflowEngineOf(workflow) !== "v2" || workflow.builtin !== true || chosen.includes(workflow.id);
+}

@@ -15,7 +15,7 @@ import { checkRepositorySetup, type RepositorySetupCheckOptions } from "../shapi
 import type { skillInvocationForAgent } from "../skills/invoke.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
 import type { TaskManager } from "../tasks.ts";
-import { getWorkflowPolicy } from "../workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy } from "../workflows/config.ts";
 import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { repoSetupSkillInvocation, withRepoSetupLock } from "./guards.ts";
 import { findPreviousSetupRun, type FindPreviousSetupRunOptions } from "./open-pr.ts";
@@ -63,14 +63,15 @@ const refuse = (status: 409 | 503, refusal: RepoSetupRefusalKind, error: string,
 
 /**
  * The workflow a setup task arms: the operator's `ship` default when its current version has a
- * Pull Request action, and otherwise the built-in No-Mistakes Review, so every setup task has
- * the action that opens its draft pull request.
+ * Pull Request action, and otherwise the built-in No-Mistakes Review of the engine tasks use by
+ * default, so every setup task has the action that opens its draft pull request.
  */
 export function repoSetupWorkflowId(workflows: RepoSetupFilerDeps["workflows"]): string {
-  const configured = taskDefaultWorkflowId("ship", getWorkflowPolicy().kindWorkflowDefaults);
-  if (!configured || configured === NO_MISTAKES_REVIEW_WORKFLOW_ID) return NO_MISTAKES_REVIEW_WORKFLOW_ID;
-  if (!workflows) return NO_MISTAKES_REVIEW_WORKFLOW_ID;
-  return workflows.facts(configured)?.opensPullRequest ? configured : NO_MISTAKES_REVIEW_WORKFLOW_ID;
+  const builtins = builtinWorkflowDefaults();
+  const shipped = builtins.kinds.ship ?? NO_MISTAKES_REVIEW_WORKFLOW_ID;
+  const configured = taskDefaultWorkflowId("ship", getWorkflowPolicy().kindWorkflowDefaults, builtins);
+  if (!configured || configured === shipped || !workflows) return shipped;
+  return workflows.facts(configured)?.opensPullRequest ? configured : shipped;
 }
 
 /**

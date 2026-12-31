@@ -20,8 +20,8 @@ import { GEMINI_INTEGRATION_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/featur
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
 import { pickableWorkflows, workflowOptionLabel } from "../../workflows/pickable.ts";
-import type { KindWorkflowDefaults } from "@shared/task.ts";
 import {
+  BUILTIN_WORKFLOW_DEFAULTS,
   MAX_LABELS,
   SCHEDULE_TASK_KINDS,
   PRIORITY_LABELS,
@@ -38,6 +38,7 @@ import {
   setScheduleEnabled,
   updateSchedule,
   type ScheduleDefinitionPayload,
+  type WorkflowDefaults,
 } from "../../lib/api.ts";
 import { parseLabelInput } from "../../lib/task-draft.ts";
 import {
@@ -158,6 +159,9 @@ function draftFromSchedule(schedule: MissionSchedule): EditorDraft {
   };
 }
 
+/** What the form goes by until the daemon has answered, and corrects then. */
+const UNREAD_DEFAULTS: WorkflowDefaults = { kindWorkflowDefaults: {}, builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1 };
+
 /**
  * The after-work Workflow a switch to this kind preselects in a mission, as the draft's
  * string ("" is None), or `undefined` for a kind that keeps the mission's own choice.
@@ -165,9 +169,9 @@ function draftFromSchedule(schedule: MissionSchedule): EditorDraft {
  * Ship is deliberately absent: a mission has always started a Ship with None rather than the
  * machine's dispatch default. The other diff-producing kinds preselect their Settings row.
  */
-function missionPresetWorkflowId(kind: TaskKind, configured: KindWorkflowDefaults): string | undefined {
+function missionPresetWorkflowId(kind: TaskKind, defaults: WorkflowDefaults): string | undefined {
   if (kind === "ship" || !hasReviewableDiff(kind)) return undefined;
-  return taskDefaultWorkflowId(kind, configured) ?? "";
+  return taskDefaultWorkflowId(kind, defaults.kindWorkflowDefaults, defaults.builtinDefaults) ?? "";
 }
 
 function draftToDefinition(
@@ -244,7 +248,7 @@ export function ScheduleEditor({
   // The Settings rows: null while the read is out, and "unreadable" when it failed - never
   // collapsed into `{}`, which would read as "every kind on its built-in".
   const [kindWorkflowDefaults, setKindWorkflowDefaults] =
-    useState<KindWorkflowDefaults | "unreadable" | null>(null);
+    useState<WorkflowDefaults | "unreadable" | null>(null);
   // A kind preset written before the rows were known, corrected when they land.
   const provisionalWorkflow = useRef<{ kind: TaskKind; workflowId: string } | null>(null);
   // Where the mission stood at a first switch made before the rows were known, so whether it
@@ -311,7 +315,7 @@ export function ScheduleEditor({
     onDirtyChange?.(true);
   };
   const rowsKnown = kindWorkflowDefaults !== null && kindWorkflowDefaults !== "unreadable";
-  const rows: KindWorkflowDefaults = rowsKnown ? kindWorkflowDefaults : {};
+  const rows: WorkflowDefaults = rowsKnown ? kindWorkflowDefaults : UNREAD_DEFAULTS;
 
   const pendingGuesses = () => ({ guess: provisionalWorkflow.current, origin: deferredOrigin.current });
 
@@ -322,16 +326,16 @@ export function ScheduleEditor({
    */
   function settleGuesses(
     { guess, origin }: ReturnType<typeof pendingGuesses>,
-    configured: KindWorkflowDefaults,
+    configured: WorkflowDefaults,
   ): (prev: EditorDraft) => EditorDraft {
     provisionalWorkflow.current = null;
     deferredOrigin.current = null;
-    const restoreFor = (of: KindWorkflowDefaults): string | null => {
+    const restoreFor = (of: WorkflowDefaults): string | null => {
       if (!origin) return null;
       const preset = missionPresetWorkflowId(origin.kind, of);
       return preset !== undefined && origin.workflowId === preset ? "" : origin.workflowId;
     };
-    const guessedRestore = restoreFor({});
+    const guessedRestore = restoreFor(UNREAD_DEFAULTS);
     const realRestore = restoreFor(configured);
     if (guessedRestore !== null && workflowBeforeKindDefault.current === guessedRestore) {
       workflowBeforeKindDefault.current = realRestore;

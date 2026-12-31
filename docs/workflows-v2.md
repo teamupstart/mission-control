@@ -50,6 +50,41 @@ the workflow, not when the task starts.
   you bind yourself.
 - **The task stays open** while its run does. Ending the task stops the run.
 
+A mission, a repository setup and a dispatch from Claude Code or `mctl` name a V2 workflow in the same
+way as a V1 one, by its id.
+
+### A local plan
+
+A plan that is kept in Mission Control instead of Git changes no file, so there is no diff to review.
+Mission Control attaches every Markdown file of the plan's current revision to the round itself, and a
+long file comes in parts. The session doesn't attach the plan. A workflow with steps can't be
+used, because a local plan has nothing to commit.
+
+You approve the revision as always, before or after its review. Once a finished run reviewed exactly
+that revision and you approved it, the plan is published and the task completes. A revision saved after
+that needs another round: the session submits again, or you press **Review again**. If the text is
+larger than what judges can get, or a run went on without a review, the plan isn't published and says why.
+
+### An ensemble's winner
+
+An ensemble can hand its winner to a V2 workflow. The workflow is bound to the winner and its first
+round starts at once, on the checkout as it is. The hand-over never fails because the winner went on
+working, and it never resets a checkout. Retrying it, also after a restart, finds the same run.
+
+### A session that moves
+
+**Continue in terminal** takes the run along: its round, its open card and a message that hasn't arrived
+yet. While the session moves, nothing is sent and nothing is reminded. A step that was interrupted is
+asked for again in the terminal.
+
+A session can be [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) before its first run and
+after its last one, and keeps its workflow. While a run is open it can't, as with V1.
+
+### A changed request
+
+A round's judges get the request as it is when the round starts. A change you make, or accept on an
+intent card, applies from the next round. There is nothing to apply to a run by hand.
+
 ## Steps
 
 A step asks the session to do something. It is sent once, when the session is idle, as one message
@@ -211,7 +246,8 @@ and the run's notes say so.
 
 ## The run page
 
-**Runs** lists V1 and V2 runs together. A V2 run has "(V2)" after its workflow's name. Its page says in
+**Runs** lists V1 and V2 runs together. A V2 run has "(V2)" after its workflow's name, there and in
+alerts, the away digest, the Claude Code inbox and band, and `mctl`. Its page says in
 one sentence what is going on and when that changes by itself, and shows its pull requests, the open
 findings and what each member said in the newest round. **Commands** shows each Command's line, exit code, time and, with
 **Show output**, what it printed. If a Command wasn't run again, that is its last result. **What happened** lists the newest events: rounds, reminders,
@@ -227,14 +263,16 @@ message**, and you pass it on yourself.
 The same happens to findings that are still waiting when you switch the binding to Preview, turn Live
 delivery off or take back the repository's trust.
 
+An agent finds V1 and V2 runs with `list_workflow_runs` and reads one with `get_workflow_run`. A V2 run
+needs no recovery, so `trigger_workflow_action` refuses it and names `submit_work` instead.
+
 ## What isn't there yet
 
 The preview grows in phases. For now, a V2 workflow:
 
 - is created, published and bound through the API. It isn't in the Library or in any picker yet.
-- can be given to a task through the API and MCP, but isn't in any picker. An ensemble or a local plan
-  can't use one.
-- keeps its session where it is: the session can't move to a terminal or be put to sleep.
+- can be given to a task, a mission or an ensemble through the API and MCP, but isn't in any picker of
+  the dashboard. The lists for dispatching from Claude Code and `mctl` do have it.
 
 The built-in Session Action **Gather Evidence** asks the session to show the next judges that the work
 does what was asked. Only V2 workflows can use it, because it hands its evidence in with `submit_work`.
@@ -262,7 +300,8 @@ so a missed event costs seconds and nothing hangs on it. Every waiting time is i
 request. `bindings.ts` binds a launched task, on every event of its task or session and at start-up.
 `leftovers.ts` writes the notes about work the judges never saw. The launch text comes from
 `instructions.ts` and reaches the dispatcher through the router, so a launch asks which engine it has
-without importing V2.
+without importing V2. `plans.ts` attaches a local plan's text and tells publication which revision a
+round had. `ensembles.ts` takes an ensemble's winner over.
 
 `tend.ts` looks after the bound sessions while the work is with them. `quiet.ts` decides, as a pure
 function, whether a session has stopped on its own, and gives the reason when it hasn't. A provider's

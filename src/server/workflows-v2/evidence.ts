@@ -9,6 +9,7 @@ import type { V2Files } from "./files.ts";
 import {
   WorkflowImageEvidenceError, inspectCheckoutImage, inspectCheckoutTextArtifact, shortenEvidenceText,
 } from "./library.ts";
+import { planOfItem, type PlanText } from "./plans.ts";
 import type { EvidenceRow, RunRow, V2Store } from "./store.ts";
 
 // What a session attaches to its work (plan section 3.2). Copied when it is attached, so changing
@@ -61,15 +62,30 @@ export class V2Evidence {
     return {
       reply,
       write: (round) => {
-        for (const row of kept) {
-          this.store.db.prepare(
-            "UPDATE workflow2_evidence SET replaced_by = ?, updated_at = ? WHERE binding_id = ? AND item_key = ? AND replaced_by IS NULL",
-          ).run(row.id, row.updatedAt, bindingId, row.itemKey);
-          this.store.evidence.insert({ ...row, runId: round?.runId ?? null, round: round?.round ?? null });
-        }
+        for (const row of kept) this.insert({ ...row, runId: round?.runId ?? null, round: round?.round ?? null });
         if (round && kept.length > 0) this.fit(bindingId, round.runId);
       },
     };
+  }
+
+  /** A saved plan, for the round that is about to start. It is newer than anything else, so it is left out last. */
+  attachPlan(bindingId: string, texts: readonly PlanText[]): void {
+    const at = this.now();
+    for (const { itemKey, label, caption, text } of texts) {
+      const data = Buffer.from(text);
+      this.insert({
+        id: randomUUID(), bindingId, runId: null, round: null, itemKey, kind: "text", caption, repoSlot: null, path: label,
+        sha256: this.files.write(data), bytes: data.byteLength, mime: "text/plain", exitCode: null,
+        replacedBy: null, droppedReason: null, createdAt: at, updatedAt: at,
+      });
+    }
+  }
+
+  private insert(row: EvidenceRow): void {
+    this.store.db.prepare(
+      "UPDATE workflow2_evidence SET replaced_by = ?, updated_at = ? WHERE binding_id = ? AND item_key = ? AND replaced_by IS NULL",
+    ).run(row.id, row.updatedAt, row.bindingId, row.itemKey);
+    this.store.evidence.insert(row);
   }
 
   /** Everything attached since the last round started belongs to this one. */
@@ -92,6 +108,9 @@ export class V2Evidence {
       // Deleted first, so an item attached again moves to the end, where the newest are.
       newest.delete(row.itemKey);
       newest.set(row.itemKey, row);
+      // A plan's older revision is over as a whole, also a file the newer one doesn't have.
+      const plan = planOfItem(row.itemKey);
+      if (plan) for (const key of newest.keys()) if (key.startsWith(plan.plan) && !key.startsWith(plan.revision)) newest.delete(key);
     }
     return [...newest.values()];
   }

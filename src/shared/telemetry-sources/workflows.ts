@@ -3,7 +3,7 @@ import { AUDIENCE_ALL } from "../telemetry.ts";
 import type { TelemetryEnvelope } from "../telemetry.ts";
 import type { TelemetryEventDefinition, TelemetryMetricDefinition } from "../telemetry-catalog.ts";
 import { WORKFLOW_FINDING_REASONS } from "../workflow-reasons.ts";
-import { WORKFLOW_BINDING_STATES, WORKFLOW_RUN_STATUSES, WORKFLOW_DELIVERY_KINDS, WORKFLOW_DELIVERY_STATES } from "../workflow.ts";
+import { WORKFLOW_BINDING_STATES, WORKFLOW_ENGINES, WORKFLOW_RUN_STATUSES, WORKFLOW_DELIVERY_KINDS, WORKFLOW_DELIVERY_STATES } from "../workflow.ts";
 import { THINKING_LEVELS } from "../types.ts";
 import { MODEL_CATALOG } from "../model.ts";
 import { WORK_UNIT_SPAN_ATTRIBUTE } from "../work-unit.ts";
@@ -18,6 +18,8 @@ export const WORKFLOW_AUTHOR_SCHEMA = z.object({
 });
 const common = {
   workflow: z.enum(["builtin", "custom", "unknown"]),
+  /** Which engine ran it. V1's observations leave it out. */
+  engine: z.enum(WORKFLOW_ENGINES).default("v1"),
   ...WORKFLOW_AUTHOR_SCHEMA.shape,
 };
 const refs = ["workflow_id", "version_id", "binding_id", "run_id", "submission_id", "node_id",

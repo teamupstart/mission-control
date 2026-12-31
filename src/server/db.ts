@@ -9497,6 +9497,11 @@ export function transferPendingReviews(sourceId: string, successorId: string, no
   return withStandingApprovalEligibility(rows.map(rowToReview));
 }
 
+/** One open review goes on under another session. Its transaction is the caller's. */
+export function moveOpenReview(id: string, sessionId: string): void {
+  openDb().prepare("UPDATE reviews SET session_id = ? WHERE id = ? AND status IN ('pending', 'snoozed')").run(sessionId, id);
+}
+
 /**
  * Every review still awaiting a human, reloaded into the registry on start: the pending ones,
  * and the snoozed ones, which are just as unanswered and must come back on time after a restart.
@@ -18403,6 +18408,7 @@ export function intentProposalDetails(p: IntentProposalRecord): IntentProposalDe
     alternatives: distinctIntentAlternatives(p.proposed, p.alternatives),
     // The grant covers classifier and session cards (plan D7). A session with no task has nowhere to keep it.
     canStopAsking: p.taskId !== null && p.source !== "foreman",
+    ...(workflowOwnerEngine(p.noteKey) === "v2" ? { appliesNextRound: true } : {}),
     outcome: p.outcome,
     gaps: p.source === "foreman" ? p.gaps ?? [] : null,
     mismatchTrigger: p.source === "foreman" ? readPersistedEnum(INTENT_MISMATCH_TRIGGERS, p.mismatchTrigger) : null,

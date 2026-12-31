@@ -378,7 +378,7 @@ export class Dispatcher {
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
       /** What the task's workflow tells its session about `submit_work`, or null when it isn't used. */
-      submitWorkText?: (task: Pick<Task, "workflowId">) => string | null;
+      submitWorkText?: (task: Pick<Task, "workflowId" | "kind" | "planPolicy">) => string | null;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *

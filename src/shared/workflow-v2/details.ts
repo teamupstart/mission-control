@@ -71,6 +71,8 @@ export interface V2MemberView {
   atLimit: "skip" | "pause" | null;
   off: boolean;
   feedback: string | null;
+  /** What a step waits for. Null for the others. */
+  completion: SessionActionCompletionKind | null;
   /** The newest round's result, or null when this round hasn't reached it. */
   result: V2ResultView | null;
 }

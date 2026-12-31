@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { ReviewActor, ReviewItem, PlanDecisionAnswer, Session, Task } from "@shared/types.ts";
 import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
-import { v2RunIsOpen, type V2CardKind, type V2MemberKind, type V2RoundStarter } from "@shared/workflow-v2/lists.ts";
+import { isRoundStarter, v2RunIsOpen, type V2CardKind, type V2MemberKind, type V2RoundStarter } from "@shared/workflow-v2/lists.ts";
 import { memberKindOf } from "@shared/workflow-v2/walk.ts";
 import { WORKFLOW_COMMAND_INTERPRETERS, WORKFLOW_LIMITS, type WorkflowRunSummary, type WorkflowVersion } from "@shared/workflow.ts";
 import { parsePrUrl } from "../inspector/github.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
+import { observeV2Round, observeV2Run } from "../telemetry/workflows-v2.ts";
 import { V2Cards, type CardResolution, type CardText } from "./cards.ts";
 import { slotOfRepoRoot } from "./checkouts.ts";
 import { commandMemberName } from "./command-rows.ts";
@@ -20,8 +21,9 @@ import { progressOf, type V2Step } from "./members/step.ts";
 import { askedAgain } from "./instructions.ts";
 import { V2Messages, findingsMessage, fullFindings, type FindingsInput, type Inject } from "./messages.ts";
 import { outageForNextRound, outageOf } from "./outage.ts";
+import type { PlanText } from "./plans.ts";
 import type { ReadRequest, RoundRequest } from "./request.ts";
-import type { BindingRow, CopyRepo, MemberState, ResultRow, RunPullRequest, RunRow, V2Store } from "./store.ts";
+import type { BindingRow, CopyRepo, MemberState, ResultRow, RoundRow, RunPullRequest, RunRow, V2Store } from "./store.ts";
 import { V2Tend, type TendParts } from "./tend.ts";
 import { V2_TIMES } from "./times.ts";
 import { leftovers, type Leftovers } from "./leftovers.ts";
@@ -32,13 +34,15 @@ import { notesOf, openFindings, runDetails, runSummary, type Named } from "./vie
 
 export interface EngineDeps {
   registry: Registry;
-  reviews: Pick<ReviewManager, "create" | "closeSuperseded">;
+  reviews: Pick<ReviewManager, "create" | "closeSuperseded" | "moveCard">;
   store: V2Store;
   workflows: Pick<WorkflowLibrary, "getWorkflow" | "getWorkflowVersionById">;
   evidence: V2Evidence;
   files: V2Files;
   takeCopy: TakeCopy;
   readRequest: ReadRequest;
+  /** The text of plans that are in no diff, for a round that is about to start. */
+  savedPlans?: (task: Task | null) => PlanText[];
   members: Partial<Record<V2MemberKind, StageMember>>;
   /** Steps also hear when the session submits, and look out for a late pull request. */
   steps?: V2Step;
@@ -131,7 +135,7 @@ export class V2Engine {
   // ---- rounds and runs ----
 
   /** Start the next round of the open run, or a new run. The caller has checked that it may. */
-  startRound(binding: BindingRow, by: V2RoundStarter, summary: string): RunRow {
+  startRound(binding: BindingRow, by: RoundRow["startedBy"], summary: string): RunRow {
     const session = this.sessionOf(binding);
     const open = this.store.openRunOf(binding.id);
     const earlier = open ? null : this.store.latestRunOf(binding.id);
@@ -141,6 +145,7 @@ export class V2Engine {
       text: before?.requestText ?? "(No request was recorded for this session.)",
       version: before?.requestVersion ?? null, messages: before?.messages ?? [],
     };
+    const plans = this.savedPlans(binding);
     const at = this.now();
     const run = this.store.write(() => {
       const current = open ?? this.store.runs.insert(this.newRun(binding, at));
@@ -152,13 +157,15 @@ export class V2Engine {
         id: randomUUID(), runId: current.id, round, startedBy: by, summary, requestText: request.text,
         requestVersion: request.version, messages: request.messages, copies: [], outcome: null, createdAt: at, updatedAt: at,
       });
+      this.deps.evidence.attachPlan(binding.id, plans);
       this.deps.evidence.join(binding.id, current.id, round);
       this.messages.drop(current.id);
       this.messages.dropEarly(binding.id);
       // Each run after the first has a reminder of its own.
       const again = !open && this.store.runs.all("binding_id = ?", binding.id).length > 1;
       this.store.bindings.update(binding.id, { pendingSubmission: null, updatedAt: at, ...(again ? { remindedAt: null } : {}) });
-      this.store.event(binding.id, current.id, "round_started", `Round ${round} started. ${STARTED_BY[by]}`, at, { round });
+      this.store.event(binding.id, current.id, "round_started", `Round ${round} started. ${isRoundStarter(by) ? STARTED_BY[by] : "An ensemble chose this work."}`, at, { round });
+      observeV2Round(this.observed(this.store.runs.get(current.id)!), by, at);
       return this.store.runs.get(current.id)!;
     });
     if (!open) {
@@ -170,6 +177,16 @@ export class V2Engine {
     return this.store.runs.get(run.id) ?? run;
   }
 
+  /** A plan that can't be read is no reason not to review either. It just can't be published then. */
+  private savedPlans(binding: BindingRow): PlanText[] {
+    try {
+      return this.deps.savedPlans?.(this.taskOf(binding)) ?? [];
+    } catch (error) {
+      console.error("workflows v2: the session's saved plan could not be read", error);
+      return [];
+    }
+  }
+
   /** What was asked for, or null when it can't be read. That is never a reason not to review. */
   private request(binding: BindingRow, session: Session | null): RoundRequest | null {
     try {
@@ -177,6 +194,19 @@ export class V2Engine {
     } catch (error) {
       console.error("workflows v2: the session's request could not be read", error);
       return null;
+    }
+  }
+
+  /**
+   * The conversation is about to go on elsewhere. A turn that is under way ends with its session, so
+   * a step that is done when its turn ends would look done. It is asked for again over there.
+   */
+  interrupted(bindingId: string): void {
+    const binding = this.store.bindings.get(bindingId);
+    const run = binding && this.store.openRunOf(bindingId);
+    if (!run || run.state !== "step" || this.sessionOf(binding)?.state === "idle") return;
+    for (const row of this.openSteps(run)) {
+      if (this.messages.sentFor(row)) this.store.results.update(row.id, { parts: { ...progressOf(row), again: true }, updatedAt: this.now() });
     }
   }
 
@@ -810,7 +840,15 @@ export class V2Engine {
     const text = JSON.stringify(summary);
     if (this.published.get(runId) === text) return;
     this.published.set(runId, text);
+    observeV2Run(this.observed(run), this.store.resultsOf(runId), this.now());
     this.deps.registry.upsertWorkflowRun(summary, "v2");
+  }
+
+  /** What telemetry reads of a run. */
+  private observed(run: RunRow) {
+    const workflowId = this.deps.workflows.getWorkflowVersionById(run.workflowVersionId)?.workflowId ?? null;
+    const workflow = workflowId ? this.deps.workflows.getWorkflow(workflowId) : null;
+    return { run, binding: this.store.bindings.get(run.bindingId)!, workflowId, builtin: workflow ? Boolean(workflow.builtin) : null };
   }
 
   /** A message or the binding moved. The page reads its run again when the summary changes. */

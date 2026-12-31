@@ -1,5 +1,4 @@
 import type { AgentType } from "@shared/types.ts";
-import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { questionsAwaitingOperator } from "@shared/async-input.ts";
 import { paneToken } from "@shared/pane.ts";
 import type { Registry } from "../registry.ts";
@@ -55,8 +54,9 @@ export function createFinalizeDeps(deps: {
   const workflow: EnsembleWorkflowHandoffDeps = {
     acceptedReceipt: (bindingId, sourceKey, expectedHeadSha) =>
       handoff({ bindingId })?.acceptedExternalReceipt(bindingId, sourceKey, expectedHeadSha) ?? null,
-    skipPending(bindingId, sourceKey) {
-      const port = handoff(bindingId ? { bindingId } : undefined);
+    skipPending(bindingId, sourceKey, workflowVersionId) {
+      // Without a binding's id the claim is still found by its key, in the engine of its version.
+      const port = handoff(bindingId ? { bindingId } : { workflowVersionId });
       if (!port) return { ok: false, detail: "Workflow handoff unavailable" };
       const result = port.skipExternalHandoff(bindingId, sourceKey);
       return result.ok ? { ok: true } : { ok: false, detail: result.message };
@@ -80,7 +80,7 @@ export function createFinalizeDeps(deps: {
               : "other";
       return { ok: false, reason, detail: result.message };
     },
-    async submit({ bindingId, winnerSessionId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false }) {
+    async submit({ bindingId, winnerSessionId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false, summary }) {
       const port = handoff({ bindingId });
       if (!port) return { ok: false, reason: "unavailable", detail: "Workflow handoff unavailable" };
       const result = await port.submitExternal(bindingId, {
@@ -88,6 +88,7 @@ export function createFinalizeDeps(deps: {
         source: { kind: "ensemble", sourceId, resultId },
         expectation: { expectedHeadSha, requireCleanWorktree: true },
         retryFailedCapture,
+        summary,
       });
       if (result.ok) return { ok: true, runId: result.value.run.id, submissionId: result.value.submission.id };
       if (result.reason === "stale_capture") return { ok: false, reason: result.reason, detail: result.message };
@@ -279,30 +280,17 @@ function readRef(locator: EnsembleJson): string | null {
   return null;
 }
 
-/** A V2 workflow can't take an ensemble's winner yet, and says so instead of looking unknown. */
-function closedToEnsembles(
-  workflows: Pick<WorkflowEngineRouter, "facts">, workflowId: string, version: number,
-): ResolvedWorkflowVersion | null {
-  const facts = workflows.facts(workflowId);
-  const unsupportedReason = facts?.engine === "v2" ? v2DoorClosed("ensemble") : null;
-  return facts?.versionId && unsupportedReason ? {
-    workflowId, workflowVersionId: facts.versionId, workflowVersion: version, workflowName: facts.name, triggerMode: "foreman_complete",
-    deliveryMode: facts.needsLiveDelivery ? "live" : "preview", maxRepairRounds: 0, completionPolicy: "none", supported: false, unsupportedReason,
-  } : null;
-}
-
 /** Resolve the immutable pin and check each possible winner before dispatch. */
 export function resolveEnsembleWorkflowVersion(
-  workflows: Pick<WorkflowEngineRouter, "externalHandoff" | "facts">,
+  workflows: Pick<WorkflowEngineRouter, "externalHandoff">,
   workflowId: string,
   version: number,
   repoRoot: string,
   agents: AgentType[],
 ): ResolvedWorkflowVersion | null {
   const handoff = workflows.externalHandoff(workflowId);
-  if (!handoff) return closedToEnsembles(workflows, workflowId, version);
-  const v = handoff.version(workflowId, version);
-  if (!v) return null;
+  const v = handoff?.version(workflowId, version);
+  if (!handoff || !v) return null;
   const { triggerMode, deliveryMode, maxRepairRounds } = v.bindingDefaults;
   const unsupportedReason = handoff.externalBindingIssue(v.bindingDefaults, repoRoot, agents);
   return {

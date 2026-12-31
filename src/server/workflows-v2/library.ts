@@ -17,6 +17,8 @@ export {
 export {
   inspectCheckoutImage, inspectCheckoutTextArtifact, shortenEvidenceText,
 } from "../workflows/evidence-files.ts";
+export { externalSourceKey } from "../workflows/external-binding.ts";
+export type { WorkflowRunFilter } from "../workflows/mcp.ts";
 export { WorkflowImageEvidenceError } from "../workflows/evidence-error.ts";
 export { resolvePersonaExecution, resolveWorkflowNodeExecution } from "../workflows/persona-execution.ts";
 export { resolveReviewComparison, reviewChangedPaths } from "../workflows/review-comparison.ts";

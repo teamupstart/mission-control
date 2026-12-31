@@ -8,12 +8,13 @@ import {
 import { featureEnabled } from "../feature-flags/index.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { noteKeyFor } from "../registry.ts";
-import { taskWorkflowTransferred, transferForTask } from "../session-transfers/store.ts";
-import type { WorkflowRuntimeMutation } from "../workflow-engines/port.ts";
+import { taskWorkflowTransferred, transferForNote, transferForTask } from "../session-transfers/store.ts";
+import type { ConversationRef, PinnedBinding, WorkflowRuntimeMutation } from "../workflow-engines/port.ts";
 import { dropCopies } from "./copy.ts";
 import type { V2Engine } from "./engine.ts";
 import { LAUNCH_HEADING, launchInstructions } from "./instructions.ts";
 import { afterCommit, getWorkflowPolicy } from "./library.ts";
+import { isLocalPlanTask } from "./plans.ts";
 import { newV2Id, type BindingRow } from "./store.ts";
 import { bindingSummary, wireBinding } from "./view.ts";
 
@@ -22,6 +23,9 @@ import { bindingSummary, wireBinding } from "./view.ts";
 type Refusal = Extract<WorkflowRuntimeMutation<never>, { ok: false }>;
 const refuse = (reason: Refusal["reason"], message: string, current?: unknown): Refusal =>
   ({ ok: false, reason, message, ...(current ? { current } : {}) });
+
+/** Why a run stopped when you bound its session to another workflow. */
+export const BOUND_ELSEWHERE = "It was bound to another workflow.";
 
 export interface BindingsDeps {
   engine: V2Engine;
@@ -76,7 +80,7 @@ export class V2Bindings {
     if (!session.cwd) return refuse("session_unavailable", "This session has no folder, so there is no work to copy.");
     const cwd = session.cwd;
     const deliveryMode = input.deliveryMode ?? version.bindingDefaults.deliveryMode;
-    const delivery = deliveryIssue(deliveryMode, session);
+    const delivery = deliveryModeIssue(deliveryMode, session.cwd, session.repoRoot);
     if (delivery) return refuse("unsupported_mode", delivery);
     const noteKey = noteKeyFor(session);
     const task = this.engine.deps.registry.taskForSession(session.id, session.cwd) ?? null;
@@ -87,7 +91,7 @@ export class V2Bindings {
     const policy = version.bindingDefaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
     const at = this.engine.now();
     const created = this.store.write(() => {
-      if (current) this.archive(current, "unbound", "It was bound to another workflow.");
+      if (current) this.archive(current, "unbound", BOUND_ELSEWHERE);
       return this.store.bindings.insert({
         id: newV2Id(),
         workflowVersionId: version.id,
@@ -127,7 +131,7 @@ export class V2Bindings {
       return refuse("unsupported_mode", "A V2 workflow doesn't have this setting. You can change its start, its delivery and its rounds, or unbind it.");
     }
     const session = this.engine.sessionOf(binding);
-    const delivery = input.deliveryMode && session ? deliveryIssue(input.deliveryMode, session) : null;
+    const delivery = input.deliveryMode && session ? deliveryModeIssue(input.deliveryMode, session.cwd, session.repoRoot) : null;
     if (delivery) return refuse("unsupported_mode", delivery);
     this.store.bindings.update(id, {
       ...(input.triggerMode ? { triggerMode: input.triggerMode } : {}),
@@ -212,7 +216,7 @@ export class V2Bindings {
     const opening = this.engine.deps.registry.getGoal(session.id)?.openingPrompt;
     if (opening != null && !opening.includes(LAUNCH_HEADING)) return;
     const { version, name } = this.engine.named(binding.workflowVersionId);
-    const text = launchInstructions(name, version);
+    const text = launchInstructions(name, version, isLocalPlanTask(this.engine.taskOf(binding)));
     const at = this.engine.now();
     this.store.messages.insert({
       id: newV2Id(), bindingId, runId: null, round: null, nodeId: null, kind: "instructions", text, sessionId: session.id, state: "sent",
@@ -242,8 +246,58 @@ export class V2Bindings {
       ...(task && !this.store.activeBindingForTask(task.id) ? { taskId: task.id } : {}),
     };
     if (Object.entries(patch).every(([key, value]) => binding[key as keyof BindingRow] === value)) return;
+    // Mission Control is moving this conversation, and `moved` says where it went.
+    if (binding.sessionId !== session.id && transferForNote(noteKey)) return;
     this.store.bindings.update(binding.id, { ...patch, updatedAt: this.engine.now() });
     this.changed(binding.id);
+  }
+
+  // ---- moving a conversation on purpose ----
+
+  pin(binding: BindingRow): PinnedBinding {
+    return { engine: "v2", bindingId: binding.id, revision: `${binding.workflowVersionId}:${binding.sessionId ?? ""}`, sessionId: binding.sessionId };
+  }
+
+  pinned(noteKey: string): PinnedBinding[] {
+    const binding = this.store.activeBindingFor(noteKey);
+    return binding ? [this.pin(binding)] : [];
+  }
+
+  unchanged(noteKey: string, pinned: readonly PinnedBinding[]): boolean {
+    const now = this.pinned(noteKey);
+    return now.length === pinned.length && now.every((item, index) =>
+      item.bindingId === pinned[index]!.bindingId && item.revision === pinned[index]!.revision);
+  }
+
+  /**
+   * The conversation goes on in another session, and its binding, its open card and what it was
+   * told go with it. Messages that still wait belong to the binding, so they are typed there.
+   * Writes in the caller's transaction, and answers with what to publish after it.
+   */
+  moved(from: ConversationRef, to: Session, pinned?: readonly PinnedBinding[]): () => void {
+    if (pinned && !this.unchanged(from.noteKey, pinned)) throw new Error("Pinned workflow ownership changed");
+    const binding = this.store.activeBindingFor(from.noteKey);
+    if (!binding) return () => {};
+    const at = this.engine.now();
+    const run = this.store.latestRunOf(binding.id);
+    const card = run?.cardReviewId ? this.engine.deps.reviews.moveCard(run.cardReviewId, to.id) : null;
+    this.store.write(() => {
+      this.store.bindings.update(binding.id, {
+        noteKey: noteKeyFor(to), sessionId: to.id, sessionName: to.name, sessionAgent: to.agent, sessionCwd: to.cwd ?? binding.sessionCwd,
+        sessionLeftAt: null, updatedAt: at,
+      });
+      // It is the same conversation, so it knows what it was told. One that may not have arrived
+      // keeps its old session: the new one doing something says nothing about it.
+      for (const message of this.store.messagesOfBinding(binding.id)) {
+        if (message.state === "sent" && message.sessionId === from.sessionId) this.store.messages.update(message.id, { sessionId: to.id });
+      }
+      card?.persist();
+      this.store.event(binding.id, run?.id ?? null, "session_moved", `The conversation goes on in ${to.name}, and the workflow with it.`, at);
+    });
+    return () => {
+      card?.publish();
+      this.changed(binding.id);
+    };
   }
 
   /** The task goes on in another conversation, and its workflow with it. */
@@ -328,9 +382,10 @@ export class V2Bindings {
   }
 }
 
-function deliveryIssue(mode: BindingRow["deliveryMode"], session: Session): string | null {
+/** Why this delivery can't be used in a checkout, or null. */
+export function deliveryModeIssue(mode: BindingRow["deliveryMode"], cwd: string | null, repoRoot: string | null): string | null {
   if (mode !== "live") return null;
-  const block = liveDeliveryLaunchBlock(getWorkflowPolicy(), session.cwd, session.repoRoot);
+  const block = liveDeliveryLaunchBlock(getWorkflowPolicy(), cwd, repoRoot);
   if (!block) return null;
   return block.fix === "workflow-live-delivery"
     ? "Enable Live delivery in Settings → Workflows, then retry."

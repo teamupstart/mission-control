@@ -4,7 +4,7 @@ import type {
   V2EvidenceView, V2FindingView, V2MemberView, V2ResultView, V2RoundView, V2RunAction, WorkflowV2RunDetails,
 } from "@shared/workflow-v2/details.ts";
 import { V2_RESULT_LABELS, v2RunLabel } from "@shared/workflow-v2/label.ts";
-import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
+import { isRoundStarter, v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import { V2_SUMMARY_STATUS } from "@shared/workflow-v2/summary.ts";
 import { workflowStages } from "@shared/workflow-v2/walk.ts";
 import type { WorkflowBinding, WorkflowBindingSummary, WorkflowRunSummary, WorkflowVersion } from "@shared/workflow.ts";
@@ -132,9 +132,11 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
     ? workflowStages(named.version.graph).map((stage) => stage.map(({ nodeId, kind }): V2MemberView => {
       const member = run.members[nodeId];
       const row = now.find((item) => item.nodeId === nodeId);
+      const node = named.version!.graph.nodes.find((item) => item.id === nodeId);
       return {
         nodeId, kind, name: nameOf(nodeId), limit: member?.limit ?? null, atLimit: member?.limit != null ? member.atLimit : null,
-        off: member?.off ?? false, feedback: member?.feedback ?? null, result: row ? viewOf(row) : null,
+        off: member?.off ?? false, feedback: member?.feedback ?? null,
+        completion: node?.kind === "session_action" ? node.action.completion.kind : null, result: row ? viewOf(row) : null,
       };
     }))
     : [];
@@ -150,7 +152,8 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
     stages,
     rounds: rounds.map((round): V2RoundView => ({
       round: round.round,
-      startedBy: round.startedBy,
+      // An ensemble is Mission Control too. Its summary says which one it was.
+      startedBy: isRoundStarter(round.startedBy) ? round.startedBy : "mission_control",
       summary: round.summary,
       request: round.requestText,
       startedAt: round.createdAt,

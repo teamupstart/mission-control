@@ -135,7 +135,10 @@ export function judgePrompt(input: PromptInput, halved = 0): { text: string; lef
     ).join("\n\n") || "(none)", Infinity),
   ));
 
-  const evidence = take(evidenceSection(input, Math.min(room, limits.evidence), leftOut));
+  // Work without a diff, such as a plan that stays out of Git, has all its text here.
+  const noDiff = input.repos.length > 0 && input.repos.every((repo) => repo.patches.length === 0);
+  const most = noDiff ? Math.max(limits.evidence, room - limits.standards - share(60_000)) : limits.evidence;
+  const evidence = take(evidenceSection(input, Math.min(room, most), leftOut));
 
   const commands = take(section("# This round's Commands", input.commands.length === 0 ? ["(none)"] : untrustedBlock(
     "commands", input.commands.map((item) =>

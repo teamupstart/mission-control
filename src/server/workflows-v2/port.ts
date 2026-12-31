@@ -1,11 +1,12 @@
 import { sessionIntentMatches } from "@shared/goal.ts";
+import type { SessionIntentRun } from "@shared/intent.ts";
 import { samePlanPublicationContext, type PlanPublicationContext } from "@shared/plan-publication.ts";
 import type { WorkflowGateStanding } from "@shared/shipping.ts";
-import type { Session } from "@shared/types.ts";
+import type { Session, SessionGoal, Task } from "@shared/types.ts";
 import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import {
   liveDeliveryLaunchBlock, workflowEngineOf, workflowHasPendingPullRequestAction, type WorkflowCompletionClaim, type WorkflowCompletionClaimResult, type WorkflowLaunchBlock,
-  type WorkflowRunSummary,
+  type WorkflowRunRepeatOffender, type WorkflowRunSummary,
 } from "@shared/workflow.ts";
 import { getInspectorPr } from "../db.ts";
 import { parsePrUrl } from "../inspector/github.ts";
@@ -13,25 +14,27 @@ import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
 import {
-  IntentProposalOpenError, type DeliveredPromptRef, type PinnedBinding, type WorkflowEnginePort, type WorkflowFacts, type WorkflowLaunchTarget, type WorkflowMovePort,
+  IntentProposalOpenError, type DeliveredPromptRef, type EnsembleExternalWorkflowPort, type WorkflowEnginePort, type WorkflowFacts, type WorkflowLaunchTarget, type WorkflowMovePort,
   type WorkflowOwnership, type WorkflowPullRequestPort, type WorkflowRuntimeMutation,
 } from "../workflow-engines/port.ts";
-import { V2Bindings } from "./bindings.ts";
+import { BOUND_ELSEWHERE, V2Bindings } from "./bindings.ts";
 import { cleanUp } from "./cleanup.ts";
 import { commandOutput, configurableRun } from "./command-tools.ts";
 import { createCopies } from "./copy.ts";
 import { V2Engine, type EngineDeps } from "./engine.ts";
+import { createEnsembleHandoff } from "./ensembles.ts";
 import { V2Evidence } from "./evidence.ts";
 import { V2Files } from "./files.ts";
 import { createAdoption } from "./adopt.ts";
 import { launchInstructions } from "./instructions.ts";
-import { WorkflowImageEvidenceError, getWorkflowPolicy, type CheckScheduler, type WorkflowCommandManager, type WorkflowLibrary } from "./library.ts";
+import { WorkflowImageEvidenceError, getWorkflowPolicy, type CheckScheduler, type WorkflowCommandManager, type WorkflowLibrary, type WorkflowRunFilter } from "./library.ts";
 import { createCodeRabbit, type CodeRabbitDeps } from "./members/coderabbit.ts";
 import { createCommand } from "./members/command.ts";
 import { createJudge } from "./members/judge.ts";
 import { createLocalInspector, type LocalInspectorDeps } from "./members/local-inspector.ts";
 import { V2Step, type StepParts } from "./members/step.ts";
 import type { Inject } from "./messages.ts";
+import { isLocalPlanTask, localPlanStore, savedPlanTexts } from "./plans.ts";
 import { V2Processes } from "./processes.ts";
 import { createPullRequestWriting } from "./pull-request-writing.ts";
 import { createPullRequestLook } from "./pull-requests.ts";
@@ -46,7 +49,7 @@ import { bindingState } from "./view.ts";
 
 export interface WorkflowsV2Options {
   registry: Registry;
-  reviews: Pick<ReviewManager, "create" | "closeSuperseded">;
+  reviews: Pick<ReviewManager, "create" | "closeSuperseded" | "moveCard">;
   workflows: WorkflowLibrary;
   schedule: ReviewScheduler;
   /** How many Commands may run at once, for both engines together. */
@@ -73,6 +76,7 @@ export class WorkflowsV2 implements WorkflowEnginePort {
   private readonly checkouts: ReviewCheckouts;
   readonly move: WorkflowMovePort;
   readonly pullRequests: WorkflowPullRequestPort;
+  readonly externalHandoff: EnsembleExternalWorkflowPort;
   private readonly registry: Registry;
   private readonly workflows: WorkflowLibrary;
   private stopWatching: Array<() => void> = [];
@@ -91,6 +95,7 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       registry, reviews: options.reviews, store, workflows, evidence, files: this.files, inject: options.inject,
       takeCopy: parts.takeCopy ?? createCopies({ registry, files: this.files }),
       readRequest: parts.readRequest ?? createRequestReader(registry),
+      savedPlans: (task) => savedPlanTexts(registry, task),
       members: {
         judge: createJudge({ ...shared, evidence }),
         command: createCommand({
@@ -113,33 +118,25 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     this.bound = new V2Bindings({ engine: this.run, canBindSession: options.canBindSession });
     this.run.publishBinding = (bindingId) => this.bound.publish(bindingId);
     this.pullRequests = createPullRequestWriting(this.run);
+    this.externalHandoff = createEnsembleHandoff({ engine: this.run, bound: this.bound, workflows });
     this.move = {
-      pinned: (noteKey): PinnedBinding[] => {
-        const binding = this.store.activeBindingFor(noteKey);
-        return binding ? [this.pin(binding)] : [];
-      },
-      unchanged: (noteKey, pinned) => {
-        const now = this.move.pinned(noteKey);
-        return now.length === pinned.length && now.every((item, index) =>
-          item.bindingId === pinned[index]!.bindingId && item.revision === pinned[index]!.revision);
-      },
+      pinned: (noteKey) => this.bound.pinned(noteKey),
+      unchanged: (noteKey, pinned) => this.bound.unchanged(noteKey, pinned),
       messageInFlight: (noteKey) => {
         const binding = this.store.activeBindingFor(noteKey);
         return binding !== null && this.run.messages.typingInto(binding.id);
       },
-      beforeMove: () => Promise.resolve(),
-      // Moving on purpose is refused before it gets here. A conversation that comes back in
-      // another process still keeps its workflow.
-      move: (_from, to) => () => this.bound.follow(to),
+      beforeMove: async (noteKey) => {
+        const binding = this.store.activeBindingFor(noteKey);
+        if (binding) this.run.interrupted(binding.id);
+      },
+      move: (from, to, pinned) => this.bound.moved(from, to, pinned),
+      // Nothing to undo. The run waits for the next session, as it does for any session that goes.
       abandon: () => {},
     };
   }
 
   private get store(): V2Store { return this.run.store; }
-
-  private pin(binding: BindingRow): PinnedBinding {
-    return { engine: "v2", bindingId: binding.id, revision: `${binding.workflowVersionId}:${binding.sessionId ?? ""}`, sessionId: binding.sessionId };
-  }
 
   setOtherEngineOwnershipCheck(check: (noteKey: string) => boolean): void {
     this.bound.ownedElsewhere = check;
@@ -171,9 +168,12 @@ export class WorkflowsV2 implements WorkflowEnginePort {
           this.bound.taskEnded(event.task);
           this.bound.taskMoved(event.task);
           return this.bound.launched(event.task);
-        // A move that ended leaves the task's workflow free to be bound again.
+        // A move that ended leaves the task's workflow free to be bound again, and a conversation
+        // that came back by itself free to be followed.
         case "session_transfers":
-          if (event.changed) for (const task of registry.listTasks()) this.bound.launched(task);
+          if (!event.changed) return;
+          for (const session of registry.sessionList()) this.bound.follow(session);
+          for (const task of registry.listTasks()) this.bound.launched(task);
           return;
         case "task_remove": return this.bound.taskEnded({ id: event.id, status: "cancelled" });
         default:
@@ -217,6 +217,28 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     const output = details.rounds.some((round) => round.results.some((result) => result.outputKey === key));
     const data = item || diff || output ? this.files.read(key) : null;
     return data && { data, mime: item?.mime ?? "text/plain" };
+  }
+
+  runDetails(runId: string) { return this.run.details(runId); }
+
+  runReplaced(runId: string): boolean {
+    return this.store.runs.get(runId)?.endedReason === BOUND_ELSEWHERE;
+  }
+
+  /** For `list_workflow_runs`. */
+  matching({ status, workflowId, session, noteKey }: WorkflowRunFilter): WorkflowRunSummary[] {
+    return this.runs()
+      .filter((run) => (!status || run.status === status) && (!workflowId || run.workflowId === workflowId)
+        && (!session || run.sessionId === session || run.noteKey === session) && (!noteKey || run.noteKey === noteKey))
+      .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
+  }
+
+  /** For `trigger_workflow_action`: whose run, binding or session it names, if that is here. */
+  ownerOf({ runId, bindingId, sessionId }: { runId?: string; bindingId?: string; sessionId?: string }): string | null {
+    if (runId) return this.noteKeyOf(runId);
+    if (bindingId) return this.store.bindings.get(bindingId)?.noteKey ?? null;
+    const session = sessionId ? this.registry.getSession(sessionId) : undefined;
+    return (session && this.store.activeBindingFor(noteKeyFor(session))?.noteKey) ?? null;
   }
 
   /** A run as its session reads it: where it stands, and its findings without anything cut. */
@@ -291,11 +313,11 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     return launch?.repoRoot && facts.needsLiveDelivery ? liveDeliveryLaunchBlock(getWorkflowPolicy(), launch.repoRoot, launch.repoRoot) : null;
   }
 
-  launchInstructions(workflowId: string): string | null {
+  launchInstructions(workflowId: string, localPlan = false): string | null {
     const versionId = this.facts(workflowId)?.versionId;
     if (!versionId) return null;
     const { version, name } = this.run.named(versionId);
-    return launchInstructions(name, version);
+    return launchInstructions(name, version, localPlan);
   }
 
   // ---- by binding ----
@@ -344,24 +366,29 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       if (!task || !episode || task.sessionId !== episode.sessionId) {
         return { owner: "unavailable", reason: "The planning task's work episode is unavailable" };
       }
-      return this.planOwnerFor(episode.agentSessionId || episode.sessionId, task.workflowId);
+      return this.planOwnerFor(episode.agentSessionId || episode.sessionId, task);
     }
     const session = this.registry.getSession(of.sessionId);
     if (!session || session.state === "exited") return { owner: "unavailable", reason: "The planning session is not live" };
-    return this.planOwnerFor(noteKeyFor(session), this.registry.taskForSession(session.id, session.cwd)?.workflowId);
+    return this.planOwnerFor(noteKeyFor(session), this.registry.taskForSession(session.id, session.cwd));
   }
 
-  private planOwnerFor(noteKey: string, taskWorkflowId: string | null | undefined): PlanPublicationContext {
+  private planOwnerFor(noteKey: string, task: Task | null | undefined): PlanPublicationContext {
     const owner = this.ownership(noteKey);
-    if (owner?.state === "active") {
+    // A local plan is published for the run that reviewed it, so that run's workflow still owns it afterwards.
+    if (owner && (owner.state === "active" || isLocalPlanTask(task))) {
       return {
         owner: "workflow", engine: "v2", bindingId: owner.bindingId, workflowVersionId: owner.workflowVersionId, triggerMode: owner.triggerMode,
       };
     }
-    if (taskWorkflowId && !this.everBound(noteKey)) {
+    if (task?.workflowId && !this.everBound(noteKey)) {
       return { owner: "unavailable", reason: "The task selected a workflow but its binding has not been established" };
     }
     return { owner: "skill" };
+  }
+
+  localPlanStore() {
+    return localPlanStore(this.run, (bindingId) => this.bound.wire(this.store.bindings.get(bindingId)!));
   }
 
   private everBound(noteKey: string): boolean {
@@ -459,13 +486,38 @@ export class WorkflowsV2 implements WorkflowEnginePort {
       || (filter.sessionId !== undefined && run.sessionId === filter.sessionId));
   }
 
+  liveIntentRuns(_sessionId: string, noteKey: string, goal: SessionGoal): SessionIntentRun[] {
+    const binding = this.store.activeBindingFor(noteKey);
+    const run = binding && this.store.openRunOf(binding.id);
+    if (!run) return [];
+    const { workflowName, status } = this.run.summary(run);
+    return [{
+      runId: run.id, engine: "v2", workflowName, status, repoRoot: null,
+      frozen: false, intentState: "never_frozen", adoptions: 0, decisions: [],
+      reviewingVersion: null, liveVersion: goal.objective?.trim() ? goal.objectiveVersion : null, behind: false, canApply: false,
+    }];
+  }
+
   submittedSessions() {
     return this.store.openRuns().flatMap((run) => {
       const sessionId = this.store.bindings.get(run.bindingId)?.sessionId;
       return sessionId ? [{ sessionId, submittedAt: run.createdAt }] : [];
     });
   }
-  repeatOffenders() { return []; }
+  /** The judges that sent an open run back two rounds running or more, up to the round it is in. */
+  repeatOffenders(): WorkflowRunRepeatOffender[] {
+    return this.store.openRuns().filter((run) => run.round > 1).flatMap((run) => {
+      const rows = this.store.resultsOf(run.id).filter((row) => row.kind === "judge" && row.outcome === "failed");
+      const failed = new Set(rows.map((row) => `${row.round}:${row.nodeId}`));
+      return rows.filter((row) => row.round === run.round).flatMap(({ nodeId }) => {
+        let rounds = 1;
+        while (failed.has(`${run.round - rounds}:${nodeId}`)) rounds += 1;
+        if (rounds < 2) return [];
+        const { workflowName, sessionId, round, maxRepairRounds } = this.run.summary(run);
+        return [{ nodeId, personaName: run.members[nodeId]?.name ?? "A judge", rounds, runId: run.id, workflowName, sessionId, round, maxRepairRounds }];
+      });
+    });
+  }
 
   cancel(runId: string): WorkflowRuntimeMutation<WorkflowRunSummary> {
     const run = this.store.runs.get(runId);

@@ -39,7 +39,7 @@ export function resumeContext(
   const resident = task?.kind === "resident";
   // As `withOperatorInputTools` gives it to a launch.
   if (managed && !systemResident) {
-    for (const tool of submitWorkTools(session.agent, sessionSubmitsWork(task?.workflowId))) tools.add(tool);
+    for (const tool of submitWorkTools(session.agent, sessionSubmitsWork(task?.workflowId, session.agentSessionId ?? session.id))) tools.add(tool);
   }
   return { managed, resolveNamedEnvironment: managed ? (launchHome) => terminalLaunchEnvironment(launchHome, resident) : undefined,
     // `launchAgentEnvironment` forwards nothing for a resident, so neither does this.

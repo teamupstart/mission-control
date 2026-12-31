@@ -715,6 +715,11 @@ the interruption. Until you skip, the Live binding stays reserved and neither ma
 nor Foreman completion can start another run. Once Workflow accepts the review, neither
 cancelling the run nor archiving the binding makes the handoff skippable. No mode is downgraded.
 
+The above describes a V1 workflow. A [Workflows V2](workflows-v2.md#an-ensembles-winner) workflow
+is handed the winner in the same place, with the same pinned version, and starts round one at once.
+It reviews the winner's checkout as it is, so there is no commit to match, nothing is restored and
+no retry resets the checkout. A retry finds the run that was already started.
+
 Turning off the flag prevents new Live handoffs. Reviews already underway continue under the
 usual rules for [Live repair delivery and Foreman completion](workflows.md#live-repair-delivery-and-foreman-completion).
 

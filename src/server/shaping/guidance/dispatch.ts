@@ -88,6 +88,12 @@ export interface GuidanceCall {
   prepare(): Promise<GuidancePreparation>;
   received(value: unknown, entries: readonly ReplyEntry[]): Promise<GuidanceOutcome>;
   failed(reply: Extract<TransportReply, { kind: "failed" | "timed_out" | "unavailable" }>): Promise<GuidanceOutcome>;
+  /**
+   * The launch ended the call itself (it was cancelled, or its step ran out of time before the
+   * selector could be asked or answer): not a selector failure. What the cache already answers is
+   * delivered; no retry time is set and nothing is written, so the next launch asks at once.
+   */
+  abandoned(asked: boolean): Promise<GuidanceOutcome>;
   /** Ends this call's claim on its repository's assessment. Idempotent. */
   release(): void;
   /**
@@ -440,7 +446,7 @@ export function createGuidanceCall(input: {
   const finish = async (result: GuidanceOutcome, calls: number): Promise<GuidanceOutcome> =>
     result.entries.length === 0 ? result : (await stale(calls)) ?? result;
 
-  const inner: Omit<GuidanceCall, "revalidate"> = {
+  const inner: Omit<GuidanceCall, "revalidate" | "abandoned"> = {
     release,
     async prepare() {
       if (!repo.path) {
@@ -666,6 +672,17 @@ export function createGuidanceCall(input: {
     },
     async failed(reply) {
       try { return await finish(await inner.failed(reply), 1); } finally { release(); }
+    },
+    async abandoned(asked) {
+      try {
+        const calls = asked ? 1 : 0;
+        dropExpiredSnapshot();
+        const resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
+        warn("deadline", `The launch's shaping step ended before the selector ${asked ? "answered" : "could be asked"}. ${snapshot ? "What the local cache already answers was delivered" : "Nothing was cached yet"}; no retry time was set, so the next launch asks at once.`);
+        return await finish({ ...fromCache(resolution, "The launch ended the selector's call; completed results were used.", "cache", calls), degraded: true }, calls);
+      } finally {
+        release();
+      }
     },
     revalidate(calls) {
       // Every sign-in change (hold, rotation, release, drop) moves the connection's change count at

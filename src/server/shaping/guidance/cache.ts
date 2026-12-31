@@ -47,7 +47,7 @@ export interface GuidanceCacheStore {
   writeEpoch(connection: string, epoch: string, generation?: string | null): Promise<boolean>;
   /** True once no epoch file is left for the connection: removed, or never there. */
   removeEpoch(connection: string): Promise<boolean>;
-  /** Removes the connection's epoch file if there is one, and never creates the folder. */
+  /** The same as `removeEpoch`, named for the inactive path (`dropGuidanceSignInEpoch`). Never creates the folder. */
   dropEpoch(connection: string): Promise<boolean>;
 }
 
@@ -162,6 +162,16 @@ export function guidanceCacheStore(dir: string = defaultGuidanceCacheDir()): Gui
     }
   };
 
+  /** True once no epoch file is left for the connection: removed, or never there. Never creates the folder. */
+  const removeEpochFile = (connection: string): Promise<boolean> => !CONNECTION.test(connection) ? Promise.resolve(false) : serialized(EPOCH(connection), async () => {
+    try {
+      await unlink(path.join(dir, EPOCH(connection)));
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+  });
+
   return {
     dir,
     readSnapshot: (key) => !KEY.test(key) ? Promise.resolve(null) : serialized(key, async () => {
@@ -220,21 +230,8 @@ export function guidanceCacheStore(dir: string = defaultGuidanceCacheDir()): Gui
     writeEpoch: (connection, epoch, generation = null) => !CONNECTION.test(connection) || !KEY.test(epoch) || (generation !== null && !GENERATION.test(generation))
       ? Promise.resolve(false)
       : serialized(EPOCH(connection), () => writeJson(EPOCH(connection), { store: 1, connection, epoch, generation })),
-    dropEpoch: (connection) => !CONNECTION.test(connection) ? Promise.resolve(false) : serialized(EPOCH(connection), async () => {
-      try {
-        await unlink(path.join(dir, EPOCH(connection)));
-        return true;
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code === "ENOENT";
-      }
-    }),
-    removeEpoch: (connection) => !CONNECTION.test(connection) ? Promise.resolve(false) : serialized(EPOCH(connection), async () => {
-      try {
-        await unlink(path.join(dir, EPOCH(connection)));
-        return true;
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code === "ENOENT";
-      }
-    }),
+    // One implementation for both names, so the fail-closed path for old epochs can never diverge.
+    dropEpoch: removeEpochFile,
+    removeEpoch: removeEpochFile,
   };
 }

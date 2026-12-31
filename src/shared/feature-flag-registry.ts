@@ -678,7 +678,7 @@ export const FEATURE_FLAGS = [
     label: "Guidance matching",
     description: "Review in setup which shared guidance a repository matches, applied at launch with a three-day cache.",
     stage: "preview",
-    sessionSetting: "Lets setup read a repository's tracked files to propose and save choices, which launches send to the opted-in selector.",
+    sessionSetting: "Lets setup read a repository's tracked files to propose and save choices. Each launch sends those choices, with evidence drawn from the repository's tracked files, to the opted-in selector.",
     keywords: ["guidance", "matching", "catalog", "setup", "decisions", "cache", "dispatch"],
   },
   {

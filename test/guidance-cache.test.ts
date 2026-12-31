@@ -263,3 +263,11 @@ test("a conditional snapshot write never undoes a removal queued before it, and 
   assert.equal(await writing, false, "the removal that came first stands");
   assert.equal(await store.readSnapshot(KEY), null);
 });
+
+test("one reading of a selector's error name serves the tool-error and structured-error paths alike", async () => {
+  const { guidanceErrorName } = await import("../src/shared/guidance-matching.ts");
+  assert.equal(guidanceErrorName("unknown_version: release v1 is not served"), "unknown_version");
+  assert.equal(guidanceErrorName("  invalid_cursor: stale"), "invalid_cursor", "leading whitespace reads the same on both paths");
+  assert.equal(guidanceErrorName("Unknown_version: capitalised is not a contract name"), null);
+  assert.equal(guidanceErrorName("no name here"), null);
+});

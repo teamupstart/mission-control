@@ -3125,3 +3125,32 @@ test("a held sign-in's refresh keeps cached guidance off until its own record is
   assert.equal(viewOf(h, id)?.storage, "keychain", "stored at last");
   assert.match(h.svc.generation(id) ?? "", /^[0-9a-f]{32}$/, "and only then known");
 });
+
+test("after a sign-in is refused as not kept, the same connection signs in, refreshes and stores as usual: the refused turn does not stall its queue", async (t) => {
+  const records = createMemorySignInStore();
+  let refuse = true;
+  const h = await harness(t, {
+    store: controlledStore("keychain", records),
+    beforeNewSignIn: async () => { if (refuse) { refuse = false; throw new Error("old epoch kept"); } },
+  });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  const first = await begun(h, context);
+  const refused = await h.svc.complete(callback(await authorize(first.authorizationUrl)));
+  assert.deepEqual(refused, { ok: false, code: "not_kept", reason: SIGN_IN_COMPLETE_REFUSALS.not_kept });
+  await settle(h);
+  assert.equal(tokenOf(h, context), null);
+  // The next sign-in on the same connection goes through the same queue.
+  await signIn(h, context);
+  const token = tokenOf(h, context);
+  assert.ok(token, "signed in");
+  assert.equal((await records.read(id))?.accessToken, token, "and stored");
+  // And its refresh runs too.
+  await h.clock.advance(46 * MINUTE);
+  await settle(h);
+  assert.equal(refreshesSeen(h.fake).length, 1, "the refresh ran");
+  const refreshed = tokenOf(h, context);
+  assert.ok(refreshed && refreshed !== token, "with a new token");
+  assert.equal((await records.read(id))?.accessToken, refreshed, "which is stored");
+});

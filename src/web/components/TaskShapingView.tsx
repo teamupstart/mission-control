@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { optsInToGuidanceMatching } from "@shared/guidance-matching.ts";
 import {
   SHAPING_LIMIT_RANGES,
   shapingViewHasRevisions,
@@ -353,7 +354,7 @@ export function TaskShapingView({
                       optimistic import has none yet, and a dry run sent without one could run a
                       replacement written before its frame arrives. */}
                   <button type="button" className="btn btn-ghost" aria-label={`Dry-run ${entry.label}`} disabled={!ready || controls.dryRun === null}
-                    onClick={() => { if (controls.dryRun) setTesting({ id: entry.id, label: entry.label, stage: entry.shaper?.stage ?? null, guidanceMatching: entry.shaper?.guidanceMatching?.enabled === true, binding: controls.dryRun }); }}>Dry run</button>
+                    onClick={() => { if (controls.dryRun) setTesting({ id: entry.id, label: entry.label, stage: entry.shaper?.stage ?? null, guidanceMatching: entry.shaper ? optsInToGuidanceMatching(entry.shaper) : false, binding: controls.dryRun }); }}>Dry run</button>
                 </Tooltip>
               )}
               {!controls.removable ? null : confirmRemove ? (

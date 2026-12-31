@@ -58,7 +58,7 @@ import { carriedWorkUnitId } from "./transports/carriers.ts";
 import { resolveRoutedSkill, type RoutedSkillResolver } from "./skills.ts";
 import { deliveredOverlap, planOverlap, type OverlapPlan } from "./overlap.ts";
 import {
-  GUIDANCE_DISPATCH, GuidanceReplyEntryExtraSchema, guidanceEvidencePolicy, optsInToGuidanceMatching, type GuidanceDeliveryRecord,
+  GUIDANCE_DISPATCH, GuidanceReplyEntryExtraSchema, guidanceErrorName, guidanceEvidencePolicy, optsInToGuidanceMatching, type GuidanceDeliveryRecord,
 } from "@shared/guidance-matching.ts";
 import { SHAPING_LIMIT_RANGES } from "@shared/shaping.ts";
 import { ambiguousGuidance, createGuidanceCall, internalGuidanceFailure, type GuidanceCall, type GuidanceDispatchDeps, type GuidanceIntegration, type GuidanceOutcome } from "./guidance/dispatch.ts";
@@ -271,6 +271,11 @@ interface GuideState {
   settled: boolean;
   /** The error name the selector's failure led with, such as `unknown_version`. */
   code: string | null;
+  /**
+   * The launch ended the call itself (cancelled, or the step's budget ran out): `asked` says whether
+   * the selector had been called. Not a selector failure, so no retry time is set for it.
+   */
+  ended: { asked: boolean } | null;
 }
 
 interface CallResult {
@@ -464,7 +469,7 @@ async function runShaping(
     stage === "select" && entry.shaper.transport.type === "mcp" ? servedBy(entry.shaper.id, slot) : null;
 
   const callOne = async (stage: ShapingStage, entry: ResolvedShaper, repoIndex: number): Promise<CallResult> => {
-    const guide: GuideState = { call: null, settled: false, code: null };
+    const guide: GuideState = { call: null, settled: false, code: null, ended: null };
     const started = performance.now();
     // The call stays reachable after it settles, so the end of the launch can recheck its sign-in.
     const revalidating = (result: CallResult): CallResult => {
@@ -474,6 +479,7 @@ async function runShaping(
     try {
       const result = await callOneInner(stage, entry, repoIndex, guide);
       if (!guide.call || guide.settled) return revalidating(result);
+      if (guide.ended) return revalidating(withGuidance(result, await guide.call.abandoned(guide.ended.asked)));
       // No usable reply: what the repository's snapshot already holds is still delivered, and the rest is kept for later.
       const outcome = result.record.outcome;
       const kind = outcome === "timed_out" || outcome === "unavailable" ? outcome : "failed";
@@ -510,9 +516,14 @@ async function runShaping(
     const empty = (outcome: ShapingOutcome, reason: string, redacted = false): CallResult => ({
       record: record(outcome, reason, null, redacted), entries: [], skills: [], facts: null, summary: null, truncated: false,
     });
-    const stopped = () => input.signal?.aborted
-      ? empty("failed", "The task was cancelled while it was being shaped.")
-      : empty("timed_out", "The shaping step ran out of time before this call could finish.");
+    // The launch ending the call itself: for the guidance selector this is not a selector failure.
+    let asked = false;
+    const stopped = () => {
+      guide.ended = { asked };
+      return input.signal?.aborted
+        ? empty("failed", "The task was cancelled while it was being shaped.")
+        : empty("timed_out", "The shaping step ran out of time before this call could finish.");
+    };
 
     const left = deadlineMono - callStart;
     // Whole milliseconds: the request's `limits.deadlineMs` is an integer on the wire, and a
@@ -595,6 +606,7 @@ async function runShaping(
     // busy event loop, and a reply in time must not be judged by when it was read.
     let producedAt: number | undefined;
     let settledAt: number | undefined;
+    asked = true;
     try {
       reply = await Promise.race([
         // The parsed request, so a transport receives only the fields the wire contract declares.
@@ -660,7 +672,7 @@ async function runShaping(
     withoutNul(value);
     const error = replyError(value);
     if (error !== null) {
-      guide.code = /^([a-z][a-z0-9_]{1,63}):/.exec(error)?.[1] ?? null;
+      guide.code = guidanceErrorName(error);
       return empty("failed", scrub(error), redacted);
     }
     // A router answers with skills, every other stage with entries: one schema each, so a router

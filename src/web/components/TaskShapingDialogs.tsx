@@ -298,7 +298,8 @@ export function ShapingTestDialog({ id, label, stage = null, guidanceMatching = 
   onTest: ShapingTestRunner;
   onClose: () => void;
 }): React.JSX.Element {
-  const scoped = useFeatureFlag("guidance-matching") && guidanceMatching && stage === "select";
+  // `guidanceMatching` is the shared opt-in rule (`optsInToGuidanceMatching`), decided by the caller.
+  const scoped = useFeatureFlag("guidance-matching") && guidanceMatching;
   const severalNote = scoped ? GUIDANCE_SCOPED_NOTE : SEVERAL_REPOSITORIES_NOTE[stage ?? ""];
   const [repos, setRepos] = useState<string[]>([]);
   const [repository, setRepository] = useState("");

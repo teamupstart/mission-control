@@ -10,6 +10,7 @@ import { GuidanceMatchingSettingSchema, type GuidanceDeliveryRecord } from "../s
 import { ShaperSchema, ShapingConfigSchema, type Shaper, type ShapingConfig, type ShapingRequest } from "../src/shared/shaping.ts";
 import { shapeTask, type ShapeTaskInput } from "../src/server/shaping/engine.ts";
 import { guidanceCacheStore } from "../src/server/shaping/guidance/cache.ts";
+import type { GuidanceDispatchDeps } from "../src/server/shaping/guidance/dispatch.ts";
 import { mcpToolArguments } from "../src/server/shaping/transports/mcp.ts";
 import type { ShapingTransportCalls, TransportContext, TransportReply } from "../src/server/shaping/transports/index.ts";
 import { createFakeSelector } from "./fixtures/fake-guidance-selector.mjs";
@@ -1957,4 +1958,39 @@ test("guidance that goes stale while the launch's final paste check runs is with
   const [record] = stale.summary?.guidance ?? [];
   assert.equal(record!.counts.delivered, 0);
   assert.ok(record!.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")));
+});
+
+test("a launch the engine ends itself, cancelled or out of budget during preparation, sets no retry time: the next launch asks at once", async () => {
+  const nodes = [{ id: "global", kind: "global" }, ...Array.from({ length: 20 }, (_, at) => ({ id: `technology/n${String(at).padStart(2, "0")}` }))];
+  for (const ending of ["cancelled", "budget"] as const) {
+    const h = harness({ releases: { A: nodes }, perCall: 5, judge: () => false });
+    const repo = repository();
+    const partial = await h.launch([repo]);
+    const retryFiles = () => readdirSync(h.storeDir).filter((name) => name.endsWith(".retry.json"));
+    const retryOf = () => JSON.parse(readFileSync(join(h.storeDir, retryFiles()[0]!), "utf8")) as { attempts: number; at: number };
+    const before = retryOf();
+    assert.equal(before.attempts, 1, `${ending}: the partial assessment set one retry`);
+    assert.ok(records(partial)[0]!.retryAt! > h.clock.now);
+    // Past the retry time, a launch is ended by the engine while it is still preparing.
+    h.clock.now = before.at + 1_000;
+    const cancel = new AbortController();
+    const stalling = async (...args: Parameters<NonNullable<GuidanceDispatchDeps["collect"]>>) => {
+      if (ending === "cancelled") cancel.abort();
+      else await new Promise((done) => setTimeout(done, 400));
+      const { collectGuidanceEvidence } = await import("../src/server/shaping/guidance-evidence/collector.ts");
+      return collectGuidanceEvidence(...args);
+    };
+    const config = configFor(selectorShaper(), "operator-1", ending === "budget" ? { limits: { deadlineMs: 200 } } : {});
+    const ended = await shapeTask({ ...taskInput([repo]), ...(ending === "cancelled" ? { signal: cancel.signal } : {}) }, {
+      config, discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1, collect: stalling },
+    });
+    assert.equal(h.fake.stats.calls, 1, `${ending}: the selector was not asked`);
+    assert.deepEqual(retryOf(), before, `${ending}: the retry state is exactly as it was`);
+    assert.ok(!(records(ended)[0]?.warnings ?? []).some((warning) => warning.code === "reply-lost"), `${ending}: not recorded as a selector failure`);
+    // The next launch is past the retry time, so it asks at once.
+    const next = await h.launch([repo]);
+    assert.equal(h.fake.stats.calls, 2, `${ending}: the next launch asks the selector at once`);
+    assert.equal(records(next)[0]!.calls, 1);
+  }
 });

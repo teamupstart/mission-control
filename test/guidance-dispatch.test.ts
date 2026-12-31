@@ -1854,3 +1854,72 @@ test("guidance whose snapshot expires while a later stage still runs is dropped 
   assert.equal(record!.counts.delivered, 0);
   assert.ok(record!.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")));
 });
+
+test("one boundary decides for every repository: the one whose snapshot expired while routing ran is dropped, the other is delivered", async () => {
+  const h = harness();
+  const a = repository("payments-api");
+  const b = repository("ledger-api");
+  const shaper = selectorShaper();
+  await h.launch([a]);
+  h.clock.now = START + HOUR;
+  await h.launch([b]);
+  assert.equal(h.fake.stats.calls, 2);
+  const router = ShaperSchema.parse({ id: "router", label: "Router", stage: "route", transport: { type: "command", command: "/usr/bin/true" } });
+  // Both snapshots answer inside their windows; the route stage runs past the first one's end only.
+  h.clock.now = START + 72 * HOUR - 30 * 60_000;
+  h.transports = {
+    ...h.transports,
+    command: (async () => {
+      h.clock.now = START + 72 * HOUR + 1_000;
+      return { kind: "data", data: JSON.stringify({ skills: [] }) } as TransportReply;
+    }) as ShapingTransportCalls["command"],
+  };
+  const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [shaper, router], overrides: { [shaper.id]: true, router: true } });
+  const run = await h.launch([a, b], { config });
+  assert.equal(h.fake.stats.calls, 2, "both answered from the cache");
+  const [first, second] = records(run);
+  assert.equal(first!.repository, "payments-api");
+  assert.equal(first!.counts.delivered, 0, "the expired one delivers nothing");
+  assert.ok(first!.warnings.some((warning) => warning.code === "expired"));
+  assert.ok(second!.counts.delivered! > 0, "the one still in its window is delivered");
+  assert.ok(!second!.warnings.some((warning) => warning.code === "expired"));
+  assert.ok(run.entries.every((entry) => entry.repo === "ledger-api"), "only the valid repository's guidance reaches the section");
+});
+
+test("a router's skills chosen with guidance that is withdrawn before the launch are withdrawn with it", async () => {
+  const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const connection = await SIGNED_IN_CONNECTION();
+    const router = ShaperSchema.parse({ id: "router", label: "Router", stage: "route", transport: { type: "command", command: "/usr/bin/true" } });
+    const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [shaper, router], overrides: { [shaper.id]: true, router: true } });
+    const launch = async (rotateDuringRoute: boolean) => {
+      const h = harness({}, shaper);
+      const repo = repository();
+      h.transports = {
+        ...h.transports,
+        command: (async (request: ShapingRequest) => {
+          assert.ok((request.context.guidance ?? []).length > 0, "the router was told the guidance IDs");
+          if (rotateDuringRoute) await rotateGuidanceSignInEpoch(connection, h.store);
+          return { kind: "data", data: JSON.stringify({ skills: [{ name: "lint-fix", lifecycle_point: "during", reason_id: "route/lint-fix" }] }) } as TransportReply;
+        }) as ShapingTransportCalls["command"],
+      };
+      return shapeTask(taskInput([repo]), {
+        config, discovered: [], enabled: true, guidanceMatching: true, transports: h.transports, resolveSkill: () => ({ catalog: false }),
+        guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+      });
+    };
+    const kept = await launch(false);
+    assert.deepEqual((kept.skills ?? []).map((entry) => [entry.name, entry.state]), [["lint-fix", "announced"]], "without a change the skill is announced");
+    forgetGuidanceSignInEpochs();
+    const withdrawn = await launch(true);
+    assert.deepEqual(ids(withdrawn), [], "the guidance is withdrawn");
+    assert.ok(!(withdrawn.skills ?? []).some((entry) => entry.state === "announced"), "and so is the skill chosen with it");
+    assert.doesNotMatch(withdrawn.section, /lint-fix/);
+    const routerCall = withdrawn.summary?.shapers.find((entry) => entry.id === "router");
+    assert.match(routerCall?.reason ?? "", /chosen with guidance that was withdrawn/);
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});

@@ -274,7 +274,7 @@ interface CallResult {
     record: GuidanceDeliveryRecord;
     tiers: number[];
     /** Rechecks the sign-in its entries were obtained under, and their snapshot's window, at the launch's delivery boundary. */
-    revalidate?: (calls: number) => Promise<GuidanceOutcome | null>;
+    revalidate?: (calls: number) => GuidanceOutcome | null;
   };
 }
 
@@ -822,13 +822,35 @@ async function runShaping(
   const reserve = routerApplies ? Math.min(SHAPING_SKILLS_RESERVE_BYTES, totalBytes) : 0;
   let allocated: ReturnType<typeof allocateEntries> | null = null;
 
+  /**
+   * Drops, in one synchronous pass, every repository's guidance whose sign-in changed or whose
+   * snapshot expired since its call settled, with its warning. The slots whose guidance went.
+   */
+  const revokeStale = (): Set<string> => {
+    const revoked = new Set<string>();
+    for (const item of results) {
+      const guidance = item.result.guidance;
+      if (!guidance?.revalidate || item.result.entries.length === 0) continue;
+      const out = guidance.revalidate(guidance.record.calls);
+      if (!out) continue;
+      revoked.add(item.repo.slot);
+      item.result = withGuidance({
+        ...item.result,
+        record: { ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome, reason: bounded(out.note) },
+      }, out);
+    }
+    return revoked;
+  };
+
   try {
     for (const stage of SHAPING_STAGES) {
       const calls = callsFor(stage);
       if (calls.length === 0) continue;
       if (stage === "route") {
         // Every stage before this one has settled, so what reaches the section is known now, and
-        // each router is told which selected entries made it for its repository (D13).
+        // each router is told which selected entries made it for its repository (D13). Guidance that
+        // went stale meanwhile is dropped first, so no router is told an ID the launch will not get.
+        revokeStale();
         allocated = allocateEntries();
         guidanceBySlot = new Map();
         for (const kept of allocated.entries) {
@@ -869,20 +891,25 @@ async function runShaping(
 
   // The launch's delivery boundary: every stage has settled. Guidance obtained under a sign-in that has
   // changed since, or resting on a snapshot whose window closed, while later calls or the route stage
-  // still ran, is dropped here, with its warning.
-  let revoked = false;
-  for (const item of results) {
-    const guidance = item.result.guidance;
-    if (!guidance?.revalidate || item.result.entries.length === 0) continue;
-    const out = await guidance.revalidate(guidance.record.calls);
-    if (!out) continue;
-    revoked = true;
-    item.result = withGuidance({
-      ...item.result,
-      record: { ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome, reason: bounded(out.note) },
-    }, out);
+  // still ran, is dropped here, with its warning. Nothing from here to the return awaits, so this one
+  // synchronous pass decides for every repository at once.
+  const late = revokeStale();
+  if (late.size > 0) {
+    allocated = null;
+    // A router was told this repository's guidance IDs before they were withdrawn: the skills it
+    // chose with them are withdrawn too, so the launch never gets skills for guidance it did not get.
+    for (const item of results) {
+      if (item.stage !== "route" || !late.has(item.repo.slot) || (guidanceBySlot?.get(item.repo.slot)?.length ?? 0) === 0) continue;
+      if (item.result.skills.length === 0) continue;
+      item.result = {
+        ...item.result, skills: [],
+        record: {
+          ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome,
+          reason: bounded("Its skills were chosen with guidance that was withdrawn before the launch, so none of them was used."),
+        },
+      };
+    }
   }
-  if (revoked) allocated = null;
   const allocation = allocated ?? allocateEntries();
   const entries = allocation.entries.map(({ slot: _slot, slots: _slots, ...entry }) => entry);
   const contextSection = composeShapingSection(entries.map((entry) => ({

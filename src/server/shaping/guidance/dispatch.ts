@@ -88,9 +88,10 @@ export interface GuidanceCall {
   /**
    * At the launch's own delivery boundary, after every other stage: null while the sign-in this
    * call's guidance was obtained under is still the current one and the snapshot it rests on is
-   * still in its window, otherwise the outcome that replaces it.
+   * still in its window, otherwise the outcome that replaces it. Synchronous, so one boundary
+   * decides for every repository at once: no check waits while another result goes stale.
    */
-  revalidate(calls: number): Promise<GuidanceOutcome | null>;
+  revalidate(calls: number): GuidanceOutcome | null;
 }
 
 /** Launches of one repository waiting on the same assessment wait for the first, then look again. */
@@ -664,14 +665,16 @@ export function createGuidanceCall(input: {
     async failed(reply) {
       try { return await finish(await inner.failed(reply), 1); } finally { release(); }
     },
-    async revalidate(calls) {
-      // The same checks as at the call, again once every stage has settled. Fails closed: a
-      // sign-in that cannot be confirmed is treated as changed.
-      try {
-        return await stale(calls);
-      } catch {
-        return signInChanged(calls);
+    revalidate(calls) {
+      // Every sign-in change (hold, rotation, release, drop) moves the connection's change count at
+      // once, so the count alone tells whether the sign-in is still the one this was obtained under.
+      if (connection && servedMark !== null && guidanceSignInChangeCount(connection) !== servedMark) return signInChanged(calls);
+      if (snapshot && snapshot.deadline <= now()) {
+        warn("expired", `The cached assessment expired at ${at(snapshot.deadline)} before it could be delivered, so none of it was used. The next launch asks for a fresh one.`);
+        snapshot = null;
+        return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The cached assessment expired during this launch; nothing was used." }), degraded: true };
       }
+      return null;
     },
   };
 }

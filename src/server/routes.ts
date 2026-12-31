@@ -2923,6 +2923,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     workflows: resolvedWorkflowRouter ?? undefined,
     pause: pauses,
     ensembleMember: (taskId) => Boolean(ensembles?.store.memberForTask(taskId)),
+    cleanupReserved: (taskId) => Boolean(tasks?.taskCleanupIsReserved(taskId)),
   });
   registerHibernationRoutes(app, hibernation, tasks);
 

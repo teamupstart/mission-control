@@ -1,4 +1,9 @@
 import { transferHold } from "./session-transfers/store.ts";
+import {
+  acquireResetCheckoutReservation,
+  hibernatedCheckoutResetRefusal,
+  hibernatedTaskOwningAny,
+} from "./hibernation/worktree-guard.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
 import type { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -2692,16 +2697,29 @@ export async function resetToOrigin(
   if (!target) {
     return { ok: false, error: "no origin/main (or origin/master) to reset to", root, cleared: false, detached: false };
   }
+  let detached = false;
+  const releaseCheckoutReset = acquireResetCheckoutReservation(root);
+  try {
+    const hibernated = hibernatedTaskOwningAny({
+      taskId: session.task?.id ?? null,
+      paths: [root, session.cwd, session.gitRoot, session.workspaceRoot],
+    });
+    if (hibernated) {
+      return { ok: false, error: hibernatedCheckoutResetRefusal(hibernated), root, cleared: false, detached: false };
+    }
 
-  const reset = await git(root, ["reset", "--hard", target]);
-  if (reset.code !== 0) {
-    return { ok: false, error: reset.stderr.trim() || "git reset failed", root, cleared: false, detached: false };
+    const reset = await git(root, ["reset", "--hard", target]);
+    if (reset.code !== 0) {
+      return { ok: false, error: reset.stderr.trim() || "git reset failed", root, cleared: false, detached: false };
+    }
+    const cleaned = await git(root, ["clean", "-fd"]);
+    if (cleaned.code !== 0) {
+      return { ok: false, error: cleaned.stderr.trim() || "git clean failed", root, cleared: false, detached: false };
+    }
+    detached = await releaseBranch(root, branch, target);
+  } finally {
+    releaseCheckoutReset();
   }
-  const cleaned = await git(root, ["clean", "-fd"]);
-  if (cleaned.code !== 0) {
-    return { ok: false, error: cleaned.stderr.trim() || "git clean failed", root, cleared: false, detached: false };
-  }
-  const detached = await releaseBranch(root, branch, target);
 
   const wipe = clear ? await clearAgentContext(session, deps, lockOwner, driverClear) : null;
   if (!wipe) return { ok: true, error: null, root, cleared: false, detached };

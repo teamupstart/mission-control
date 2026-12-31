@@ -3,6 +3,7 @@ import {
   CleanupTargetResult, type CleanupReason, type ForceLoss, type RecoveryIssue, type WorktreeCleanupTargetKind,
 } from "@shared/worktree-automatic-cleanup.ts";
 import { unresolvedCleanup } from "./cleanup-receipts.ts";
+import { hibernatedTaskOwningAny } from "../hibernation/worktree-guard.ts";
 
 // Providers report what they observed. Only the coordinator can set the
 // receipt outcome, target identity and recovery location.
@@ -50,6 +51,10 @@ export function forceBlocker(issue: RecoveryIssue, owners: ForceOwners, exceptRe
   const c = issue.recovery;
   if (c.actionability === "locked" || issue.ownership.kind === "task" &&
       (!issue.ownership.terminal || issue.ownership.active || issue.ownership.sessionId)) return "locked";
+  if (hibernatedTaskOwningAny({
+    taskId: issue.ownership.kind === "task" ? issue.ownership.taskId : null,
+    paths: [issue.path],
+  })) return "locked";
   if (c.blocker === "archive" || c.actionability === "recover") return "archive";
   if (c.presence.startsWith("missing") || c.actionability === "repair") return "missing";
   if (c.blocker === "occupancy") return "occupied";

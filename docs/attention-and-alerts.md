@@ -703,6 +703,10 @@ then stalled runs, oldest first within each group. A run whose session has gone 
 The Inbox, Need you, tray and dock count each visible run once, even when several repositories
 share one session. If the session was already in Needs you, its first run takes that place.
 
+**Open session**, at the top right of the card, closes the inbox and shows the run's session. A
+snoozed run's row has it too, beside **Show now**, and so does a snoozed **Stuck** row about a
+parked or unstarted workflow. These cards and rows leave the list when their session ends.
+
 The list names each run's session, then the cause of its stop. The selected card opens with why
 the run stopped and whether it needs a decision, failed, is your turn or stalled. Every action on
 the card sits in that same panel. Moves that change the run come first, ending with

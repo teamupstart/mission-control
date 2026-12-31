@@ -3197,8 +3197,9 @@ export const api = {
   resumeSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/resume`),
   /** Hibernate a task's session: stop its agent and keep its conversation for Resume. */
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
-  /** Reopen a hibernated task's conversation in its worktree. */
-  resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /** Reopen a hibernated task's conversation in its worktree. A terminal one gets a new session, which the task names. */
+  resumeHibernatedTask: (taskId: string) =>
+    post<ActionResult & { task?: Task }>(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
   /**
    * Give a task that still holds a voice practice call sign from before the names were reserved
    * a fresh automatic one: the operator's "New call sign", never run on its own.

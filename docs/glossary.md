@@ -51,8 +51,8 @@ status evidence, runtime options, and terminal integration.
 ## [Hibernated task](sessions.md#hibernate-a-task-and-resume-it-later)
 
 A hibernated task's agent was stopped by the operator to free its memory. The task keeps its
-conversation, worktree and blocker in the Backlog until the operator resumes it, which reopens
-the same conversation in the same worktree.
+conversation, worktree and blocker in the Backlog. Resume reopens the conversation in the same
+worktree. Mark done and Cancel task close it without resuming and leave cleanup to the operator.
 
 ## [GitHub Inspector](inspector-and-shipping.md#inspector-automated-pr-review)
 

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44909 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44955 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -101,8 +101,8 @@ status evidence, runtime options, and terminal integration.
 #### [Hibernated task](docs/sessions.md#hibernate-a-task-and-resume-it-later)
 
 A hibernated task's agent was stopped by the operator to free its memory. The task keeps its
-conversation, worktree and blocker in the Backlog until the operator resumes it, which reopens
-the same conversation in the same worktree.
+conversation, worktree and blocker in the Backlog. Resume reopens the conversation in the same
+worktree. Mark done and Cancel task close it without resuming and leave cleanup to the operator.
 
 #### [GitHub Inspector](docs/inspector-and-shipping.md#inspector-automated-pr-review)
 
@@ -1360,6 +1360,7 @@ Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
 automatic resumption, subject to the existing trust and execution settings. See
 [Built-in repair settings](docs/workflows.md#built-in-repair-settings) for the default limits and overrides.
+[Workflows V2](docs/workflows-v2.md#built-in-workflows) has the same six workflows.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -1919,4 +1920,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "42a4aa1d79bfdeac50d19d6ba7adc7986f6fbbdafed71dc4571c09b0d33dfa88";
+export const COPILOT_DIGEST_HASH = "5df60c5999ad11cb0d5e8d1c2af369a5245be41b94522d26530cd88aae4fd609";

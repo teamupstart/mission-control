@@ -638,3 +638,71 @@ test("the arrows leave a control that handled them, a widget that owns them and 
   assert.equal(press("ArrowUp", {}, true), 0, "a focused region that scrolls");
   assert.equal(press("k", {}, true), -1, "K is not an arrow, so a scrolling region does not stop it");
 });
+
+test("split inbox puts agent questions first, session control requests second, then workflow cards and workflow runs, with or without questions", () => {
+  const asking = mkSession({ id: "s-ask", name: "Asking" });
+  const shared = mkSession({
+    id: "s-shared",
+    name: "Shepherd",
+    state: "idle",
+    sessionControlRequest: { id: "ctrl-1", reason: "Steer a blocked worker", requestedAt: 500 },
+  });
+  const run = {
+    ...ladderDetail("changes").summary,
+    id: "wf-1",
+    sessionId: shared.id,
+    attention: { need: "hard" as const, since: 100, cause: "out of rounds", stopKey: "wf-1:hard" },
+  };
+  const authoringCard = review({
+    id: "card-1",
+    sessionId: "s-gone",
+    title: "Publish version 2?",
+    decisions: [{ id: "workflow-authoring", question: "Publish version 2?", options: [{ id: "apply", label: "Publish" }] }],
+  });
+
+  const withQuestion = inboxSplitEntries(
+    foldAttention({
+      sessions: [shared, asking],
+      reviews: [review({ id: "q-1", sessionId: asking.id, title: "Which linter?" }), authoringCard],
+      workflowRuns: [run],
+      ensembles: [mkEnsembleSummary({ id: "ens-1", status: "awaiting_decision" })],
+    }),
+    [],
+    null,
+  );
+  const expectedWithQuestion = [
+    "review:q-1",
+    "control-request:ctrl-1",
+    "authoring-card:card-1",
+    "workflow-run:wf-1",
+    "ensemble-decision:ens-1",
+  ];
+  assert.deepEqual(withQuestion.map((entry) => entry.key), expectedWithQuestion);
+  assert.deepEqual(entriesForTab(withQuestion, "answer").map((entry) => entry.key), expectedWithQuestion);
+  assert.equal(initialSplitKey(withQuestion, null, null), "review:q-1");
+
+  const withoutQuestion = inboxSplitEntries(
+    foldAttention({
+      sessions: [shared],
+      reviews: [authoringCard],
+      workflowRuns: [run],
+      ensembles: [mkEnsembleSummary({ id: "ens-1", status: "awaiting_decision" })],
+    }),
+    [],
+    null,
+  );
+  const expectedWithoutQuestion = [
+    "control-request:ctrl-1",
+    "authoring-card:card-1",
+    "workflow-run:wf-1",
+    "ensemble-decision:ens-1",
+  ];
+  assert.deepEqual(withoutQuestion.map((entry) => entry.key), expectedWithoutQuestion);
+  assert.deepEqual(entriesForTab(withoutQuestion, "answer").map((entry) => entry.key), expectedWithoutQuestion);
+  assert.equal(initialSplitKey(withoutQuestion, null, null), "control-request:ctrl-1");
+  assert.equal(
+    initialSplitKey(withoutQuestion, shared.id, null, { sessionTargeted: true }),
+    "control-request:ctrl-1",
+    "a session holding both a control request and a workflow run opens on the control request first",
+  );
+});

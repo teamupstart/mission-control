@@ -25,7 +25,7 @@ import {
   PLAN_VALIDATION_WORKFLOW_ID,
 } from "../src/shared/builtin-workflow.ts";
 import { HomeDispatchOptionsResponseSchema } from "../src/shared/home-dispatch.ts";
-import { TASK_KIND_INFO } from "../src/shared/task.ts";
+import { BUILTIN_WORKFLOW_DEFAULTS, TASK_KIND_INFO } from "../src/shared/task.ts";
 import { TASK_KINDS } from "../src/shared/types.ts";
 
 const builtins = [
@@ -41,6 +41,7 @@ const facts = (over: Partial<DispatchQuestionFacts> = {}): DispatchQuestionFacts
   workspaceRepos: [],
   workflows: builtins,
   configured: {},
+  builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1,
   planStorage: "repository",
   ...over,
 });
@@ -174,13 +175,13 @@ test("the dispatch form reads the shared after-work rule, and the rule gives eac
   const form = readFileSync(new URL("../src/web/components/DispatchModal.tsx", import.meta.url), "utf8");
   assert.ok(form.includes('from "@shared/after-work.ts"'), "the dispatch form imports the shared rule");
   assert.ok(!form.includes("taskDefaultWorkflowId"), "and no longer spells the rule itself");
-  assert.equal(kindAfterWork("ship", {}), NO_MISTAKES_REVIEW_WORKFLOW_ID);
-  assert.equal(kindAfterWork("bugfix", {}), BUG_FIX_REVIEW_WORKFLOW_ID);
-  assert.equal(kindAfterWork("scout", {}), null);
-  assert.equal(kindAfterWork("chat", {}), null);
-  assert.equal(kindAfterWork("plan", {}, "local"), LOCAL_PLAN_VALIDATION_WORKFLOW_ID);
-  assert.equal(kindAfterWork("ship", { ship: null }), null, "an operator's None row wins");
-  assert.equal(kindAfterWork("ship", { ship: "w-1" }), "w-1");
+  assert.equal(kindAfterWork("ship", {}, BUILTIN_WORKFLOW_DEFAULTS.v1), NO_MISTAKES_REVIEW_WORKFLOW_ID);
+  assert.equal(kindAfterWork("bugfix", {}, BUILTIN_WORKFLOW_DEFAULTS.v1), BUG_FIX_REVIEW_WORKFLOW_ID);
+  assert.equal(kindAfterWork("scout", {}, BUILTIN_WORKFLOW_DEFAULTS.v1), null);
+  assert.equal(kindAfterWork("chat", {}, BUILTIN_WORKFLOW_DEFAULTS.v1), null);
+  assert.equal(kindAfterWork("plan", {}, BUILTIN_WORKFLOW_DEFAULTS.v1, "local"), LOCAL_PLAN_VALIDATION_WORKFLOW_ID);
+  assert.equal(kindAfterWork("ship", { ship: null }, BUILTIN_WORKFLOW_DEFAULTS.v1), null, "an operator's None row wins");
+  assert.equal(kindAfterWork("ship", { ship: "w-1" }, BUILTIN_WORKFLOW_DEFAULTS.v1), "w-1");
 });
 
 test("briefText keeps the words unchanged and adds context under its own heading", () => {

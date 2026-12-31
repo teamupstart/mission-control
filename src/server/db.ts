@@ -250,7 +250,7 @@ import type { CheapAction, Divergence, SkipReason } from "@shared/foreman.ts";
 import { normalizeLabels } from "@shared/task.ts";
 import { isWorkUnitId } from "@shared/work-unit.ts";
 import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLaunch } from "@shared/launch-failure.ts";
-import { parseTaskHibernation } from "@shared/hibernation.ts";
+import { parseClosedHibernation, parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
 import type { LlmSpendContext } from "@shared/llm-spend.ts";
@@ -1113,9 +1113,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       launch_failure TEXT,
       -- A Report bug session: the failed task it was started to report. NULL on every other.
       launch_report_for TEXT,
-      -- JSON TaskHibernation (@shared/hibernation.ts): the embedded session that resumes, the
-      -- conversation it reopens and the blocker it carried. Written only while the task is
-      -- 'hibernated' and NULL on every other row.
+      -- JSON TaskHibernation while parked, ClosedHibernation on explicit close without
+      -- resuming, otherwise NULL. No change to pre-existing hibernation records.
       hibernation TEXT,
       -- JSON TaskClaimWarning[]: the dependency claims that failed in this task's worktrees
       -- when they were leased. NULL when none failed, which is nearly every task.
@@ -10994,8 +10993,9 @@ function rowToTask(
     error: r.error,
     launchFailure: parseLaunchFailure(r.launch_failure),
     launchReportFor: r.launch_report_for,
-    // Read only for a hibernated row, so a record can never outlive the status it describes.
     hibernation: r.status === "hibernated" ? parseTaskHibernation(r.hibernation) : null,
+    ...((r.status === "done" || r.status === "cancelled") && r.hibernation
+      ? { closedHibernation: parseClosedHibernation(r.hibernation) } : {}),
     automaticCleanup,
     residentRestart,
     ...readTaskClaimWarnings(r.claim_warnings ?? null),
@@ -11280,8 +11280,10 @@ export function upsertTask(
       t.launchFailure ? JSON.stringify(t.launchFailure) : null,
       t.launchReportFor ?? null,
       t.claimWarnings && t.claimWarnings.length > 0 ? JSON.stringify(t.claimWarnings) : null,
-      // Stored only while hibernated: a status change that forgot to clear it clears it here.
-      t.status === "hibernated" && t.hibernation ? JSON.stringify(t.hibernation) : null,
+      // Only an explicit close preserves history. Never promote a stale active record.
+      t.status === "hibernated" && t.hibernation ? JSON.stringify(t.hibernation)
+        : (t.status === "done" || t.status === "cancelled") && t.closedHibernation
+          ? JSON.stringify(t.closedHibernation) : null,
       t.createdAt,
       t.updatedAt, t.dispatchedAt, t.completedAt,
       t.pipelineCommissionId !== undefined ? 1 : 0,
@@ -15076,7 +15078,7 @@ export function completeTaskWithSessionClosure(
   try {
     alsoPersist?.();
     const displaced = upsertTask(task);
-    if (taskHasWorktrees(task)) {
+    if (isRetentionCandidate(task)) {
       d.prepare(`INSERT OR REPLACE INTO task_worktree_returns (task_id, completed_at, dispatched_at)
         VALUES (?, ?, ?)`).run(task.id, task.completedAt, task.dispatchedAt);
     }

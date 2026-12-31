@@ -110,7 +110,7 @@ export const launcherReposHandler: HomeDispatchHandler = (deps): Handler => asyn
 export async function launcherChoices(deps: HomeDispatchDeps, kind: HomeDispatchLauncherChoicesResponse["kind"]): Promise<HomeDispatchLauncherChoicesResponse> {
   const facts = await liveRunFacts(deps);
   const applies = hasReviewableDiff(kind);
-  const defaultId = kindAfterWork(kind, facts.configured, facts.planStorage);
+  const defaultId = kindAfterWork(kind, facts.configured, facts.builtinDefaults, facts.planStorage);
   const known = new Set(facts.workflows.map((workflow) => workflow.id));
   const afterWork = !applies ? [] : [
     ...(defaultId !== null && !known.has(defaultId) ? [{ value: defaultId, label: UNAVAILABLE_WORKFLOW_LABEL, default: true, needsLive: false }] : []),

@@ -18,6 +18,22 @@ const ALLOWED_DIRECT_V1_FILES = new Map<string, string>([
     "V1's WorkflowEnginePort adapter (the sole bridge into WorkflowManager/WorkflowStore)",
   ],
   [
+    "workflow-engines/catalog.ts",
+    "Opens the Library's store with both engines' built-in workflows in it",
+  ],
+  [
+    "workflow-engines/copy-to-v2.ts",
+    "Copy to V2, which reads a V1 definition and creates the V2 one through the Library's own store",
+  ],
+  [
+    "workflow-engines/routes.ts",
+    "Routes that need both engines: Copy to V2 and the comparison",
+  ],
+  [
+    "workflow-engines/comparison.ts",
+    "V2 next to V1 in Settings, which reads both engines' run history",
+  ],
+  [
     "workflows-v2/library.ts",
     "V2's one door into V1's folder, held by the lint rule repository/workflow-engine-boundary",
   ],

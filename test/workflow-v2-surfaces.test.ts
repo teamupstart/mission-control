@@ -1,3 +1,4 @@
+import { BUILTIN_WORKFLOW_DEFAULTS } from "../src/shared/task.ts";
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -90,7 +91,7 @@ test("a V1 and a V2 workflow of one name are told apart, and V2's is offered onl
   const v2 = f.publish([["Ann"]], "Twin");
   const { deps } = await surfaces(f);
   const twins = () => publishedWorkflows(deps).filter((workflow) => workflow.name.startsWith("Twin"));
-  const catalog = (ledger = {}) => workflowsCatalog({ workflows: twins(), configured: {}, planStorage: "repository" }, ledger).workflows
+  const catalog = (ledger = {}) => workflowsCatalog({ workflows: twins(), configured: {}, builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1, planStorage: "repository" }, ledger).workflows
     .map(({ id, name, slug }) => ({ id, name, slug }));
   try {
     assert.deepEqual(catalog(), [{ id: "Twin", name: "Twin", slug: "twin" }, { id: v2.workflowId, name: "Twin (V2)", slug: "twin-v2" }]);

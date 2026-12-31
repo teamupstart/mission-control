@@ -29,6 +29,8 @@ export interface WorkflowConfirmRequest {
   title: string;
   /** Names what is removed, in persona and stage words. Never an id. */
   body: string;
+  /** A list under the body, for a change that reaches several things. */
+  details?: React.ReactNode;
   confirmLabel: string;
   /**
    * What confirming DOES, for the button's tooltip. Required rather than defaulted to the
@@ -128,6 +130,7 @@ export function WorkflowConfirmModal({
         </header>
         <div className="modal-bleed workflow-confirm-body">
           <p>{request.body}</p>
+          {request.details}
           {request.captureEvidence && evidence && (
             <WorkflowEvidenceComposer
               controller={evidence.controller}

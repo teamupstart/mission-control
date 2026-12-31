@@ -17274,8 +17274,23 @@ select:not([multiple]) option:focus-visible {
 .report-row:last-child {
   border-bottom: none;
 }
+.report-closed-hibernation,
+.report-closed-hibernation .report-row-main,
 .report-row:has(.report-row-cleanup) {
   flex-wrap: wrap;
+}
+.report-closed-hibernation .report-row-main {
+  flex-basis: 100%;
+}
+.report-closed-hibernation .report-row-actions {
+  max-width: 100%;
+}
+.report-closed-hibernation .report-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.report-closed-hibernation .report-cancel .btn {
+  flex: none;
 }
 .report-row-main.report-row-cleanup {
   flex-basis: 100%;
@@ -24627,6 +24642,10 @@ td.wf-command-rule-action {
 .wf-engine-option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .wf-engine-option strong { font-size: 13.5px; }
 .wf-engine-option span { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.wf-copied { width: min(520px, 100%); }
+.wf-copied > p, .wf-copied li { font-size: 13px; line-height: 1.5; }
+.wf-copied > p { margin: 14px 0 0; }
+.wf-copied > ul { margin: 8px 0 16px; padding-left: 18px; display: grid; gap: 6px; color: var(--muted); }
 .workflow-toolbar-group { display: flex; align-items: center; gap: 8px; }
 .workflow-toolbar-ship { margin-left: auto; padding-left: 14px; border-left: 1px solid var(--border-soft); }
 .wf-pipeline-blockers {
@@ -28992,6 +29011,14 @@ select.foreman-model-input {
 .wf-default-select {
   width: min(100%, 390px);
 }
+.wf-default-moves { display: grid; gap: 9px; margin: 12px 0; font-size: 12px; line-height: 1.45; }
+.wf-default-moves dt { color: var(--fg); font-weight: 600; }
+.wf-default-moves dd { margin: 1px 0 0; color: var(--muted); }
+.wf-default-moves strong { color: var(--fg); font-weight: 600; }
+.wf-engine-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.wf-engine-table th, .wf-engine-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border-soft); }
+.wf-engine-table thead th { color: var(--muted); font-weight: 600; }
+.wf-engine-table tbody th { font-weight: 500; }
 .wf-default-warning {
   color: var(--attention);
 }
@@ -38350,6 +38377,29 @@ span.line-run-prov {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+}
+.bl-hib-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bl-hib-actions .btn {
+  font-size: 11px;
+  padding: 3px 6px;
+}
+.bl-hib-dialog {
+  width: min(480px, 100%);
+  overflow-wrap: anywhere;
+}
+.bl-hib-dialog .modal-body {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.bl-hib-caution {
+  margin: 0;
+  padding: 10px 12px;
+  background: color-mix(in oklab, var(--hibernated) 10%, var(--panel));
+  border-radius: 6px;
 }
 .bl-hib-resume {
   flex: none;

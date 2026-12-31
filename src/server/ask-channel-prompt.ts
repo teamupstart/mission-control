@@ -29,6 +29,7 @@ function askChannelToolName(serverName: string, tool: string): string {
 /** Shared Mission Control guidance, using the tool names exposed by the launch harness. */
 export function operatorInputGuidance(toolName: (tool: string) => string = (tool) => tool): string {
   const [ask, plan] = OPERATOR_INPUT_TOOLS.map(toolName);
+  const sessionControl = toolName("request_session_control");
   const report = toolName("post_report");
   const reply = toolName("spoken_reply");
   const blocker = toolName("report_blocker");
@@ -40,7 +41,7 @@ Whenever you need an answer, clarification, or decision from the operator, use M
 
 For \`${ask}\`, use \`options\` for discrete choices. ${DECISION_CONTEXT_RULE} For plan forms, put the background in the plan and give each decision its own options with tradeoffs and a recommendation.
 
-Send requests through the attention inbox. Never ask as ordinary prose or through a built-in question tool. If the Mission Control tool is unavailable, report that limitation.
+Send requests through the attention inbox. Never ask as ordinary prose or through a built-in question tool. If the Mission Control tool is unavailable, report that limitation. Do not use \`${ask}\` to ask for permission to inspect or steer other sessions; when your session may request control, call \`${sessionControl}\` instead (answering a question cannot grant it).
 
 If \`${ask}\` returns a receipt, the answer will arrive later as a message. Continue work that does not depend on the answer. If nothing else remains, say what is waiting and end your turn. If \`${plan}\` returns a receipt, do only read-only preparation, then end your turn and wait for the answer before acting on the plan. The operator may choose Remind me later on a plan: it stays unapproved, a message tells you so and when they will be asked again, and the answer still arrives later as a message. Keep holding, and do not file it again or poll. A receipt, a Remind me later or a dismissal grants no approval.
 

@@ -93,7 +93,7 @@ import {
 import { subagentActivityLine } from "@shared/subagents.ts";
 import { agentLaunchAction } from "@shared/session-launch.ts";
 import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
-import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
+import { api, acknowledgeTelemetryOrganizationNotice, fetchKindWorkflowDefaults, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
 import { reportPairSnapshotToken } from "@shared/inbox/report-pairs.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
@@ -222,6 +222,7 @@ import { workflowInboxRows } from "@shared/inbox/fold.ts";
 import { sessionActionFitsEngine, workflowRunParkedOnSession } from "@shared/workflow.ts";
 import { workflowActivityTotals } from "@shared/workflow-activity.ts";
 import { useStalls } from "./lib/stalls.ts";
+import { workflowOffered } from "@shared/workflow-v2/doors.ts";
 import { enginesShown } from "./workflows/pickable.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { cardRunSession } from "./lib/run-session.ts";
@@ -641,8 +642,25 @@ export function App(): React.JSX.Element {
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
+  const workflowsV2On = resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags);
   // An action only V2 workflows can run says nothing to somebody who doesn't have them.
-  const showsV2 = enginesShown(resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags), workflowSummaries);
+  const showsV2 = enginesShown(workflowsV2On, workflowSummaries);
+  const openedAssetId = requestedRoute.page === "library" ? requestedRoute.assetId : undefined;
+  // With the preview off, a V2 built-in that a kind of task uses stays listed, as the daemon lists it.
+  const [kindWorkflowIds, setKindWorkflowIds] = useState<readonly (string | null | undefined)[]>([]);
+  const readsKindWorkflows = requestedRoute.page === "library" && hasSnapshot && !workflowsV2On;
+  useEffect(() => {
+    if (!readsKindWorkflows) return;
+    let current = true;
+    void fetchKindWorkflowDefaults().then((defaults) => {
+      if (current && defaults) setKindWorkflowIds(Object.values(defaults.kindWorkflowDefaults));
+    });
+    return () => { current = false; };
+  }, [readsKindWorkflows]);
+  const libraryWorkflows = useMemo(
+    () => workflowSummaries.filter((workflow) => workflowOffered(workflow, workflowsV2On, [openedAssetId, ...kindWorkflowIds])),
+    [kindWorkflowIds, openedAssetId, workflowSummaries, workflowsV2On],
+  );
   const sessionActions = useMemo(
     () => showsV2 ? streamSessionActions : streamSessionActions.filter((action) => sessionActionFitsEngine(action, "v1")),
     [streamSessionActions, showsV2],
@@ -6537,7 +6555,7 @@ export function App(): React.JSX.Element {
     ? (
       <main className="lib-surface">
         <WorkflowLibrary
-          summaries={workflowSummaries}
+          summaries={libraryWorkflows}
           personas={personas}
           providers={llm.status?.runners ?? []}
           sessionActions={sessionActions}
@@ -6585,7 +6603,7 @@ export function App(): React.JSX.Element {
         <main className="lib-surface">
           <PersonaLibrary
             personas={personas}
-            workflowSummaries={workflowSummaries}
+            workflowSummaries={libraryWorkflows}
             workflowRuns={workflowRuns}
             hasSnapshot={hasSnapshot}
             providers={llm.status?.runners ?? []}
@@ -6615,7 +6633,7 @@ export function App(): React.JSX.Element {
           <main className="lib-surface">
             <SessionActionLibrary
               sessionActions={sessionActions}
-              workflowSummaries={workflowSummaries}
+              workflowSummaries={libraryWorkflows}
               workflowRuns={workflowRuns}
               hasSnapshot={hasSnapshot}
               initialActionId={libraryAssetId}
@@ -6630,7 +6648,7 @@ export function App(): React.JSX.Element {
         : (
           <LibraryPage
             filter={filter}
-            workflowSummaries={workflowSummaries}
+            workflowSummaries={libraryWorkflows}
             personas={personas}
             foremanSummary={{
               runner: foreman.status?.runner ?? null,

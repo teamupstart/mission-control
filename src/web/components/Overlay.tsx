@@ -53,6 +53,7 @@ export const OVERLAY_IDS = {
   diff: "diff",
   reset: "reset",
   complete: "complete",
+  closeHibernated: "close-hibernated",
   kill: "kill",
   assignReset: "assign-reset",
   digest: "digest",
@@ -62,6 +63,7 @@ export const OVERLAY_IDS = {
   workflowConfirm: "workflow-confirm",
   // Asks which engine a new workflow runs on, before it is made.
   workflowEngine: "workflow-engine",
+  workflowCopied: "workflow-copied",
   workflowV2Rounds: "workflow-v2-rounds",
   workflowExport: "workflow-export",
   workflowImport: "workflow-import",

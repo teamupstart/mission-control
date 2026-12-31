@@ -1,4 +1,4 @@
-import { taskDefaultWorkflowId, type KindWorkflowDefaults } from "./task.ts";
+import { taskDefaultWorkflowId, type BuiltinWorkflowDefaults, type KindWorkflowDefaults } from "./task.ts";
 import type { TaskKind } from "./types.ts";
 
 /**
@@ -22,9 +22,10 @@ import type { TaskKind } from "./types.ts";
 export function kindAfterWork(
   kind: TaskKind,
   configured: KindWorkflowDefaults,
+  builtins: BuiltinWorkflowDefaults,
   storage: "repository" | "local" = "repository",
 ): string | null {
-  return taskDefaultWorkflowId(kind, configured, storage);
+  return taskDefaultWorkflowId(kind, configured, builtins, storage);
 }
 
 /** What a surface needs to name one after-work Workflow. */

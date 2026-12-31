@@ -87,7 +87,7 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import type { WorkflowGateStanding } from "@shared/shipping.ts";
 import { samePlanPublicationContext, type PlanPublicationContext } from "@shared/plan-publication.ts";
-import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
+import { NO_MISTAKES_REVIEW_WORKFLOW_ID, v2TwinOf } from "@shared/builtin-workflow.ts";
 import { continuationSource, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import type { AgentType, Session, SessionRuntime, Task } from "@shared/types.ts";
@@ -1744,7 +1744,7 @@ export class WorkflowManager {
 
   create(
     input: Omit<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy"> &
-      Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">>,
+      Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">> & { copiedFrom?: string },
     now = Date.now(),
   ): WorkflowMutation {
     if (input.engine === "v2" && !featureEnabled(WORKFLOWS_V2_FLAG_ID)) {
@@ -1775,7 +1775,15 @@ export class WorkflowManager {
     now = Date.now(),
     judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null,
   ): WorkflowMutation {
-    return this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now, judgeRepairPolicy));
+    const result = this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now, judgeRepairPolicy));
+    // Its V2 version starts from the same limit, so what the Library shows of that changed too.
+    const twin = result.ok ? v2TwinOf(id) : null;
+    const follower = twin ? this.store.getWorkflow(twin) : null;
+    if (follower) {
+      const summary = this.store.summary(follower);
+      afterCommit(() => this.registry.upsertWorkflow(summary));
+    }
+    return result;
   }
 
   archive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {

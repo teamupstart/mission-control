@@ -114,14 +114,14 @@ import {
 
 /** The heading each kind of obligation sits under. The fold groups them; this names them. */
 const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
-  ensemble_decision: "Decisions",
-  session_control_request: "Session control requests",
   session_reviews: "Questions from agents",
+  session_control_request: "Session control requests",
   authoring_card: "Workflow cards",
-  session_dialog: "Parked on a menu",
-  pipeline_halt: "Pipeline halts",
   workflow_run: "Workflow runs",
+  session_dialog: "Parked on a menu",
+  ensemble_decision: "Decisions",
   pipeline_commission: "Pipeline lifecycle",
+  pipeline_halt: "Pipeline halts",
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
   session_context: "Did not fit",

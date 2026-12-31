@@ -1,4 +1,4 @@
-import { BUILTIN_WORKFLOW_ID_PREFIX, builtinWorkflowVersionId, parseBuiltinWorkflowVersionId } from "@shared/builtin-workflow.ts";
+import { parseBuiltinWorkflowVersionId } from "@shared/builtin-workflow.ts";
 import { WORKFLOW_LIMITS } from "@shared/workflow.ts";
 import type {
   WorkflowBinding,
@@ -95,18 +95,14 @@ function segment(label: string, value: string): string {
   return value;
 }
 
-// Both engines' built-in ids. V2's differ only in their prefix, which nothing here can import.
-const V2_BUILTIN_PREFIX = "builtin-workflow-v2:";
-
 // Only the final field can be a built-in id. Its fixed prefix contains a colon,
 // but the three preceding fields and the slug still cannot contain a separator.
 function versionSegment(id: string): string {
-  const v2 = id.startsWith(V2_BUILTIN_PREFIX);
-  const known = v2 ? BUILTIN_WORKFLOW_ID_PREFIX + id.slice(V2_BUILTIN_PREFIX.length) : id;
-  const builtin = parseBuiltinWorkflowVersionId(known);
+  const builtin = parseBuiltinWorkflowVersionId(id);
   if (builtin && id.length <= WORKFLOW_LIMITS.externalSourceSegment) {
-    const slug = segment("workflow slug", builtin.workflowId.slice(BUILTIN_WORKFLOW_ID_PREFIX.length));
-    if (builtinWorkflowVersionId(slug, builtin.version) === known) return id;
+    // Checked for a separator, and against how the id is written, so two ids can't spell one key.
+    segment("workflow slug", builtin.workflowId.slice(builtin.workflowId.indexOf(":") + 1));
+    if (`${builtin.workflowId}@${builtin.version}` === id) return id;
   }
   return segment("workflow version id", id);
 }

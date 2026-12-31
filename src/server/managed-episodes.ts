@@ -11,6 +11,7 @@ import { taskRepoRefs, type TaskRepoRef } from "@shared/task-repos.ts";
 import { AGENT_TYPES, managedEndDisposition, type ManagedEpisodeView, type Session, type Task } from "@shared/types.ts";
 import { harnessFor } from "./harness/index.ts";
 import { SYSTEM_RESIDENT_RUNS_SQL, recordManagedPrObservation, getTask, rebindWorkEpisodeSession, inTransaction, openDb, sessionWorkEpisodeFor, taskWorkEpisodeForTask, upsertTask } from "./db.ts";
+import { hibernatedTaskOwningAny, hibernatedWorktreeRefusal } from "./hibernation/worktree-guard.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
 import { carrySessionRetroCorrection } from "./outcome-ledger/store.ts";
@@ -244,7 +245,9 @@ function enrollManagedEpisode(s: Session, bound: Task | undefined, capability: (
 }
 
 export function managedDeparture(sessionId: string): void {
-  openDb().prepare("UPDATE managed_episodes SET state='recoverable' WHERE session_id=? AND state='live' AND refusal IS NULL").run(sessionId);
+  openDb().prepare(`UPDATE managed_episodes SET state='recoverable'
+    WHERE session_id=? AND state='live' AND refusal IS NULL
+      AND (task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks WHERE id=managed_episodes.task_id AND status='hibernated'))`).run(sessionId);
 }
 /**
  * Claim a recoverable episode for an in-place SDK reopen by the daemon itself. The claim is the
@@ -276,6 +279,8 @@ export function endManagedEpisodeInTransaction(id: string, reason?: string) {
   if (!e || e.refusal) throw new Error("Episode is unavailable");
   if (e.disposition) return null;
   if (sessionWorkEpisodeFor(e.sessionId)?.episodeId !== id) throw new Error("Episode incarnation changed");
+  const hibernated = hibernatedTaskOwningAny({ taskId: e.taskId, paths: e.checkouts });
+  if (hibernated) throw new Error(hibernatedWorktreeRefusal(hibernated));
   const task = e.taskId ? getTask(e.taskId) : null;
   if (e.taskId && (!task || episodeForTask(task)?.id !== id)) throw new Error("The task binding changed");
   const disposition = managedEndDisposition(e);
@@ -305,6 +310,7 @@ export function validateEpisodeResume(e: ManagedEpisode): void {
 export function ownedCheckoutCurrent(episodeId: string, repoRoot: string, path: string, generation: string): boolean {
   const e = managedEpisode(episodeId);
   if (!e?.taskId || !ownedGenerationsMatch(e)) return false;
+  if (hibernatedTaskOwningAny({ taskId: e.taskId, paths: [path] })) return false;
   const task = getTask(e.taskId)!;
   const ref = taskRepoRefs(task).find(r => r.repoRoot === repoRoot && r.worktreePath === path);
   return !!ref && checkoutGenerations(task)[ref.position] === generation;
@@ -333,6 +339,7 @@ export function endObligationShutdownVerified(checkout: {
 export function reservedCheckoutCurrent(episodeId: string, repoRoot: string, path: string, generation: string): boolean {
   const e = managedEpisode(episodeId);
   if (!e?.taskId) return false;
+  if (hibernatedTaskOwningAny({ taskId: e.taskId, paths: [path] })) return false;
   const task = getTask(e.taskId);
   if (!task || episodeForTask(task)?.id !== e.id) return false;
   const reserved = openDb().prepare(`SELECT 1 FROM managed_episode_checkouts WHERE episode_id=? AND repo_root=? AND generation=?
@@ -400,6 +407,7 @@ export function episodeHistory(): ManagedEpisodeView[] {
   // nothing to show either. One that does stays, marked, because its checkout may hold work.
   const residentEpisode = "COALESCE((SELECT kind FROM tasks WHERE id=task_id),'')='resident'";
   const nonSystem = `AND (task_id IS NULL OR task_id NOT IN (SELECT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL})))
+    AND (task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks WHERE id=task_id AND status='hibernated'))
     AND NOT (${residentEpisode} AND attachments='[]')`;
   const history = `SELECT ${columns}, ${residentEpisode} AS resident FROM managed_episodes`;
   const pending = db.prepare(`${history} WHERE refusal IS NULL AND state IN ('ending','recoverable') ${nonSystem} ORDER BY rowid DESC`).all();

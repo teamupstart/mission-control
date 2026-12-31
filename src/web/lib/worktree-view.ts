@@ -58,6 +58,7 @@ export function leftForPerson(repositories: readonly WorktreeRepositoryView[], i
   const left = new Map<string, { reason: string; note: string }>();
   for (const { sweepClass, ownership, path, reason } of issues) {
     if (sweepClass !== "pool-lease") continue;
+    if (ownership.kind === "task" && ownership.taskStatus === "hibernated") continue;
     const taskId = ownership.kind === "task" ? ownership.taskId : ownership.kind === "deleted-task" ? ownership.formerTaskId : null;
     for (const slot of repositories.flatMap((repo) => repo.slots)) {
       const holds = slot.owner?.kind === "task" && slot.owner.key.replace(/:\d+$/, "") === taskId;
@@ -91,9 +92,14 @@ export function heldByFinishedTask(slot: Pick<NativeWorktreeSlotView, "owner">):
   return slot.owner?.kind === "task" && slot.owner.cleanupDueAt != null;
 }
 
+/** Whether the task holding this worktree is hibernated and kept for resume. */
+export function heldByHibernatedTask(slot: Pick<NativeWorktreeSlotView, "owner">): boolean {
+  return slot.owner?.kind === "task" && slot.owner.hibernated === true;
+}
+
 /** Whether a delete or a free of this worktree would stop a task that is still running. */
 export function stopsRunningTask(slot: Pick<NativeWorktreeSlotView, "owner">): boolean {
-  return slot.owner?.kind === "task" && !heldByFinishedTask(slot);
+  return slot.owner?.kind === "task" && !heldByFinishedTask(slot) && !heldByHibernatedTask(slot);
 }
 
 /** Who holds it. The daemon names a worktree taken by hand after its lease, which means nothing to a reader. */
@@ -109,6 +115,15 @@ function usedStatus(slot: NativeWorktreeSlotView): WorktreeStatus {
   if (owner.kind === "warm") return { ...base, what: "Held for a moment by maintenance", note: "Freed as soon as that ends" };
   if (owner.kind === "check") return { ...base, what: owner.label, note: `Check${since}` };
   if (owner.kind === "manual") return { ...base, what: ownerWords(owner), note: slot.leaseAgeMs === null ? "Kept until it is released" : `Held for ${duration(slot.leaseAgeMs)}. Kept until it is released` };
+  if (owner.hibernated) {
+    return {
+      group: "used",
+      label: "Hibernated",
+      tone: "neutral",
+      what: owner.label,
+      note: "Hibernated task. Kept until resumed, cancelled, or deleted",
+    };
+  }
   return owner.cleanupDueAt != null
     ? { ...base, what: owner.label, note: `Finished task. Freed automatically from ${dayOf(owner.cleanupDueAt)}` }
     : { ...base, what: owner.label, note: `Task${since}` };

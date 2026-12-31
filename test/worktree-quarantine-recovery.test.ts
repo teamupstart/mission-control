@@ -613,6 +613,7 @@ for (const category of ["state", "transition", null] as const) {
       "Recorded HEAD",
       "Merged into remote default",
       "No active lease",
+      "No hibernated task",
       "Complete release history",
       "Released owner",
       "Process occupancy",
@@ -1340,6 +1341,20 @@ for (const rediscovered of [false, true]) {
     assert.equal(proof, rediscovered ? null : JSON.stringify([f.task.id, f.task.dispatchedAt, f.lease.leaseId]));
   });
 }
+
+test("terminal task quarantine skips archive and removal for a closed hibernation", async () => {
+  const captures: string[] = [];
+  const f = await quarantinedTaskLease("kept-hibernation", "done", Date.now(), {}, 2, {
+    ensureReady: async () => ({ ok: true }),
+    settleBeforeCleanup: async (id) => { captures.push(id); return { ok: true }; },
+  });
+  f.registry.upsertTask({ ...f.task, closedHibernation: { record: null } });
+  const slot = f.manager.store.slot(f.lease.slotId);
+  await f.tasks.destroyTerminalQuarantines();
+  assert.deepEqual(captures, []);
+  assert.deepEqual(f.manager.store.slot(f.lease.slotId), slot);
+  assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
+});
 
 test("lease-owned slot state: a terminal task's slot is held while its archive cannot be captured, then rebuilt", async () => {
   let archive: { ok: true } | { ok: false; error: string } = { ok: false, error: "the archive store is offline" };

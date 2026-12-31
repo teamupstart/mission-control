@@ -238,6 +238,8 @@ function putOff(rest: string): boolean {
 const CLOCK_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\b\d{1,2}:\d{2}\b|\b(?:noon|midnight)\b/i;
 /** A sentence that asks how, whether or where instead of handing work over: "How do I create a task in Mission Control?". "Could you create a task ..." is a request and stays eligible. */
 const INSTRUCTION_QUESTION = /^\W*(?:(?:how|what|where|why|which|who|when|does|did|is|are|was|were|explain|describe|if|whether)\b|do\s+(?:i|we|you|they|one|people|users)\b|tell me (?:how|what|where|why|whether)\b|(?:can|could|would|will|should|may|might)\s+(?:i|we|one|someone|anyone|it)\b)/i;
+/** A how-to question: all of it is asked, so no later part of the sentence is an order ("How do I ... and run it in MC"). */
+const HOW_TO = /^\W*(?:how\s+(?:do|does|did|can|could|should|would|to)\b|what\s+happens\b|do\s+(?:i|we)\b|(?:can|could|should|may|might)\s+(?:i|we)\b|(?:explain|describe|tell\s+me)\s+(?:how|what|why|where|whether)\b)/i;
 /** A time word: it makes "schedule" a request for later, and "later" itself is one. */
 const TIME_WORD = /\b(?:later|tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:evening|afternoon|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|wed|thu|fri|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s+(?:minutes?|hours?|days?|weeks?))\b/i;
 /** Whether `schedule` is followed, in its own clause, by a time or a clock time: "schedule it for tomorrow". */
@@ -420,6 +422,7 @@ function byDestination(sentence: string): string[] {
 export function startTimingFor(prompt: string): StartTiming | null {
   const sentences = withoutQuotedText(prompt)
     .split(/(?<=[.!?])(?=\s)|\n+/)
+    .filter((sentence) => !HOW_TO.test(sentence))
     .flatMap(byDestination);
   const found = sentences.map((sentence, at) => {
     // A sentence that is only a run order belongs to the request just before it.

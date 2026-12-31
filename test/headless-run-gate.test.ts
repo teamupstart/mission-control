@@ -815,3 +815,14 @@ test("a quoted -c or eval still hands the next string to a shell", () => {
     "'eval' 'mctl run x'",
   ]) assert.equal(runGateBashRefusal(command), RUN_BASH_LINE, command);
 });
+
+test("inspector round 7: a how-to question is not split into an order", () => {
+  for (const words of [
+    "How do I create a task in Mission Control and run it in MC",
+    "How do I create a task in Mission Control, then run it in MC?",
+    "Can I add this to Mission Control and then run it in MC",
+    "Tell me how to file a task in MC and start it in MC",
+  ]) assert.equal(startTimingFor(words), null, words);
+  assert.equal(startTimingFor("Could you create a task in MC and run it"), "now");
+  assert.equal(startTimingFor("How do tasks work? Run this in Mission Control"), "now");
+});

@@ -1656,3 +1656,55 @@ test("a sign-in that changes during the call delivers neither the reply nor the 
     forgetGuidanceSignInEpochs();
   }
 });
+
+test("a sign-in that changes while a warm snapshot is read never gets the previous account's cached guidance, on a cache hit or with a malformed decisions file", async () => {
+  const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({}, shaper);
+    const connection = await SIGNED_IN_CONNECTION();
+    const repo = repository();
+    const launch = () => shapeTask(taskInput([repo]), {
+      config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+    });
+    const store = h.store;
+    const readSnapshot = store.readSnapshot.bind(store);
+    // The next read of a snapshot is paused while another account signs in, then resumes.
+    const pauseNextReadForASignIn = () => {
+      (store as { readSnapshot: typeof readSnapshot }).readSnapshot = async (key) => {
+        (store as { readSnapshot: typeof readSnapshot }).readSnapshot = readSnapshot;
+        const value = await readSnapshot(key);
+        await rotateGuidanceSignInEpoch(connection, store);
+        return value;
+      };
+    };
+
+    const warm = await launch();
+    assert.ok(ids(warm).includes("business-domain/payments"), "the first account's guidance is cached");
+    assert.equal(h.fake.stats.calls, 1);
+    // The next account's own answers differ, so anything of the first account's would show.
+    h.fake.set({ judge: () => false });
+
+    pauseNextReadForASignIn();
+    const hit = await launch();
+    assert.equal(h.fake.stats.calls, 2, "not answered from the cache: the selector was asked under the current sign-in");
+    assert.deepEqual(ids(hit), ["global"], "none of the first account's matches");
+    const [record] = records(hit);
+    assert.equal(record!.source, "selector-uncached");
+    assert.ok(record!.warnings.some((warning) => warning.code === "refreshed" && warning.message.includes("sign-in to the selector changed")));
+
+    // Warm again under the current sign-in, then a malformed decisions file and the same change.
+    h.fake.set({ judge: judgeNoJava });
+    await launch();
+    mkdirSync(join(repo, ".agents"), { recursive: true });
+    writeFileSync(join(repo, ".agents", "guidance-decisions.json"), "{ not json");
+    pauseNextReadForASignIn();
+    const invalid = await launch();
+    assert.deepEqual(ids(invalid), [], "not even the cached globals of the previous sign-in");
+    assert.ok(records(invalid)[0]!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("local cache was read")));
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});

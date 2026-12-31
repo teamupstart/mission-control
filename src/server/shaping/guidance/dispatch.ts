@@ -446,6 +446,11 @@ export function createGuidanceCall(input: {
       await loadSnapshot();
 
       if (decisionsFile.state === "invalid") {
+        // The sign-in changed while the snapshot was read: its globals are the previous account's.
+        if (key && !(await keyStillCurrent())) {
+          warn("reply-lost", "The sign-in to the selector changed while the local cache was read, so no cached guidance was used for this launch. The next launch reads it under the current sign-in.");
+          return { kind: "skip", outcome: { ...outcome({ entries: [], source: "none", calls: 0, coverage: "unknown", note: "The sign-in changed while the cache was read; nothing was used." }), degraded: true } };
+        }
         // Not called: a call could not apply the saved choices, so it could deliver a node they say no to.
         warn("decisions-invalid", snapshot
           ? `${decisionsFile.reason} Guidance that depends on saved choices was left out; the cached global guidance was kept.`
@@ -466,6 +471,14 @@ export function createGuidanceCall(input: {
         resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
         plan = planCall(resolution, retry?.at ?? null, now());
         if (!plan.call) release();
+      }
+      // A cache hit is delivered only while the partition still belongs to the sign-in it was read
+      // under. One that changed meanwhile is never answered from the cache: the selector is asked
+      // under the current sign-in instead, uncached.
+      if (!plan.call && key && !(await keyStillCurrent())) {
+        warn("refreshed", "The sign-in to the selector changed while the local cache was read, so the cached guidance was not used and the selector was asked under the current sign-in instead.");
+        resolution = null;
+        plan = planCall(null, null, now());
       }
       if (!plan.call) {
         if (resolution && resolution.unassessed > 0) {

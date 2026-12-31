@@ -287,6 +287,13 @@ neither proof of completion nor a reason to discard that handoff. Paused, failed
 superseded submissions block publication. Binding archival invalidates bound approval instead
 of silently publishing it.
 
+With a [Workflows V2](workflows-v2.md#a-local-plan) workflow the approval and the clean-checkout
+rules are the same, and the review is simpler. The session calls `submit_work`. Mission Control
+attaches every Markdown file of the current revision to the round itself, so nothing is registered.
+The operator can approve the revision before or after its review. It is published once a finished run
+reviewed exactly that revision. A revision saved later needs another round, and `readiness` in
+`read_plan` says what publication is waiting for.
+
 After approval, schedule phases with exact `planInputs` and `planPrerequisites` identities.
 The latter become distinct `type: "plan"` edges. Add `dependsOnTaskIds` for direct code phases;
 do not add an impossible planning-session merge edge for local plan-only work. Without a

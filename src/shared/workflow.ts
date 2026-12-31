@@ -2381,6 +2381,15 @@ export function sessionActionContinuationReachesOnlyEnd(
   return true;
 }
 
+/**
+ * Whether a workflow only reviews, so work that stays out of Git can finish it. A V2 step that ends
+ * with its turn is fine. V1 can't tell its steps apart, so there every session action rules it out.
+ */
+export function workflowReviewsOnly(version: Pick<WorkflowVersion, "completionPolicy" | "graph">, engine: WorkflowEngine): boolean {
+  return version.completionPolicy.kind === "none" && !version.graph.nodes.some((node) => node.kind === "session_action"
+    && (engine === "v1" || node.action.completion.kind !== "session_turn"));
+}
+
 /** Only successful forward routes count; a repair edge cannot promise future publication. */
 export function workflowHasPendingPullRequestAction(
   graph: PublishedWorkflowGraph,
@@ -5632,6 +5641,23 @@ export interface WorkflowRunRepeatOffender extends WorkflowRepeatOffender {
   maxRepairRounds: number;
 }
 
+/**
+ * What a run has at work at this moment, worked out by its engine from its own records.
+ *
+ * Work done FOR the run only. The session's own turn is never in it, and neither is a step or a
+ * session action, which is that turn. An ended run has nothing at work.
+ */
+export interface WorkflowRunActivity {
+  /** Personas and Local Inspector, each once however many model calls it makes. */
+  reviewers: number;
+  /** Commands whose process is up, CodeRabbit among them. */
+  commands: number;
+  /** Members that are due but held: for a free slot, for their turn, or for a scheduled retry. */
+  waiting: number;
+  /** The round's work is being copied or captured, so that somebody can review it. */
+  preparing: boolean;
+}
+
 export interface WorkflowRunSummary {
   id: WorkflowRunId;
   /** Which engine runs it. Optional on the wire; missing means `v1`. */
@@ -5692,6 +5718,8 @@ export interface WorkflowRunSummary {
   captureRestartRefusal?: string;
   /** A classified Persona infrastructure pause and its pending automatic retry, if any. */
   infrastructureFailure?: { cause: string; retryAt: number | null };
+  /** Absent while nothing is at work or waiting to be, which is nearly every run. */
+  activity?: WorkflowRunActivity;
   /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
   attention?: WorkflowAttention | null;
   /** Cached checkout fact for the attention label. A mutation always probes again. */

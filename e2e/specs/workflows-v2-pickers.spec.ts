@@ -56,7 +56,15 @@ for (const on of [true, false]) {
     const form = page.getByRole("dialog", { name: "Dispatch an agent" });
     await offers(form.getByRole("combobox", { name: "After work", exact: true }), "taskLaunch");
     await form.getByRole("radio", { name: "Ensemble" }).click();
-    await offers(form.getByRole("combobox", { name: /^After the winner/ }), "ensemble");
+    const winner = form.getByRole("combobox", { name: /^After the winner/ });
+    await offers(winner, "ensemble");
+    if (on) {
+      // Its default is live delivery, which V1 takes only with a preview of its own.
+      await winner.selectOption({ label: (await winner.getByRole("option", { name: V2 }).textContent())! });
+      await expect(form.getByText("The workflow starts automatically on the confirmed winner.")).toBeVisible();
+      await expect(form.getByText(/Enable Live review for ensemble winners/)).toHaveCount(0);
+      await winner.selectOption({ index: 0 });
+    }
     await page.keyboard.press("Escape");
     await expect(form).toBeHidden();
 

@@ -256,6 +256,7 @@ import {
 import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
 import { BUILTIN_SESSION_ACTIONS } from "./builtin-session-actions.ts";
 import { BUILTIN_WORKFLOWS, type BuiltinWorkflow } from "./builtin-workflows.ts";
+import { activityField } from "@shared/workflow-activity.ts";
 import { validateWorkflowGraph } from "@shared/workflow-graph.ts";
 import { v2DraftDiagnostics } from "@shared/workflow-v2/doors.ts";
 import { TERMINAL_ITEM_STATES } from "@shared/queue.ts";
@@ -6939,6 +6940,30 @@ export class WorkflowStore {
     return call?.error_code === "provider_authentication_required";
   }
 
+  /**
+   * What the run has at work, from its latest attempt on every node. An attempt is `running` only
+   * once it holds its slot, so a queued one, or one between retries, waits. A session action is the
+   * session's own turn and never counts. Nothing is due any more once a run has stopped advancing,
+   * and nothing runs once it has ended.
+   */
+  private runActivity(run: WorkflowRunMetadata, attempts: readonly WorkflowNodeAttempt[]): Pick<WorkflowRunSummary, "activity"> {
+    if (!workflowRunIsOpen(run.status)) return {};
+    const work = attempts.filter((attempt) => !attempt.sessionAction);
+    const running = work.filter((attempt) => attempt.state === "running");
+    const checks = running.filter((attempt) => !attempt.persona);
+    // Only the graph says which Command is Local Inspector, and it is read only while one runs.
+    const nodes = checks.length > 0 ? this.getWorkflowVersionById(run.workflowVersionId)?.graph.nodes ?? [] : [];
+    const inspectors = checks.filter((attempt) =>
+      nodes.some((node) => node.id === attempt.nodeId && node.kind === "check" && node.slot === "inspector")).length;
+    return activityField({
+      reviewers: running.length - checks.length + inspectors,
+      commands: checks.length - inspectors,
+      waiting: run.status === "running"
+        ? work.filter((attempt) => attempt.state === "queued" || attempt.state === "retry_wait").length : 0,
+      preparing: run.status === "capturing",
+    });
+  }
+
   private runSummaryFromRow(
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
@@ -7085,6 +7110,7 @@ export class WorkflowStore {
             attempt.state === "waiting" ? [this.sessionActionState(attempt)?.wait] : [])
           .find((wait) => wait !== undefined) ?? null,
         maxRepairRounds: run.maxRepairRounds,
+        ...this.runActivity(run, attempts),
         activePersonaNames: activePersonaAttempts.map((attempt) => attempt.persona!.name),
         // Exact source ids beside the legacy names. Names stay for the existing human-facing
         // summaries; ids are what make a same-named built-in and operator Persona unambiguous.

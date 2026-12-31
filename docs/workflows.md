@@ -17,6 +17,8 @@ agent or directory alone never establishes ownership.
 
 `list_workflow_runs` accepts optional `status`, `workflowId`, `session`, `limit`
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
+It lists V1 and [V2](workflows-v2.md) runs together, newest first. `trigger_workflow_action` is for V1:
+for a V2 run it answers 409 with the code `not_for_v2` and names what to do instead.
 `get_workflow_run({runId})` returns the dashboard's run detail, including the binding,
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
 For [compact status and queue controls](#workflow-check-controls-preview), use
@@ -3002,6 +3004,30 @@ Each waiting or blocked action also carries the sentence behind its chip, and it
 under **Session actions** - separate from the **Review worklist**, which is about what the run
 decided rather than what it did. The card names the snapshot the version froze, what the action
 required, and a bounded preview of the exact instruction that was sent.
+
+### How much is running
+
+With **Workflows in the top bar** (`top-bar-workflows`) on in **Settings > Feature flags**, the top
+bar shows **N in workflows** beside **working**. N is how many workflow runs have something running
+at this moment. A run counts once, however many reviewers it has. It counts while any of these runs:
+
+- a Persona, or Local Inspector;
+- a Command, CodeRabbit among them;
+- the copy or capture of the work, before the round's first reviewer.
+
+What waits for a free slot, or for a retry, is not running. The figure leaves it out, and its tooltip
+says how much of it there is, with how many reviewers and Commands are running. When nothing runs the
+figure is gone, also while something still waits.
+
+The session's own turn is never in this figure, and neither is a session action, which is that turn.
+A session that works while its own workflow runs adds one to **working**, and its run adds one here.
+
+Click the figure to open Runs on **Running**. A run that is still capturing its evidence has a state
+of its own, so it is under **All**. **Settings > Display > Top bar** hides the figure.
+
+Each engine works out what its runs have at work and sends it with the run's live summary
+(`WorkflowRunSummary.activity`). The dashboard only adds that up, so runs on both engines count the
+same way. Nothing about it is stored.
 
 ### The review worklist
 

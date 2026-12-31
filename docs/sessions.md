@@ -826,6 +826,8 @@ workflow before stopping the SDK. Discovery must prove the same native conversat
 checkout and launch resource before their ownership moves together to the terminal.
 The task stays running, existing workflow versions and runs stay pinned, and staged and
 frozen evidence stay with the same review. Merely opening a terminal does not prove transfer.
+A [Workflows V2](workflows-v2.md#a-session-that-moves) run moves with its session too, together with
+its open card and any message that hasn't arrived yet.
 
 The permission mode crosses with it, where the harness has one - Pi does not, so nothing
 rides along on its resume. An embedded session's mode lives in the driver's own options -
@@ -1103,7 +1105,8 @@ but disabled, with the reason on it, when:
 The priority session is not offered Hibernate at all, and the route refuses it: end priority
 first. A session whose workflow run is still in progress is refused too, and the menu says so
 before you click. An armed workflow
-that has not started a run is kept: it is still attached when the task resumes.
+that has not started a run is kept: it is still attached when the task resumes. Both hold for V1
+and [V2](workflows-v2.md) workflows.
 
 **What Hibernate does.** The task is recorded as hibernated and unbound from its session first.
 Then the agent is stopped, after lifting its pause if it had one. An Agent SDK session is stopped
@@ -2501,6 +2504,8 @@ round is judged against the new intent and every judge runs again. A change made
 does not, so the run is shown behind the current version, with **Apply to this run** to apply
 it, and **Open run** goes to the run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
+A [Workflows V2](workflows-v2.md) run has no such button: it reads the intent when a round starts, so
+every change applies from its next round. The tab says so, and so does an intent card of its session.
 
 #### Intent cards
 

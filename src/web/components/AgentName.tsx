@@ -4,13 +4,13 @@ import { voiceButtonActions } from "../lib/voice-inbox.ts";
 import type { DIALOG_DEFAULT_KEEP_OPEN } from "../lib/dialog-default.ts";
 import { quotedReferenceName } from "@shared/voice-names.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
-import { VoiceHintsContext, type AgentNameView } from "../lib/agent-names.ts";
+import { VoiceHintsContext, WakeWordHintContext, type AgentNameView } from "../lib/agent-names.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { CallSignMark } from "./layouts/CallSignMark.tsx";
 
 /** Keep the command's quotation marks around the phrase only when its name is ordinary. */
-export function hintExample(name: HintName, template: string) {
-  const { phrase, quoteCommand } = spokenHintExample(name, template);
+export function hintExample(name: HintName, template: string, wakeWord?: string) {
+  const { phrase, quoteCommand } = spokenHintExample(name, template, wakeWord);
   return quoteCommand ? <q>{phrase}</q> : phrase;
 }
 
@@ -72,9 +72,10 @@ export function SpokenHint({
   cardOpen?: boolean;
 }): React.JSX.Element | null {
   const on = useContext(VoiceHintsContext);
+  const wakeWord = useContext(WakeWordHintContext);
   if (!on) return null;
-  const text = spokenHintText(inboxAction(action), name, cardOpen);
-  return text ? <span className="spoken-hint" data-spoken-action={action}>{command ? <>Say {hintExample(name, command)} {instruction}</> : text}</span> : null;
+  const text = spokenHintText(inboxAction(action), name, cardOpen, wakeWord);
+  return text ? <span className="spoken-hint" data-spoken-action={action}>{command ? <>Say {hintExample(name, command, wakeWord)} {instruction}</> : text}</span> : null;
 }
 
 /**

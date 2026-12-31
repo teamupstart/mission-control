@@ -17,7 +17,7 @@ import type { HeardCaptureMode } from "./voice-heard-log.ts";
 import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
-import { VOICE_WAKE_WORD_DEFAULT, WakeWordSchema } from "./voice-wake-word.ts";
+import { VOICE_WAKE_WORD_DEFAULT, WakeWordSchema, withWakeWord } from "./voice-wake-word.ts";
 import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
 import { VOICE_FOCUS_PRIORITIES } from "./voice-focus-runtime.ts";
 import { VOICE_RESEND_RULES } from "./voice-resend.ts";
@@ -699,7 +699,12 @@ export const VOICE_HOLD_BLOCKS = ["grant", "speaker", "listener", "microphone"] 
 export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
 
 /** How to send words Recently heard kept from a hold that was not sent: the spoken resend command. */
-export const VOICE_RESEND_INSTRUCTION = "Say “send that to” and a name to resend it.";
+export const VOICE_RESEND_INSTRUCTION = voiceResendInstruction();
+
+/** The same instruction for Always-on speech, which needs the wake word while one is required. */
+export function voiceResendInstruction(wakeWord?: string): string {
+  return `Say “${withWakeWord("send that to", wakeWord)}” and a name to resend it.`;
+}
 
 /** How to try again when nothing of a hold was kept. */
 export const VOICE_SAY_IT_AGAIN = "Say it again.";
@@ -953,6 +958,16 @@ export interface VoiceState {
   pushToTalkBlocked?: VoiceHoldBlock;
   /** Saved manual mute for Always-on, including while unavailable. */
   muted?: boolean;
+  /**
+   * Present only while voice listens and speech needs the wake word. `word` is the configured word and
+   * `heard` says a phrase being spoken has had it. It never carries what was said.
+   */
+  wakeWord?: { word: string; heard: boolean };
+  /**
+   * The wake word Always-on speech needs with the saved settings, even while voice cannot listen, so a
+   * hint read while muted still works after unmuting. Absent in a conversation, which needs no word.
+   */
+  alwaysOnWakeWord?: string;
   planFormsByVoice?: boolean;
   speech: VoiceSpeechState;
   /**
@@ -1102,6 +1117,8 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.modeVersion?.source,
     state.modeVersion?.revision,
     state.muted ?? false,
+    state.wakeWord && [state.wakeWord.word, state.wakeWord.heard],
+    state.alwaysOnWakeWord,
     state.localHoldPolicy?.autoMuteDuringCalls,
     state.holdLimitMs,
     state.pushToTalkSession,

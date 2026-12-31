@@ -11,7 +11,6 @@ import { terminalResourceIds } from "@shared/pane.ts";
 import type { PauseState } from "@shared/pause.ts";
 import type { Session, Task } from "@shared/types.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
-import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { kill } from "../actions.ts";
 import { sessionLabel, spawnManagedResume } from "../dispatcher.ts";
 import { listProcesses } from "../discovery/processes.ts";
@@ -209,10 +208,6 @@ export class HibernationManager {
     }
     if (this.openWorkflowRun(session)) {
       return { ok: false, status: 409, error: HIBERNATE_OPEN_RUN_REFUSAL };
-    }
-    const asleep = v2DoorClosed("sleep");
-    if (asleep && this.workflowRouter?.move.pinned(noteKeyFor(session)).some((binding) => binding.engine === "v2")) {
-      return { ok: false, status: 409, error: asleep };
     }
     if (session.runtime === "sdk" && !this.supervisor?.handleFor(session.id)) {
       return { ok: false, status: 409, error: "Its agent is not running in this Mission Control." };

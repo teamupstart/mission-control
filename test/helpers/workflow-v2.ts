@@ -70,6 +70,8 @@ export interface V2FixtureOptions {
   parts?: WorkflowsV2Options["parts"];
   /** How many Commands run at once. */
   atOnce?: number;
+  /** Mission Control runs the session itself, so it can go on in a terminal. */
+  embedded?: boolean;
   /** Go on with the database, session and repository of a daemon that was another process. */
   resume?: { id: string; repo: string };
   /** Use the real judge, with whatever `parts` leaves out. */
@@ -127,8 +129,11 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
     syntheticId: `s-${id}`, agent: "claude", name: `work-${id}`, nameSource: "process", cwd: repo, gitBranch: "main",
     gitRoot: repo, repoRoot: repo, pid: 4_000, tty: `ttys-${id}`, terminals: [], startedAt: 1, agentSessionId: `native-${id}`, ...over,
   } as DiscoveredSession);
-  registry.applyDiscovery([discovered()]);
-  const session = registry.getSession(`s-${id}`)!;
+  if (options.embedded) {
+    registry.registerSdkSession({ id: `sdk:${id}`, agent: "claude", name: `work-${id}`, cwd: repo });
+    registry.applyDriverEvent(`sdk:${id}`, { kind: "bound", agentSessionId: `native-${id}`, transcriptPath: null, modelId: null, pid: null });
+  } else registry.applyDiscovery([discovered()]);
+  const session = registry.getSession(options.embedded ? `sdk:${id}` : `s-${id}`)!;
 
   const publish = (stages: GraphMember[][], name = `Reviews ${id}`) => {
     const workflowId = `w-${randomUUID()}`;
@@ -217,11 +222,23 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   let v2 = start();
 
   const resolve = createReviewResolver(registry, reviews, null, () => null, null, (...answer) => v2.run.resolveCard(...answer));
-  const live = () => registry.getSession(session.id)!;
-  const hook = (event: string, prompt?: string): void => registry.applyHook({
-    agent: "claude", event, sessionId: `native-${id}`, cwd: repo, transcriptPath: null, env: {},
-    ...(prompt === undefined ? {} : { prompt }),
-  } as Parameters<typeof registry.applyHook>[0]);
+  /** The session, or the one its conversation goes on in. */
+  const live = () => {
+    const first = registry.getSession(session.id);
+    return first && first.state !== "exited" ? first
+      : registry.sessionList().find((other) => other.agentSessionId === `native-${id}` && other.state !== "exited") ?? first!;
+  };
+  const hook = (event: string, prompt?: string): void => {
+    if (live()?.runtime === "sdk") {
+      if (event === "Stop") registry.applyDriverEvent(live().id, { kind: "turn_done", usage: null });
+      return registry.applyDriverEvent(live().id, { kind: "state", state: event === "Stop" ? "idle" : "working", activity: null });
+    }
+    const pane = live()?.terminals.find((terminal) => terminal.kind === "multiplexer")?.paneId;
+    registry.applyHook({
+      agent: "claude", event, sessionId: `native-${id}`, cwd: repo, transcriptPath: null, env: pane ? { tmuxPane: pane } : {},
+      ...(prompt === undefined ? {} : { prompt }),
+    } as Parameters<typeof registry.applyHook>[0]);
+  };
   hook("Stop");
 
   const command = () => v2.run.deps.members.command as unknown as { settled(): Promise<void> };

@@ -115,8 +115,10 @@ export interface ReplacementTaskRequest {
 export interface EnsembleWorkflowHandoffDeps {
   /** Read only. A held reservation must never be resumed by a background wake. */
   acceptedReceipt(bindingId: string, sourceKey: string, expectedHeadSha: string): { runId: string; submissionId: string } | null;
-  /** Release only an unsubmitted Live claim when its operator explicitly skips it. */
-  skipPending(bindingId: string | null, sourceKey: string): FinalizeStepResult;
+  /** Whether this claim is released on a skip whatever its delivery, because its workflow would review the session by itself. */
+  alwaysReleased(bindingId: string | null, workflowVersionId: string): boolean;
+  /** Release only an unsubmitted claim when its operator explicitly skips it. */
+  skipPending(bindingId: string | null, sourceKey: string, workflowVersionId?: string): FinalizeStepResult;
   ensureBinding(input: {
     sessionId: string;
     workflowVersionId: string;
@@ -132,6 +134,8 @@ export interface EnsembleWorkflowHandoffDeps {
     resultId: string;
     expectedHeadSha: string;
     retryFailedCapture?: boolean;
+    /** What the workflow's first round is told about the work. */
+    summary?: string;
   }): Promise<
     | { ok: true; runId: string; submissionId: string }
     | { ok: false; reason: "mismatch" | "stale_capture" | "conflict" | "unavailable" | "other"; detail: string }
@@ -1184,9 +1188,9 @@ export class EnsembleEngine {
       if (!state) return { ok: false, detail: "no such runnable ensemble" };
       if (state.run.status !== "finalizing") return { ok: false, detail: `run is ${state.run.status}, not finalizing` };
       if (skipWorkflowHandoff && state.run.workflowHandoff && state.run.workflowHandoff.state !== "submitted") {
-        const { deliveryMode, bindingId, sourceKey } = state.run.workflowHandoff;
-        if (deliveryMode === "live" && sourceKey) {
-          const released = this.finalize?.workflow?.skipPending(bindingId, sourceKey);
+        const { deliveryMode, bindingId, sourceKey, workflowVersionId } = state.run.workflowHandoff;
+        if (sourceKey && (deliveryMode === "live" || this.finalize?.workflow?.alwaysReleased(bindingId, workflowVersionId))) {
+          const released = this.finalize?.workflow?.skipPending(bindingId, sourceKey, workflowVersionId);
           if (!released?.ok) return { ok: false, detail: released?.detail ?? "Cannot verify the pending workflow handoff." };
         }
         this.store.setWorkflowHandoff(
@@ -2952,7 +2956,7 @@ export class EnsembleEngine {
     const handoff = run.workflowHandoff;
     const handoffActive = handoff !== null && handoff.state !== "skipped";
     if (handoffActive && handoff!.state !== "submitted") {
-      const result = await this.runWorkflowHandoff(state, handoff!, ready.sessionId, snapshotSha, ref, plan.winnerArtifactId);
+      const result = await this.runWorkflowHandoff(state, handoff!, ready.sessionId, snapshotSha, ref, winnerArtifact);
       if (!result.ok) return this.parkFinalize(run.id, stageAttempt.id, progress, result.detail ?? "the workflow handoff is blocked");
     } else if (!handoffActive) {
       // Skip preserves any edits made during a Live handoff. Recheck the selected
@@ -3345,9 +3349,10 @@ export class EnsembleEngine {
     sessionId: string | null,
     snapshotSha: string,
     ref: string,
-    resultId: string,
+    winnerArtifact: EnsembleArtifact,
   ): Promise<{ ok: boolean; detail?: string }> {
     const deps = this.finalize!;
+    const resultId = winnerArtifact.id;
     const now = this.now();
     const explicitRetry = retryHandoffBindingId !== undefined && retryHandoffBindingId === handoff.bindingId;
     const sourceKey = externalSourceKey({ kind: "ensemble", sourceId: run.id, resultId }, handoff.workflowVersionId);
@@ -3398,6 +3403,7 @@ export class EnsembleEngine {
     }
     const submitted = await deps.workflow.submit({
       bindingId, winnerSessionId: sessionId, sourceId: run.id, resultId, expectedHeadSha: snapshotSha, retryFailedCapture,
+      summary: handoffSummary(run, winnerArtifact),
     });
     if (!submitted.ok) {
       if (submitted.reason === "stale_capture" || (handoff.deliveryMode === "live" && submitted.reason === "unavailable")
@@ -3888,6 +3894,16 @@ function parseFinalizationProgress(output: EnsembleJson): EnsembleFinalizationPr
 }
 
 /** A member's reported summary out of an artifact's metadata, for the continuation prompt. */
+/** The chosen work as a workflow's first round is told about it. */
+function handoffSummary(run: RunnableEnsembleRun, winnerArtifact: EnsembleArtifact): string {
+  const reported = readReportedSummary(winnerArtifact.metadata);
+  return [
+    `The ensemble "${run.title}" compared several results and chose this one.`,
+    ...(reported ? [`What the session said about it:\n${reported}`] : []),
+    `What the ensemble was asked for:\n${run.intent}`,
+  ].join("\n\n");
+}
+
 function readReportedSummary(metadata: EnsembleJson): string | null {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
   const reported = metadata.reported;

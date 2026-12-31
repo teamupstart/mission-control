@@ -1136,10 +1136,19 @@ export class VoiceStateStore {
    * phrase released from a held key never asks.
    */
   wakeWordGate(phrase: "speaking" | "finished" = "speaking"): string | undefined {
+    const word = this.conversation?.current ? undefined : this.alwaysOnWakeWord();
+    return word !== undefined && (phrase === "finished" || this.state().mode === "listening") ? word : undefined;
+  }
+
+  /**
+   * The wake word an Always-on phrase needs with these settings, whatever voice is doing now, otherwise
+   * undefined. For hints and typed voice practice, which must read the same while voice cannot listen.
+   * Whether speech is gated is `wakeWordGate`.
+   */
+  alwaysOnWakeWord(): string | undefined {
     const config = this.deps.config();
-    const required = this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_WAKE_WORD_FLAG) && config.wakeWordRequired &&
-      config.listeningMode === "always-on" && !this.conversation?.current;
-    return required && (phrase === "finished" || this.state().mode === "listening") ? config.wakeWord : undefined;
+    return this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_WAKE_WORD_FLAG) && config.wakeWordRequired &&
+      config.listeningMode === "always-on" ? config.wakeWord : undefined;
   }
 
   private readonly wakePhrases = new WakePhrases();
@@ -1160,12 +1169,20 @@ export class VoiceStateStore {
     const match = matchWakeWord(text, [], wakeWord);
     if (match.kind !== "heard" && known === undefined) return undefined;
     const words = match.kind === "heard" ? match.text : text;
-    this.wakePhrases.open(phrase, words);
+    this.changeWakePhrases(now => this.wakePhrases.open(phrase, words, now));
     return words;
   }
 
+  /** Publish when a change to the open phrases turns the indicator's `wakeWord.heard` on or off. */
+  private changeWakePhrases(change: (now: number) => void) {
+    const now = this.deps.now();
+    const before = this.wakePhrases.heardUntil(now) !== null;
+    change(now);
+    if (before !== (this.wakePhrases.heardUntil(now) !== null)) this.publish();
+  }
+
   finishWakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number) {
-    this.wakePhrases.finish(this.wakePhrase(owner, submitted, onsetUs));
+    this.changeWakePhrases(() => this.wakePhrases.finish(this.wakePhrase(owner, submitted, onsetUs)));
   }
 
   /**
@@ -1175,6 +1192,7 @@ export class VoiceStateStore {
   private wokenSample(wakeWord: string, owner: string, revision: string | undefined, sample: TranscriptSample, cut: boolean): TranscriptSample | undefined {
     if (sample.phase === "ready") return;
     const known = this.hearWakeWord(wakeWord, owner, revision, sample.onset);
+    if (known !== undefined) this.changeWakePhrases(now => this.wakePhrases.keep(this.wakePhrase(owner, revision, sample.onset), now));
     if (sample.phase === "audio") return known === undefined ? undefined : sample;
     if (cut) return known === undefined ? undefined : sample;
     const text = this.hearWakeWord(wakeWord, owner, revision, sample.onset, sample.text);
@@ -2559,6 +2577,7 @@ export class VoiceStateStore {
     } else if (preview?.phase && (!config.showTranscript || (preview.expiresAt && now >= preview.expiresAt))) {
       preview.hide();
     }
+    const wakeWord = this.conversation?.current ? undefined : this.alwaysOnWakeWord();
     const state: VoiceState = {
       ...(this.preview?.phase && { transcript: { style: config.transcriptStyle, corner: config.transcriptCorner,
         phase: this.preview.phase, text: transcriptTail(this.preview.text, config.transcriptWords) } }),
@@ -2576,6 +2595,8 @@ export class VoiceStateStore {
       }),
       muted: config.muted,
       mode,
+      ...(mode === "listening" && wakeWord !== undefined && { wakeWord: { word: wakeWord, heard: this.wakePhrases.heardUntil(now) !== null } }),
+      ...(wakeWord !== undefined && { alwaysOnWakeWord: wakeWord }),
       speech: { ...resolved, job, overlaySettingsRevision: this.overlaySettingsRevision, ...(overlay && { overlay }),
         lastAudition: manager.lastAudition, catalog, model },
       modeVersion: { source: this.source, revision: this.modeRevision },
@@ -2614,7 +2635,7 @@ export class VoiceStateStore {
     const config = this.deps.config();
     const captureSeconds = longCapture ? (holdLimitMs !== undefined ? config.captureSeconds : 60) : undefined;
     return { mode, roster, backend, holdLimitMs, captureSeconds, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
-      separatorWord: config.separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG),
+      separatorWord: config.separatorWord, wakeWord: this.alwaysOnWakeWord(), prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG),
       cardFill: this.deps.enabled(VOICE_CARD_FILL_FLAG),
       focusBringsForward: config.focusBringsForward };
   }
@@ -3144,6 +3165,7 @@ export class VoiceStateStore {
     this.conversation = undefined;
     for (const check of this.onsetChecks.values()) check.finish(false);
     this.preview = undefined;
+    this.wakePhrases.clear();
     this.recorder = undefined;
     this.hotkeyTrial = undefined;
     if (this.manager) this.manager.dispose();
@@ -3216,6 +3238,7 @@ export class VoiceStateStore {
       this.hello ? this.hello.at + VOICE_HELLO_LAPSE_MS : null,
       this.refused ? this.refused.at + VOICE_HELLO_LAPSE_MS : null,
       this.report ? this.report.at + VOICE_SHELL_REPORT_LAPSE_MS : null,
+      state.wakeWord?.heard ? this.wakePhrases.heardUntil(now) : null,
     ].filter((at): at is number => at != null && at > now);
     if (this.preview?.expiresAt) lapses.push(Math.max(now, this.preview.expiresAt));
     const press = this.preview?.directPress ?? (state.mode === "push-to-talk" ? this.report?.keyChangedHostUs : null);

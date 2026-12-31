@@ -184,6 +184,31 @@ test("a mission's after-work Workflow is chosen in the editor and shown on its d
   await shoot(dashboard, "03-detail-armed", dashboard.getByText(`${WORKFLOW_NAME} · v1`).first());
 });
 
+test("a Workflow that doesn't exist is refused beside After work, and the mission keeps its own", async ({ dashboard, daemon }) => {
+  const workflowId = await publishDefaultWorkflow(daemon);
+  const mission = await seedMission(daemon, "Nightly sweep");
+  await dashboard.getByRole("button", { name: "Recurring missions" }).click();
+  await dashboard.getByRole("button", { name: "Nightly sweep", exact: false }).first().click();
+  await dashboard.getByRole("button", { name: "Edit" }).first().click();
+  const afterWork = dashboard.getByRole("combobox", { name: AFTER_WORK });
+  await afterWork.selectOption({ label: `${WORKFLOW_NAME} · v1` });
+
+  // The picker only offers Workflows there are, so the id is changed on its way to the daemon.
+  await dashboard.route("**/api/schedules/**", (route) => {
+    const body = route.request().postData();
+    return body?.includes(workflowId) ? route.continue({ postData: body.replaceAll(workflowId, "v2-gone") }) : route.continue();
+  });
+  await dashboard.getByRole("button", { name: "Save & enable" }).click();
+  const refusal = dashboard.getByText("There is no workflow with this id. Choose one from the Library, or None.");
+  await expect(refusal).toBeVisible();
+  await shoot(dashboard, "04-unknown-workflow", refusal);
+  expect(await storedWorkflowId(daemon, mission.id)).toBe(null);
+
+  await dashboard.unroute("**/api/schedules/**");
+  await dashboard.getByRole("button", { name: "Save & enable" }).click();
+  await expect.poll(() => storedWorkflowId(daemon, mission.id)).toBe(workflowId);
+});
+
 test("a new mission offers the published Workflows and rests on none of them", async ({
   dashboard,
   daemon,

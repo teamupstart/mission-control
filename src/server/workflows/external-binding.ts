@@ -95,13 +95,18 @@ function segment(label: string, value: string): string {
   return value;
 }
 
+// Both engines' built-in ids. V2's differ only in their prefix, which nothing here can import.
+const V2_BUILTIN_PREFIX = "builtin-workflow-v2:";
+
 // Only the final field can be a built-in id. Its fixed prefix contains a colon,
 // but the three preceding fields and the slug still cannot contain a separator.
 function versionSegment(id: string): string {
-  const builtin = parseBuiltinWorkflowVersionId(id);
+  const v2 = id.startsWith(V2_BUILTIN_PREFIX);
+  const known = v2 ? BUILTIN_WORKFLOW_ID_PREFIX + id.slice(V2_BUILTIN_PREFIX.length) : id;
+  const builtin = parseBuiltinWorkflowVersionId(known);
   if (builtin && id.length <= WORKFLOW_LIMITS.externalSourceSegment) {
     const slug = segment("workflow slug", builtin.workflowId.slice(BUILTIN_WORKFLOW_ID_PREFIX.length));
-    if (builtinWorkflowVersionId(slug, builtin.version) === id) return id;
+    if (builtinWorkflowVersionId(slug, builtin.version) === known) return id;
   }
   return segment("workflow version id", id);
 }

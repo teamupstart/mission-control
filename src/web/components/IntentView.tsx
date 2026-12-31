@@ -10,6 +10,7 @@ import {
 import { lineDiff } from "@shared/line-diff.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
 import type { SessionGoal } from "@shared/types.ts";
+import { workflowNameOf } from "@shared/workflow-v2/label.ts";
 
 import { api, INTENT_REQUEST_TIMEOUT_MS } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
@@ -406,7 +407,7 @@ function IntentDocument({
 /**
  * The conversation's live workflow runs and the intent version each reviews (phase 3). A change you
  * click reaches every run at its next round; one applied without your click leaves the run behind,
- * and **Apply to this run** adopts it then. The decisions a run's snapshot holds are shown read-only.
+ * and **Apply to this run** adopts it then. A V2 run reads the intent as each round starts. The decisions a run's snapshot holds are shown read-only.
  */
 function IntentRuns({
   sessionId,
@@ -488,6 +489,9 @@ function IntentRuns({
 
 /** What one run banner says about the intent its next round is judged against. */
 function intentRunSentence(run: SessionIntentRun): string {
+  if (run.engine === "v2") {
+    return `${workflowNameOf({ id: run.runId, workflowName: run.workflowName })} reads the intent when a round starts, so a change applies from its next round.`;
+  }
   const name = run.workflowName;
   if (run.intentState === "unreadable") {
     return `${name}'s frozen intent cannot be read, so it is not reviewing the current intent and cannot adopt it. Start a new run.`;

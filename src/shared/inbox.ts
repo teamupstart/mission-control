@@ -5,6 +5,7 @@
 // daemon, the dashboard and a later voice layer read one declaration rather than three copies.
 
 import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
+import { withWakeWord } from "./voice-wake-word.ts";
 
 /**
  * Why an inbox control has no spoken form. A control that only moves you somewhere else, only
@@ -191,9 +192,14 @@ export function inboxAction(id: InboxActionId): InboxActionSpec {
 
 export type HintName = string | SpokenNameIdentity;
 
-export function spokenHintExample(name: HintName, template: string) {
+/**
+ * `wakeWord` is the word Always-on speech needs now, if any. Only a phrase that names an agent takes it:
+ * “reply” and an unnamed answer go to the focused card without it.
+ */
+export function spokenHintExample(name: HintName, template: string, wakeWord?: string) {
   const label = typeof name === "string" ? name : spokenNameLabel(name);
-  const phrase = template.replaceAll("{name}", () => label);
+  const names = template.includes("{name}") && name !== "reply";
+  const phrase = withWakeWord(template.replaceAll("{name}", () => label), names ? wakeWord : undefined);
   return { phrase, quoteCommand: typeof name === "string" || !name.isReferenceName };
 }
 
@@ -201,9 +207,9 @@ export function spokenHintExample(name: HintName, template: string) {
  * The hint a card prints beside a control: its spoken form with the agent's name filled in,
  * and the open-card form after it when there is one. Null for a click-only action.
  */
-export function spokenHintText(action: InboxActionSpec, name: HintName, cardOpen = false): string | null {
+export function spokenHintText(action: InboxActionSpec, name: HintName, cardOpen = false, wakeWord?: string): string | null {
   if (!action.spoken) return null;
-  const { phrase, quoteCommand } = spokenHintExample(name, action.spoken.named);
+  const { phrase, quoteCommand } = spokenHintExample(name, action.spoken.named, wakeWord);
   const named = quoteCommand ? `"${phrase}"` : phrase;
   return cardOpen && action.spoken.whileOpen ? `${named} or "${action.spoken.whileOpen}"` : named;
 }

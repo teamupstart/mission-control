@@ -115,6 +115,7 @@ const {
   openDb,
   retargetInspectorPrCheckout,
   updateInspectorPr,
+  loadInspectorComments,
   upsertInspectorComment,
 } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -7292,4 +7293,30 @@ test("too large for the Inspector blocks until a waiver for the current open hea
   assert.equal(getInspectorPr(key)?.headSha, null);
   assert.equal(store.listEvents(ids.run).filter(e => e.kind === "inspector_gate_waived").length, 1);
   assert.ok(!store.listEvents(ids.run).some(e => e.kind === "inspector_gate_clean"));
+});
+
+test("a serial reply block requires a confirmed head waiver and never answers the thread", async t => {
+  const seeded = await seed({ head: "a".repeat(40), reobservePullRequest: async () => ({ ok: true, state: "OPEN" }) });
+  const { manager, store, ids, key, head } = seeded;
+  t.after(() => manager.stop());
+  const now = Date.now();
+  const finding: InspectorComment = {
+    id: "reply-waiver", prKey: key, fingerprint: "reply-question", path: "src/file.ts",
+    line: 1, title: "Unresolved", body: "Question still open", severity: "major", round: 1,
+    status: "open", replies: 0, answeredCommentId: null, createdAt: now, updatedAt: now,
+  };
+  upsertInspectorComment(finding);
+  updateInspectorPr(key, { observedHeadSha: head, observedState: "OPEN", observedAt: now, lastAttemptSha: head,
+    lastError: "Inspector could not complete a reply from the entire diff.", lastFailKind: "too-large",
+    geminiSerial: true, failCount: 1, nextAttemptAt: null }, now);
+  signal(seeded, head, now);
+  await waitFor(() => store.getRun(ids.run)?.currentPhase === "inspector_review_too_large", "expected a reply block");
+  assert.equal((await manager.waiveInspector(ids.run, "pending", key, head)).ok, false);
+  upsertInspectorComment({ ...finding, status: "resolved" });
+  assert.equal((await manager.waiveInspector(ids.run, "wrong", key, "b".repeat(40))).ok, false);
+  assert.equal(store.getRun(ids.run)?.status, "blocked");
+  assert.ok((await manager.waiveInspector(ids.run, "confirmed", key, head)).ok);
+  assert.equal(store.runSummary(ids.run)?.gate, "waived");
+  assert.equal(loadInspectorComments(key)[0]!.answeredCommentId, null);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
 });

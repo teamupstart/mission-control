@@ -82,3 +82,25 @@ test("a spoken selection names the selected agent without marking the selection 
   assert.match(html, /<strong>Will<\/strong>/);
   assert.match(html, /spoken selection/);
 });
+
+for (const id of VOICE_INDICATOR_IDS) {
+  test(id + " waits for the configured wake word, then lights up when it is heard", () => {
+    const draw = (wakeWord?: { word: string; heard: boolean }, mode: "listening" | "muted" = "listening") =>
+      renderToStaticMarkup(createElement(VoiceIndicatorButton, { id, mode, onClick() {}, ...(wakeWord && { wakeWord }) }));
+    for (const word of ["Houston", "Jupiter"]) {
+      const waiting = draw({ word, heard: false });
+      assert.ok(waiting.includes(`>Waiting for &quot;${word}&quot;<`));
+      assert.ok(waiting.includes(`aria-label="Voice: waiting for &quot;${word}&quot;. Mute"`));
+      assert.ok(waiting.includes(`Say &quot;${word}&quot;, a name, then your message. Click to mute.`));
+      assert.match(waiting, /vi-wake-waiting/u);
+      const heard = draw({ word, heard: true });
+      assert.ok(heard.includes(">Listening<"));
+      assert.ok(heard.includes('aria-label="Voice: listening. Mute"'));
+      assert.match(heard, /vi-wake-heard/u);
+      assert.doesNotMatch(heard, new RegExp(`${word}|a name, then|vi-hint`, "u"), "no hint once the word is heard");
+      assert.doesNotMatch(waiting + heard, /aria-live|role="status"/u, "a change is not announced");
+    }
+    assert.equal(draw({ word: "Houston", heard: true }, "muted"), draw(undefined, "muted"), "only listening waits for the word");
+    assert.doesNotMatch(draw(), /vi-wake/u);
+  });
+}

@@ -31,8 +31,9 @@ the pushed commit. Preserve existing unmanaged tracked layouts when explicitly e
 Saving does not approve or publish a plan. Repository and mixed code-and-plan work keep the
 commit/push-before-scheduling contract and the planning-session merge prerequisite. Local plan-only
 work instead uses the exact approval and artifact prerequisite below. Register current saved Markdown and applicable phase
-context through `submit_workflow_evidence` before workflow handoff, or attach it to `submit_work`
-when that is the tool your launch text names.
+context through `submit_workflow_evidence` before workflow handoff. When your launch text names
+`submit_work`, Mission Control attaches the saved Markdown of a local plan itself; attach a
+repository plan's Markdown to `submit_work` yourself.
 
 ## Establish the source of truth
 
@@ -346,9 +347,9 @@ graph.
 
 For local plan-only work, first refresh `get_plan_publication_context`. A compatible workflow
 owns validation: register the exact complete Markdown bundle through `submit_workflow_evidence`,
-or attach it to `submit_work` when that is the tool your launch text names, then report
-completion and yield. Automatic bindings start through Foreman; Manual bindings wait for
-submission. The daemon publishes only after the exact approved revision passes that binding's
+then report completion and yield. Automatic bindings start through Foreman; Manual bindings wait for
+submission. When your launch text names `submit_work`, call that instead and end your turn: it
+starts the review, and Mission Control attaches the saved Markdown itself. The daemon publishes only after the exact approved revision passes that binding's
 submission, then completes through normal task cleanup. No empty PR is required. Paused,
 failed, superseded or missing validation never becomes permission to publish unbound.
 With `owner: "skill"`, call `publish_plan({repoSlot, planId, revision})` after approval and

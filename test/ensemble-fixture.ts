@@ -249,6 +249,7 @@ export function locatorSnapshotSha(locator: EnsembleJson): string | null {
 /** A fake Workflow handoff boundary a test drives and inspects. Defaults make a handoff succeed. */
 export class FakeWorkflow implements EnsembleWorkflowHandoffDeps {
   acceptedReceipt() { return null; }
+  alwaysReleased() { return false; }
   readonly skipped: Array<string | null> = [];
   skipPending(bindingId: string | null) {
     this.skipped.push(bindingId);

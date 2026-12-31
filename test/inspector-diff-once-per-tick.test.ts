@@ -139,7 +139,7 @@ if (args[0] === "api" && args[1] === "user") {
       repository: {
         pullRequest: {
           state: Number(number) === state.closedPr ? "CLOSED" : "OPEN",
-          headRefOid: state.headSha,
+          headRefOid: state.pushedHead && state.diffCalls ? state.pushedHead : state.headSha,
           baseRefName: "main",
           repository: { defaultBranchRef: { name: "main" } },
           isDraft: false,
@@ -214,6 +214,7 @@ interface FakeThread {
 
 interface FakeGithubState {
   headSha: string;
+  pushedHead?: string;
   threadsByPr: Record<number, FakeThread[]>;
   closedPr?: number;
   resolutionSucceeds?: boolean;
@@ -806,7 +807,7 @@ test("empty Inspector replies retry once per attempt, count once, log safely and
   assert.equal(success.round, 1);
 });
 
-for (const scenario of ["review all chunks", "block failed synthesis", "back off on quota and retry only serial review"]) {
+for (const scenario of ["review all chunks and reuse serial mode after restart and pushes", "block failed synthesis", "back off on quota and retry only serial review"]) {
   test(`large Gemini review after three empty attempts: ${scenario}`, async t => {
     const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
     applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
@@ -851,7 +852,7 @@ for (const scenario of ["review all chunks", "block failed synthesis", "back off
     assert.ok(parts.length >= 2);
     assert.equal(parts.filter(p => p.includes("DIFF_TAIL_MARKER")).length, 1);
     assert.ok(all.some(p => p.includes("## Cross-file synthesis")));
-    const decision = logs.mock.calls.map(c => c.arguments.join(" ")).find(line => line.includes(key))!;
+    const decision = logs.mock.calls.map(c => c.arguments.join(" ")).find(line => line.includes(key) && line.includes("serial Gemini review"))!;
     assert.ok(decision.includes(`promptBytes=${Buffer.byteLength(all.find(p => Buffer.byteLength(p) > 150000)!)} chunks=${parts.length}`));
     assert.doesNotMatch(decision, /DIFF_TAIL_MARKER|NOTES.md|summary/);
     if (quotaDuringSynthesis) {
@@ -896,6 +897,120 @@ for (const scenario of ["review all chunks", "block failed synthesis", "back off
       assert.equal(result.headSha, "large");
       assert.equal(result.reviewComplete, true);
       assert.equal(result.round, 1);
+      closeDb();
+      openDb();
+      writeGithubState({ ...readGithubState(), headSha: "second", diffBytes: 280000 });
+      const second = await sweep();
+      assert.equal(second.headSha, "second");
+      assert.equal(second.round, 2);
+      assert.equal(prompts().filter(p => Buffer.byteLength(p) > 150000).length, 6);
+      setInspectorConfig({ mode: "live" });
+      writeGithubState({ ...readGithubState(), headSha: "third", threadsByPr: { 52: [seedThread(key, 0, "Why?")] } });
+      assert.equal((await sweep()).headSha, "third");
+      assert.deepEqual(readGithubState().actions, ["replied to comment 202"]);
+      assert.equal(prompts().filter(p => Buffer.byteLength(p) > 128000).length, 6);
+    }
+  });
+}
+
+for (const scenario of ["empty", "parse", "review parse", "failed section", "failed draft", "push during reply", "small", "quota", "truncated"]) {
+  test(`Gemini diff recovery: ${scenario}`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
+    process.env.MISSION_AGY_BIN = fileURLToPath(new URL("../e2e/fixtures/fake-agy.mjs", import.meta.url));
+    const record = tempDir("agy-reply-");
+    process.env.MC_E2E_RECORD_DIR = record;
+    const state = join(record, "fake-agy-state.json");
+    writeFileSync(state, JSON.stringify({ inspectorEmptyAboveBytes: 128000,
+      inspectorMalformedLarge: scenario.includes("parse"), failReplySection: scenario === "failed section",
+      failSynthesis: scenario === "failed draft", quotaDuringSynthesis: scenario === "quota" }));
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const logs = t.mock.method(console, "info", () => {});
+    const reviewOnly = scenario === "review parse";
+    setInspectorConfig({ mode: reviewOnly ? "dry-run" : "live", runner: "gemini", model: "gemini-4-neon", effort: "medium" });
+    const key = adopt(53);
+    writeGithubState({ headSha: "first", threadsByPr: { 53: reviewOnly ? [] : [seedThread(key, 0, "Private question")] },
+      pushedHead: scenario === "push during reply" ? "second" : undefined,
+      diffBytes: scenario === "small" ? 0 : scenario === "truncated" ? 1200000 : 275000,
+      diffTooLarge: false, snapshots: 0, diffCalls: 0, actions: [] });
+    const sweep = async () => {
+      let finished = false;
+      const stop = startInspector(registryStub(() => { finished = true; }));
+      try { await waitFor("the Inspector sweep", () => finished); } finally { stop(); }
+      return getInspectorPr(key)!;
+    };
+    const result = await sweep();
+    assert.equal(readGithubState().diffCalls, 1);
+    const dir = join(record, "agy-acp");
+    const decisions = logs.mock.calls.map(c => c.arguments.join(" ")).filter(line => line.includes(key));
+    assert.doesNotMatch(decisions.join(" "), /Private question|DIFF_TAIL_MARKER|NOTES.md|guard still applies/);
+    if (scenario === "truncated") {
+      assert.equal(result.lastFailKind, "too-large");
+      assert.match(decisions.join(" "), /reply.*promptBytes=0 chunks=0/);
+      assert.deepEqual(readGithubState().actions, []);
+      return;
+    }
+    const prompts = () => readdirSync(dir).filter(name => name.startsWith("session_prompt-"))
+      .map(name => JSON.parse(readFileSync(join(dir, name), "utf8")).params.prompt[0].text as string);
+    const all = prompts();
+    const oversized = () => prompts().filter(p => Buffer.byteLength(p) > 128000);
+    const drafts = all.filter(p => Buffer.byteLength(p) <= 128000 && p.includes('"resolved": true | false'));
+    const sections = all.filter(p => p.includes("## Reply evidence") && p.includes("## Diff section"));
+    if (scenario === "small") {
+      assert.equal(all.length, 2);
+      assert.equal(drafts.length, 1);
+      assert.equal(sections.length, 0);
+    } else {
+      assert.equal(oversized().length, scenario.includes("parse") ? 1 : 2, "only the discovery attempt can exceed the window");
+      assert.ok(oversized().every(p => p.includes("Private question") === !reviewOnly));
+      if (!reviewOnly) {
+        assert.ok(sections.length >= 2);
+        assert.ok(sections.every(p => p.includes("Private question") && p.includes("src/example.ts")));
+        assert.match(decisions.join(" "), /reply.*promptBytes=\d+ chunks=[2-9]/);
+      }
+    }
+    if (scenario.startsWith("failed") || scenario === "quota" || scenario === "push during reply") {
+      assert.equal(drafts.length, scenario === "failed section" ? 0 : 1);
+      assert.deepEqual(readGithubState().actions, []);
+      assert.equal(loadInspectorComments(key)[0]!.answeredCommentId, null);
+      assert.equal(result.headSha, null);
+      assert.equal(result.round, 0);
+      if (scenario === "push during reply") {
+        assert.equal(result.lastError, null);
+      } else if (scenario.startsWith("failed")) {
+        assert.equal(result.lastFailKind, "too-large");
+        assert.match(result.lastError!, /reply/i);
+        assert.equal(result.nextAttemptAt, null);
+        await sweep();
+        assert.equal(prompts().length, all.length);
+        writeFileSync(state, JSON.stringify({ inspectorEmptyAboveBytes: 128000 }));
+        writeGithubState({ ...readGithubState(), headSha: "second" });
+        assert.equal((await sweep()).headSha, "second");
+        assert.equal(oversized().length, 2);
+        assert.deepEqual(readGithubState().actions, ["replied to comment 202"]);
+      } else {
+        assert.equal(result.lastFailKind, "persistent");
+        assert.match(result.lastError!, /quota/i);
+        writeFileSync(state, JSON.stringify({ inspectorEmptyAboveBytes: 128000 }));
+        updateInspectorPr(key, { nextAttemptAt: now }, now);
+        assert.equal((await sweep()).headSha, "first");
+        assert.equal(oversized().length, 2);
+      }
+      return;
+    }
+    assert.equal(result.headSha, "first");
+    assert.equal(result.round, 1);
+    assert.equal(result.lastFailKind, null);
+    if (scenario !== "small") assert.ok(all.some(p => p.includes("## Diff section") && !p.includes("Private question")));
+    if (reviewOnly) return;
+    assert.deepEqual(readGithubState().actions, ["replied to comment 202"]);
+    assert.equal(loadInspectorComments(key)[0]!.answeredCommentId, 202);
+    assert.equal(drafts.length, 1);
+    if (scenario !== "small") {
+      assert.match(drafts[0]!, /Guard examined/);
+      assert.match(drafts[0]!, /Tail examined/);
+      assert.equal(sections.filter(p => p.includes("DIFF_TAIL_MARKER")).length, 1);
     }
   });
 }

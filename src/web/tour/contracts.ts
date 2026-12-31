@@ -29,6 +29,8 @@ export type TourSide = "top" | "bottom" | "left" | "right";
 
 /** What a definition entry's description is, when its tour draws the two kinds differently. */
 export type TourStopDetailKind = "speech" | "action";
+/** When a line to say needs the wake word: always, or only when it is spoken. */
+export type TourStopDetailWake = "required" | "spoken";
 
 /** A term/definition pair rendered under a stop's copy, such as Dispatch's Kind list. */
 export interface TourStopDetail {
@@ -38,6 +40,11 @@ export interface TourStopDetail {
   kind?: TourStopDetailKind;
   /** From a trailing `<!-- mode: … -->`: the entry is shown only in this mode of its page. */
   mode?: string;
+  /**
+   * From a trailing `<!-- wake: … -->`: the line needs the wake word in front while Always-on requires
+   * one. `spoken` needs it only when said, since the operator types the same words into a box by hand.
+   */
+  wake?: TourStopDetailWake;
 }
 
 /**

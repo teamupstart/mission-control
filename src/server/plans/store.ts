@@ -2,7 +2,7 @@ import { mkdirSync, lstatSync, realpathSync, existsSync, statSync } from "node:f
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ManagedPlanPolicySchema, PlanManifestSchema, SavePlanInputSchema, PLAN_CONTENT_LIMITS, managedPlanPreview, type ManagedPlanPolicy, type PlanManifest, type SavePlanInput, type ManagedPlanRevision, type ManagedPlanCatalog } from "@shared/managed-plans.ts";
+import { ManagedPlanPolicySchema, PlanManifestSchema, SavePlanInputSchema, PLAN_CONTENT_LIMITS, managedPlanPreview, type ManagedPlanPolicy, type PlanManifest, type PlanIdentity, type SavePlanInput, type ManagedPlanRevision, type ManagedPlanCatalog } from "@shared/managed-plans.ts";
 import type { Task } from "@shared/types.ts";
 import { openDb } from "../db.ts";
 import { STATE_DIR } from "../config.ts";
@@ -173,6 +173,14 @@ export function reserveTaskPlans(task: Task): void {
 export function hasSavedPlan(taskId: string | null, sessionId: string): boolean {
   return openDb().prepare("SELECT 1 FROM managed_plan_revisions WHERE status = 'ready' AND (task_id = ? OR (task_id IS NULL AND session_id = ?)) LIMIT 1")
     .get(taskId, sessionId) !== undefined;
+}
+
+/** The current revision of every local plan this work episode has saved. */
+export function localPlansOf(authority: Pick<PlanAuthority, "sessionId" | "taskId" | "episodeId">): Array<PlanIdentity & { repoSlot: string }> {
+  const rows = openDb().prepare(`SELECT p.id, p.repo_key, p.current_revision, r.repo_slot FROM managed_plans p JOIN managed_plan_revisions r ON r.plan_id = p.id AND r.revision = p.current_revision
+    WHERE r.session_id = ? AND r.task_id IS ? AND r.episode_id IS ? AND r.status = 'ready'`).all(authority.sessionId, authority.taskId, authority.episodeId) as unknown as { id: string; repo_key: string; current_revision: number; repo_slot: string }[];
+  return rows.filter((r) => readPlanRevision(r.id, r.current_revision).manifest.policy.storage === "local")
+    .map((r) => ({ planId: r.id, repoKey: r.repo_key, revision: r.current_revision, repoSlot: r.repo_slot }));
 }
 
 export function planRecord(id: string) { return row(id); }

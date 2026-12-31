@@ -26,7 +26,7 @@ import { agentDisplayName, sessionDisplayNameInput } from "@shared/display-name.
 import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
-import { nothingAfterWakeWord, withoutOpeningWakeWord } from "@shared/voice-wake-word.ts";
+import { matchWakeWord, nothingAfterWakeWord, withoutOpeningWakeWord, withWakeWord } from "@shared/voice-wake-word.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
 import { awaitingVoiceHold, heardCaptureMode, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
 import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type VoiceDecisionResult, type VoiceQuestion } from "@shared/voice-decide.ts";
@@ -291,9 +291,10 @@ interface FocusRequest {
 
 /**
  * What became of a typed voice practice line: routed, refused because voice is off, refused
- * because it would act on a real agent's card, or refused because the voice cards are full.
+ * because it would act on a real agent's card, refused because the voice cards are full, or, while
+ * Always-on requires the wake word, dropped without it or with nothing after it.
  */
-export type TypedPracticeResult = "accepted" | "off" | "not-practice" | "capacity";
+export type TypedPracticeResult = "accepted" | "off" | "not-practice" | "capacity" | "no-wake-word" | "only-wake-word";
 
 type FocusSettlement = VoiceFocusResult | "unconfirmed" | "replaced";
 
@@ -553,6 +554,8 @@ export class VoiceRouter {
       backend: VoiceBackend | null; reportsSpeechOnset?: boolean; captureSeconds?: number;
       /** The Always-on separator word. Absent or null routes every capture whole. */
       separatorWord?: string | null;
+      /** The wake word Always-on speech needs with the saved settings, whatever voice is doing now. */
+      wakeWord?: string;
       /** The `voice-prefix-recovery` preview: recover a call sign after a stray leading word or two. */
       prefixRecovery?: boolean;
       /** The `voice-card-fill` preview: unnamed speech fills the focused question or plan card. */
@@ -1124,11 +1127,8 @@ export class VoiceRouter {
       return true;
     }
     if (wake.match === "near" || wake.opened) return list();
-    // Only the focused card takes an answer, and only speech that names no agent, even in doubt.
-    const report = this.openCards.current;
-    const answers = !!report && !!focusedVoiceCard(report.cards) && !parseVoiceVerbCommand(text, roster) &&
-      ((decision.kind === "ignored" && decision.reason === "no-name") || /^reply(?:,\s*|\s+)/iu.test(text.trim()));
-    const answered = answers && this.answerCard(utterance, decision, entry, time, { roster, unsureCards, cardFill: state.cardFill === true });
+    const answered = this.answersFocusedCard(text, decision, roster) &&
+      this.answerCard(utterance, decision, entry, time, { roster, unsureCards, cardFill: state.cardFill === true, wakeWord: state.wakeWord });
     if (answered === false) return true;
     this.heard.record(entry, mode);
     return answered;
@@ -1147,19 +1147,30 @@ export class VoiceRouter {
    * correction, an unaddressed "reply", the "Focus which?" card and focus request a focus replaces,
    * and the message a resend sends on. A bare "cancel" with no practice card to cancel, while a real agent's
    * message is pending, is refused rather than recorded, so the operator learns why it did nothing.
+   *
+   * While Always-on requires the wake word a typed line needs it as speech does, even when voice cannot
+   * listen, with the same exceptions. A line dropped for the want of it is reported, not recorded.
    */
-  async acceptTyped(utterance: VoiceUtterance, roster: SpokenName[]): Promise<TypedPracticeResult> {
-    const { mode, separatorWord } = this.state();
+  async acceptTyped(typed: VoiceUtterance, roster: SpokenName[]): Promise<TypedPracticeResult> {
+    const { mode, separatorWord, wakeWord } = this.state();
     if (mode === "off") return "off";
-    const { id, capturedAt } = utterance;
+    const { id, capturedAt } = typed;
     if (this.open.has(id) || this.delivering.has(id) || this.recentIds.has(id)) return "accepted";
     const time = { openedAt: capturedAt };
     const practice = new Set(roster.map(target => target.key));
+    const match = wakeWord === undefined ? null : matchWakeWord(typed.text, typed.words, wakeWord);
+    const woken = match?.kind === "heard";
+    if (match && !woken && !this.typedWithoutWakeWord(typed, roster, practice, time)) {
+      return await this.answerTyped(typed, roster, practice, time) ? "accepted" : "no-wake-word";
+    }
+    if (woken && nothingAfterWakeWord(match.text, wakeWord!)) return "only-wake-word";
+    const utterance = woken ? { ...typed, text: match.text, words: match.words } : typed;
     if (routeUtterance(utterance, { roster, unsureCards: [], priorPickNames: [] }).kind === "control") {
       const pending = [...this.open.values()].filter(item => item.card.state === "pending");
       if (pending.length && !pending.some(item => practiceOwned(item.card, practice))) return "not-practice";
     }
-    const separated = separatorWord
+    // Without the wake word a line is one command: the separator belongs to what the word starts.
+    const separated = separatorWord && (!match || woken)
       ? splitAtSeparator(utterance.text, utterance.words, separatorWord, {
         leadingAddress: roster.some(name => normalizeSeparatorWord(name.name) === normalizeSeparatorWord(separatorWord)),
       }) : null;
@@ -1170,15 +1181,51 @@ export class VoiceRouter {
       const hostNowUs = this.hostNowUs();
       // Speech prunes expired captures as it arrives; typed lines need no listener, so prune here.
       for (const [key, record] of this.separatedCaptures) if (record.expiresAtHostUs < hostNowUs) this.separatedCaptures.delete(key);
-      const split: SeparatedCapture = { parts: separated, time, roster: roster.map(target => ({ ...target })), routed: 0,
+      const parts = woken ? partsWithoutWakeWord(separated, wakeWord!) : separated;
+      if (woken && !parts.length) return "only-wake-word";
+      const split: SeparatedCapture = { parts, woken, time, roster: roster.map(target => ({ ...target })), routed: 0,
         retired: false, typed: true, practice, onCapacity,
         expiresAtHostUs: hostNowUs + (SEPARATED_RETRY_MS + MAX_CAPTURE_CLOCK_SKEW_MS) * 1000 };
       this.separatedCaptures.set(id, split);
       routed = await this.routeSeparated(utterance, split);
     } else {
-      routed = await this.route(utterance, time, undefined, { roster, typed: true, practice, onCapacity });
+      routed = await this.route(utterance, time, undefined, { roster, typed: true, practice, onCapacity, woken });
     }
     return routed ? "accepted" : full ? "capacity" : "not-practice";
+  }
+
+  /** Whether a typed line is one of the commands `acceptWithoutWakeWord` takes: Cancel, a recipient pick, Inbox or a focus. */
+  private typedWithoutWakeWord(utterance: VoiceUtterance, roster: readonly SpokenName[], practice: ReadonlySet<string>, time: ActionTime): boolean {
+    const { text } = utterance;
+    if (isUnaddressedInboxCommand(text, { roster: [...roster], prefixRecovery: true }) || this.wakelessFocus(text, roster)) return true;
+    const { unsureCards, priorPickNames } = this.recipientPicks(time, practice);
+    return !fillerOnlyCapture(text, roster) &&
+      routeUtterance(utterance, { roster: [...roster], unsureCards, priorPickNames, prefixRecovery: true }).kind === "control";
+  }
+
+  /** Offer a typed line without the wake word to the focused card, as `acceptWithoutWakeWord` offers speech. */
+  private async answerTyped(utterance: VoiceUtterance, roster: SpokenName[], practice: ReadonlySet<string>, time: ActionTime): Promise<boolean> {
+    const { id, capturedAt, text } = utterance;
+    const { unsureCards, priorPickNames } = this.recipientPicks(time, practice);
+    const decision: VoiceRouteDecision = fillerOnlyCapture(text, roster) ? { kind: "ignored", reason: "no-name" }
+      : routeUtterance(utterance, { roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames, prefixRecovery: true });
+    if (!this.answersFocusedCard(text, decision, roster)) return false;
+    const entry: HeardEntry = { id, time: capturedAt, text, typed: true, outcome: "ignored", rule: decision.kind, matchedName: null, pauseMs: null, detail: "" };
+    this.rememberUtterance(id);
+    const answered = this.answerCard(utterance, decision, entry, time, { roster, unsureCards, cardFill: this.state().cardFill === true, practice });
+    this.heard.record(entry);
+    if (answered !== false) return answered;
+    // A typed answer needs the agent's name (`practice` in `routeQuestion`), so the page lists the miss and says how to start.
+    entry.rule = "no-name";
+    this.setMessage(entry, [messagePart(text, null, "ignored")]);
+    return true;
+  }
+
+  /** Whether speech without the wake word may answer: only the focused card, and only words that name no agent, even in doubt. */
+  private answersFocusedCard(text: string, decision: VoiceRouteDecision, roster: readonly SpokenName[]): boolean {
+    const report = this.openCards.current;
+    return !!report && !!focusedVoiceCard(report.cards) && !parseVoiceVerbCommand(text, roster) &&
+      ((decision.kind === "ignored" && decision.reason === "no-name") || /^reply(?:,\s*|\s+)/iu.test(text.trim()));
   }
 
   /**
@@ -1284,7 +1331,7 @@ export class VoiceRouter {
         const routed = await this.route({ ...utterance, id: partId, text: part.text, words: part.words,
           capturedAt: index === 0 ? capturedAt : Math.round(at.openedAt) }, at,
         index === 0 ? split.captureKey : undefined, { roster: split.roster, cancelTarget: index > 0 ? preceding ?? null : undefined, heldSends,
-          ...(split.typed ? { typed: true, practice: split.practice, onCapacity: split.onCapacity } : { mode: "always-on" as const, woken: split.woken }) });
+          ...(split.typed ? { typed: true, practice: split.practice, onCapacity: split.onCapacity, woken: split.woken } : { mode: "always-on" as const, woken: split.woken }) });
         // A clear while this part routed ends the capture, even when the part was refused:
         // keeping it for a retry would let the cleared capture open cards in the new lifetime.
         if (lifetime.aborted || split.retired) return this.retireSeparated(id, split);
@@ -1312,6 +1359,8 @@ export class VoiceRouter {
       mode?: HeardCaptureMode; typed?: boolean; practice?: ReadonlySet<string>; woken?: boolean } = {}): Promise<boolean> {
     const state = this.state();
     const roster = options.roster ?? state.roster;
+    // What a notice tells the operator to say next. A held key never needs the wake word.
+    const wakeWord = options.typed || options.mode === "always-on" ? state.wakeWord : undefined;
     // The wake word says the rest was meant for someone, as a held key does.
     const localHold = options.localHold === true || options.woken === true;
     const prefixRecovery = state.prefixRecovery === true || options.woken === true;
@@ -1352,11 +1401,11 @@ export class VoiceRouter {
     this.heard.record(entry, options.mode);
     // The inbox and question routes pass over a resend command.
     if (decision.kind === "resend") {
-      this.routeResend(decision, resendPick, entry, time, { localHold, heldSends: options.heldSends });
+      this.routeResend(decision, resendPick, entry, time, { localHold, wakeWord, heldSends: options.heldSends });
       return true;
     }
     const answered = this.answerCard(utterance, decision, entry, time, { roster, unsureCards, cardFill: state.cardFill === true,
-      heldSends: options.heldSends, practice: options.practice });
+      heldSends: options.heldSends, practice: options.practice, wakeWord });
     if (answered !== false) return answered;
     if (decision.kind === "ignored") {
       entry.rule = decision.reason;
@@ -1444,14 +1493,14 @@ export class VoiceRouter {
 
   /** Offer speech to the inbox and to open questions. False when no card takes it. */
   private answerCard(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime,
-    { roster, unsureCards, cardFill, heldSends, practice }: { roster: readonly SpokenName[]; unsureCards: VoiceCard[]; cardFill: boolean;
-      heldSends?: Set<string>; practice?: ReadonlySet<string> }): boolean | Promise<boolean> {
+    { roster, unsureCards, cardFill, heldSends, practice, wakeWord }: { roster: readonly SpokenName[]; unsureCards: VoiceCard[]; cardFill: boolean;
+      heldSends?: Set<string>; practice?: ReadonlySet<string>; wakeWord?: string }): boolean | Promise<boolean> {
     if (!this.questions) return false;
     // With card fill, a call sign always starts a message: only unnamed speech answers a card.
     const named = decision.kind === "addressed" || decision.kind === "needs-model";
     let capturedAtMonotonicMs: number | undefined;
     const questionCaptureTime = () => capturedAtMonotonicMs ??= this.questionTime(time);
-    const inbox = this.routeInbox(utterance, decision, entry, time, questionCaptureTime, heldSends, roster, practice, { cardFill });
+    const inbox = this.routeInbox(utterance, decision, entry, time, questionCaptureTime, heldSends, roster, practice, { cardFill, wakeWord });
     if (inbox !== false) return inbox;
     const routed = cardFill && named ? false : this.routeQuestion(utterance, decision, entry, time, questionCaptureTime, unsureCards, heldSends, practice);
     if (routed !== false) return routed;
@@ -1460,7 +1509,7 @@ export class VoiceRouter {
     if (!fill) return false;
     // Fixed phrases fill directly. Other speech for a plan form goes to the decision model with the whole form.
     const filled = this.routeInbox(fill.utterance, decision, entry, time, questionCaptureTime, heldSends, roster, practice,
-      { cardFill, modelFill: !fill.fixed, fill: true, answer: fill.answer });
+      { cardFill, wakeWord, modelFill: !fill.fixed, fill: true, answer: fill.answer });
     if (filled !== false) return filled;
     return this.routeQuestion(fill.utterance, decision, entry, time, questionCaptureTime, unsureCards, heldSends, practice);
   }
@@ -1499,7 +1548,7 @@ export class VoiceRouter {
    * else is a notice that says why. The command's own entry is never a source.
    */
   private routeResend(decision: Extract<VoiceRouteDecision, { kind: "resend" }>, picked: ResendSource | undefined, entry: HeardEntry,
-    time: ActionTime, options: { localHold?: boolean; heldSends?: Set<string> }): void {
+    time: ActionTime, options: { localHold?: boolean; wakeWord?: string; heldSends?: Set<string> }): void {
     const { recipient } = decision;
     const id = entry.id;
     if (recipient.kind === "one") recordMatchedName(entry, recipient.target);
@@ -1513,7 +1562,7 @@ export class VoiceRouter {
     if (!picked) return;
     if (!picked.ok) {
       const { refusal } = picked;
-      this.resendNotice(entry, refusal.rule, resendRefusalText(refusal, named, entry.time),
+      this.resendNotice(entry, refusal.rule, resendRefusalText(refusal, named, entry.time, phrase => withWakeWord(phrase, options.wakeWord)),
         refusal.rule === "resend-expired" ? refusal.words : undefined);
       return;
     }
@@ -1854,7 +1903,7 @@ export class VoiceRouter {
 
   private routeInbox(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime, questionCaptureTime: () => number,
     heldSends?: Set<string>, roster: readonly SpokenName[] = this.state().roster, practice?: ReadonlySet<string>,
-    mode: { cardFill?: boolean; modelFill?: boolean; fill?: boolean; answer?: boolean } = {}): boolean | Promise<boolean> {
+    mode: { cardFill?: boolean; wakeWord?: string; modelFill?: boolean; fill?: boolean; answer?: boolean } = {}): boolean | Promise<boolean> {
     const inbox = this.questions?.inbox;
     if (!inbox || decision.kind === "control") return false;
     // An unaddressed reply goes to whatever card is focused, which may be a real agent's.
@@ -1886,6 +1935,8 @@ export class VoiceRouter {
     const form = plan && forms.find(f => f.id === plan.id);
     const windowId = report?.windowId;
     const name = owner ? spokenNameLabel(owner) : "reply";
+    // Only a phrase that names the agent needs the wake word: “reply” stays with the focused card.
+    const say = (command: string) => withWakeWord(name + ", " + command, owner ? mode.wakeWord : undefined);
     const notOpen = () => {
       const formName = owner ? name + "'s plan form" : "the plan form";
       return notice("Open " + formName + (submit ? " to submit it" : " and say your choice again"), "form-not-open");
@@ -1907,12 +1958,12 @@ export class VoiceRouter {
       entry.rule = submit ? "form-submit" : "form-fill";
       entry.outcome = "control";
       if (submit) {
-        const retry = () => notice("Still matching a plan choice. When the selection appears, say “" + name + ", submit” again.", "question-notice");
+        const retry = () => notice("Still matching a plan choice. When the selection appears, say “" + say("submit") + "” again.", "question-notice");
         if (this.forms.isMatching(form.id)) return retry();
         const submitId = this.forms.request(form.id, capturedAtMonotonicMs, missing => {
           if (missing === undefined) notOpen();
           else if (missing === "matching") retry();
-          else notice("Not sent. The " + spokenOrdinal(missing) + " one has no answer yet. Say “" + name + ", " + spokenOrdinal(missing) + " one A”.", "form-incomplete");
+          else notice("Not sent. The " + spokenOrdinal(missing) + " one has no answer yet. Say “" + say(spokenOrdinal(missing) + " one A") + "”.", "form-incomplete");
         });
         inbox.emit({ type: "voice_form_submit", address, windowId, reviewId: form.id, submitId });
         return true;

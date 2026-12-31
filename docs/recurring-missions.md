@@ -272,6 +272,9 @@ Three consequences worth knowing:
 - **An archived Workflow is kept, not erased.** A mission naming a Workflow the library no
   longer publishes still shows it in the editor and on its detail, so the next save cannot
   silently convert it into "no handoff". A run that fires meanwhile finishes without one.
+- **A Workflow that never existed is refused.** Saving a mission with an unknown workflow id is
+  refused with the reason beside **After work**. The Workflow a mission already names may be gone.
+  A [Workflows V2](workflows-v2.md) workflow is named by its id like any other.
 
 ### Chat missions
 

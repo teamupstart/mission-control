@@ -17,12 +17,15 @@ export {
 export {
   inspectCheckoutImage, inspectCheckoutTextArtifact, shortenEvidenceText,
 } from "../workflows/evidence-files.ts";
+export { externalSourceKey } from "../workflows/external-binding.ts";
+export type { WorkflowRunFilter } from "../workflows/mcp.ts";
 export { WorkflowImageEvidenceError } from "../workflows/evidence-error.ts";
 export { offeredSlots } from "../workflows/library-mcp.ts";
 export type { WorkflowManager as WorkflowLibraryManager } from "../workflows/manager.ts";
 export { resolvePersonaExecution, resolveWorkflowNodeExecution } from "../workflows/persona-execution.ts";
 export type { PersonaManager } from "../workflows/personas.ts";
 export { resolveReviewComparison, reviewChangedPaths } from "../workflows/review-comparison.ts";
+export { reviewerFailureClass, reviewerFailureFix } from "../workflows/round-rows.ts";
 export type { SessionActionManager } from "../workflows/session-actions.ts";
 export { boundedWorkflowTranscript } from "../workflows/transcript-bounds.ts";
 export type { WorkflowStore as WorkflowLibrary } from "../workflows/store.ts";

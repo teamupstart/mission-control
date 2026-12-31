@@ -22,6 +22,8 @@ import {
   type WorkflowSessionEvidenceList,
   type WorkflowStagedEvidenceList,
 } from "@shared/workflow.ts";
+import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import { openDb } from "../db.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type {
@@ -38,6 +40,7 @@ import type {
   WorkflowLaunchTarget,
   WorkflowMovePort,
   WorkflowOwnership,
+  WorkflowRunRows,
   WorkflowPullRequestPort,
   WorkflowRuntimeMutation,
 } from "./port.ts";
@@ -239,7 +242,8 @@ export class WorkflowEngineRouter {
       if (engine) return this.engineFor(engine)?.externalHandoff ?? null;
     }
     if (target?.bindingId !== undefined) {
-      const owner = this.engineForBinding(target.bindingId);
+      // An ended binding is on no engine's list any more, and an ensemble can still ask about it.
+      const owner = isWorkflowV2Id(target.bindingId) && this.v2 ? this.v2 : this.engineForBinding(target.bindingId);
       if (owner) return owner.externalHandoff ?? null;
     }
     for (const engine of this.engines()) {
@@ -292,8 +296,8 @@ export class WorkflowEngineRouter {
   }
 
   /** Null for a workflow whose sessions don't submit their work themselves. */
-  launchInstructions(workflowId: string): string | null {
-    return this.engineForWorkflow(workflowId)?.launchInstructions?.(workflowId) ?? null;
+  launchInstructions(workflowId: string, localPlan = false): string | null {
+    return this.engineForWorkflow(workflowId)?.launchInstructions?.(workflowId, localPlan) ?? null;
   }
 
   // ---- by binding ----
@@ -538,6 +542,20 @@ export class WorkflowEngineRouter {
       if (wrapup) return wrapup;
     }
     return null;
+  }
+
+  /** A run's reviewers and Commands, from the engine it is on. */
+  runRows(runId: string): WorkflowRunRows {
+    return (isWorkflowV2Id(runId) ? this.v2 : this.v1)?.runRows?.(runId) ?? { reviewers: [], checks: [] };
+  }
+
+  /** What a V2 run's own page shows, or null for a V1 run and one that is gone. */
+  runDetails(runId: string): WorkflowV2RunDetails | null {
+    return isWorkflowV2Id(runId) ? this.v2?.runDetails?.(runId) ?? null : null;
+  }
+
+  runReplaced(runId: string): boolean {
+    return (isWorkflowV2Id(runId) ? this.v2 : this.v1)?.runReplaced?.(runId) ?? false;
   }
 
   /** Local Inspector review match for a pull request head across engines. */

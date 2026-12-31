@@ -1,3 +1,4 @@
+import { VOICE_RESEND_INSTRUCTION, voiceResendInstruction } from "../src/shared/voice.ts";
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -189,6 +190,10 @@ test("every refusal says why, and the provenance line says what became of the wo
   assert.equal(text({ rule: "resend-duplicate", source, mark: { ...mark, recipient: null, state: "choosing" } }),
     "Already resent. Your resend is waiting for you to choose its recipient on its card.");
   assert.equal(text({ rule: "resend-stop", source, recipient: "Luna" }), "Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna.");
+  assert.equal(resendRefusalText({ rule: "resend-stop", source, recipient: "Luna" }, "Luna", NOW, phrase => "Houston, " + phrase),
+    "Not resent. Your last message was a stop. Say “Houston, Luna, stop” to stop Luna.");
+  assert.equal(voiceResendInstruction(), VOICE_RESEND_INSTRUCTION);
+  assert.equal(voiceResendInstruction("Houston"), "Say “Houston, send that to” and a name to resend it.");
   assert.equal(text({ rule: "resend-two-parts", source }), "Not resent. Your last message had two unsent parts. Say each again.");
   assert.equal(resendProvenance({ sourceId: "s", heardAt: NOW - 40_000, firstRecipient: "Steve", firstOutcome: "not-running" }, NOW),
     "Heard 40 s ago · first for Steve, who isn't running");

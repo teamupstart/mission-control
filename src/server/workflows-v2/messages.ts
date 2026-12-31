@@ -10,6 +10,7 @@ import { workflowV2Ledger } from "../delivery-ledgers.ts";
 import { sessionMessages } from "../harness/index.ts";
 import { confirmReservedInjection, injectionFingerprint, releaseInjection, reserveInjection } from "../injections.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
+import { transferForNote } from "../session-transfers/store.ts";
 import { tailOf } from "./command-rows.ts";
 import { REPEATED } from "./instructions.ts";
 import { getWorkflowPolicy } from "./library.ts";
@@ -107,6 +108,11 @@ export class V2Messages {
     if (waiting) return waiting;
     const newest = messages.first("binding_id = ? ORDER BY created_at DESC, rowid DESC", binding.id);
     return newest?.state === "unsure" && this.wanted(newest) ? newest : null;
+  }
+
+  /** Whether a step's words have reached the session. */
+  sentFor(row: { runId: string; round: number; nodeId: string }): boolean {
+    return this.deps.store.messages.first("run_id = ? AND round = ? AND node_id = ? AND sent_at IS NOT NULL", row.runId, row.round, row.nodeId) !== null;
   }
 
   /** The newest message this session was sent, or null. */
@@ -229,7 +235,7 @@ export class V2Messages {
 
   /** Why nothing is typed into this session right now, or null when it can take a message. */
   held(session: Session | null): V2Wait | null {
-    if (!session || session.state === "exited" || session.state === "stopping") return "no_session";
+    if (!session || session.state === "exited" || session.state === "stopping" || transferForNote(noteKeyFor(session))) return "no_session";
     if (session.pause) return "session_paused";
     if (this.asksYou(session)) return "session_question";
     return settledIdle(session, this.now(), V2_TIMES.settle()) ? null : "message";

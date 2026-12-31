@@ -22,8 +22,8 @@ one first, so if the second step is refused the session is left without a workfl
 says why.
 
 **After work**, in the Dispatch form, the backlog, recurring missions and **Settings > Tasks**, offers
-V2 workflows the same way. [A task with one](#a-task-with-a-v2-workflow) doesn't need Foreman. Ensembles
-and local plans can't use V2 yet, so their pickers leave it out. While the preview is on, or once you have a V2
+V2 workflows the same way, and so does **After the winner** for an ensemble. [A task with
+one](#a-task-with-a-v2-workflow) doesn't need Foreman. While the preview is on, or once you have a V2
 workflow or run, the [Library](library-and-line.md#v1-and-v2-workflows) and **Runs** say which engine
 each one uses and can filter by it.
 
@@ -74,6 +74,42 @@ the workflow, not when the task starts.
   you bind yourself.
 - **The task stays open** while its run does. Ending the task stops the run.
 
+A mission, a repository setup and a dispatch from Claude Code or `mctl` name a V2 workflow in the same
+way as a V1 one, by its id.
+
+### A local plan
+
+A plan that is kept in Mission Control instead of Git changes no file, so there is no diff to review.
+Mission Control attaches every Markdown file of the plan's current revision to the round itself, and a
+long file comes in parts. The session doesn't attach the plan. A workflow with a step that commits or
+opens a pull request can't be used, because a local plan has nothing to commit.
+
+You approve the revision as always, before or after its review. Once a finished run reviewed exactly
+that revision and you approved it, the plan is published and the task completes. A revision saved after
+that needs another round: the session submits again, or you press **Review again**. Every judge reads a
+new revision, also one that passed an earlier one. If a judge couldn't be given the whole text, or a run
+went on without a review, the plan isn't published and says why.
+
+### An ensemble's winner
+
+An ensemble can hand its winner to a V2 workflow. The workflow is bound to the winner and its first
+round starts at once, on the checkout as it is. The hand-over never fails because the winner went on
+working, and it never resets a checkout. Retrying it, also after a restart, finds the same run.
+
+### A session that moves
+
+**Continue in terminal** takes the run along: its round, its open card and a message that hasn't arrived
+yet. While the session moves, nothing is sent and nothing is reminded. A step that was interrupted is
+asked for again in the terminal.
+
+A session can be [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) before its first run and
+after its last one, and keeps its workflow. While a run is open it can't, as with V1.
+
+### A changed request
+
+A round's judges get the request as it is when the round starts. A change you make, or accept on an
+intent card, applies from the next round. There is nothing to apply to a run by hand.
+
 ## Steps
 
 A step asks the session to do something. It is sent once, when the session is idle, as one message
@@ -88,6 +124,9 @@ that names every repository the work changed. After that Mission Control only wa
 A step whose skill can't be used is sent without it, with a note. **Skip this step** on the run page
 goes on without it. Judges after a step look at a new copy of the work, together with the evidence the
 session attached during the step.
+
+The built-in Session Action **Gather Evidence** asks the session to show the next judges that the work
+does what was asked. Only V2 workflows can use it, because it hands its evidence in with `submit_work`.
 
 **Pull requests** are looked up on GitHub by the branch each checkout is on. An open one counts. A
 merged one counts if it was merged after the run started or holds exactly this work. A closed one
@@ -203,6 +242,11 @@ hours on the clock, so a computer that sleeps doesn't use them up. When Claude i
 instead. When the work is too long for a judge's model, it gets a shortened version, and is skipped if
 that is still too long. The run's notes say so each time.
 
+**What is running now** is in the top bar's
+[in workflows figure](workflows.md#how-much-is-running). A member counts from the moment it has its
+slot and its call or process begins. Its row says `running` earlier, from the moment it is due, so the
+engine keeps in memory which members have begun.
+
 **A message** the session doesn't take is tried again after 10 seconds, then after longer and longer
 up to an hour. If Mission Control can't tell whether a message arrived, it looks for a sign that the
 session went on. Without one it sends the message again, marked as a possible repeat. The run page
@@ -235,7 +279,8 @@ and the run's notes say so.
 
 ## The run page
 
-**Runs** lists V1 and V2 runs together, each marked with its engine. The page of a V2 run says in one
+**Runs** lists V1 and V2 runs together, each marked with its engine. In alerts, the away digest, the
+Claude Code inbox and band, and `mctl`, a V2 run has "(V2)" after its workflow's name. Its page says in one
 sentence what is going on and when that changes by itself. It keeps itself current, and shows:
 
 - its pull requests, the open findings, and what each member said in the newest round;
@@ -266,6 +311,9 @@ With Preview delivery nothing is typed into the session. The page shows the mess
 message**, and you pass it on yourself.
 The same happens to findings that are still waiting when you switch the binding to Preview, turn Live
 delivery off or take back the repository's trust.
+
+An agent finds V1 and V2 runs with `list_workflow_runs` and reads one with `get_workflow_run`. A V2 run
+needs no recovery, so `trigger_workflow_action` refuses it and names `submit_work` instead.
 
 ## Share a workflow as a file
 
@@ -315,15 +363,7 @@ Hashes are SHA-256 of the canonical JSON. A Persona's covers its guidance, provi
 A Session Action's covers its text, its skill and how it ends. A hash that doesn't match says that the
 file was edited and nothing more: what is reused is decided by hashes worked out from the content.
 
-## What isn't there yet
-
-The preview grows in phases. For now, a V2 workflow:
-
-- can't be given to an ensemble or to a local plan.
-- keeps its session where it is: the session can't move to a terminal or be put to sleep.
-
-The built-in Session Action **Gather Evidence** asks the session to show the next judges that the work
-does what was asked. Only V2 workflows can use it, because it hands its evidence in with `submit_work`.
+## When the preview is off
 
 Turning the preview off stops new V2 workflows and new bindings. Runs that are already open go on to
 their end, and a task that already names a V2 workflow still gets it. The V2 workflows and runs you
@@ -351,7 +391,8 @@ so a missed event costs seconds and nothing hangs on it. Every waiting time is i
 request. `bindings.ts` binds a launched task, on every event of its task or session and at start-up.
 `leftovers.ts` writes the notes about work the judges never saw. The launch text comes from
 `instructions.ts` and reaches the dispatcher through the router, so a launch asks which engine it has
-without importing V2.
+without importing V2. `plans.ts` attaches a local plan's text and tells publication which revision a
+round had. `ensembles.ts` takes an ensemble's winner over.
 
 `tend.ts` looks after the bound sessions while the work is with them. `quiet.ts` decides, as a pure
 function, whether a session has stopped on its own, and gives the reason when it hasn't. A provider's

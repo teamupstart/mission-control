@@ -1340,7 +1340,7 @@ export class WorkflowManager {
     const configuredSucceeded = options.engine?.onSubmissionSucceeded;
     this.engine = new WorkflowEngine(
       this.store,
-      (runId) => this.publishRun(runId),
+      (runId, snapshotStop) => this.publishRun(runId, snapshotStop),
       {
         ...options.engine,
         commandArtifacts: options.commandArtifacts ?? options.engine?.commandArtifacts,

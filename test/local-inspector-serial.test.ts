@@ -4205,7 +4205,9 @@ test("a second synthetic review uses its moved parent and dirty checkout, not th
   assert.notEqual(first.requests[0]!.artifact.digest, second.requests[0]!.artifact.digest);
 });
 
-test("an interrupted synthetic commit read stops as a deadline without calling the snapshot retry hook", async t => {
+test("an interrupted synthetic commit read explains an unsent note without retrying the deadline", async t => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
   const { captureReviewSnapshot } = await import("../src/server/git/review-snapshot.ts");
   const id = "synthetic-deadline", runId = "run-" + id, submissionId = "submission-" + id;
   const source = repository();
@@ -4230,12 +4232,18 @@ test("an interrupted synthetic commit read stops as a deadline without calling t
   });
   syncBuiltinESMExports();
   t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
-  const retry = t.mock.fn(async () => {});
-  const engine = new WorkflowEngine(store, undefined, {
+  // A live owner would permit a retry, but there is no outbox to queue the final note.
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-session-recovery", enabled: true });
+  const registry = new Registry();
+  registry.applyDiscovery([{ syntheticId: "session-" + id, agentSessionId: "note-" + id, agent: "claude",
+    name: "work", nameSource: "process", cwd: source.repo, gitBranch: "feature", gitRoot: source.repo, repoRoot: source.repo,
+    pid: 42, tty: "tty1", terminals: [], startedAt: 1 }]);
+  const manager = new WorkflowManager(registry, store, { engine: {
     workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
     repositoryExecutor: localExecutor(store, async () => assert.fail("unexpected model call")),
-    onInspectorSnapshotGap: retry,
-  });
+  } });
+  const retry = t.mock.method(manager, "resubmit");
+  const { engine } = manager;
   engine.start();
   t.after(() => engine.stop());
   engine.activateSubmission(submissionId);
@@ -4244,7 +4252,10 @@ test("an interrupted synthetic commit read stops as a deadline without calling t
   assert.equal(interrupted, 1);
   assert.equal(retry.mock.callCount(), 0);
   assert.equal(store.getRun(runId)?.currentPhase, "command_action_required");
-  assert.match(store.latestAttemptForNode(submissionId, "inspect")!.error!, /\(deadline\).*Check synthetic_read failed/);
+  const error = store.latestAttemptForNode(submissionId, "inspect")!.error!;
+  assert.match(error, /\(deadline\).*Check synthetic_read failed/);
+  assert.match(error, /Recovery note could not be queued at this stop because the session outbox is unavailable/);
+  assert.partialDeepStrictEqual(store.getRun(runId)?.gateState, { error });
 });
 
 for (const guard of ["repair budget", "inspector only", "exited owner", "wrong note key", "reattached", "eligible"] as const) {

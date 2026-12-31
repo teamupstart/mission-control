@@ -625,7 +625,7 @@ export class WorkflowEngine {
 
   constructor(
     readonly store: WorkflowStore,
-    private readonly onRunChanged: (runId: string) => void = () => {},
+    private readonly onRunChanged: (runId: string, snapshotStop?: string) => void = () => {},
     options: WorkflowEngineOptions = {},
   ) {
     this.commandArtifacts = options.commandArtifacts;
@@ -2614,7 +2614,9 @@ export class WorkflowEngine {
       if (parked && transactional && result.retryInspectorSnapshot && result.inspectorSnapshot
           && this.onInspectorSnapshotGap && serialAuthorized()) {
         await this.onInspectorSnapshotGap(run.id, claimed, result.inspectorSnapshot);
-      } else if (parked) this.onRunChanged(run.id);
+      } else if (parked) {
+        this.onRunChanged(run.id, transactional && result.inspectorSnapshot ? claimed.id : undefined);
+      }
       return;
     }
     if (result.kind === "infrastructure") {

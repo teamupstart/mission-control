@@ -11,6 +11,7 @@ import { put } from "./helpers/voice-question.ts";
 // wake word then splits one message into two phrases (docs/voice.md, "Wake word"). These run on the real
 // clock, because the gap is measured on the listener's.
 const { voiceHostTimeUs } = await import("../src/server/voice/host-clock.ts");
+const { WakePhrases } = await import("../src/server/voice/wake-phrases.ts");
 
 const BREATH_MS = 700;
 const config = async (body: unknown) => assert.equal((await put("/api/voice/config", body)).status, 200);
@@ -81,18 +82,25 @@ const NO_MESSAGE = "Not sent. Say a message after the name.";
 function dashboard(t: TestContext, target?: string) {
   const windowId = randomUUID();
   const open = registry.voiceRouter!.openCards;
-  const body = { windowId, focused: true, cards: [], ...(target && { dictationTarget: target }) };
+  const body: { windowId: string; focused: boolean; cards: []; dictationTarget?: string } =
+    { windowId, focused: true, cards: [], ...(target && { dictationTarget: target }) };
   t.after(open.connect(windowId, true));
   assert.ok(open.report(body));
   t.after(registry.subscribe(event => {
     if (event.type === "voice_confirm_focus" && event.windowId === windowId) open.report(body, { confirmed: event.sequence });
   }));
+  /** The caret leaves the field. */
+  return () => {
+    delete body.dictationTarget;
+    assert.ok(open.report(body));
+  };
 }
 
 function watch(t: TestContext) {
   const events: ServerEvent[] = [];
   t.after(registry.subscribe(event => { events.push(event); }));
   return {
+    captures: () => events.flatMap(event => event.type === "voice_dictation" ? [event.capture] : []),
     typed: () => events.flatMap(event => event.type === "voice_dictation" ? [event.text] : []),
     shown: () => events.flatMap(event => event.type === "voice_state" && event.state.transcript ? [event.state.transcript.text] : []),
     cards: () => events.flatMap(event => event.type === "voice_card" ? [event.card] : []),
@@ -171,7 +179,7 @@ test("with a text field focused, both breaths are typed together", async t => {
   dashboard(t, randomUUID());
   const seen = watch(t);
   await say("Houston, Steve,");
-  assert.equal(seen.typed().at(-1), "", "the kept words leave the field until the rest arrives");
+  assert.equal(seen.typed().at(-1), "Steve,", "the name stays in the field until the rest arrives");
   await wait(BREATH_MS);
   const next = phrase();
   await next.start();
@@ -179,7 +187,84 @@ test("with a text field focused, both breaths are typed together", async t => {
   assert.equal(seen.typed().at(-1), "Steve, check the");
   await next.final("check the build");
   assert.equal(seen.typed().at(-1), "Steve, check the build");
+  assert.equal(new Set(seen.captures()).size, 1, "the rest replaces the name where it stands");
   assert.deepEqual(pending(), [WILL]);
+});
+
+for (const [follows, last] of [[false, "Steve,"], [true, "Steve, check the build"]] as const) {
+  test(`a name said into a text field that then loses focus is never sent${follows ? ", nor is the rest" : ""}`, async t => {
+    await config({ endOfSpeechMs: 1000 });
+    dashboard(t);
+    await countdown();
+    const focus = dashboard(t, randomUUID());
+    const seen = watch(t);
+    await say("Houston, Steve,");
+    focus();
+    await wait(300);
+    if (follows) {
+      const next = phrase();
+      await next.start();
+      assert.deepEqual(await next.final("check the build"), { accepted: true });
+    } else await wait(1200);
+    assert.equal(seen.typed().at(-1), last, "it is typed for the field that heard it");
+    assert.ok(!seen.typed().includes(""), "and never taken out");
+    assert.deepEqual(seen.cards(), []);
+    assert.deepEqual([pending(), await rows()], [[WILL], []]);
+  });
+}
+
+test("a name kept in a text field leaves it when the capture ends", async t => {
+  t.after(() => config({ muted: false }));
+  dashboard(t);
+  await countdown();
+  dashboard(t, randomUUID());
+  const seen = watch(t);
+  await say("Houston, Steve,");
+  assert.equal(seen.typed().at(-1), "Steve,");
+  await config({ muted: true });
+  assert.equal(seen.typed().at(-1), "");
+});
+
+for (const [what, stop] of [
+  ["the microphone changes", () => config({ inputDevice: "system-default" })],
+  ["the switch is turned off", () => config({ wakeWordRequired: false })],
+] as const) {
+  test(`a kept phrase is dropped when ${what} while the text field is looked up`, async t => {
+    t.after(() => config({ inputDevice: "built-in" }));
+    await config({ endOfSpeechMs: 800, inputDevice: "built-in" });
+    dashboard(t);
+    await countdown();
+    const seen = watch(t);
+    await say("Houston, Steve");
+    const lookup = t.mock.method(registry.voiceRouter!, "resolveDictation", async () => {
+      await stop();
+      return { windowId: randomUUID(), target: randomUUID() };
+    }, { times: 1 });
+    await wait(1400);
+    assert.equal(lookup.mock.callCount(), 1);
+    assert.deepEqual([seen.typed(), await rows()], [[], []]);
+    assert.deepEqual(seen.cards().filter(card => card.reason === "not-sent"), []);
+  });
+}
+
+test("a kept phrase does not join speech from a later capture", () => {
+  let grant = "first";
+  const ended: string[] = [];
+  const phrases = new WakePhrases({ nowUs: () => 0, setTimer: () => 0, clearTimer: () => {}, capturing: asked => asked === grant });
+  const utterance = { id: "kept", text: "Houston, Steve", words: [], capturedAt: 0, backend: "fluidaudio" as const };
+  assert.ok(phrases.keep({ utterance, startUs: 0, onsetUs: 0, lead: "Steve", grant, afterUs: 0, deadlineUs: 2_000_000,
+    finish: async () => { ended.push("finish"); }, discard: () => { ended.push("discard"); } }));
+  phrases.start("cough", 500_000);
+  assert.equal(phrases.continues("cough")?.lead, "Steve");
+  // A spoken reply ends the capture during the cough, and listening resumes under another grant.
+  grant = "second";
+  phrases.captureChanged();
+  assert.deepEqual(ended, [], "its own words could still arrive");
+  phrases.finish("cough");
+  assert.deepEqual(ended, ["discard"]);
+  phrases.start("later", 1_000_000);
+  assert.equal(phrases.continues("later"), undefined);
+  assert.equal(phrases.take("later", 1_000_000, "later"), undefined);
 });
 
 test("when time runs out the kept phrase ends as it does without a countdown", async t => {

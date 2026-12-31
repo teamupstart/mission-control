@@ -26,6 +26,7 @@ import { agentDisplayName, sessionDisplayNameInput } from "@shared/display-name.
 import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
 import { ONSET_TRANSIT_MS, voiceHostTimeUs } from "./host-clock.ts";
+import type { TypedPhrase } from "./wake-phrases.ts";
 import { nothingAfterWakeWord, withoutOpeningWakeWord } from "@shared/voice-wake-word.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
 import { awaitingVoiceHold, heardCaptureMode, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
@@ -493,6 +494,8 @@ export class VoiceRouter {
     boundSequence: number;
     formKey?: string;
     activityKey?: string;
+    /** The words before a short breath that this phrase continues, still in their field. */
+    before?: TypedPhrase;
     timeout: ReturnType<typeof setTimeout>;
   }>();
   private probeSequence = 0;
@@ -747,10 +750,35 @@ export class VoiceRouter {
   retractPreviews(only?: string) {
     for (const [key, capture] of this.dictationCaptures) {
       if (only && key !== only) continue;
-      const field = capture.field;
-      if (field) this.questions?.dictate?.(field.windowId, field.target, "", key, false);
+      const field = capture.field ?? capture.before;
+      if (field) this.questions?.dictate?.(field.windowId, field.target, "", capture.before?.capture ?? key, false);
       this.speechFinished(key);
     }
+  }
+
+  /** This phrase continues words already in a text field, so its own are typed in their place. */
+  continueTyped(key: string, before: TypedPhrase | undefined): void {
+    const capture = this.dictationCaptures.get(key);
+    if (capture) capture.before = before;
+    else if (before) this.retractTyped(before);
+  }
+
+  /**
+   * Leave a phrase that waits for the rest of its message in the field that heard it, with all its words. A
+   * field that loses the caret takes no more text, so words taken out now could not be typed later.
+   */
+  keepTyped(key: string, text: string, focused: { windowId: string; target: string } | undefined): TypedPhrase | undefined {
+    const capture = this.dictationCaptures.get(key);
+    const field = focused ?? capture?.field ?? capture?.before;
+    if (!field) return;
+    const typed = { windowId: field.windowId, target: field.target, capture: capture?.before?.capture ?? key };
+    this.questions?.dictate?.(typed.windowId, typed.target, text, typed.capture, true);
+    return typed;
+  }
+
+  /** Take back words `keepTyped` left in a field. */
+  retractTyped({ windowId, target, capture }: TypedPhrase): void {
+    this.questions?.dictate?.(windowId, target, "", capture, false);
   }
 
   async probeDictationCapture(key: string, authorized: () => boolean, preview?: string, activityKey?: string): Promise<boolean> {
@@ -772,7 +800,7 @@ export class VoiceRouter {
     // A preview that could still become a focus command is not typed: the command may move the
     // caret away, and its words would then be left in this field. Later words show at the final.
     if (preview !== undefined && !voiceVerbCommandCouldStart(preview) && !isUnaddressedInboxCommand(preview, this.state())) {
-      this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
+      this.questions?.dictate?.(field.windowId, field.target, preview, capture.before?.capture ?? key, true);
     }
     return true;
   }
@@ -1013,7 +1041,7 @@ export class VoiceRouter {
       // held back from the field only when a focus request goes to that field's window; every
       // other outcome (an unknown name, an agent not running, "Focus which?") types it as today.
       const focus = parseVoiceVerbCommand(utterance.text, roster);
-      const phrase = captureKey ?? id;
+      const phrase = capture?.before?.capture ?? captureKey ?? id;
       const held = focus ? this.heldFromField(focus, field, phrase, utterance.text) : undefined;
       if (!held) this.questions?.dictate?.(field.windowId, field.target, utterance.text, phrase, false);
       if (!focus || (wake && !this.focusRequestTarget(focus))) return true;

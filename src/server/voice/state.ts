@@ -1153,11 +1153,14 @@ export class VoiceStateStore {
     nowUs: () => this.hostNowUs(),
     setTimer: (fn, ms) => this.schedule(fn, ms),
     clearTimer: handle => (this.deps.clearTimer ?? ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>)))(handle),
-    capturing: grant => {
-      const directive = this.directive();
-      return directive.capture && directive.captureRevision === grant;
-    },
+    capturing: grant => this.capturesUnder(grant),
   });
+
+  /** Whether the listener still records under this grant. */
+  private capturesUnder(grant: string | undefined): boolean {
+    const directive = this.directive();
+    return directive.capture && directive.captureRevision === grant;
+  }
 
   private wakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number) {
     return JSON.stringify([owner, this.formRevision(submitted), onsetUs]);
@@ -1185,24 +1188,26 @@ export class VoiceStateStore {
     this.wakePhrases.start(this.wakePhrase(owner, submitted, onsetUs), onsetUs);
   }
 
-  /** What the operator said after the wake word before the breath this unfinished phrase follows, if it follows one. */
-  wakePhraseLead(owner: string | undefined, submitted: string | undefined, onsetUs: number): string {
-    return this.wakePhrases.continues(this.wakePhrase(owner, submitted, onsetUs))?.lead ?? "";
+  /** The phrase with the wake word that this unfinished one follows after a breath, if it follows one. */
+  wakePhraseBefore(owner: string | undefined, submitted: string | undefined, onsetUs: number): KeptPhrase | undefined {
+    return this.wakePhrases.continues(this.wakePhrase(owner, submitted, onsetUs));
   }
 
   /**
    * Keep a finished phrase that holds no message yet, when a countdown made the listener end it early. It
    * waits out what the operator's End-of-speech delay would have allowed, from its last word. False when it
-   * did not end early or that time is over. `finish` ends it as if nothing had followed.
+   * did not end early or that time is over. `finish` ends it as if nothing had followed. It asks `current`
+   * after any wait of its own whether that capture still runs. `discard` forgets it once it does not.
    */
   keepWakePhrase(owner: string | undefined, submitted: string | undefined, phrase: KeptPhrase & { afterUs: number; lastWordUs: number },
-    finish: () => Promise<unknown>): boolean {
+    finish: (current: () => boolean) => Promise<unknown>, discard: () => void): boolean {
     const { endOfSpeechMs } = this.deps.config();
     const early = this.cancelWindowOpen || this.cancelWindowClosedUs >= phrase.lastWordUs;
     if (!early || endOfSpeechMs <= COUNTDOWN_END_OF_SPEECH_MS || !this.ownsCapture(owner)) return false;
-    const { utterance, startUs, onsetUs, lead, afterUs, lastWordUs } = phrase;
-    return this.wakePhrases.keep({ utterance, startUs, onsetUs, lead, afterUs, grant: this.formRevision(submitted),
-      deadlineUs: lastWordUs + endOfSpeechMs * 1000, finish });
+    const { lastWordUs, ...kept } = phrase;
+    const grant = this.formRevision(submitted);
+    const current = () => this.ownsCapture(owner) && this.wakeWordGate("finished") !== undefined && this.capturesUnder(grant);
+    return this.wakePhrases.keep({ ...kept, grant, deadlineUs: lastWordUs + endOfSpeechMs * 1000, finish: () => finish(current), discard });
   }
 
   /** Whether this utterance is a retry of a phrase that was kept. */

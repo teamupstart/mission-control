@@ -1120,7 +1120,9 @@ export function registerVoiceUtteranceRoutes(
       if (wakeWord !== undefined) {
         const heard = woken(preview);
         // A phrase that follows a short breath types what came before it too.
-        const words = heard === undefined ? undefined : `${voiceStateStore.wakePhraseLead(owner, revision, speechStartUs)} ${heard}`.trim();
+        const before = voiceStateStore.wakePhraseBefore(owner, revision, speechStartUs);
+        router.continueTyped(key, before?.field);
+        const words = heard === undefined ? undefined : `${before?.lead ?? ""} ${heard}`.trim();
         // Claiming the field lets a countdown go that this phrase may still cancel.
         if (words === undefined || router.awaitingCancel(key, words)) return c.json({ accepted: false });
         if (preview !== undefined) preview = words || undefined;
@@ -1370,6 +1372,7 @@ export function registerVoiceUtteranceRoutes(
     const heldBeforeRelease = release !== undefined;
     // Match the revision the listener used for this segment's onset, even after a timing edit.
     const captureKey = onsetUs === undefined ? undefined : speechCaptureKey(owner, submitted, onsetUs);
+    if (captureKey) router.continueTyped(captureKey, first?.field);
     const allowRetry = disposition.kind === "released" ? disposition.allowRetry : undefined;
     let retryingRelease = false;
     const retryRelease = allowRetry ? () => { retryingRelease = true; allowRetry(); } : undefined;
@@ -1480,15 +1483,21 @@ export function registerVoiceUtteranceRoutes(
         const lastWord = whole.words.at(-1);
         const phrase = { utterance: whole, startUs: spoken.startHostUs, onsetUs: spoken.speechStartHostUs, lead: utterance.text, afterUs: onsetUs,
           lastWordUs: Math.min(end * 1000, lastWord ? spoken.startHostUs + lastWord.endMs * 1000 : Infinity) };
-        if (voiceStateStore.keepWakePhrase(owner, submitted, phrase, async () => {
-          const focused = await router.resolveDictation();
-          if (focused !== false) await router.accept(utterance, { ...timing, dictation: focused ?? null });
-        })) {
-          if (captureKey) router.retractPreviews(captureKey);
+        // A name said into a text field stays there while the rest is awaited. Hesitation alone does not.
+        const field = captureKey && !nothingAfterWakeWord(utterance.text, wake.word)
+          ? router.keepTyped(captureKey, utterance.text, dictation) : undefined;
+        const discard = () => { if (field) router.retractTyped(field); };
+        if (voiceStateStore.keepWakePhrase(owner, submitted, { ...phrase, ...(field && { field }) }, async current => {
+          const focused = field ?? await router.resolveDictation();
+          // The microphone or the setting can change during that wait.
+          if (!current()) return discard();
+          if (focused !== false) await router.accept(utterance, { ...timing, ...(field && { captureKey: field.capture }), dictation: focused ?? null });
+        }, discard)) {
+          if (captureKey && !field) router.retractPreviews(captureKey);
           return c.json({ accepted: true });
         }
       }
-      return c.json({ accepted: await router.accept(utterance, { ...timing, dictation: dictation ?? null }, state) });
+      return c.json({ accepted: await router.accept(utterance, { ...timing, dictation: dictation ?? first?.field ?? null }, state) });
     } finally {
       if (!release && onsetUs !== undefined) voiceStateStore.finishWakePhrase(owner, submitted, onsetUs);
       if (captureKey) router.speechFinished(captureKey);

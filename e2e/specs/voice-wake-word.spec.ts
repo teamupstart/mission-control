@@ -305,3 +305,43 @@ test("while a message counts down, a short breath after the wake word does not l
     listener.stop();
   }
 });
+
+test("a name said into a text field during a countdown stays there, whether or not the rest follows", async ({ dashboard: page, daemon }) => {
+  await requireWakeWord(page, daemon);
+  const listener = await beListener(daemon);
+  try {
+    await runningAgent(page, daemon, "Steve");
+    await runningAgent(page, daemon, "Carol");
+    await speak(daemon, "Houston, Carol, run the tests");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    const task = dialog.getByPlaceholder("What should this agent do?");
+    await expect(task).toBeFocused();
+    const notice = page.getByRole("status").filter({ hasText: "Not sent." });
+
+    // The caret stays, and nothing follows.
+    await speak(daemon, "Houston, Steve,");
+    await page.waitForTimeout(2600);
+    await expect(task).toHaveValue("Steve,");
+
+    // The rest follows a breath, and takes the place of what was there.
+    await task.fill("");
+    await speak(daemon, "Houston, Steve,");
+    await page.waitForTimeout(700);
+    await speak(daemon, "check the build");
+    await expect(task).toHaveValue("Steve, check the build");
+
+    // The caret leaves before the wait is over.
+    await task.fill("");
+    await speak(daemon, "Houston, Steve,");
+    await task.blur();
+    await page.waitForTimeout(2600);
+    await expect(task).toHaveValue("Steve,");
+    await expect(notice).toHaveCount(0);
+    expect((await heard(page, daemon)).map(entry => entry.text)).toEqual(["Carol, run the tests"]);
+    await evidence(dialog, "name-kept-in-field");
+  } finally {
+    listener.stop();
+  }
+});

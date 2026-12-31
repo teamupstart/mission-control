@@ -1084,6 +1084,8 @@ a phrase that ends with only the word, or the word and a name, waits for the res
 - The rest must start within your **End-of-speech delay**, counted from the last word. You can pause more
   than once, and a cough does not end the wait.
 - “Houston”, a breath, “cancel” stops the countdown.
+- In a text field, a name waits where it was typed, and the rest takes its place there. If the caret leaves
+  the field first, the name stays in the field and nothing is sent.
 - If the next phrase has the word itself, it is a message of its own.
 - If nothing follows in time, the phrase ends as it does without a countdown: nothing for “Houston”, and
   “Not sent. Say a message after the name.” for “Houston, Steve”.

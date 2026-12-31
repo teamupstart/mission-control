@@ -13,6 +13,14 @@ export interface KeptPhrase {
   onsetUs: number;
   /** What followed the wake word: nothing, or an agent's name. */
   lead: string;
+  /** The text field that holds those words, and the capture they were typed under. The rest replaces them there. */
+  field?: TypedPhrase;
+}
+
+export interface TypedPhrase {
+  windowId: string;
+  target: string;
+  capture: string;
 }
 
 interface Pause extends KeptPhrase {
@@ -24,6 +32,8 @@ interface Pause extends KeptPhrase {
   deadlineUs: number;
   /** Ends it as if nothing had followed. */
   finish: () => Promise<unknown>;
+  /** Forgets it: its capture is over, so any words it left in a text field go. */
+  discard: () => void;
   /** The phrase that started in time, until its words arrive. */
   next?: { phrase: string; onsetUs: number; ownWord?: true };
   timer?: unknown;
@@ -153,11 +163,11 @@ export class WakePhrases {
 
   /** Forget the kept phrase, with no trace, once its capture is over. One already continued waits for those words. */
   captureChanged(): void {
-    if (this.pause && !this.pause.next && !this.ports.capturing(this.pause.grant)) this.drop();
+    if (this.pause && !this.pause.next && !this.ports.capturing(this.pause.grant)) this.discard(this.pause);
   }
 
   clear(): void {
-    this.drop();
+    if (this.pause) this.discard(this.pause);
     this.phrases.clear();
     this.starts.clear();
     this.joined.clear();
@@ -166,6 +176,11 @@ export class WakePhrases {
   private drop(): void {
     if (this.pause?.timer !== undefined) this.ports.clearTimer(this.pause.timer);
     this.pause = undefined;
+  }
+
+  private discard(pause: Pause): void {
+    this.drop();
+    pause.discard();
   }
 
   /** Bind the earliest unfinished phrase that started in time, and open it. */
@@ -183,6 +198,8 @@ export class WakePhrases {
   }
 
   private settle(pause: Pause): void {
+    // Only speech from its own capture continues it.
+    if (!this.ports.capturing(pause.grant)) return this.discard(pause);
     if (this.follow(pause)) return;
     // Speech that began too late ends the wait at once.
     const late = [...this.starts.values()].some(onsetUs => onsetUs > pause.deadlineUs);
@@ -201,8 +218,8 @@ export class WakePhrases {
   }
 
   private expire(pause: Pause): void {
+    if (!this.ports.capturing(pause.grant)) return this.discard(pause);
     this.drop();
-    if (!this.ports.capturing(pause.grant)) return;
     pause.finish().catch(error => { console.warn("[voice] could not finish a phrase kept after the wake word:", error instanceof Error ? error.name : "unknown"); });
   }
 }

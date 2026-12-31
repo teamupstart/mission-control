@@ -221,7 +221,17 @@ const asksBacklog = (text: string): boolean => BACKLOG_NAMED.test(text) && !NEGA
 export function startModeIn(text: string): DispatchIntent | null {
   if (START_NOW.test(text)) return "now";
   if (asksBacklog(text) || scheduledForLater(text) || /\blater\W*$/i.test(text.trimEnd())) return "backlog";
-  return RUN_ORDER.test(text) ? "now" : null;
+  const orders = [...text.matchAll(new RegExp(RUN_ORDER.source, "gi"))];
+  if (orders.length === 0) return null;
+  // An order put off in its own clause ("start it tomorrow") asks for the backlog, not a start.
+  return orders.some((order) => !putOff(text.slice(order.index + order[0].length))) ? "now" : "backlog";
+}
+
+/** Whether what follows a run order puts it off, read up to the end of the order's own clause. */
+function putOff(rest: string): boolean {
+  const stop = rest.search(new RegExp(CLAUSE_BREAK.source, "i"));
+  const own = stop < 0 ? rest : rest.slice(0, stop);
+  return TIME_WORD.test(own) || CLOCK_TIME.test(own);
 }
 
 /** A clock time: "3 pm", "3:30", "noon". It sits apart from the word list because "p.m." ends in a dot. */
@@ -327,12 +337,7 @@ function orderBeside(instruction: string, nameStart: number, nameEnd: number): "
   const from = opens === null ? Infinity : after + opens.index;
   const to = from < nameStart ? nameEnd : Infinity;
   /** Whether an order stands: it is not put off in its own clause, which ends before `end`. */
-  const stands = (order: RegExpMatchArray, end: number): boolean => {
-    const rest = instruction.slice(order.index! + order[0].length, end);
-    const stop = rest.search(new RegExp(CLAUSE_BREAK.source, "i"));
-    const own = stop < 0 ? rest : rest.slice(0, stop);
-    return !TIME_WORD.test(own) && !CLOCK_TIME.test(own);
-  };
+  const stands = (order: RegExpMatchArray, end: number): boolean => !putOff(instruction.slice(order.index! + order[0].length, end));
   const orders = (pattern: RegExp) => [...instruction.matchAll(new RegExp(pattern.source, "gi"))];
   // Ordered before anything was filed: that work runs, and what is filed after it is saved.
   const earlier = nameStart < filed.index && [RUN_ORDER, RUNS_SOME, RUNS_NAMED].some((pattern) =>
@@ -381,6 +386,20 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
 }
 
 /**
+ * A sentence cut before each second action that names Mission Control itself. A colon after the first name
+ * opens the task's brief, which is never cut: its words are for the worker.
+ */
+function byDestination(sentence: string): string[] {
+  const name = new RegExp(NAMES_MISSION_CONTROL.source, "i").exec(sentence);
+  if (name === null) return [sentence];
+  const colon = sentence.slice(name.index).search(/:(?=\s|$)/);
+  if (colon < 0) return sentence.split(NEXT_DESTINATION);
+  const parts = sentence.slice(0, name.index + colon).split(NEXT_DESTINATION);
+  parts[parts.length - 1] += sentence.slice(name.index + colon);
+  return parts;
+}
+
+/**
  * Whether a prompt asks to run a task in Mission Control now, to save it, or both (7.20).
  *
  * Pure and case-insensitive. Fenced code, inline code and `>` quoted lines are ignored. The rest is
@@ -400,7 +419,7 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
 export function startTimingFor(prompt: string): StartTiming | null {
   const sentences = withoutQuotedText(prompt)
     .split(/(?<=[.!?])(?=\s)|\n+/)
-    .flatMap((sentence) => sentence.split(NEXT_DESTINATION));
+    .flatMap(byDestination);
   const found = sentences.map((sentence, at) => {
     // A sentence that is only a run order belongs to the request just before it.
     const next = sentences.slice(at + 1).find((later) => later.trim() !== "");

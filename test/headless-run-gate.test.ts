@@ -780,3 +780,15 @@ test("inspector round 3: a follow-up order by task noun, and an order before the
     "Run the tests locally and add a task to Mission Control",
   ]) assert.equal(startTimingFor(words), "backlog", words);
 });
+
+test("inspector round 4: a brief is never split, and a put-off reply does not start", () => {
+  for (const words of [
+    "File a task in Mission Control: reproduce the timeout and run the smoke test in Mission Control",
+    "Add this to MC: rebuild the cache, then start the worker in MC",
+  ]) assert.equal(startTimingFor(words), "backlog", words);
+  assert.equal(startTimingFor("File a task in MC and run the retro fix in MC: check the logs"), "each");
+  for (const reply of ["start it tomorrow", "Run it at 3 pm", "yes, launch it next week"]) {
+    assert.equal(startModeIn(reply), "backlog", reply);
+  }
+  for (const reply of ["start it", "run it, the report is due tomorrow"]) assert.equal(startModeIn(reply), "now", reply);
+});

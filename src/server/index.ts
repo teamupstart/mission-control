@@ -32,6 +32,7 @@ import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
 import { wireShapingSignInEvents } from "./shaping/sign-in/events.ts";
+import { wireUiPluginEvents } from "./ui-plugins/events.ts";
 import { voiceStateStore, wireVoiceStateEvents } from "./voice/state.ts";
 import { getVoiceConfig } from "./voice/config.ts";
 import { InboxAnnouncer } from "./voice/announcements.ts";
@@ -442,6 +443,8 @@ const stopPersonDeliveries = onPersonDelivery((delivery) => registry.notePersonD
 const stopShapingConfig = wireShapingConfigEvents((config) => registry.emitShapingConfig(config));
 // And shaper sign-in's list, behind both its flags. It never carries a token or a link.
 const stopShapingSignIns = wireShapingSignInEvents((signIns) => registry.emitShapingSignIns(signIns));
+// The operator's plugins, behind their flag. Starting checks every approved copy against its files.
+const stopUiPlugins = wireUiPluginEvents((plugins) => registry.emitUiPlugins(plugins));
 // Who can be addressed by voice, read from the Registry's own catalogs and frames. Wired before
 // the voice state, which reads its roster from it on its first publish.
 const voiceNames = new VoiceNameRegistry(registry, {
@@ -1836,6 +1839,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   stopPersonDeliveries();
   stopShapingConfig();
   stopShapingSignIns();
+  stopUiPlugins();
   registry.voiceRouter?.reset();
   stopDesktopVoice();
   stopVoiceState();

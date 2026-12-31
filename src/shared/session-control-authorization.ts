@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UiPluginFingerprintSchema, UiPluginIdSchema } from "./ui-plugins.ts";
 import { WORKFLOW_LIMITS } from "./workflow.ts";
 
 /** The exact setting the operator clicked, never a transferable grant token. */
@@ -107,6 +108,27 @@ export interface ResidentLaunchAuthorizationMessage extends ResidentLaunchAuthor
 }
 export interface ResidentLaunchAuthorizationReply {
   type: "mission:resident-launch-authorization-reply";
+  id: string;
+  granted: boolean;
+}
+
+/**
+ * The exact copy of a plugin the operator approved: one request, one plugin, one fingerprint. The
+ * same click cannot approve another plugin, or a version that arrived after the window was read.
+ */
+export const UiPluginApprovalSchema = z.strictObject({
+  requestId: z.uuid(),
+  pluginId: UiPluginIdSchema,
+  fingerprint: UiPluginFingerprintSchema,
+});
+export type UiPluginApproval = z.infer<typeof UiPluginApprovalSchema>;
+
+export interface UiPluginApprovalMessage extends UiPluginApproval {
+  type: "mission:plugin-approval";
+  id: string;
+}
+export interface UiPluginApprovalReply {
+  type: "mission:plugin-approval-reply";
   id: string;
   granted: boolean;
 }

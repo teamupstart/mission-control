@@ -9,7 +9,7 @@ import type { UpdateApplyOutcome, UpdateSnapshot } from "../shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "../shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "../shared/voice-routing.ts";
 import type { VoiceFocusTargetReport } from "../shared/voice-focus-runtime.ts";
-import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, WorkflowDecisionAuthorization } from "../shared/session-control-authorization.ts";
+import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "../shared/session-control-authorization.ts";
 
 interface ProductIssueAuthorizationInput {
   requestId: string;
@@ -107,6 +107,8 @@ contextBridge.exposeInMainWorld("missionDesktop", {
     authorizeControlClick(capability, "mission:resident-launch-click", input),
   authorizeWorkflowDecision: (capability: string, input: WorkflowDecisionAuthorization): boolean =>
     authorizeControlClick(capability, "mission:workflow-decision-click", input, typeof input === "object" && input !== null && "reviewId" in input),
+  authorizePluginApproval: (capability: string, input: UiPluginApproval): boolean =>
+    authorizeControlClick(capability, "mission:plugin-approval-click", input),
   updates: {
     getState: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-get-state"),
     check: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-check"),

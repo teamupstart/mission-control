@@ -1,4 +1,5 @@
 import type { WhatsNewCard } from "./whats-new.ts";
+import type { UiPluginView } from "./ui-plugins.ts";
 import type { RepoSetupChangedEvent } from "./repo-setup.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
@@ -4540,6 +4541,8 @@ export type ServerEvent =
        * shapers name or the store holds, so it is bounded by the shapers and the store.
        */
       shapingSignIns?: ShapingSignInView[];
+      /** Every plugin at connect time. Present only while the `plugins` flag is on; absent reads as none. */
+      uiPlugins?: UiPluginView[];
       /**
        * The voice state at connect time (contract B of the voice plan). Present only while the
        * `voice` flag is on; absent reads as off. A handful of scalars, a capability map of at most
@@ -4827,6 +4830,12 @@ export type ServerEvent =
    * or an authorization URL, so a pending sign-in in it has no link.
    */
   | { type: "shaping_sign_ins"; signIns: ShapingSignInView[] }
+  /**
+   * The operator's plugins changed: one was added, approved, turned on or off, or removed, or an
+   * approved copy was found changed on disk. Carries the whole list, at most 50, and is sent only
+   * when it differs from the last one. Turning the `plugins` flag off sends an empty list.
+   */
+  | { type: "ui_plugins"; plugins: UiPluginView[] }
   /**
    * The voice state moved: a flag or the voice config changed, a listener's hello arrived or
    * lapsed, or a shell report arrived or lapsed. Carries the whole state, so every follower - each

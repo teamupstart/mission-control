@@ -27,6 +27,8 @@ export const WORKTREES_DIR = join(STATE_DIR, "worktrees");
 export const WORKTREE_POOLS_DIR = join(STATE_DIR, "worktree-pools");
 /** Disposable isolated worktrees used when native allocation positively declines a check. */
 export const CHECK_WORKTREES_DIR = join(STATE_DIR, "check-worktrees");
+/** Exact copies of the operator's plugins, one folder per fingerprint (`ui-plugins/files.ts`). */
+export const UI_PLUGINS_DIR = join(STATE_DIR, "plugins");
 /** Owner-only logical settings snapshots, beneath the daemon's one configured state home. */
 export const SETTINGS_BACKUPS_DIR = join(STATE_DIR, "backups", "settings");
 /** Owner-only, SQLite-consistent full-database recovery points. */

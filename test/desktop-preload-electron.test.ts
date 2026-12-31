@@ -26,6 +26,8 @@ interface DesktopPreloadResult {
     afterClick: boolean;
   };
   keyboardAuthorization: Record<string, boolean>;
+  pluginApproval: Record<string, boolean>;
+  pluginApprovals: unknown[];
 }
 
 test("the sandboxed preload identifies the desktop shell before the dashboard paints", () => {
@@ -119,6 +121,18 @@ test("the sandboxed preload identifies the desktop shell before the dashboard pa
       controlWrongCapability: false,
       controlAfter: false,
     }, "only a trusted Cmd/Ctrl+Enter in progress with the private capability can arm a report");
+    assert.deepEqual(result.pluginApproval, {
+      withoutClick: false,
+      syntheticClick: false,
+      wrongCapability: false,
+      duringClick: true,
+      afterClick: false,
+      frameClick: false,
+      shortcut: false,
+    }, "only a real click on the dashboard itself can approve a plugin");
+    assert.deepEqual(result.pluginApprovals, [
+      { requestId: "11111111-2222-4333-8444-555555555555", pluginId: "0123456789abcdef", fingerprint: "a".repeat(64) },
+    ], "the shell is told once, for exactly one plugin and one copy");
   } finally {
     rmSync(dir, { force: true, recursive: true });
     rmSync(profile, { force: true, recursive: true });

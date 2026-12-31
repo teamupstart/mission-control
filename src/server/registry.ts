@@ -5,7 +5,7 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, PLUGINS_FLAG_ID, RELAYED_GOAL_FLAG, WORK_STREAMS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { SystemNotification } from "@shared/system-notifications.ts";
 import type { WorkStreamSnapshot } from "@shared/work-stream.ts";
 import type { WorkStreamManager } from "./work-streams/manager.ts";
@@ -48,6 +48,8 @@ import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
+import type { UiPluginView } from "@shared/ui-plugins.ts";
+import { uiPluginStore } from "./ui-plugins/store.ts";
 import { daemonShapingView } from "./shaping/revisions.ts";
 import { shaperSignInEnabled, shaperSignIns } from "./shaping/sign-in/index.ts";
 import { TASK_KIND_BEHAVIOR, taskHasRepository } from "@shared/task.ts";
@@ -821,6 +823,7 @@ const LINE_IDLE_INTERVAL_MS = 30 * 1000;
 // Neither whats_new_seen nor feature_flags is a Line input: flags gate surfaces, and supply no stage data.
 // shaping_config is not one either: shapers are authoring state, read at dispatch, never folded.
 // Nor is shaping_sign_ins: whether a shaper is signed in is no stage figure.
+// Nor is ui_plugins: a plugin adds screens, never work.
 // voice_state is not one: whether voice is listening is no stage figure. Nor is voice_roster:
 // who answers to a name is folded from the task and session frames above, never on its own.
 const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
@@ -1847,6 +1850,8 @@ export class Registry extends EventEmitter {
    * was sent last.
    */
   private lastShapingSignIns: string = canonicalJson([]);
+  /** The last `ui_plugins` frame, as canonical JSON. Starts as the empty list a window holds before any. */
+  private lastUiPlugins: string = canonicalJson([]);
   /**
    * The last `voice_state` frame, canonical. Starts as the `off` state, so a daemon that starts
    * with the `voice` flag off sends nothing, and switching it off sends exactly one frame.
@@ -2211,6 +2216,7 @@ export class Registry extends EventEmitter {
     whatsNew?: WhatsNewCard[];
     shaping?: ShapingConfigView;
     shapingSignIns?: ShapingSignInView[];
+    uiPlugins?: UiPluginView[];
     voice?: VoiceState;
     voiceConfirmation?: import("@shared/voice.ts").VoiceConfirmationPlacement;
     voicePlacements?: import("@shared/voice.ts").VoiceSurfacePlacements;
@@ -2272,6 +2278,8 @@ export class Registry extends EventEmitter {
       ...(featureEnabled("task-shaping") ? { shaping: daemonShapingView(getShapingConfig()) } : {}),
       // Behind both flags, like the sign-in routes. The list never holds a token or a link.
       ...(shaperSignInEnabled() ? { shapingSignIns: shaperSignIns.view() } : {}),
+      // Behind its flag, like the routes: with it off nothing reads the plugin tables.
+      ...(featureEnabled(PLUGINS_FLAG_ID) ? { uiPlugins: uiPluginStore().list() } : {}),
       // Behind its flag, like the routes: computed now, so lapsed readings are already dropped.
       ...(voiceUi ? (() => {
         const publicVoice = publicVoiceUi(voiceUi);
@@ -2565,6 +2573,17 @@ export class Registry extends EventEmitter {
     if (this.lastShapingSignIns === key) return;
     this.lastShapingSignIns = key;
     this.emitEvent({ type: "shaping_sign_ins", signIns });
+  }
+
+  /**
+   * Publish the plugin list, suppressing a frame that restates the last one. Only
+   * `wireUiPluginEvents` calls it, which knows whether the flag is on.
+   */
+  emitUiPlugins(plugins: UiPluginView[]): void {
+    const key = canonicalJson(plugins);
+    if (this.lastUiPlugins === key) return;
+    this.lastUiPlugins = key;
+    this.emitEvent({ type: "ui_plugins", plugins });
   }
 
   voiceRouter?: VoiceRouter;

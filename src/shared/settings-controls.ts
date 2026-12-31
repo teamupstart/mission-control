@@ -767,6 +767,27 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("workflow-policy"),
   },
   {
+    id: "plugins-add",
+    label: "Add plugin",
+    description: "Copy a plugin from a folder on this Mac and read what it wants. Nothing in it runs until you approve it.",
+    category: "plugins",
+    anchor: "plugins/add",
+    keywords: ["plugin", "add", "install", "folder", "extension", "plugin.json"],
+    kind: "jump",
+    backup: backupNotApplicable("operational-action"),
+  },
+  {
+    // An approval names files on this computer, so it is not a setting to carry to another.
+    id: "plugins-list",
+    label: "Your plugins",
+    description: "Review and approve a plugin, turn it on or off, or remove it.",
+    category: "plugins",
+    anchor: "plugins/list",
+    keywords: ["plugin", "approve", "review", "turn off", "remove", "uninstall", "extension"],
+    kind: "jump",
+    backup: backupNotApplicable("machine-local"),
+  },
+  {
     // Derived status: the checklist reads the config, the sign-ins and the tasks, and Run all
     // keeps its results in the window only, so there is nothing of its own to back up.
     id: "task-shaping-verify",

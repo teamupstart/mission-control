@@ -59,6 +59,7 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import { registerUiPluginRoutes } from "./ui-plugins/routes.ts";
 import { registerGuidanceSetupRoutes } from "./shaping/guidance/routes.ts";
 import type { SpokenChoice } from "./voice/conversation-questions.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
@@ -142,7 +143,7 @@ import {
   wrapWorkflowManager,
 } from "./workflow-engines/index.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
-import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
+import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeUiPluginApproval, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
@@ -1573,6 +1574,7 @@ export interface RouteDeps {
   authorizeSessionControl?: AuthorizeSessionControl;
   authorizeSessionSettings?: AuthorizeSessionSettings;
   authorizeWorkflowDecision?: AuthorizeWorkflowDecision;
+  authorizeUiPluginApproval?: AuthorizeUiPluginApproval;
   /**
    * How a handed-off session's terminal home is opened. Injected so the handoff route is
    * testable on a machine with no tmux - the `HomeDeps` seam, one level up.
@@ -1728,6 +1730,7 @@ export const ROUTE_DEP_NAMES = [
   "authorizeSessionControl",
   "authorizeSessionSettings",
   "authorizeWorkflowDecision",
+  "authorizeUiPluginApproval",
   "handoffDeps",
   "launchSessionTerminal",
   "sessionActions",
@@ -2088,6 +2091,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     authorizeSessionControl,
     authorizeSessionSettings,
     authorizeWorkflowDecision = workflowDecisionAuthorization(),
+    authorizeUiPluginApproval,
     handoffDeps,
     launchSessionTerminal,
     sessionActions,
@@ -10417,6 +10421,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
   // The setup skill's guidance tools, behind the guidance matching preview flag. See docs/task-shaping.md.
   registerGuidanceSetupRoutes(app, { registry, authed });
+
+  // The operator's plugins, behind their preview flag. See docs/plugins.md.
+  registerUiPluginRoutes(app, { authed, authorize: authorizeUiPluginApproval });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.

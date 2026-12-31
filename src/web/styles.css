@@ -51768,6 +51768,31 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .background-service-actions { display: flex; gap: 8px; margin: 8px 0; }
 .background-service-consent li { margin-bottom: 8px; }
 
+/* Settings > Plugins, and the window that approves one exact copy. */
+.plugins-add { margin-top: 16px; }
+.plugins-add label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
+.plugins-add-row { display: flex; gap: 8px; }
+.plugins-add-row .field-input { flex: 1; min-width: 0; }
+.plugins-add .settings-warn ul { margin: 6px 0 0; padding-left: 18px; }
+.plugins-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 12px; }
+.plugin-row { padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.plugin-row p { margin: 8px 0 0; }
+.plugin-row-head { display: flex; align-items: center; gap: 8px; }
+.plugin-row-head h4 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.plugin-row dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 8px 0 0; }
+.plugin-row dt { color: var(--dim); }
+.plugin-row dd { margin: 0; }
+.plugin-row-waiting { color: var(--attention); }
+.plugin-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.plugin-notes { margin-top: 10px; color: var(--muted); }
+.plugin-notes h4 { margin: 0; font-size: 11.5px; font-weight: 600; }
+.plugin-notes ul { margin: 4px 0 0; padding-left: 18px; }
+.plugin-approval { width: min(560px, calc(100vw - 32px)); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.plugin-approval-facts { margin: 12px 0; padding-left: 18px; }
+.plugin-approval .modal-head h2:focus { outline: none; }
+.plugin-approval-foot { flex-wrap: wrap; justify-content: flex-end; }
+.plugin-approval-blocked { flex: 1 1 260px; margin: 0; color: var(--attention); text-align: left; }
+
 /* Backlog delete confirmation + optional upstream source closure / recovery modal.
    Horizontal inset stays owned by `.modal` / `.modal-head` / `.modal-body` / `.modal-foot`. */
 .backlog-delete-modal {

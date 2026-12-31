@@ -574,6 +574,7 @@ export function App(): React.JSX.Element {
     shaping,
     subscribeShaping,
     shapingSignIns,
+    uiPlugins,
     voice,
     voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId, daemonClockSample,
     fadingVoiceCards,
@@ -7256,6 +7257,7 @@ export function App(): React.JSX.Element {
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}
+              uiPlugins={uiPlugins}
               reportMutes={reportMutes}
               replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}

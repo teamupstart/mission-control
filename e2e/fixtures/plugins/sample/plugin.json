@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "acme-board",
+  "version": "1.0.0",
+  "displayName": "Acme Board",
+  "description": "Your work in four columns, with a page of counts.",
+  "extensions": {
+    "io.github.teamupstart.mission-control": {
+      "api": 1,
+      "access": "isolated",
+      "screens": [
+        { "id": "board", "kind": "board", "title": "Acme Board", "entry": "board.html" },
+        { "id": "stats", "kind": "page", "title": "Stats", "entry": "stats.html" }
+      ],
+      "background": "background.html"
+    }
+  }
+}

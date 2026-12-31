@@ -17,8 +17,9 @@ The flag core stores one set of operator choices for this machine. The registry 
 [System alerts](attention-and-alerts.md#system-alerts-preview) (`system-notifications`),
 [Worktree evidence cleanup](#worktree-evidence-cleanup) (`worktree-evidence-cleanup`),
 [Scout reader layout](archives.md#giving-the-report-more-room-preview) (`scout-reader-layout`),
-[Workflows in the top bar](workflows.md#how-much-is-running) (`top-bar-workflows`) and
-[Workflows V2](workflows-v2.md) (`workflows-v2`, opt-in) as previews.
+[Workflows in the top bar](workflows.md#how-much-is-running) (`top-bar-workflows`),
+[Workflows V2](workflows-v2.md) (`workflows-v2`, opt-in) and
+[Plugins](plugins.md) (`plugins`, opt-in) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -832,6 +833,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `backlog-delete-close-source` | default-on | Optional upstream close/resolve choice when deleting a source-linked backlog task, and its close-on-delete routes. Off, backlog deletion stays local-only | [Close a source item when deleting a backlog task](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) |
 | `resident-standing-instructions` | default-on | The **Every Resident** standing instructions editor in Settings > Standing instructions, its routes, and delivery to new resident launches. Off, the editor is hidden and resident launches skip it | [Standing instructions](skills-and-settings.md#standing-instructions) |
 | `workflows-v2` | preview, opt-in | Creating workflows that run on the V2 engine, binding them to sessions, and the `submit_work` tool on new sessions. Off, both are refused, and runs that are already open go on to their end. V1 workflows are the same either way | [Workflows V2](workflows-v2.md) |
+| `plugins` | preview, opt-in | **Settings > Plugins**, the `/api/plugins` routes, `POST /mcp/plugins` behind `mctl plugin add`, and the `ui_plugins` event. Off, the page is gone, every route answers 404 and windows get an empty list. Copies and approvals are kept, so turning it on again needs no new approval. Not gated: `mctl plugin check`, which reads a folder and nothing else | [Plugins](plugins.md) |
 | `top-bar-workflows` | preview | The **in workflows** figure in the top bar, and its **Settings > Display > Top bar** checkbox. Off, both are gone. Not gated: the `activity` field on live run summaries, which nothing else reads | [How much is running](workflows.md#how-much-is-running) |
 
 Before making the stage ledger default-on, compare the same command timeout and judge provider

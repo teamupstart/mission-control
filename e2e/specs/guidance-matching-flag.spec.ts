@@ -31,7 +31,7 @@ test("the Guidance matching row appears, reaches a second window live, and the s
   const toggle = (window: Page) => window.getByRole("button", { name: /^Guidance matching:/ });
 
   await expect(page.getByText("Guidance matching", { exact: true })).toBeVisible();
-  await expect(page.getByText("Review in setup which shared guidance a repository matches, and apply the saved choices at launch with a three-day local cache. Saved choices are not applied while off.")).toBeVisible();
+  await expect(page.getByText("Review in setup which shared guidance a repository matches, applied at launch with a three-day cache.")).toBeVisible();
   await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
   await expect(toggle(peer)).toHaveAttribute("aria-pressed", "false");
 

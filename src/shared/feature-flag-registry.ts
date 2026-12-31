@@ -671,9 +671,9 @@ export const FEATURE_FLAGS = [
   {
     id: GUIDANCE_MATCHING_FLAG_ID,
     label: "Guidance matching",
-    description: "Review in setup which shared guidance a repository matches, and apply the saved choices at launch with a three-day local cache. Saved choices are not applied while off.",
+    description: "Review in setup which shared guidance a repository matches, applied at launch with a three-day cache.",
     stage: "preview",
-    sessionSetting: "Lets setup read a repository's tracked files to propose matches and save choices in it, and launches send those choices to the opted-in selector.",
+    sessionSetting: "Lets setup read a repository's tracked files to propose and save choices, which launches send to the opted-in selector.",
     keywords: ["guidance", "matching", "catalog", "setup", "decisions", "cache", "dispatch"],
   },
   {

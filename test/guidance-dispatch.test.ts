@@ -1708,3 +1708,59 @@ test("a sign-in that changes while a warm snapshot is read never gets the previo
     forgetGuidanceSignInEpochs();
   }
 });
+
+test("a sign-in that changes while a reply is being written to the cache delivers none of it", async () => {
+  const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({}, shaper);
+    const connection = await SIGNED_IN_CONNECTION();
+    const repo = repository();
+    const store = h.store;
+    const writeSnapshot = store.writeSnapshot.bind(store);
+    // The write is paused while another account signs in, then completes.
+    (store as { writeSnapshot: typeof writeSnapshot }).writeSnapshot = async (snapshot) => {
+      const written = await writeSnapshot(snapshot);
+      await rotateGuidanceSignInEpoch(connection, store);
+      return written;
+    };
+    const run = await shapeTask(taskInput([repo]), {
+      config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+    });
+    assert.equal(h.fake.stats.calls, 1);
+    assert.deepEqual(ids(run), [], "the previous account's reply is not delivered to this launch");
+    const [record] = records(run);
+    assert.equal(record!.source, "none");
+    assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("sign-in to the selector changed")));
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});
+
+test("a snapshot whose window closes after it was read but before it is delivered delivers none of it, and says so", async () => {
+  const h = harness();
+  const repo = repository();
+  await h.launch([repo]);
+  // The deadline check as the snapshot is opened still sees it in its window; every later reading
+  // of the clock is past it, as if the launch had been held up across the deadline.
+  const deadline = START + 72 * HOUR;
+  let armed = false;
+  let reads = 0;
+  const clock = () => (armed && reads++ > 0 ? deadline + 1_000 : deadline - 1_000);
+  const store = h.store;
+  const readSnapshot = store.readSnapshot.bind(store);
+  (store as { readSnapshot: typeof readSnapshot }).readSnapshot = async (key) => {
+    const value = await readSnapshot(key);
+    armed = true;
+    return value;
+  };
+  const run = await shapeTask(taskInput([repo]), {
+    config: configFor(selectorShaper()), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+    guidance: { store, now: clock, random: () => 1 },
+  });
+  assert.equal(h.fake.stats.calls, 1, "answered from the cache, not the selector");
+  assert.deepEqual(ids(run), [], "nothing past the three-day window is delivered");
+  assert.ok(records(run)[0]!.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")));
+});

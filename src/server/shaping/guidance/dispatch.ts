@@ -247,6 +247,12 @@ export function createGuidanceCall(input: {
   /** The sign-in connection, and the epoch the partition was keyed by: rechecked before the call and before a write. */
   let connection: string | null = null;
   let keyedEpoch: string | null = null;
+  /**
+   * The epoch of the sign-in whatever this launch holds was obtained under: the keyed one, or the one
+   * a detected change moved to. Read from `epochStore`, which outlives the cache being dropped.
+   */
+  let servedEpoch: string | null = null;
+  let epochStore: GuidanceCacheStore | null = null;
   /** The snapshot the call resumed, to tell whether the store still holds it when the reply comes. */
   let resumed: GuidanceSnapshot | null = null;
 
@@ -356,9 +362,11 @@ export function createGuidanceCall(input: {
    * The previous account's snapshot was dropped by `keyStillCurrent`, and the reply came back under
    * whichever sign-in the transport used, so neither may reach this launch.
    */
-  const signInChanged = (): GuidanceOutcome => {
-    warn("reply-lost", "The sign-in to the selector changed while it was being asked, so neither its reply nor any cached guidance was used for this launch. The next launch asks again under the current sign-in.");
-    return { ...outcome({ entries: [], source: "none", calls: 1, coverage: "unknown", note: "The sign-in changed during the call; nothing was used." }), degraded: true };
+  const signInChanged = (calls = 1): GuidanceOutcome => {
+    warn("reply-lost", calls > 0
+      ? "The sign-in to the selector changed while it was being asked, so neither its reply nor any cached guidance was used for this launch. The next launch asks again under the current sign-in."
+      : "The sign-in to the selector changed while the local cache was read, so no cached guidance was used for this launch. The next launch reads it under the current sign-in.");
+    return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The sign-in changed during this launch; nothing was used." }), degraded: true };
   };
 
   /** Whether the store still holds the snapshot the call resumed (true for a call that resumed none). */
@@ -370,7 +378,7 @@ export function createGuidanceCall(input: {
 
   /** The connection's epoch now. A dry run only reads it: it never writes an epoch, nor gives a connection a generation. */
   const epochNow = (): Promise<string | null> =>
-    connection && store ? guidanceSignInEpoch(connection, store, { readOnly: !persist }) : Promise.resolve(null);
+    connection && epochStore ? guidanceSignInEpoch(connection, epochStore, { readOnly: !persist }) : Promise.resolve(null);
 
   /**
    * Whether the partition still belongs to the sign-in it was keyed by. A sign-in that changed since
@@ -378,8 +386,11 @@ export function createGuidanceCall(input: {
    * partition is resumed or sent, and nothing the reply says is written into it.
    */
   const keyStillCurrent = async (): Promise<boolean> => {
-    if (!connection || !key) return true;
-    if ((await epochNow()) === keyedEpoch) return true;
+    // No sign-in epoch was ever read: nothing was cached or delivered under one.
+    if (!connection || !epochStore || keyedEpoch === null) return true;
+    const current = await epochNow();
+    if (current === servedEpoch) return true;
+    servedEpoch = current;
     release();
     store = null;
     key = null;
@@ -400,7 +411,23 @@ export function createGuidanceCall(input: {
     return true;
   };
 
-  return {
+  /**
+   * The last step of every outcome that delivers entries, after every await: the sign-in they were
+   * obtained under must still be the current one, and the snapshot they rest on must still be in its
+   * window. Otherwise none of them is delivered, and the launch says why.
+   */
+  const finish = async (result: GuidanceOutcome, calls: number): Promise<GuidanceOutcome> => {
+    if (result.entries.length === 0) return result;
+    if (!(await keyStillCurrent())) return signInChanged(calls);
+    if (snapshot && snapshot.deadline <= now()) {
+      warn("expired", `The cached assessment expired at ${at(snapshot.deadline)} before it could be delivered, so none of it was used. The next launch asks for a fresh one.`);
+      snapshot = null;
+      return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The cached assessment expired during this launch; nothing was used." }), degraded: true };
+    }
+    return result;
+  };
+
+  const inner: GuidanceCall = {
     release,
     async prepare() {
       if (!repo.path) {
@@ -438,8 +465,10 @@ export function createGuidanceCall(input: {
       // A sign-in carries no account identity Mission Control can read: the epoch of the current
       // sign-in stands for it, and without one nothing is cached. Not looked up for a sign-in that is
       // not usable, so such a launch never touches the epoch at all.
-      const epoch = target && store && signedIn ? await epochNow() : null;
+      epochStore = target && store && signedIn ? store : null;
+      const epoch = epochStore ? await epochNow() : null;
       keyedEpoch = epoch;
+      servedEpoch = epoch;
       const identity = await (deps.repositoryIdentity ?? gitCommonDir)(root).catch(() => null);
       if (!signedIn || identity === null || (target !== null && epoch === null)) store = null;
       else key = partitionKey(shaper, setting, request.context.caller, identity, epoch, deps.environment ?? process.env);
@@ -606,6 +635,20 @@ export function createGuidanceCall(input: {
       } finally {
         release();
       }
+    },
+  };
+
+  return {
+    release,
+    async prepare() {
+      const prepared = await inner.prepare();
+      return prepared.kind === "skip" ? { kind: "skip", outcome: await finish(prepared.outcome, 0) } : prepared;
+    },
+    async received(value, entries) {
+      try { return await finish(await inner.received(value, entries), 1); } finally { release(); }
+    },
+    async failed(reply) {
+      try { return await finish(await inner.failed(reply), 1); } finally { release(); }
     },
   };
 }

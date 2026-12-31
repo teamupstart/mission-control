@@ -1904,7 +1904,10 @@ the least recently used snapshot goes first, whole, with its retry file.
   epoch again before it delivers a cache hit, just before its call, when the reply comes back and
   before writing it: if the sign-in changed after its partition was chosen, nothing cached under it
   is delivered (a cache hit is asked of the selector again, uncached, under the current sign-in), no
-  continuation of it is sent, a reply that crossed the change is not used, and nothing is written. A held sign-in's refresh keeps the connection uncached until its own record is
+  continuation of it is sent, a reply that crossed the change is not used, and nothing is written.
+  The last step before any guidance is delivered, after every cache read and write, checks the
+  sign-in once more, and that the snapshot is still inside its window: if either changed, none of it
+  is delivered and the launch says why. A held sign-in's refresh keeps the connection uncached until its own record is
   really written, while the write is pending and through any refused writes.
 - **Kept.** The pinned release, index digest and scope, the window, the ordinal to ID map, the
   inferred repository results with their assessment times, which nodes are global, each qualified

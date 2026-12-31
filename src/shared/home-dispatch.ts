@@ -175,15 +175,19 @@ const FILES_WORK = new RegExp(
  */
 const ORDER_AT = String.raw`(?:^\W*|[.!?;,\u2013\u2014]\s*|\s-\s+|\b(?:and|then|but|so|also|please|just|now|go\s+ahead\s+and|(?:can|could|will|would)\s+you|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to)\s+)(?:(?:and|then|also|please|just|now|immediately|go\s+ahead\s+and)\s+)*`;
 const RUN_VERBS = String.raw`(?:run|start|launch|kick\s+off|fire\s+off|dispatch|spin\s+up|send)`;
+/** What an order to run acts on: the work already named ("it", "the task", "both tickets"), or "now". */
+const RUN_OBJECT = String.raw`(?:(?:it|this|that|these|those|them)\b|(?:the|both)\s+(?:new\s+)?(?:tasks?|tickets?)(?=\s*(?:$|[.!?,;:]|now\b|immediately\b|too\b|please\b))|(?:now|immediately|right\s+away)\b)`;
+/** The same order with the verb split around it: "kick it off", "spin them up". */
+const SPLIT_ORDER = String.raw`(?:kick|fire|spin)\s+(?:it|this|that|these|those|them)\s+(?:off|up)\b`;
 /** An order to run the work already named: "run it", "start this", "send them", "start the task", "start now". */
-const RUN_ORDER = new RegExp(
-  String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:(?:it|this|that|these|those|them)\b|(?:the|both)\s+(?:new\s+)?(?:tasks?|tickets?)(?=\s*(?:$|[.!?,;:]|now\b|immediately\b|too\b|please\b))|(?:now|immediately|right\s+away)\b)|${ORDER_AT}(?:kick|fire|spin)\s+(?:it|this|that|these|those|them)\s+(?:off|up)\b`,
-  "i",
-);
+const RUN_ORDER = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+${RUN_OBJECT}|${ORDER_AT}${SPLIT_ORDER}`, "i");
 /** An order to run only some of what was filed, so the rest is saved: "run the first one". */
 const RUNS_SOME = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:only\s+)?the\s+(?:first|second|third|last|other)\b`, "i");
 /** A sentence that is nothing but the order to run, following the one that filed the work: "Then start it now." */
-const ONLY_A_RUN_ORDER = /^\W*(?:(?:and|then|please|also|now)\s+)*(?:run|start|launch|send)\s+(?:it|this|that|these|those|them)(?:\s+(?:now|immediately|too|please))*\W*$/i;
+const ONLY_A_RUN_ORDER = new RegExp(
+  String.raw`^\W*(?:(?:and|then|please|also|now|immediately|go\s+ahead\s+and|(?:can|could|will|would)\s+you)\s+)*(?:${RUN_VERBS}\s+${RUN_OBJECT}|${SPLIT_ORDER})(?:\s+(?:now|immediately|right\s+away|too|please))*\W*$`,
+  "i",
+);
 /** "Add this but don't start it": the start is ruled out. */
 const NOT_STARTED = /\b(?:don'?t|do not)\s+(?:start|run|launch|send)\s+(?:it|this|that|these|those|them|anything)\b/i;
 /** Where one sentence gives way to a second action that names Mission Control itself, so each is read on its own. */
@@ -310,7 +314,8 @@ function filedWork(text: string): RegExpExecArray | null {
 
 /**
  * What a filing sentence orders run: `now` for the filed work itself, `each` for only some of it or for
- * other work. A "to ..." after the filing verb describes the task, up to the destination if that follows it;
+ * other work. An order before the filing verb is for other work, and counts when Mission Control is named before
+ * that verb too, so both share the destination ("run the tests locally and add a task to MC" only saves). A "to ..." after the filing verb describes the task, up to the destination if that follows it;
  * an order inside the description counts only when a comma sets it off or it ends on "now". An order put off
  * in its own clause ("then run it later") is not one.
  */
@@ -321,13 +326,22 @@ function orderBeside(instruction: string, nameStart: number, nameEnd: number): "
   const opens = OPENS_BRIEF.exec(instruction.slice(after));
   const from = opens === null ? Infinity : after + opens.index;
   const to = from < nameStart ? nameEnd : Infinity;
+  /** Whether an order stands: it is not put off in its own clause, which ends before `end`. */
+  const stands = (order: RegExpMatchArray, end: number): boolean => {
+    const rest = instruction.slice(order.index! + order[0].length, end);
+    const stop = rest.search(new RegExp(CLAUSE_BREAK.source, "i"));
+    const own = stop < 0 ? rest : rest.slice(0, stop);
+    return !TIME_WORD.test(own) && !CLOCK_TIME.test(own);
+  };
+  const orders = (pattern: RegExp) => [...instruction.matchAll(new RegExp(pattern.source, "gi"))];
+  // Ordered before anything was filed: that work runs, and what is filed after it is saved.
+  const earlier = nameStart < filed.index && [RUN_ORDER, RUNS_SOME, RUNS_NAMED].some((pattern) =>
+    orders(pattern).some((order) => order.index < filed.index && stands(order, filed.index)),
+  );
+  if (earlier) return "each";
   const ordered = (pattern: RegExp): boolean =>
-    [...instruction.matchAll(new RegExp(pattern.source, "gi"))].some((order) => {
-      if (order.index < filed.index) return false;
-      const rest = instruction.slice(order.index + order[0].length);
-      const stop = rest.search(new RegExp(CLAUSE_BREAK.source, "i"));
-      const own = stop < 0 ? rest : rest.slice(0, stop);
-      if (TIME_WORD.test(own) || CLOCK_TIME.test(own)) return false;
+    orders(pattern).some((order) => {
+      if (order.index < filed.index || !stands(order, instruction.length)) return false;
       if (order.index < from || order.index >= to) return true;
       return /^\s*[,;]/.test(order[0]) || ENDS_NOW.test(instruction.slice(order.index));
     });

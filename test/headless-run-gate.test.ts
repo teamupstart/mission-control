@@ -758,3 +758,25 @@ test("inspector round 2: captured heredocs, filing words in a run brief, and a r
     "Use Mission Control to create a task for the retro",
   ]) assert.equal(startTimingFor(words), "backlog", words);
 });
+
+test("inspector round 3: a follow-up order by task noun, and an order before the filing", () => {
+  for (const words of [
+    "Create a task in MC. Start the task.",
+    "Add this to Mission Control. Then run both tasks now.",
+    "Create a task in MC. Kick it off.",
+    "Create a task in MC. Can you start the new task?",
+  ]) assert.equal(startTimingFor(words), "now", words);
+  for (const words of [
+    "In Mission Control, run the retro fix and file the docs task",
+    "Run the retro fix in Mission Control and file the docs task",
+    "In MC, start it and create a ticket for the flaky test",
+    "In Mission Control, run the retro fix and file the docs task for tomorrow",
+  ]) assert.equal(startTimingFor(words), "each", words);
+  for (const words of [
+    "Create a task in MC. Start the task list view.",
+    "Create a task in MC. Start the task tomorrow.",
+    "In Mission Control, run the retro fix tomorrow and file the docs task",
+    "In Mission Control, don't run the retro fix, file the docs task",
+    "Run the tests locally and add a task to Mission Control",
+  ]) assert.equal(startTimingFor(words), "backlog", words);
+});

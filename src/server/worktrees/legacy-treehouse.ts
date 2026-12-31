@@ -587,6 +587,13 @@ export class LegacyTreehouseService {
         finalOwner.leaseId !== current.leaseId || finalOwner.expectedHolder !== current.expectedHolder) {
         return "the durable legacy owner changed during final safety checks";
       }
+      const hibernatedFinal = hibernatedTaskOwningAny({
+        taskId: finalOwner.kind === "task" ? finalOwner.id : null,
+        leaseId: finalOwner.leaseId,
+        paths: [finalOwner.path],
+        allowHibernatedTaskId: options?.allowHibernatedTaskId,
+      }, this.db);
+      if (hibernatedFinal) return hibernatedWorktreeRefusal(hibernatedFinal);
       return null;
     });
   }

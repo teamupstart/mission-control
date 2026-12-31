@@ -127,6 +127,8 @@ export class HibernationManager {
       pause?: PauseRelease & { state(): Pick<PauseState, "priority"> };
       /** Whether a task is an ensemble member, for the tools its resumed terminal agent needs. */
       ensembleMember?: (taskId: string) => boolean;
+      /** Whether a destructive worktree cleanup currently holds a reservation on this task. */
+      cleanupReserved?: (taskId: string) => boolean;
       terminal?: Partial<TerminalHibernationDeps>;
       /** How long an Agent SDK Resume waits for the woken driver to report its conversation. */
       confirmMs?: number;
@@ -202,9 +204,15 @@ export class HibernationManager {
     if (this.options.pause?.state().priority?.sessionId === session.id) {
       return { ok: false, status: 409, error: "It is the priority session. End priority before hibernating it." };
     }
+    if (this.registry.sessionResetInProgress(session.id)) {
+      return { ok: false, status: 409, error: "It is being reset right now." };
+    }
     const task = session.task ? this.registry.getTask(session.task.id) : undefined;
     if (!task || task.sessionId !== session.id || task.status !== "running") {
       return { ok: false, status: 409, error: "Its task is not running." };
+    }
+    if (this.options.cleanupReserved?.(task.id)) {
+      return { ok: false, status: 409, error: "Its worktree is being cleaned up right now." };
     }
     if (this.openWorkflowRun(session)) {
       return { ok: false, status: 409, error: HIBERNATE_OPEN_RUN_REFUSAL };

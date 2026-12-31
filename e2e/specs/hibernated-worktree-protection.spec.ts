@@ -175,7 +175,8 @@ test("hibernated task worktree is hidden from cleanup UI, protected at every API
   expect(poolBody.allowed).toBe(false);
 
   // Run automatic background cleanup sweep and confirm it leaves the worktree intact and adds no Inbox issue
-  await page.request.post(`${daemon.baseURL}/api/worktrees/automatic-cleanup/run`, { data: {} });
+  const sweepRes = await page.request.post(`${daemon.baseURL}/api/worktrees/automatic-cleanup/run`, { data: {} });
+  expect(sweepRes.ok()).toBe(true);
   expect(existsSync(wipPath)).toBe(true);
   expect(readFileSync(wipPath, "utf8")).toBe(wipText);
 

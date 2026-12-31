@@ -1,4 +1,5 @@
 import { transferHold } from "./session-transfers/store.ts";
+import { hibernatedCheckoutResetRefusal, hibernatedTaskOwningAny } from "./hibernation/worktree-guard.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
 import type { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -2691,6 +2692,13 @@ export async function resetToOrigin(
   const target = await remoteDefaultRef(root);
   if (!target) {
     return { ok: false, error: "no origin/main (or origin/master) to reset to", root, cleared: false, detached: false };
+  }
+  const hibernated = hibernatedTaskOwningAny({
+    taskId: session.task?.id ?? null,
+    paths: [root, session.cwd, session.gitRoot, session.workspaceRoot],
+  });
+  if (hibernated) {
+    return { ok: false, error: hibernatedCheckoutResetRefusal(hibernated), root, cleared: false, detached: false };
   }
 
   const reset = await git(root, ["reset", "--hard", target]);

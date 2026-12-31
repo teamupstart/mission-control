@@ -165,7 +165,8 @@ export function WorktreeCleanupInboxCard({
   const totalSize = diskSize(visibleIssues);
   const reclaimableSize = diskSize(cleanableIssues);
   const selectedSize = diskSize(cleanableIssues.filter((issue) => selected.has(issue.id)));
-  const visibleCases = Math.max(state.visibleCases ?? 0, visibleIssues.length);
+  const hiddenHibernated = state.issues.length - visibleIssues.length;
+  const visibleCases = Math.max((state.visibleCases ?? 0) - hiddenHibernated, visibleIssues.length);
   const noun = inspect ? ["worktree", "worktrees"] : ["case", "cases"];
   const caseCount = visibleCases > visibleIssues.length ? `${visibleIssues.length} of ${visibleCases} ${noun[1]}`
     : `${visibleCases} ${noun[visibleCases === 1 ? 0 : 1]}`;
@@ -178,7 +179,7 @@ export function WorktreeCleanupInboxCard({
   const skips = (count: number) => (count > 0 ? ` Skips ${count} that can’t be deleted here.` : "");
   const selectedWaiting = checks.waitingTip(selectedCleanableIds);
 
-  const canAsk = question.trim().length > 0 && !locked && state.issues.length > 0;
+  const canAsk = question.trim().length > 0 && !locked && visibleIssues.length > 0;
   const latestQa = state.qaHistory.at(-1) ?? null;
   const priorQa = state.qaHistory.length > 1 ? state.qaHistory.slice(0, -1).reverse() : [];
 
@@ -195,7 +196,7 @@ export function WorktreeCleanupInboxCard({
   const snooze = async (target: "card" | readonly string[], delay: CleanupSnoozeDelayId) => {
     setFeedback(null);
     const caseIds = target === "card" ? target
-      : state.issues.flatMap((issue) => (issue.recovery && target.includes(issue.id) ? [issue.recovery.caseId] : []));
+      : visibleIssues.flatMap((issue) => (issue.recovery && target.includes(issue.id) ? [issue.recovery.caseId] : []));
     const error = await snoozeCleanup(caseIds, delay);
     if (error) setFeedback({ cleanedCount: 0, failed: [], error });
   };
@@ -236,13 +237,13 @@ export function WorktreeCleanupInboxCard({
 
   const submitQuestion = async () => {
     const trimmed = question.trim();
-    if (!trimmed || locked || state.issues.length === 0) return;
+    if (!trimmed || locked || visibleIssues.length === 0) return;
     setBusy("asking");
     setFeedback(null);
     try {
       const res = await askInboxWorktreeQuestion({
         question: trimmed,
-        itemIds: state.issues.map((issue) => issue.id),
+        itemIds: visibleIssues.map((issue) => issue.id),
         selectedIds: selectedCleanableIds,
       });
       if (!res.ok) {
@@ -284,10 +285,10 @@ export function WorktreeCleanupInboxCard({
               </button>
             </Tooltip>
             <Tooltip label={deletable.length
-              ? `Delete every finished worktree listed here, with its local files, right away. No undo.${skips(state.issues.length - deletable.length)}`
+              ? `Delete every finished worktree listed here, with its local files, right away. No undo.${skips(visibleIssues.length - deletable.length)}`
               : "None of these worktrees can be deleted here"}>
               <button className="btn btn-danger-outline" type="button" disabled={locked || !deletable.length}
-                onClick={() => void checks.deleteCheckouts(state.issues.map((issue) => issue.id))}>Delete all ({deletable.length})</button>
+                onClick={() => void checks.deleteCheckouts(visibleIssues.map((issue) => issue.id))}>Delete all ({deletable.length})</button>
             </Tooltip>
             <CleanupDismissMenu className="btn btn-ghost" text="Dismiss" label="Dismiss Worktree cleanup from the inbox"
               title="Hide this whole card for" change="Comes back when a worktree changes or a new one is flagged"
@@ -426,7 +427,7 @@ export function WorktreeCleanupInboxCard({
         </tbody>
       </table>
       <div className="wt-list-foot">
-        {visibleCases > state.issues.length && <span>Showing {state.issues.length} of {visibleCases}. See all cases in Worktrees.</span>}
+        {visibleCases > visibleIssues.length && <span>Showing {visibleIssues.length} of {visibleCases}. See all cases in Worktrees.</span>}
         {onOpenWorktreeSettings && (
           <Tooltip label="Open Settings > Worktrees to inspect pools, holding area, and leftovers">
             <button type="button" className="btn btn-ghost" onClick={onOpenWorktreeSettings}>

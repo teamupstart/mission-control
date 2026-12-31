@@ -123,6 +123,7 @@ export function cleanupCost(issue: WorktreeCleanupIssue): { text: string; loss: 
 
 /** Whether Delete on the card can remove the case: the server verified its one finished-task checkout. */
 export function isIssueDeletable(issue: WorktreeCleanupIssue): boolean {
+  if (issue.ownership.kind === "task" && issue.ownership.taskStatus === "hibernated") return false;
   return !!issue.recovery?.checkout;
 }
 

@@ -7,12 +7,14 @@ import { after, beforeEach, test } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { tempDir } from "./temp-root.mjs";
+import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { WORKTREES_DIR } from "../src/server/config.ts";
 import { openDb, closeDb, getTask, upsertTask } from "../src/server/db.ts";
 import { Registry } from "../src/server/registry.ts";
 import { TaskManager } from "../src/server/tasks.ts";
 import { teardownWorktree } from "../src/server/dispatcher.ts";
+import { resetToOrigin } from "../src/server/actions.ts";
 import { resetSession } from "../src/server/reset.ts";
 import { HibernationManager } from "../src/server/hibernation/manager.ts";
 import { checkoutIdentity } from "../src/server/hibernation/checkout.ts";
@@ -58,6 +60,7 @@ import {
   managedDeparture,
   ownedCheckoutCurrent,
   reservedCheckoutCurrent,
+  taskCheckoutGeneration,
 } from "../src/server/managed-episodes.ts";
 import { inTransaction } from "../src/server/db.ts";
 import { HARNESSES } from "../src/server/harness/index.ts";
@@ -767,12 +770,86 @@ test("automatic cleanup sweep, leftovers, census, and managed episodes never tar
   // Even if an episode row was already recoverable, episodeHistory excludes it and end/return guards refuse
   db.prepare("UPDATE managed_episodes SET state = 'recoverable' WHERE id = ?").run(epId);
   assert.equal(episodeHistory().some((e) => e.taskId === taskId), false);
-  assert.equal(ownedCheckoutCurrent(epId, repo, acq.lease.path, "gen-1"), false);
-  assert.equal(reservedCheckoutCurrent(epId, repo, acq.lease.path, "gen-1"), false);
   assert.throws(
     () => inTransaction(() => endManagedEpisodeInTransaction(epId)),
     /hibernated/i,
   );
+
+  // Discriminating test for ownedCheckoutCurrent & reservedCheckoutCurrent hibernation guards:
+  // 1. Valid bound non-hibernated task + episode passes BOTH checks (control).
+  // 2. Adding a separate hibernated task owning an overlapping checkout path makes BOTH fail.
+  const boundTaskId = "task-bound-ep-control";
+  const boundSessionId = "sdk:ep-bound-control";
+  const boundEpId = "ep-bound-control";
+  const boundAcq = await worktrees.acquire({
+    repositoryPath: repo,
+    baseSha: sha,
+    owner: { kind: "task", key: taskOwnerKey(boundTaskId, 0) },
+  });
+  assert.equal(boundAcq.outcome, "acquired");
+  const boundTask = mkTask({
+    id: boundTaskId,
+    title: "Bound episode control task",
+    status: "running",
+    sessionId: boundSessionId,
+    hibernation: null,
+    repoRoot: repo,
+    worktreePath: boundAcq.lease.path,
+    provider: "mission",
+    worktreeLeaseId: boundAcq.lease.leaseId,
+    baseSha: sha,
+  });
+  upsertTask(boundTask);
+  const boundGen = taskCheckoutGeneration(boundTask, repo, boundAcq.lease.path)!;
+  assert.ok(boundGen, "control task must compute a checkout generation");
+  db.prepare(
+    `INSERT INTO session_work_episodes(session_id, episode_id, agent_session_id, awaiting_agent_rebind, started_at, updated_at)
+     VALUES (?, ?, 'conv-bound', 0, ?, ?)`,
+  ).run(boundSessionId, boundEpId, now, now);
+  db.prepare(
+    `INSERT INTO task_work_episode_bindings(task_id, episode_id, session_id, agent_session_id, bound_at, updated_at)
+     VALUES (?, ?, ?, 'conv-bound', ?, ?)`,
+  ).run(boundTaskId, boundEpId, boundSessionId, now, now);
+  db.prepare(
+    `INSERT INTO managed_episodes(id, session_id, task_id, source, name, grants, attachments, provenance, refusal, state)
+     VALUES (?, ?, ?, ?, 'ep-bound', '[]', '[]', 'task', NULL, 'live')`,
+  ).run(boundEpId, boundSessionId, boundTaskId, JSON.stringify({
+    id: boundSessionId, agent: "claude", agentSessionId: "conv-bound", cwd: boundAcq.lease.path, runtime: "sdk",
+  }));
+  db.prepare(
+    `INSERT INTO managed_episode_checkouts(episode_id, repo_root, path, generation)
+     VALUES (?, ?, ?, ?)`,
+  ).run(boundEpId, repo, boundAcq.lease.path, boundGen);
+
+  assert.equal(ownedCheckoutCurrent(boundEpId, repo, boundAcq.lease.path, boundGen), true, "non-hibernated bound control must pass ownedCheckoutCurrent");
+  assert.equal(reservedCheckoutCurrent(boundEpId, repo, boundAcq.lease.path, boundGen), true, "non-hibernated bound control must pass reservedCheckoutCurrent");
+
+  const overlapHibTask = mkTask({
+    id: "task-hib-overlap-ep",
+    title: "Overlapping hibernated task",
+    repoRoot: repo,
+    worktreePath: null,
+    provider: null,
+    worktreeLeaseId: null,
+    hibernation: {
+      sessionId: "sdk:overlap-ep",
+      runtime: "sdk",
+      agentSessionId: "conv-overlap-ep",
+      noteKey: "conv-overlap-ep",
+      permissionMode: null,
+      checkout: checkoutIdentity(boundAcq.lease.path),
+      hibernatedAt: now,
+      blocker: null,
+      failure: null,
+    },
+  });
+  upsertTask(overlapHibTask);
+  assert.equal(ownedCheckoutCurrent(boundEpId, repo, boundAcq.lease.path, boundGen), false, "hibernation guard must reject ownedCheckoutCurrent when overlapping hibernated task exists");
+  assert.equal(reservedCheckoutCurrent(boundEpId, repo, boundAcq.lease.path, boundGen), false, "hibernation guard must reject reservedCheckoutCurrent when overlapping hibernated task exists");
+
+  upsertTask({ ...overlapHibTask, status: "done", hibernation: null });
+  assert.equal(ownedCheckoutCurrent(boundEpId, repo, boundAcq.lease.path, boundGen), true, "removing hibernated overlap restores ownedCheckoutCurrent");
+  assert.equal(reservedCheckoutCurrent(boundEpId, repo, boundAcq.lease.path, boundGen), true, "removing hibernated overlap restores reservedCheckoutCurrent");
 });
 
 test("deliberate operator cancel and delete of a hibernated task still tear down primary and attached worktrees", async () => {
@@ -1017,6 +1094,43 @@ test("UI components hide hibernated tasks from Session history, Inbox cleanup, a
   );
   assert.equal(inboxHtml.includes("Completed control task"), true, "non-hibernated completed control issue must render");
   assert.equal(inboxHtml.includes("Hibernated UI task"), false, "hibernated issue must be hidden from Inbox card");
+  assert.equal(inboxHtml.includes("Showing 1 of 2"), false, "hidden hibernated issue must not inflate visibleCases count");
+
+  // With inspect/recovery Delete all: hidden hibernated issue must not be counted in "Skips N"
+  const recoveryDoneIssue: WorktreeCleanupIssue = {
+    ...doneIssue,
+    recovery: {
+      caseId: doneIssue.id,
+      generation: "gen-ui-done",
+      occurrence: "d".repeat(64),
+      sourceId: doneIssue.id,
+      presence: "registered",
+      blocker: "local-work",
+      actionability: "inspect",
+      previewKnown: true,
+      physical: "phys-ui-done",
+      resource: "task",
+      repository: "/tmp/repo",
+      checkout: { provider: "git", revision: "e".repeat(64) },
+    },
+  };
+  const recoveryInboxHtml = renderToStaticMarkup(
+    React.createElement(WorktreeCleanupInboxCard, {
+      state: {
+        revision: 2,
+        resurfaceRevision: 1,
+        capability: "inspect",
+        lastSweepAt: Date.now(),
+        issues: [hibIssue, recoveryDoneIssue],
+        qaHistory: [],
+        pendingQuestion: null,
+        savedSelectedIds: null,
+        visibleCases: 2,
+      },
+    }),
+  );
+  assert.equal(recoveryInboxHtml.includes("Delete all (1)"), true, "deletable control issue must render Delete all (1)");
+  assert.equal(recoveryInboxHtml.includes("Skips 1"), false, "hidden hibernated issue must not be counted in Delete all skips");
 
   // WorktreeTable (Split View): hides bulk checkbox & cleanup actions on hibernated slot while
   // keeping them on a non-hibernated control slot
@@ -1654,6 +1768,27 @@ test("point-of-removal guards refuse hibernated tasks across Inbox cleanup, forc
   assert.equal(conditionalReturnCalled, false, "legacy Treehouse return must not execute for hibernated task");
   assert.equal(readFileSync(legacyWip, "utf8"), "keep legacy wip\n");
 
+  // Race: task is non-hibernated when executeReturn starts, then hibernates inside beforeReturn
+  // before conditionalReturn runs `treehouse return --force`. The final gate must block it.
+  upsertTask({ ...legacyTask, status: "done", hibernation: null });
+  const legacyRaceExec = await legacyService.executeReturn(
+    {
+      kind: "task",
+      id: legacyTask.id,
+      position: 0,
+      path: legacyWt,
+      leaseId: "th-lease-1",
+    },
+    async () => {
+      upsertTask(legacyTask);
+      return null;
+    },
+  );
+  assert.equal(legacyRaceExec.outcome, "blocked");
+  assert.match(legacyRaceExec.reason, /hibernated/i);
+  assert.equal(conditionalReturnCalled, false, "legacy Treehouse return must not execute when task hibernates during final gate");
+  assert.equal(readFileSync(legacyWip, "utf8"), "keep legacy wip\n");
+
   // 6. WorktreeManager.rebuildLayer and rebuildSlot refuse slots owned by a hibernated task
   const layerAcq = await worktrees.acquire({
     repositoryPath: repo,
@@ -1956,5 +2091,129 @@ test("negative controls: completed tasks, unowned leftovers, and resumed-then-co
   assert.equal(worktrees.store.slot(c1.lease.slotId)?.state, "available");
   assert.equal(worktrees.store.slot(c2.lease.slotId)?.state, "available");
 });
+
+test("hibernate refuses during active reset or cleanup reservation, and resetToOrigin refuses before git reset/clean", async () => {
+  const dir = tempDir("hib-reset-mutual-excl-");
+  const { repo, sha } = initRepo(dir, "primary");
+  const wt = join(dir, "wt-reset-excl");
+  execFileSync("git", ["-C", repo, "worktree", "add", "-b", "harness/reset-excl", wt, sha]);
+  const trackedFile = join(wt, "README.md");
+  const untrackedFile = join(wt, "untracked-wip.txt");
+  writeFileSync(trackedFile, "local tracked edit\n");
+  writeFileSync(untrackedFile, "local untracked wip\n");
+
+  const registry = new Registry();
+  const taskId = "task-reset-excl";
+  const sessionId = "proc-reset-excl";
+  registry.applyDiscovery([{
+    syntheticId: sessionId,
+    agent: "claude",
+    name: "reset-excl",
+    nameSource: "process",
+    cwd: wt,
+    gitBranch: "harness/reset-excl",
+    pid: 999998,
+    tty: "ttys998",
+    terminals: [mkMuxHandle({ session: "home-reset-excl", paneId: "%91" })],
+    startedAt: Date.now(),
+  } as never]);
+  registry.applyHook({
+    agent: "claude",
+    event: "SessionStart",
+    sessionId: "conv-reset-excl",
+    cwd: wt,
+    transcriptPath: null,
+    env: { tmuxPane: "%91" },
+  } as never);
+  registry.applyHook({
+    agent: "claude",
+    event: "Stop",
+    sessionId: "conv-reset-excl",
+    cwd: wt,
+    transcriptPath: null,
+    env: { tmuxPane: "%91" },
+  } as never);
+  const runningTask = mkTask({
+    id: taskId,
+    title: "Reset exclusion task",
+    status: "running",
+    sessionId,
+    hibernation: null,
+    repoRoot: repo,
+    worktreePath: wt,
+    branch: "harness/reset-excl",
+    provider: "git",
+    worktreeLeaseId: null,
+    baseSha: sha,
+  });
+  upsertTask(runningTask);
+  registry.upsertTask(runningTask);
+  const liveSession = registry.getSession(sessionId)!;
+  assert.ok(liveSession, "live session must be registered in Registry");
+
+  let reserved = false;
+  const hibernation = new HibernationManager(registry, null, {
+    cleanupReserved: (id) => reserved && id === taskId,
+    terminal: {
+      stop: async () => ({ ok: true }),
+      exited: async () => true,
+    },
+  });
+
+  // 1. Active session reset blocks hibernate
+  registry.beginSessionReset(sessionId);
+  try {
+    const duringReset = await hibernation.hibernate(sessionId);
+    assert.equal(duringReset.ok, false);
+    if (!duringReset.ok) {
+      assert.equal(duringReset.status, 409);
+      assert.match(duringReset.error, /reset/i);
+    }
+    assert.equal(getTask(taskId)?.status, "running");
+  } finally {
+    registry.endSessionReset(sessionId);
+  }
+
+  // 2. Active cleanup reservation blocks hibernate
+  reserved = true;
+  try {
+    const duringCleanup = await hibernation.hibernate(sessionId);
+    assert.equal(duringCleanup.ok, false);
+    if (!duringCleanup.ok) {
+      assert.equal(duringCleanup.status, 409);
+      assert.match(duringCleanup.error, /cleaned up/i);
+    }
+    assert.equal(getTask(taskId)?.status, "running");
+  } finally {
+    reserved = false;
+  }
+
+  // 3. Once hibernated, resetToOrigin refuses after fetch and before git reset --hard / git clean -fd
+  const hibTask = mkTask({
+    ...runningTask,
+    status: "hibernated",
+    sessionId: null,
+    hibernation: {
+      sessionId,
+      runtime: "terminal",
+      agentSessionId: "conv-reset-excl",
+      noteKey: "conv-reset-excl",
+      permissionMode: null,
+      checkout: checkoutIdentity(wt),
+      hibernatedAt: Date.now(),
+      blocker: null,
+      failure: null,
+    },
+  });
+  upsertTask(hibTask);
+  registry.upsertTask(hibTask);
+
+  const resetOut = await resetToOrigin(liveSession, false);
+  assert.equal(resetOut.ok, false);
+  assert.match(resetOut.error ?? "", /hibernated/i);
+  assert.equal(readFileSync(trackedFile, "utf8"), "local tracked edit\n", "git reset --hard must not discard tracked edits");
+  assert.equal(readFileSync(untrackedFile, "utf8"), "local untracked wip\n", "git clean -fd must not delete untracked WIP");
+});
+
 
 

@@ -222,8 +222,9 @@ function previewOf(args: {
     ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
     ...(plan.workStream ? { workStream: plan.workStream.value } : {}),
     ...(root !== null && !trusted ? { trustRepo: true } : {}),
-    approval,
-    ...(startId === undefined ? {} : { startId }),
+    // Only for an MCP server that sends its terminal details: an older one parses `confirm` strictly
+    // and would drop the whole preview over a key it does not know. It only ever gets the card.
+    ...(request.env === undefined ? {} : { approval, ...(startId === undefined ? {} : { startId }) }),
   };
   if (blockers.length === 0) RunTaskConfirmSchema.parse(confirm);
   return {
@@ -403,7 +404,13 @@ async function runTask(
   // The origin vocabulary has no MCP value and a new one needs a migration (the Operator control
   // redesign replaces origin recording), so this is the sessionless "mctl" origin. The operation
   // headers the MCP server sends (`x-mission-operation-surface: mcp`) name the surface.
-  stampTaskOrigin(created.task.id, "mctl", null, null);
+  // The task is filed by now. A failed stamp must not turn that into an error: the caller would retry,
+  // and the duplicate guard only remembers a start that answered.
+  try {
+    stampTaskOrigin(created.task.id, "mctl", null, null);
+  } catch (error) {
+    console.warn(`[run_task] filed a task but could not record its origin: ${error instanceof Error ? error.message : String(error)}`);
+  }
   const live = deps.registry.getTask(created.task.id) ?? created.task;
   const waitingOn = waitingOnOf(deps, live);
   return c.json({

@@ -456,3 +456,28 @@ test("a verified session credential keeps the inbox card whatever the terminal d
   assert.equal(real.status, 202, "the card is asked for, nothing starts");
   assert.equal(runTask.RunTaskApprovalAskSchema.parse(await real.json()).sessionId, "verified-1");
 });
+
+test("an older MCP server, which sends no terminal details, gets the confirm shape it can parse", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const preview = runTask.RunTaskPreviewSchema.parse(await (await previewOf({})).res.json());
+  assert.equal("approval" in preview.confirm, false);
+  assert.equal("startId" in preview.confirm, false);
+});
+
+test("a task that was filed is answered as filed when recording its origin fails, so a retry files no second one", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  holdCreation();
+  openDb().exec("CREATE TRIGGER no_origin BEFORE UPDATE OF origin_surface ON tasks BEGIN SELECT RAISE(ABORT, 'no origin'); END");
+  try {
+    const env = { tmuxPane: "%405" };
+    const preview = runTask.RunTaskPreviewSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, prompt: "stamp fails", dryRun: true, env })).json());
+    const before = registry.listTasks().length;
+    const first = runTask.RunTaskAnswerSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, env, ...preview.confirm })).json());
+    const again = runTask.RunTaskAnswerSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, env, ...preview.confirm })).json());
+    assert.equal(again.repeated, true);
+    assert.equal(again.task?.id, first.task?.id);
+    assert.equal(registry.listTasks().length, before + 1);
+  } finally {
+    openDb().exec("DROP TRIGGER no_origin");
+  }
+});

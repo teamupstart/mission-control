@@ -139,7 +139,7 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   // A reply to a question that is not about a preview keeps the request's own authority, and approves nothing.
   const answered = answering && !fresh && !approvesPreview(prompt.text);
   g = fresh && matched !== null
-    ? { ...g, answeredPreview: false, spent: false, confirm: null, approved: false, startMode: matched, unknownOutcome: false, open: true, clarifying: false }
+    ? { ...g, answeredPreview: false, spent: false, confirm: null, approved: false, retryable: false, startMode: matched, unknownOutcome: false, open: true, clarifying: false }
     : { ...g, startMode: g.clarifying ? (startModeIn(prompt.text) ?? g.startMode) : g.startMode, open: g.clarifying, clarifying: false, answeredPreview: answered };
   return fresh ? matched : null;
 }
@@ -192,7 +192,7 @@ export function runGateTaskResult(call: Record<string, unknown>, text: string | 
   }
   if (call.dryRun === true) {
     const confirm = previewConfirmFrom(text);
-    g = { ...g, confirm, approved: false, previewedThisTurn: true, unknownOutcome: confirm !== null && agreesWithStartMode(confirm, g.startMode) ? false : g.unknownOutcome };
+    g = { ...g, confirm, approved: false, retryable: false, previewedThisTurn: true, unknownOutcome: confirm !== null && agreesWithStartMode(confirm, g.startMode) ? false : g.unknownOutcome };
     return;
   }
   if (filedATask(text)) g = { ...g, spent: true };

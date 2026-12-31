@@ -624,3 +624,22 @@ test("an error that does not confirm nothing was created drops the approval", ()
     assert.notEqual(runGateTaskRefusal(REAL), null, error);
   }
 });
+
+test("try again approves only the failed call's preview, not a later one", () => {
+  const failed = "Mission Control refused: Live delivery is off. Nothing was created.";
+  // A fresh request after the failure.
+  approvedPreview();
+  runGateTaskResult(REAL, failed, true);
+  runGatePrompt(typed("run another task in mission control now"));
+  runGateTaskResult(PREVIEW, previewText(), false);
+  runGateTurnComplete("Here is the preview.", undefined);
+  runGatePrompt(typed("try again"));
+  assert.notEqual(runGateTaskRefusal(REAL), null);
+  // A replacement preview in the same turn.
+  approvedPreview();
+  runGateTaskResult(REAL, failed, true);
+  runGateTaskResult(PREVIEW, previewText(), false);
+  runGateTurnComplete("Here is a new preview.", undefined);
+  runGatePrompt(typed("try again"));
+  assert.notEqual(runGateTaskRefusal(REAL), null);
+});

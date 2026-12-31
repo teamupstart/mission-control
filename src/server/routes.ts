@@ -2920,7 +2920,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     pause: pauses,
     ensembleMember: (taskId) => Boolean(ensembles?.store.memberForTask(taskId)),
   });
-  registerHibernationRoutes(app, hibernation);
+  registerHibernationRoutes(app, hibernation, tasks);
 
   // --- Keep Awake: the idle-sleep inhibitor ---
   //

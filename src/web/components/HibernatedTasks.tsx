@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
+import type { CloseHibernatedTask } from "@shared/hibernation.ts";
+import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import type { Task } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { BLOCKER_KIND_LABELS } from "../lib/blocker.ts";
@@ -12,7 +15,7 @@ import { WorkStreamTag } from "./work-streams/palette.tsx";
 
 /**
  * The Backlog's Hibernated section (issue #1547): every task whose agent the operator stopped
- * to free its memory, waiting for their Resume.
+ * to free its memory, waiting for the operator to resume or close it.
  *
  * In the Backlog rather than on the board because a hibernated task has no running agent, and
  * the board's columns are about running agents. It sits ABOVE the queued work so a blocked
@@ -76,6 +79,7 @@ function HibernatedCard({
   highlight: string;
   workStream?: { name: string; color: string } | null;
 }): React.JSX.Element {
+  const [closing, setClosing] = useState<CloseHibernatedTask | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const record = task.hibernation ?? null;
@@ -141,6 +145,17 @@ function HibernatedCard({
           </button>
         </Tooltip>
       </span>
+      <div className="bl-hib-actions">
+        {(["done", "cancelled"] as const).map((status) => (
+          <Tooltip key={status} label={`${CLOSE_LABELS[status]} without resuming the agent`}>
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              onClick={() => setClosing({ status, hibernatedAt: record?.hibernatedAt ?? null })}>
+              {CLOSE_LABELS[status]}
+            </button>
+          </Tooltip>
+        ))}
+      </div>
+      {closing && <CloseHibernatedDialog task={task} input={closing} onClose={() => setClosing(null)} />}
       {failure && (
         <span className="bl-hib-failure" role="alert">
           Could not resume: <HighlightedTitle text={failure.reason} query={highlight} />. Its worktree and conversation are kept.
@@ -152,5 +167,58 @@ function HibernatedCard({
         </span>
       )}
     </li>
+  );
+}
+
+const CLOSE_LABELS = { done: "Mark done", cancelled: "Cancel task" };
+
+function CloseHibernatedDialog({ task, input, onClose }: {
+  task: Task;
+  input: CloseHibernatedTask;
+  onClose: () => void;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [archiveWarning, setArchiveWarning] = useState<string | null>(null);
+  const label = CLOSE_LABELS[input.status];
+  const title = `${label} without resuming?`;
+
+  async function confirm(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    const result = await api.closeHibernatedTask(task.id, { ...input, confirmIncompleteScout: !!archiveWarning });
+    setBusy(false);
+    if (result.ok) onClose();
+    else if (result.confirmIncompleteScout) setArchiveWarning(result.error ?? "The scout report is incomplete.");
+    else setError(result.error ?? "Could not close this task.");
+  }
+
+  return createPortal(
+    <Overlay id={OVERLAY_IDS.closeHibernated} onClose={onClose} closable={!busy}
+      className="modal bl-hib-dialog" role="dialog" ariaModal ariaLabel={title}>
+      <header className="modal-head"><h2>{title}</h2></header>
+      <div className="modal-body">
+        <p><strong>{task.title}</strong></p>
+        <p>Mission Control will keep the conversation record and leave all checkouts in place.
+          You can’t resume this task from the Backlog after closing it.</p>
+        <p className="bl-hib-caution">Uncommitted changes, untracked files and Git-ignored files may exist
+          only in the checkout. Automatic cleanup will skip it. Save any work you need before choosing Clean up separately.</p>
+        {archiveWarning && <p role="alert">Marking done now leaves the scout archive incomplete. {archiveWarning}</p>}
+        {error && <p className="kill-error" role="alert">{error}</p>}
+      </div>
+      <footer className="modal-foot">
+        <span className="actions-spacer" />
+        <Tooltip label="Dismiss this dialog and leave the task hibernated">
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>Keep hibernated</button>
+        </Tooltip>
+        <Tooltip label={archiveWarning ? "Mark done with an incomplete scout archive" : `${label} and keep all checkouts`}>
+          <button type="button" className={input.status === "done" ? "btn btn-send" : "btn btn-danger"}
+            disabled={busy} onClick={() => void confirm()}>
+            {busy ? "Closing…" : archiveWarning ? "Mark done anyway" : label}
+          </button>
+        </Tooltip>
+      </footer>
+    </Overlay>,
+    document.body,
   );
 }

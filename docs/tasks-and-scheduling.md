@@ -86,7 +86,7 @@ report, so the count and the lists cannot disagree.
 The [shared task-status policy](../src/shared/task-status.ts) defines whether each
 `TaskStatus` is active. Provisioning (`dispatching`) and execution (`running`) are active;
 `backlog`, `hibernated` and terminal statuses are not. `hibernated` is not terminal either: the
-operator stopped the agent and will resume its conversation (see
+operator can resume its conversation or close it without resuming (see
 [Hibernate a task](sessions.md#hibernate-a-task-and-resume-it-later)). Lifecycle guards use `isActiveTask`, and SQL
 readers use its derived `ACTIVE_TASK_STATUSES` list. Adding a status to `TASK_STATUSES`
 requires an explicit activity decision and an entry in the
@@ -96,7 +96,7 @@ Some consumers deliberately ask a broader question. Schedule overlap, startup lo
 and ensemble submission eligibility include backlog work as well as active tasks; schedule
 overlap and startup loading include hibernated tasks too. Merge reconciliation also
 considers failed and cancelled tasks that may have shipped; it never touches a hibernated
-task, which only the operator's Resume moves on. These
+task. The operator can resume it, mark it done or cancel it. These
 consumers compose the active policy with their own cases; they do not redefine it.
 
 ## Task-source content refresh

@@ -1,3 +1,4 @@
+import { CLOSED_WITHOUT_RESUMING } from "@shared/hibernation.ts";
 import { SessionTransfers } from "./SessionTransfers.tsx";
 import { SessionlessFailedTasks } from "./SessionlessFailedTasks.tsx";
 import { SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -673,7 +674,7 @@ export function ReportPanel({
           )}
         >
           {showFailedTasks ? <SessionlessFailedTasks /> : recent.map((t) => (
-            <div className="report-row" key={t.id}>
+            <div className={t.closedHibernation ? "report-row report-closed-hibernation" : "report-row"} key={t.id}>
               <div className="report-row-main">
                 <span className="report-name">{t.title}</span>
                 <span className={`report-status status-${t.status}`}>{t.status}</span>
@@ -687,6 +688,9 @@ export function ReportPanel({
                   ) : (
                     <span className="report-sub">{t.outcome}</span>
                   ))}
+                {t.closedHibernation && t.outcome !== CLOSED_WITHOUT_RESUMING && (
+                  <span className="report-sub">{CLOSED_WITHOUT_RESUMING}</span>
+                )}
                 {!t.outcome && t.error && <span className="report-sub dim">{t.error}</span>}
                 {/* A finished scheduled task keeps its provenance so its run history is
                     still one click away after it has left the backlog. */}
@@ -720,12 +724,14 @@ export function ReportPanel({
                   dependent's dead-blocker warning, which a task nothing waits on never has.
                   The same predicate the requeue route refuses on, so a done task, a chat task,
                   and a Pipeline commission are never offered it. */}
-              {!taskRequeueRefusal(t) && (
+              {!taskRequeueRefusal(t) && !(t.closedHibernation && confirmCancel === t.id) && (
                 <div className="report-row-actions">
                   {confirmReschedule === t.id ? (
                     <span className="report-cancel">
                       <span className="report-sub">
-                        {taskHoldsCleanupResources(t)
+                        {t.closedHibernation && taskHoldsCleanupResources(t)
+                          ? "Rescheduling removes the checkout, including uncommitted and Git-ignored files."
+                          : taskHoldsCleanupResources(t)
                           ? "back to backlog? removes its checkout"
                           : "back to backlog?"}
                       </span>
@@ -770,11 +776,13 @@ export function ReportPanel({
                   a failed cleanup could not stop - is freed here (keeping its status +
                   outcome). The same rule Retry is gated on, so exactly one of the two is
                   offered and a half-released task is never left with neither. */}
-              {taskHoldsCleanupResources(t) && (
+              {taskHoldsCleanupResources(t) && !(t.closedHibernation && confirmReschedule === t.id) && (
                 <div className="report-row-actions">
                   {confirmCancel === t.id ? (
                     <span className="report-cancel">
-                      <span className="report-sub">reclaim worktree &amp; stop agent?</span>
+                      <span className="report-sub">{t.closedHibernation
+                        ? "Remove the checkout, including uncommitted, untracked and Git-ignored files?"
+                        : "reclaim worktree & stop agent?"}</span>
                       <Tooltip label="Reclaim this task's worktree and stop any agent still holding it. Uncommitted and unpushed work in it is deleted.">
                         <button className="btn btn-danger" onClick={() => void reclaim(t.id)}>
                           Clean up
@@ -788,7 +796,9 @@ export function ReportPanel({
                     </span>
                   ) : (
                     <Tooltip
-                      label={`Reclaim this task's worktree - asks for a confirming click first. Left alone, it is removed automatically after the configured retention window without a change (Settings > Worktrees).`}
+                      label={t.closedHibernation
+                        ? "Kept until you choose cleanup. Click to review what will be removed."
+                        : `Reclaim this task's worktree - asks for a confirming click first. Left alone, it is removed automatically after the configured retention window without a change (Settings > Worktrees).`}
                     >
                       <button className="btn btn-danger-ghost" onClick={() => setConfirmCancel(t.id)}>
                         Clean up

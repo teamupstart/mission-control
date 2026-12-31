@@ -1,6 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { mkLinkedWorktree, seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -13,7 +15,7 @@ const {
   TaskManager,
 } = await import("./helpers/task-manager-fixture.ts");
 
-const { closeDb } = await import("../src/server/db.ts");
+const { closeDb, getTask, upsertTask } = await import("../src/server/db.ts");
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
@@ -191,6 +193,59 @@ test("startup reconciliation holds the cleanup reservation an operator would tak
     "this task's resources are already being cleaned up",
     "the reservation outlived the job that took it",
   );
+});
+
+test("startup skips closed hibernations while reconciling ordinary finished checkouts", async () => {
+  const kept = ["done", "cancelled"] as const;
+  for (const status of kept) {
+    upsertTask(mkTask({
+      id: `kept-${status}`, status, completedAt: 2000, worktreePath: `/pool/kept-${status}`,
+      closedHibernation: { record: null },
+    }));
+  }
+  upsertTask(mkTask({ id: "ordinary", status: "done", completedAt: 2000, worktreePath: "/pool/ordinary" }));
+
+  // A retained checkout can look unchanged even when reconciliation ran. Observe the
+  // liveness check at entry, with a normal finished task proving the queue ran.
+  const registry = new Registry();
+  const checked = new Set<string>();
+  const manager = new TaskManager(registry, undefined, {
+    taskLiveness: (id: string) => { checked.add(id); return false; },
+  } as never);
+  await eventually(() => manager.pendingCleanupJobs === 0, "startup queue did not drain");
+  assert.ok(checked.has("ordinary"));
+  for (const status of kept) {
+    const id = `kept-${status}`;
+    assert.equal(checked.has(id), false);
+    assert.deepEqual(registry.getTask(id)?.closedHibernation, { record: null });
+    assert.equal(getTask(id)?.worktreePath, `/pool/kept-${status}`);
+  }
+});
+
+test("repeat cancel keeps a closed hibernation until requeue releases the checkout and clears its history", async () => {
+  const registry = new Registry();
+  const manager = new TaskManager(registry);
+  const id = "requeue-closed";
+  const repoRoot = join(home, "requeue-repo");
+  seedGitRepo(repoRoot, { branch: "main" });
+  const worktreePath = mkLinkedWorktree(repoRoot, id, join(home, id));
+  registry.upsertTask(mkTask({
+    id, status: "cancelled", completedAt: 2000, repoRoot, worktreePath, branch: id, provider: "git",
+    closedHibernation: { record: null },
+  }));
+  const before = getTask(id);
+  assert.deepEqual(await manager.cancel(id), { ok: true });
+  assert.deepEqual(getTask(id), before);
+  assert.ok(existsSync(worktreePath));
+
+  assert.deepEqual(await manager.requeue(id), { ok: true });
+  assert.equal(existsSync(worktreePath), false);
+  // SQLite also clears history on a backlog write. Check the live task independently.
+  for (const task of [registry.getTask(id), getTask(id)]) {
+    assert.equal(task?.status, "backlog");
+    assert.equal(task.worktreePath, null);
+    assert.equal(task.closedHibernation ?? null, null);
+  }
 });
 
 test("a dead agent's checkout is retained on restart, not freed on the spot", async () => {

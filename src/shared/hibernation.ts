@@ -73,8 +73,8 @@ export const TaskHibernationFailureSchema = z.object({
 export type TaskHibernationLaunch = z.infer<typeof TaskHibernationLaunchSchema>;
 
 /**
- * The persisted record, in `tasks.hibernation` as JSON, present exactly while the task is
- * `hibernated`.
+ * The active record lives in tasks.hibernation as JSON. Closing without resuming wraps it
+ * as history in the same column. The task status distinguishes the two forms.
  *
  * `sessionId` is the session that was stopped. For `runtime: "sdk"` it is also the one that
  * resumes: its `sdk_sessions` row is kept, status `hibernated`, and Resume relaunches it under
@@ -103,6 +103,28 @@ export const TaskHibernationSchema = z.object({
 });
 export type TaskHibernation = z.infer<typeof TaskHibernationSchema>;
 export type TaskHibernationBlocker = z.infer<typeof TaskHibernationBlockerSchema>;
+
+export const CLOSED_WITHOUT_RESUMING = "Closed without resuming";
+
+export const CloseHibernatedTaskSchema = z.object({
+  status: z.enum(["done", "cancelled"]),
+  // An old or unreadable record must still have a way out.
+  hibernatedAt: z.number().int().nonnegative().nullable(),
+  confirmIncompleteScout: z.boolean().optional(),
+}).strict();
+export type CloseHibernatedTask = z.infer<typeof CloseHibernatedTaskSchema>;
+
+const ClosedHibernationSchema = z.object({ record: TaskHibernationSchema.nullable() });
+export type ClosedHibernation = z.infer<typeof ClosedHibernationSchema>;
+
+export function parseClosedHibernation(raw: string | null | undefined): ClosedHibernation | null {
+  if (!raw) return null;
+  try {
+    return ClosedHibernationSchema.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
 
 /** A persisted value read back, or null when it is absent or unreadable. */
 export function parseTaskHibernation(raw: string | null | undefined): TaskHibernation | null {

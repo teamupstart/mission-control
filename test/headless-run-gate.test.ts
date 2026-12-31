@@ -598,3 +598,19 @@ test("review repairs 6: deferring the save is not a request to start now", () =>
   assert.equal(startModeIn("don't save it, start it"), "now");
   assert.equal(startModeIn("don't shelve it"), "now");
 });
+
+test("a real call that created nothing keeps the approval, within the turn and for a typed try again", () => {
+  const failed = "Could not reach Mission Control: TypeError: fetch failed. Nothing was created, so this call can be made again.";
+  approvedPreview();
+  runGateTaskResult(REAL, failed, true);
+  assert.equal(runGateTaskRefusal(REAL), null, "the same turn may retry");
+
+  runGateTurnComplete("It could not reach Mission Control.", undefined);
+  assert.equal(runGatePrompt(typed("try again")), null);
+  assert.equal(runGateTaskRefusal(REAL), null, "the operator's try again approves the same values");
+
+  runGateTaskResult(REAL, failed, true);
+  runGateTurnComplete("Still unreachable.", undefined);
+  runGatePrompt(typed("try again with opus"));
+  assert.notEqual(runGateTaskRefusal(REAL), null, "a change is not an approval");
+});

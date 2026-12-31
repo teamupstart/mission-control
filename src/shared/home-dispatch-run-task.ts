@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EnvSchema } from "./protocol.ts";
 import { RunAnswerSchema, RunPlanSchema, RunRequestSchema } from "./home-dispatch-run.ts";
 import { MAX_LABELS, MAX_TASK_DEPENDENCIES, MAX_TASK_EXTRA_REPOS, TASK_PRIORITIES } from "./task.ts";
 import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
@@ -23,6 +24,14 @@ export const RunTaskRequestSchema = RunRequestSchema.omit({ repo: true, sessionI
   trustRepo: z.boolean().optional(),
   /** The attention-inbox approval of this exact start. The daemon files none itself: the tool asks, then sends the card's id. */
   approvalId: z.string().min(1).optional(),
+  /** The calling agent's session id, when its harness gives the MCP server one. */
+  sessionId: z.string().min(1).optional(),
+  /**
+   * The caller's terminal env, sent only by a session Mission Control did not launch. With it the
+   * daemon can tell that the caller is untracked, and then starts without an inbox card. A request
+   * that leaves it out (a managed session, an older MCP server) always needs the card.
+   */
+  env: EnvSchema.unwrap().optional(),
 });
 export type RunTaskRequest = z.infer<typeof RunTaskRequestSchema>;
 
@@ -89,6 +98,8 @@ export const RunTaskPreviewSchema = z.object({
   adds: z.array(z.string()).max(16),
   /** Present only when Repo is unset: the repositories next to the working directory. */
   nearby: z.array(NearbyRepo).max(64).optional(),
+  /** How the real call is approved: an attention-inbox card, or only the operator's reply in chat (an untracked session). */
+  approval: z.enum(["card", "chat"]).optional(),
   /** The values of the real call, every one explicit. The tool passes them back as they are. */
   confirm: z.record(z.string(), z.unknown()),
 }).superRefine((preview, ctx) => {
@@ -99,7 +110,12 @@ export const RunTaskPreviewSchema = z.object({
 export type RunTaskPreview = z.infer<typeof RunTaskPreviewSchema>;
 
 /** A real call's answer: the run's own, plus whether this call trusted the repository. */
-export const RunTaskAnswerSchema = RunAnswerSchema.extend({ trustedRepo: z.boolean().optional(), waiting: z.boolean().optional() });
+export const RunTaskAnswerSchema = RunAnswerSchema.extend({
+  trustedRepo: z.boolean().optional(),
+  waiting: z.boolean().optional(),
+  /** This call repeated one that already filed `task`, so nothing new was created. */
+  repeated: z.boolean().optional(),
+});
 export type RunTaskAnswer = z.infer<typeof RunTaskAnswerSchema>;
 
 const mark = (isDefault: boolean) => (isDefault ? "default" : "set by you");

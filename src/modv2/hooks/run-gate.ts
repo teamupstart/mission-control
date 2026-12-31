@@ -51,6 +51,8 @@ interface GateState {
   approved: boolean;
   /** When the task starts, as the operator asked. */
   startMode: DispatchIntent;
+  /** The last real call failed having created nothing, so a typed "try again" approves the same values. */
+  retryable: boolean;
   /** A real call ended with no answer, so a task may exist: nothing is retried without a fresh preview and reply. */
   unknownOutcome: boolean;
 }
@@ -64,6 +66,7 @@ const INITIAL: Readonly<GateState> = {
   confirm: null,
   approved: false,
   startMode: "now",
+  retryable: false,
   unknownOutcome: false,
 };
 
@@ -84,6 +87,8 @@ const OPENS_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:$
 const CALLS_OFF = new RegExp(String.raw`${OPENS_OFF.source}|\b${NEGATED_RUN}`, "i");
 /** What opens a first prompt that withdraws the dispatch itself; a task that merely starts with "cancel" or "abort" is a request. */
 const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:cancel (?:it|that|this|the (?:task|request|dispatch))\b|never\s*mind|nevermind|forget (?:it|that)|abort (?:it|that|this)\b|scrap (?:it|that)|call it off|${NEGATED_RUN})`, "i");
+/** A reply that asks for the failed call again. Read as "yes", so "try again with opus" is still a change. */
+const RETRY = /^\W*(?:(?:ok|okay|please)\W+)?(?:retry|try(?: it| that)? again)\b/i;
 const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.test(text);
 
@@ -125,9 +130,9 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   if (answering && g.confirm !== null && !fresh) {
     // The operator may change when it starts, in words; a preview that no longer agrees stops being approvable.
     const startMode = startModeIn(prompt.text) ?? g.startMode;
-    const approved = approvesPreview(prompt.text);
+    const approved = approvesPreview(g.retryable ? prompt.text.replace(RETRY, "yes") : prompt.text);
     // A reply that is not an approval (a change, a question) leaves the preview it answered behind: only a new preview can be approved.
-    g = { ...g, startMode, approved, confirm: approved || startMode !== g.startMode ? g.confirm : null, open: true, clarifying: false, answeredPreview: !approved };
+    g = { ...g, startMode, approved, retryable: false, confirm: approved || startMode !== g.startMode ? g.confirm : null, open: true, clarifying: false, answeredPreview: !approved };
     return null;
   }
   // A new request carries a new task's worth of authority and starts without a preview.
@@ -175,8 +180,11 @@ export function runGateTaskRefusal(call: Record<string, unknown>): string | null
 export function runGateTaskResult(call: Record<string, unknown>, text: string | null, isError: boolean): void {
   if (text === null) return;
   if (isError) {
+    if (call.dryRun === true) return;
     // A real call that timed out or lost its answer may still have filed a task, and the approval must not file it twice.
-    if (call.dryRun !== true && /may already exist/i.test(text)) g = { ...g, confirm: null, approved: false, unknownOutcome: true };
+    if (/may already exist/i.test(text)) g = { ...g, confirm: null, approved: false, retryable: false, unknownOutcome: true };
+    // One that created nothing keeps its values: the turn waits for the operator, who may just say to try again.
+    else g = { ...g, previewedThisTurn: true, retryable: true };
     return;
   }
   if (call.dryRun === true) {

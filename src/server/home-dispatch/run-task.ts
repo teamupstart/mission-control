@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, basename } from "node:path";
-import type { Handler } from "hono";
+import type { Context, Handler } from "hono";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import {
   type RunAnswer,
@@ -31,14 +31,17 @@ import { stampTaskOrigin } from "./drafts.ts";
 import { repoNameOf } from "./inbox.ts";
 import { nearbyRepos } from "./launcher-facts.ts";
 import { dispatchFromPlan, liveRunFacts, planRun, taskSummary, waitingOnOf, type PlannedRun, type RunFacts, type RunSeams } from "./run.ts";
+import { callerWorkerRefusal } from "./sessions.ts";
 import { changeRepositoryTrust } from "./trust.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // `POST /dispatch/run-task`: what the operator MCP tool `run_task` calls. It is `POST /dispatch/run`
 // for a caller that is not a registered home session: the same planner (`planRun`), the same live
 // facts, the same dashboard checks and creation (`RunSeams`), so a default or a refusal has one
-// owner. It never resolves its caller through the registry, because a hand-started session is not
-// tracked there; the MCP server sends the session's working directory instead.
+// owner. The caller need not be tracked: the MCP server sends the session's working directory, which
+// is the repository default. Whether it is tracked decides only the approval. A tracked session
+// approves on an attention-inbox card; an untracked one has nowhere to show a card, so its real call
+// starts at once. Mission Control workers are refused either way.
 //
 // A preview (`dryRun`) creates nothing. A real call must send every value the preview resolved,
 // and is refused, never adjusted, when one is missing or no longer valid.
@@ -48,6 +51,43 @@ const refuse = (error: string, status: 400 | 409 = 409, code: RunRefusal["code"]
 
 /** Approvals this daemon already honored: one card approves one start. */
 const spentApprovals = new Set<string>();
+
+/** How long an untracked caller's identical real call answers with the task it already filed. */
+const REPEAT_WINDOW_MS = 10 * 60_000;
+type Outcome = { status: number; body: Record<string, unknown> };
+/**
+ * Untracked callers have no card to spend, so a retry after a lost answer is caught here. In memory
+ * only: a daemon restart forgets it, and a retry that spans one files a second task.
+ */
+const recentStarts = new Map<string, { expires: number; outcome: Promise<Outcome> }>();
+
+/** `start` once per identical call: a repeat, even while the first is in flight, gets the first one's task. */
+async function startOnce(deps: HomeDispatchDeps, key: string, start: () => Promise<Outcome>): Promise<Outcome> {
+  for (const [old, entry] of recentStarts) if (entry.expires < Date.now()) recentStarts.delete(old);
+  const earlier = recentStarts.get(key);
+  if (earlier) {
+    const outcome = await earlier.outcome;
+    if (outcome.status !== 200) return outcome;
+    const task = deps.registry.getTask((outcome.body.task as { id: string }).id);
+    // A task the operator cancelled, deleted or saw fail is not the one to hand back.
+    if (task && task.status !== "cancelled" && task.status !== "failed") return { status: 200, body: { ...outcome.body, repeated: true } };
+    // Another retry may have replaced the entry while this one waited.
+    if (recentStarts.get(key) === earlier) recentStarts.delete(key);
+    return startOnce(deps, key, start);
+  }
+  const entry = { expires: Number.POSITIVE_INFINITY, outcome: start() };
+  recentStarts.set(key, entry);
+  try {
+    const outcome = await entry.outcome;
+    // Only a filed task is remembered: a refusal leaves a plain retry free to run.
+    if (outcome.status === 200) entry.expires = Date.now() + REPEAT_WINDOW_MS;
+    else recentStarts.delete(key);
+    return outcome;
+  } catch (error) {
+    recentStarts.delete(key);
+    throw error;
+  }
+}
 
 /** The digest an approval card is bound to: the real call's resolved values, every one. */
 export const approvalDigest = (confirm: Record<string, unknown>): string =>
@@ -107,7 +147,7 @@ const REQUIRED_EXPLICIT = ["kind", "agent", "model", "effort", "workflowId", "sh
 
 /** The same request `planRun` reads: null model and effort are the harness default, confirmed. */
 function planRequest(request: RunTaskRequest, repo: string): RunRequest {
-  const { cwd: _cwd, trustRepo: _trust, model, effort, repo: _repo, ...rest } = request;
+  const { cwd: _cwd, trustRepo: _trust, approvalId: _approval, sessionId: _session, env: _env, model, effort, repo: _repo, ...rest } = request;
   return { ...rest, repo, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
@@ -203,6 +243,39 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   const parsed = await parseBody(c, RunTaskRequestSchema);
   if (!parsed.ok) return parsed.res;
   const request = parsed.data;
+  const worker = callerWorkerRefusal(deps, c, { sessionId: request.sessionId ?? "", cwd: request.cwd });
+  if (worker) return c.json(refuse(`${worker.reason}. Nothing was created.`).refusal, worker.status);
+  // The same resolution the card route (`/mcp/reviews`) makes, so a card is asked for exactly when one can be filed.
+  const untracked = request.env !== undefined && deps.registry.findSessionByEnv(request.env, request.sessionId, request.cwd) === undefined;
+
+  const run = async (): Promise<Response> => {
+    const progress = { creating: false };
+    try {
+      return await runTask(c, deps, seams, request, untracked, progress);
+    } catch (error) {
+      // Once creation has begun the outcome is unknown, and the 500 says so.
+      if (progress.creating) throw error;
+      return c.json(refuse(`Mission Control could not start this: ${error instanceof Error ? error.message : String(error)}. Nothing was created.`).refusal, 409);
+    }
+  };
+  if (!untracked || request.dryRun) return run();
+  // Keyed on the whole call as sent; the terminal env only says where it came from.
+  const { env: _env, approvalId: _approval, ...call } = request;
+  const outcome = await startOnce(deps, approvalDigest(call), async () => {
+    const res = await run();
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  });
+  return c.json(outcome.body, outcome.status as 200);
+};
+
+async function runTask(
+  c: Context,
+  deps: HomeDispatchDeps,
+  seams: RunSeams,
+  request: RunTaskRequest,
+  untracked: boolean,
+  progress: { creating: boolean },
+): Promise<Response> {
   const fail = (failure: Failure) => c.json(failure.refusal, failure.status);
 
   // Repo: the one named, else the repository holding the session's directory, else unset.
@@ -238,6 +311,7 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   const preview = previewOf({ request, planned, root, repoDefault, trusted, guard, nearby, waitingOn: unfinished, unmerged });
 
   if (request.dryRun) {
+    preview.approval = untracked ? "chat" : "card";
     if (root !== null) {
       const data = dispatchFromPlan(planRequest(request, root), planned);
       if (!data.success) return fail(refuse(data.error.issues.map((issue) => issue.message).join("; "), 400, "invalid"));
@@ -279,15 +353,17 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
     const error = typeof checked.body.error === "string" ? checked.body.error : "the dispatch was refused";
     return fail(refuse(error, checked.status === 400 ? 400 : 409, checked.status === 400 ? "invalid" : "refused"));
   }
-  // The operator's approval in the attention inbox, bound to these exact values, comes before any
-  // trust grant or task. Without one the daemon answers with the card to file.
-  const expected = approvalContext(preview, approvalDigest(preview.confirm));
-  if (request.approvalId === undefined) {
-    return c.json({ approvalRequired: true, question: APPROVAL_QUESTION, context: expected } satisfies RunTaskApprovalAsk, 202);
+  // For a tracked session, the operator's approval in the attention inbox, bound to these exact
+  // values, comes before any trust grant or task. Without one the daemon answers with the card to file.
+  if (!untracked) {
+    const expected = approvalContext(preview, approvalDigest(preview.confirm));
+    if (request.approvalId === undefined) {
+      return c.json({ approvalRequired: true, question: APPROVAL_QUESTION, context: expected } satisfies RunTaskApprovalAsk, 202);
+    }
+    const unapproved = approvalProblem(deps, request.approvalId, expected);
+    if (unapproved) return fail(refuse(unapproved));
+    spentApprovals.add(request.approvalId);
   }
-  const unapproved = approvalProblem(deps, request.approvalId, expected);
-  if (unapproved) return fail(refuse(unapproved));
-  spentApprovals.add(request.approvalId);
   let trustedNow = false;
   if (!trusted) {
     try {
@@ -297,6 +373,7 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
       return fail(refuse(error instanceof Error ? error.message : String(error)));
     }
   }
+  progress.creating = true;
   const created = await seams.create(data.data);
   if (!created.ok) {
     const error = typeof created.body.error === "string" ? created.body.error : "the dispatch was refused";
@@ -319,4 +396,4 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
     ...(trustedNow ? { trustedRepo: true } : {}),
     ...(live.status === "backlog" && !request.shelve ? { waiting: true } : {}),
   } satisfies RunTaskAnswer & RunAnswer);
-};
+}

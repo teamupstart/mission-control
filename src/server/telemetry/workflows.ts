@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { TelemetryProfileId } from "@shared/telemetry.ts";
 import type { z } from "zod";
 import type { TelemetryEventDefinition } from "@shared/telemetry-catalog.ts";
-import type { WorkflowRun, WorkflowNodeAttempt, WorkflowLlmCall, WorkflowSubmission } from "@shared/workflow.ts";
+import type { WorkflowEngine, WorkflowRun, WorkflowNodeAttempt, WorkflowLlmCall, WorkflowSubmission } from "@shared/workflow.ts";
 import { WORKFLOW_RUN_TERMINAL_STATUSES, workflowRunResumesItself } from "@shared/workflow.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { decodeWorkflowRunLifecycle } from "@shared/workflow-lifecycle.ts";
@@ -30,12 +30,12 @@ import { markUnknownGapPending } from "./retention.ts";
 
 const SOURCE = "mission.workflow";
 const actor = { kind: "workflow", origin: "daemon", basis: "owner" } as const;
-const unknownAuthor = { author_model: "unknown", author_effort: "unknown", author_quality: "unknown" } as const;
-type Author = ReturnType<typeof workflowAuthorContext>;
-interface Context { facts: Author["facts"] & { workflow: "builtin" | "custom" | "unknown" }; refs: Record<string, string> }
+export const unknownAuthor = { author_model: "unknown", author_effort: "unknown", author_quality: "unknown" } as const;
+export type Author = ReturnType<typeof workflowAuthorContext>;
+export interface Context { facts: Author["facts"] & { workflow: "builtin" | "custom" | "unknown"; engine?: WorkflowEngine }; refs: Record<string, string> }
 
 /** Checkpoints and frozen context belong to one audience's continuous consent window. */
-interface WorkflowObservationScope { profile: TelemetryProfileId; namespace: string }
+export interface WorkflowObservationScope { profile: TelemetryProfileId; namespace: string }
 function forWorkflowProfiles(observe: (scope: WorkflowObservationScope) => void): void {
   for (const profile of capturingProfiles(getTelemetryConfig())) {
     const epoch = getDestination(openDb(), profile).policyEpoch;
@@ -59,7 +59,7 @@ function recordWorkflowObservationGap(): void {
     telemetryTransaction((db) => recordGap(db, "capture_refused", "workflow observation unavailable", Date.now()));
   } catch { markUnknownGapPending(); }
 }
-function emit<S extends z.ZodTypeAny>(scope: WorkflowObservationScope, event: TelemetryEventDefinition<S>, id: string,
+export function emit<S extends z.ZodTypeAny>(scope: WorkflowObservationScope, event: TelemetryEventDefinition<S>, id: string,
   ctx: Context, facts: Record<string, unknown>, now: number, refs: Record<string, string> = {}): void {
   const result = captureTelemetry({ event, profiles: [scope.profile],
     // Permanent business identities stay stable across epochs: a replay is not a new review.

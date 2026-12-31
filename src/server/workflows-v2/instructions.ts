@@ -7,14 +7,16 @@ import { pullRequestPolicyContract, pullRequestWritingPublication } from "../ski
 /** The heading a launch prompt has when its session was told how V2 takes its work. */
 export const LAUNCH_HEADING = "## How this work is reviewed";
 
-/** Added to the prompt of a task with a V2 workflow. */
-export function launchInstructions(workflowName: string, version: WorkflowVersion | null): string {
+/** Added to the prompt of a task with a V2 workflow. `localPlan` is one whose plan stays out of Git. */
+export function launchInstructions(workflowName: string, version: WorkflowVersion | null, localPlan = false): string {
   return [
     LAUNCH_HEADING,
     `The workflow ${workflowName} reviews this work before it is done. When the work is finished and you have checked it, call the Mission Control \`submit_work\` tool with a summary of what you did, and then end your turn. The result comes to you as a message. If judges want changes, make them and call \`submit_work\` again.`,
     howToAttach(version),
     "Keep evidence to what shows that the work is right: the last run of a focused test, or a screenshot of what changed. Never commit evidence files.",
-    "You may commit. Don't push, and don't open or update a pull request, until a message from Mission Control asks you to.",
+    localPlan
+      ? "The judges get the saved plan's Markdown from Mission Control, so you don't attach it. Every round gets the revision that is saved when it starts. Don't change or commit anything in the repository: the plan is published by itself once an approved revision has passed."
+      : "You may commit. Don't push, and don't open or update a pull request, until a message from Mission Control asks you to.",
   ].join("\n\n");
 }
 

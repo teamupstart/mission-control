@@ -1135,7 +1135,7 @@ function stageIsComplete(members: StageProgressMembers): boolean {
   return members.length > 0 && members.every(({ tone }) => tone === "passed" || tone === "skipped");
 }
 
-function stageProgressSummary(
+export function stageProgressSummary(
   stages: ReadonlyArray<{ members: StageProgressMembers }>, open: boolean,
 ) {
   const active = stages.findIndex(({ members }) => members.some(({ tone }) => tone === "failed" || tone === "running"));

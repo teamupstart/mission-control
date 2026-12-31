@@ -28,6 +28,8 @@ export const RunWatchEventSchema = z.discriminatedUnion("kind", [
     workflow: z.string(),
     status: z.string().min(1),
     phase: z.string().nullable(),
+    /** Where the run stands in its engine's own words, printed instead of the rest. Absent for V1. */
+    label: z.string().min(1).optional(),
     step: z.number().int().positive().optional(),
     of: z.number().int().positive().optional(),
   }),

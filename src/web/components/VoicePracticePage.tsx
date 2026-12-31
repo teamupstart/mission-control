@@ -7,13 +7,14 @@ import { parseWrittenReply } from "@shared/voice-direct-answers.ts";
 import { isPracticeAnsweredText, VOICE_PRACTICE_TOUR_ID, voicePracticeRole, type VoicePracticeAgent, type VoicePracticePreferences } from "@shared/voice-practice.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
 import { VOICE_SEPARATOR_DEFAULT } from "@shared/voice-separator.ts";
+import { VOICE_WAKE_WORD_FLAG, withWakeWord } from "@shared/voice-wake-word.ts";
 import { tourClosed, tourOpened } from "../achievements/tour-signal.ts";
 import { api, fetchRecentlyHeard, fetchReposAnswer, fetchTranscriptTail, VOICE_PRACTICE_REQUEST_MS } from "../lib/api.ts";
 import { SavedPracticePreferences } from "./VoiceActivation.tsx";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import {
-  checkPracticeStep, CONFIRMED_PRACTICE_STEPS, currentPracticeStep, FRESH_PRACTICE_PROGRESS, isPushToTalkSequence, practiceCopy, practiceLines, practiceReplies,
+  checkPracticeStep, CONFIRMED_PRACTICE_STEPS, currentPracticeStep, FRESH_PRACTICE_PROGRESS, isPushToTalkSequence, practiceCopy, practiceLine, practiceLines, practiceReplies,
   PRACTICE_MISSES_BEFORE_HELP, PRACTICE_NO_HOTKEY, practiceStepBack, practiceStepForward, readPracticeProgress, settlePracticeStep, writePracticeProgress,
   type PracticeNames, type VoicePracticeProgress,
 } from "../lib/voice-practice.ts";
@@ -24,6 +25,7 @@ import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { ListeningModeRow, MuteHotkey } from "./VoiceSettingsPanel.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 
 /**
@@ -84,11 +86,14 @@ function writtenReply(message: TranscriptMessage): boolean {
 }
 
 /** Why the router said no, in the words the operator needs. */
-function missSentence(entry: HeardEntry, names: PracticeNames): string {
+function missSentence(entry: HeardEntry, names: PracticeNames, wakeWord: string | undefined): string {
   if (entry.detail && entry.outcome !== "control") return entry.detail;
+  if (wakeWord !== undefined && (entry.rule === "near-wake-word" || entry.rule === "wake-word-unconfirmed")) {
+    return `Voice did not clearly hear the wake word, so nothing was sent. Start with “${wakeWord}”.`;
+  }
   if (entry.outcome === "ignored") return entry.matchedName
-    ? `That was a weak match for ${entry.matchedName}, so nothing was sent. Start with the name, clearly.`
-    : `No agent's name came first, so nothing was sent. Start with ${names.agent}.`;
+    ? `That was a weak match for ${entry.matchedName}, so nothing was sent. Start with ${wakeWord === undefined ? "" : `“${wakeWord}”, then `}the name, clearly.`
+    : `No agent's name came first, so nothing was sent. Start with ${withWakeWord(names.agent, wakeWord)}.`;
   if (entry.outcome === "unsure") return "Voice was not sure who that was for and asked on a card.";
   if (entry.outcome === "not-running") return `${entry.matchedName ?? "That agent"} isn't running, so nobody received it.`;
   if (entry.matchedName) return `That went to ${entry.matchedName}.`;
@@ -157,6 +162,9 @@ export function VoicePracticePage({
   const [heard, setHeard] = useState<readonly HeardEntry[]>([]);
   // The separator word and the cancel window, as Settings > Voice has them; null until read.
   const separator = voiceConfig?.separatorWord ?? null;
+  const wakeWordOn = useFeatureFlag(VOICE_WAKE_WORD_FLAG);
+  // From the settings, not from what voice is doing: a typed line needs the word while voice cannot listen.
+  const wakeWord = wakeWordOn && voiceConfig?.wakeWordRequired && voiceConfig.listeningMode === "always-on" ? voiceConfig.wakeWord : undefined;
   const cancelWindow = voiceConfig?.cancelWindow ?? null;
   const [transcript, setTranscript] = useState<readonly TranscriptMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -328,7 +336,7 @@ export function VoicePracticePage({
   const typeOnly = mode === "unavailable" || listenerMicrophoneBlocked(voice) || voice?.pushToTalkBlocked === "microphone";
   const check = shown && agent && absent
     ? checkPracticeStep(shown, { since: openedAt, heard, agentTaskId: agent.taskId, absentTaskId: absent.taskId, focusedAt, draftSentAt, replies, answeredAt },
-      typeOnly ? "typing" : "speech")
+      typeOnly ? "typing" : "speech", wakeWord)
     : null;
   const passed = shown !== null && (progress.passed.includes(shown) || check?.passed === true);
   const short = check && !check.passed ? check : null;
@@ -582,7 +590,7 @@ export function VoicePracticePage({
                   ? <>You are in <strong>Push-to-talk</strong>. {hotkey
                     ? <>Hold <kbd>{hotkey}</kbd> while you say each line, and release it when you finish.</>
                     : "No push-to-talk key is set yet: record one below before you start."}</>
-                  : <>You are in <strong>Always-on</strong>. Voice hears you whenever it is unmuted, so just speak. To hold a key while you talk instead, choose Push-to-talk and record its key.</>}
+                  : <>You are in <strong>Always-on</strong>. Voice hears you whenever it is unmuted, so just speak.{wakeWord !== undefined && <> Start each message with your wake word, <strong>{wakeWord}</strong>, then the name.</>} To hold a key while you talk instead, choose Push-to-talk and record its key.</>}
             </p>
             <div className="vp-listen-rows">
               <ListeningModeRow mode={voiceConfig?.listeningMode} update={voiceSettings.update} />
@@ -609,10 +617,11 @@ export function VoicePracticePage({
         )}
         {say.length > 0 && !(shown === "separator" && separator === null) && (() => {
           // The copy says what each line is (`kind`); the page never guesses it from the wording.
+          const lineText = (line: (typeof say)[number]) => practiceLine(line, names, { hotkey, wakeWord, typed: cannotHear });
           const items = say.map((line, index) => (
             <li key={line.label}>
               <span>{typeOnly && line.kind === "speech" ? (index === 0 ? "Type" : "Then type") : practiceCopy(line.label, names, hotkey)}</span>
-              {line.kind === "speech" ? <q>{practiceCopy(line.description, names, hotkey)}</q> : <b>{practiceCopy(line.description, names, hotkey)}</b>}
+              {line.kind === "speech" ? <q>{lineText(line)}</q> : <b>{lineText(line)}</b>}
             </li>
           ));
           return sequence
@@ -657,7 +666,7 @@ export function VoicePracticePage({
         ) : null}
         {!passed && short?.miss && (
           <p className="vp-result is-miss" role="status">
-            Voice heard “{short.miss.text}”{short.miss.typed ? " (typed)" : ""}. {missSentence(short.miss, names)}
+            Voice heard “{short.miss.text}”{short.miss.typed ? " (typed)" : ""}. {missSentence(short.miss, names, wakeWord)}
           </p>
         )}
         {shownReply && (
@@ -675,7 +684,7 @@ export function VoicePracticePage({
               value={typed}
               maxLength={500}
               autoComplete="off"
-              placeholder={spoken[0] ? `Type: ${practiceCopy(spoken[0].description, names, hotkey)}` : "Type what you would say"}
+              placeholder={spoken[0] ? `Type: ${practiceLine(spoken[0], names, { hotkey, wakeWord, typed: true })}` : "Type what you would say"}
               onChange={(event) => setTyped(event.target.value)}
             />
             <Tooltip label="Route this line as if you had said it, among the practice agents only">

@@ -128,6 +128,8 @@ export interface ScheduleManagerDeps {
   uuid?: () => string;
   recurrence?: RecurrenceEvaluator;
   resolveRepoRoot?: (path: string) => Promise<TaskRepoRoot>;
+  /** Whether a workflow of either engine has this id. Without it every id is taken as it comes. */
+  workflowExists?: (workflowId: string) => boolean;
   notifier?: ScheduleNotifier;
   log?: ScheduleLog;
 }
@@ -289,6 +291,7 @@ export class ScheduleManager implements ScheduleService {
   private readonly uuid: () => string;
   private readonly recurrence: RecurrenceEvaluator;
   private readonly resolveRepoRoot: (path: string) => Promise<TaskRepoRoot>;
+  private readonly workflowExists: (workflowId: string) => boolean;
   private notifier: ScheduleNotifier;
   private readonly log: ScheduleLog;
   private readonly operationTails = new Map<string, Promise<void>>();
@@ -299,6 +302,7 @@ export class ScheduleManager implements ScheduleService {
     this.uuid = deps.uuid ?? randomUUID;
     this.recurrence = deps.recurrence ?? defaultRecurrence;
     this.resolveRepoRoot = deps.resolveRepoRoot ?? resolveTaskRepoRoot;
+    this.workflowExists = deps.workflowExists ?? (() => true);
     this.notifier = deps.notifier ?? NOOP_NOTIFIER;
     this.log = deps.log ?? defaultLog;
   }
@@ -346,7 +350,7 @@ export class ScheduleManager implements ScheduleService {
       : scheduleIsRunnable(existing)
         ? { ok: true, workStreamId: existing.template.workStreamId ?? null }
         : store.readCurrentScheduleWorkStream(existing.id);
-    const prepared = await this.prepareDefinition(input, this.now(), existingWorkStream);
+    const prepared = await this.prepareDefinition(input, this.now(), existingWorkStream, existing?.template?.workflowId);
     if (!prepared.ok) return { ok: false, error: prepared.error };
     const def = prepared.definition;
     return this.preview({
@@ -494,7 +498,7 @@ export class ScheduleManager implements ScheduleService {
     const existingWorkStream: store.StoredScheduleWorkStreamState = scheduleIsRunnable(current)
       ? { ok: true, workStreamId: current.template.workStreamId ?? null }
       : store.readCurrentScheduleWorkStream(id);
-    const prepared = await this.prepareDefinition(input, at, existingWorkStream);
+    const prepared = await this.prepareDefinition(input, at, existingWorkStream, current.template?.workflowId);
     if (!prepared.ok) return prepared;
 
     const committedAt = this.now();
@@ -680,6 +684,7 @@ export class ScheduleManager implements ScheduleService {
     input: ScheduleDefinitionInput,
     at: number,
     existingWorkStream?: store.StoredScheduleWorkStreamState,
+    savedWorkflowId: string | null = null,
   ): Promise<
     | { ok: true; definition: ScheduleDefinition }
     | { ok: false; error: ScheduleValidationError }
@@ -710,6 +715,12 @@ export class ScheduleManager implements ScheduleService {
     // cannot store a root that would be unschedulable the moment it fired.
     const repo = await this.resolveRepoRoot(input.template.repoRoot);
     if (!repo.ok) return refuse("repoRoot", repo.error);
+
+    // A mission keeps a workflow that has gone since it was saved, until you change it.
+    const { workflowId } = input.template;
+    if (workflowId && workflowId !== savedWorkflowId && !this.workflowExists(workflowId)) {
+      return refuse("workflowId", "There is no workflow with this id. Choose one from the Library, or None.");
+    }
 
     let workStreamId: string | null;
     try {

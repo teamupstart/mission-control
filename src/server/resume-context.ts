@@ -1,5 +1,6 @@
 import type { Task } from "@shared/types.ts";
 import { terminalLaunchEnvironment } from "./agent-environment.ts";
+import { workflowOwnerEngine } from "./db.ts";
 import { withGuidanceSetupTools } from "./shaping/guidance/launch-tools.ts";
 import { kindMissionMcpRequirement, submitWorkTools, withSystemResidentTools, type MissionMcpTool } from "./mission-mcp.ts";
 import { isSystemResidentTask } from "./residents/store.ts";
@@ -35,11 +36,13 @@ export function resumeContext(
   if (ensembleMember) tools.add("submit_ensemble_result");
   const extraDirs = task ? [task.worktreePath, ...task.extraRepos.map((repo) => repo.worktreePath)]
     .filter((path): path is string => Boolean(path && path !== session.cwd)) : [];
-  const managed = managedLaunch || session.runtime === "sdk" || task !== null || evidence || ensembleMember;
+  // A conversation with a V2 workflow submits its work with a tool, also when it has no task.
+  const managed = managedLaunch || session.runtime === "sdk" || task !== null || evidence || ensembleMember
+    || workflowOwnerEngine(session.agentSessionId ?? session.id) === "v2";
   const resident = task?.kind === "resident";
   // As `withOperatorInputTools` gives it to a launch.
   if (managed && !systemResident) {
-    for (const tool of submitWorkTools(session.agent, sessionSubmitsWork(task?.workflowId))) tools.add(tool);
+    for (const tool of submitWorkTools(session.agent, sessionSubmitsWork(task?.workflowId, session.agentSessionId ?? session.id))) tools.add(tool);
   }
   return { managed, resolveNamedEnvironment: managed ? (launchHome) => terminalLaunchEnvironment(launchHome, resident) : undefined,
     // `launchAgentEnvironment` forwards nothing for a resident, so neither does this.

@@ -38,6 +38,8 @@ export const HomeDispatchWorkflowBandViewQuerySchema = z.object({
 export const HomeDispatchWorkflowBandRunSchema = z.object({
   id: Text,
   status: Text,
+  /** Where the run stands in its engine's own words, printed instead of `status`. Absent for V1. */
+  label: Text.optional(),
   workflowName: z.string(),
   sessionName: z.string().nullable(),
   repoRoot: z.string().nullable(),

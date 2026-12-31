@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { TOP_BAR_WORKFLOWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { UI_CONFIG_DEFAULTS } from "@shared/protocol.ts";
 import {
   isTopbarItemCompact,
@@ -14,7 +15,7 @@ import {
   type OptionalTopbarItemId,
   type TopbarLayout,
 } from "../lib/topbar-items.ts";
-import { PREVIEW_FOREMAN, PREVIEW_TOPBAR_FLEET, previewFleetCost } from "../lib/topbar-preview.ts";
+import { PREVIEW_FOREMAN, PREVIEW_TOPBAR_FLEET, PREVIEW_TOPBAR_WORKFLOWS, previewFleetCost } from "../lib/topbar-preview.ts";
 import { LineDensityPanel } from "./LineDensityPanel.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { Topbar } from "./Topbar.tsx";
@@ -37,7 +38,7 @@ const noopAsync = async (): Promise<void> => {};
  * second "Dispatch" button in the accessibility tree is a second answer to "where is
  * Dispatch". The checklist beside it is the accessible statement of the same choices.
  */
-function TopbarPreview({ layout, achievements }: { layout: TopbarLayout; achievements: boolean }): React.JSX.Element {
+function TopbarPreview({ layout, achievements, workflows }: { layout: TopbarLayout; achievements: boolean; workflows: boolean }): React.JSX.Element {
   const stageRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -84,6 +85,7 @@ function TopbarPreview({ layout, achievements }: { layout: TopbarLayout; achieve
             connected
             keepAwake={null}
             {...PREVIEW_TOPBAR_FLEET}
+            {...(workflows ? { workflows: PREVIEW_TOPBAR_WORKFLOWS } : {})}
             onOpenInbox={noop}
             fleetCost={fleetCost}
             costView="usd"
@@ -150,7 +152,7 @@ export function TopbarPanel(): React.JSX.Element {
         still minimizes what is left when the window runs out of room.
       </p>
 
-      <TopbarPreview layout={layout} achievements={achievements} />
+      <TopbarPreview layout={layout} achievements={achievements} workflows={context.flagOn(TOP_BAR_WORKFLOWS_FLAG_ID)} />
 
       <div className="topbar-customizer">
         <div className="board-card-checklist">

@@ -3659,6 +3659,7 @@ export const InspectorInspectionSchema = z.object({
   lastFailKind: z.enum(INSPECTOR_FAIL_KINDS).nullable(),
   emptyReviewBytes: z.number().int().nonnegative().nullable().optional(),
   emptyReviewCount: z.number().int().nonnegative().optional(),
+  geminiSerial: z.boolean().optional(),
   nextAttemptAt: z.number().nullable(),
   lastAttemptSha: z.string().nullable(),
   mergedAt: z.number().nullable(),

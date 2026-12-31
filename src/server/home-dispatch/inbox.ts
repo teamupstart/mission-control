@@ -31,6 +31,8 @@ import { TASK_KINDS, type ForemanEpisode, type ReviewItem, type Session, type Ta
 import { workflowRoundFigures, workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowBindingSummary, type WorkflowRunSummary } from "@shared/workflow.ts";
 import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
+import { workflowNameOf } from "@shared/workflow-v2/label.ts";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import { openEpisodesByKey } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { onePressShortcutsEnabled } from "./one-press.ts";
@@ -42,11 +44,11 @@ import { pendingFor, reviewBelongsTo, taskOwningSession, type InboxPending } fro
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { fixesFor } from "./fix-offer.ts";
 import { isRetroReview, loadRetroKnown, type RetroKnown } from "./retro-review.ts";
-import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
 import { taskCanMessage, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 import { shapingFor, type InboxShaping } from "./shaping.ts";
 import { subagentCountsFor } from "./subagent-state.ts";
+import { v2Stages } from "./workflow-v2.ts";
 
 // Owner: P4. `GET /dispatch/inbox` (spec 7.7), and the counts the registration answer carries.
 // The inbox is a pure read: nothing here writes, so polling it records nothing (D48).
@@ -254,7 +256,7 @@ interface TaskWorkflow {
 }
 
 function workflowOfTask(
-  deps: Pick<HomeDispatchDeps, "workflows">,
+  deps: Pick<HomeDispatchDeps, "workflowRouter">,
   task: Task,
   summaries: readonly WorkflowRunSummary[] | undefined,
   bound: readonly BoundWorkflow[] | undefined,
@@ -273,7 +275,7 @@ function workflowOfTask(
   if (!bound || bound.length === 0) {
     // Nothing is bound (the binding was archived, for example by unbinding a replacement that never
     // started). A run a rebind replaced is over for good and never comes back as the main card.
-    const replaced = (summaries ?? []).filter((s) => s.status === "cancelled" && deps.workflows?.runEndedReason(s.id) === "replaced");
+    const replaced = (summaries ?? []).filter((s) => s.status === "cancelled" && deps.workflowRouter?.runReplaced(s.id));
     const kept = (summaries ?? []).filter((s) => !replaced.includes(s));
     const run = runForTask(task, kept);
     const previous = newest(replaced);
@@ -293,21 +295,21 @@ const HISTORY_OUTCOMES = new Set<string>(["completed", "failed", "cancelled"]);
  * inbox read of a busy fleet loads no more than it did.
  */
 function historyOf(
-  deps: Pick<HomeDispatchDeps, "workflows">,
+  deps: Pick<HomeDispatchDeps, "workflowRouter">,
   run: WorkflowRunSummary,
 ): NonNullable<HomeDispatchInboxItem["history"]> | null {
-  const replaced = run.status === "cancelled" && deps.workflows?.runEndedReason(run.id) === "replaced";
+  const replaced = run.status === "cancelled" && deps.workflowRouter?.runReplaced(run.id);
   if (!replaced && !HISTORY_OUTCOMES.has(run.status)) return null;
   return {
-    slug: workflowSlug(run.workflowName),
+    slug: workflowSlug(workflowNameOf(run)),
     version: run.workflowVersion,
     outcome: replaced ? "replaced" : run.status as "completed" | "failed" | "cancelled",
     round: run.round > 0 ? run.round : null,
-    checks: runChecksFor(run.id),
+    checks: deps.workflowRouter?.runRows(run.id).checks ?? [],
   };
 }
 
-function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: WorkflowRunSummary, resolved: ResolvedCaller, contract?: string): NonNullable<HomeDispatchInboxItem["run"]> {
+function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry" | "workflowRouter">, run: WorkflowRunSummary, resolved: ResolvedCaller, contract?: string): NonNullable<HomeDispatchInboxItem["run"]> {
   const open = workflowRunIsOpen(run.status);
   const found = open || run.attention || run.status === "completed" ? deps.workflows?.run(run.id) : null;
   const detail = found?.kind === "found" ? found.detail : null;
@@ -315,22 +317,26 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: W
   const sameRepository = sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null);
   const visibleFixes = fixes?.fixes.filter(fix => sameRepository || !isScopedStageFix(fix.id));
   const coverageNotice = workflowCoverageNotice(detail?.coverage ?? null, run.status === "completed");
-  const wantsLedger = run.attention && workflowStageLedgerEnabled() && featureEnabled(HEADLESS_MODE_FLAG_ID)
+  // V2 keeps no ledger of its stages. Its card says what it asks.
+  const wantsLedger = run.attention && !isWorkflowV2Id(run.id) && workflowStageLedgerEnabled() && featureEnabled(HEADLESS_MODE_FLAG_ID)
     && (resolved.allRepos || sameRepo(resolved.caller.repoRoot, run.repoRoot || detail?.binding.sessionRepoRoot || null));
   const stale = detail && (detail.summary.attention?.stopKey !== run.attention?.stopKey || detail.summary.updatedAt !== run.updatedAt);
   const ledger = wantsLedger && deps.workflows && detail && !stale
     ? projectInboxStageLedger(deps.workflows, detail, "session") : null;
   const stageLedgerState = !wantsLedger ? undefined : ledger ? "available"
     : stale ? "stale" : found?.kind === "corrupt" ? "corrupt" : "unavailable";
+  const v2 = deps.workflowRouter?.runDetails(run.id);
+  const { reviewers, checks } = deps.workflowRouter?.runRows(run.id) ?? { reviewers: [], checks: [] };
   return {
     workflowId: run.workflowId,
-    slug: workflowSlug(run.workflowName),
+    slug: workflowSlug(workflowNameOf(run)),
     version: run.workflowVersion,
     status: run.status,
-    phase: run.phase || null,
+    // V2 says where it stands in its own words, which every session client prints as they are.
+    phase: run.label ?? (run.phase || null),
     step: run.round > 0 ? run.round : null,
     of: run.maxRepairRounds,
-    checks: runChecksFor(run.id),
+    checks,
     blockedReason: runBlockedReason(run),
     ...(coverageNotice && detail?.coverage && { coverageNotice, coverageCounts: detail.coverage.counts }),
     ...(run.attention ? { attention: run.attention } : {}),
@@ -338,8 +344,8 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows" | "registry">, run: W
     ...(featureEnabled(HEADLESS_MODE_FLAG_ID)
       ? { rounds: workflowRoundFigures(run, visibleFixes?.some((fix) => fix.runnable) ?? false) }
       : {}),
-    reviewers: reviewerRowsFor(run.id),
-    ...stagesOf(open ? detail : null),
+    reviewers,
+    ...(v2 ? v2Stages(v2) : stagesOf(open ? detail : null)),
     ...(ledger && { stageLedger: ledger }),
     ...(stageLedgerState && { stageLedgerState }),
     ...(fixes && visibleFixes?.length ? { runId: fixes.runId, fixes: visibleFixes } : {}),
@@ -596,7 +602,7 @@ export function sessionOnlyItems(
  * the counts and the `global` block cannot disagree about what state a task is in.
  */
 function taskFacts(
-  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  deps: Pick<HomeDispatchDeps, "registry" | "workflows" | "workflowRouter">,
   task: Task,
   runs: Map<string, WorkflowRunSummary[]>,
   bound: Map<string, BoundWorkflow[]>,
@@ -731,7 +737,7 @@ export function buildInbox(
       ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
       ...(run && !(pending && run.attention) ? { run: runBlock(deps, run, resolved, fixContract) } : {}),
-      ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
+      ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(workflowNameOf(waiting)), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
       ...(history ? { history } : {}),
       // A real review always wins over the session-derived ask.
       ...(pending ? { pending: pendingItemFor(pending, task, resident !== undefined, retroKnown) } : sessionAsk ? { pending: sessionAskPending(sessionAsk, openEpisodes) } : {}),

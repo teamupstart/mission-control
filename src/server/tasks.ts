@@ -329,6 +329,8 @@ import { StackReadiness, UNSTACKED } from "./stacking/readiness.ts";
 import { defaultStackGitHub, type StackGitHub } from "./stacking/github.ts";
 import { stackStartEdge, withoutStackStamp } from "@shared/stacking.ts";
 import { normalizeSpokenName, RESIDENT_CALL_SIGN_REFUSAL, taskKindTakesCallSign } from "@shared/voice-names.ts";
+import { wakeWordNameRefusal } from "@shared/voice-wake-word.ts";
+import { requiredWakeWord } from "./voice/config.ts";
 import { unref } from "./util/timers.ts";
 import { homeAbsenceEstablished, homeAlive, killHome } from "./terminal/home.ts";
 import { configuredTerminalDeps } from "./terminals-config.ts";
@@ -1448,7 +1450,7 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
-  private submitWorkTextFor: (task: Pick<Task, "workflowId">) => string | null = () => null;
+  private submitWorkTextFor: (task: Pick<Task, "workflowId" | "kind" | "planPolicy">) => string | null = () => null;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -2113,7 +2115,7 @@ export class TaskManager {
   }
 
   /** Install what a workflow tells the session that hands in its own work with `submit_work`. */
-  registerSubmitWorkText(resolve: (task: Pick<Task, "workflowId">) => string | null): void {
+  registerSubmitWorkText(resolve: (task: Pick<Task, "workflowId" | "kind" | "planPolicy">) => string | null): void {
     this.submitWorkTextFor = resolve;
   }
 
@@ -4107,7 +4109,8 @@ export class TaskManager {
     if (!this.creatingVoicePracticeAgent && isVoicePracticeTask(identity)) {
       throw new TaskCallSignReservedError(VOICE_PRACTICE_IDENTITY_REFUSAL);
     }
-    const reserved = callSignReservationRefusal(identity, input.callSign);
+    const reserved = callSignReservationRefusal(identity, input.callSign) ??
+      (input.callSign && !this.creatingVoicePracticeAgent ? wakeWordNameRefusal(input.callSign, requiredWakeWord(), "call sign") : null);
     if (reserved) throw new TaskCallSignReservedError(reserved);
     const now = Date.now();
     const explicitTitle = input.title?.trim();
@@ -5493,7 +5496,8 @@ export class TaskManager {
     // Giving a task a reserved call sign is refused; a task that already held one from before
     // the names were kept may still be saved with it, so an unrelated edit never forces a rename.
     if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "")) {
-      const refusal = callSignReservationRefusal(identity, patch.callSign);
+      const refusal = callSignReservationRefusal(identity, patch.callSign) ??
+        wakeWordNameRefusal(patch.callSign, requiredWakeWord(), "call sign");
       if (refusal) return { ok: false, error: refusal };
     }
     const agent = patch.agent ?? t.agent;

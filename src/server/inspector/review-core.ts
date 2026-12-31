@@ -57,10 +57,10 @@ export function prepareInspectorReview(
 }
 
 export function runInspectorReview(
-  prompt: string, run: (prompt: string) => Promise<string>,
+  prompt: string, run: (prompt: string) => Promise<string>, maxAttempts: 1 | 2 = 2,
 ) {
   return runStructured<typeof InspectorVerdictSchema>(
     run, prompt, raw => parseModelReply(raw, InspectorVerdictSchema), "The inspector",
-    undefined, { deferOnDrain: true },
+    undefined, { deferOnDrain: true, maxAttempts },
   );
 }

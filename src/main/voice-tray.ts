@@ -7,6 +7,7 @@ export type TrayVoiceState = {
   pushToTalkSession?: string;
   speech?: ShellVoiceState["speech"];
   callHold?: ShellVoiceState["callHold"];
+  wakeWord?: ShellVoiceState["wakeWord"];
 };
 
 /** What the tray shows for spoken replies held during a call. */
@@ -38,12 +39,13 @@ const modes = {
   "push-to-talk": ["ptt", "push-to-talk active"],
 } as const;
 
-export function voiceTray(mode: TrayVoiceState["mode"], muted: boolean, pushToTalkSession?: string) {
+export function voiceTray(mode: TrayVoiceState["mode"], muted: boolean, pushToTalkSession?: string, wakeWord?: string) {
   if (mode === "off") return null;
   const [glyph, status] = modes[mode];
   return {
     image: `voice-${glyph}Template.png`,
-    status: `Voice: ${status}`,
+    // Heard or not, speech needs the word: naming it all the while keeps the menu from redrawing at each phrase.
+    status: `Voice: ${mode === "listening" && wakeWord !== undefined ? `waiting for “${wakeWord}”` : status}`,
     action: pushToTalkSession ? null : muted ? "Unmute Voice" : "Mute Voice",
     nextMuted: !muted,
   };

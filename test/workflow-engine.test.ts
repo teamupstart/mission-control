@@ -22,6 +22,7 @@ import type {
   WorkflowCommandView,
   WorkflowContextSnapshot,
   WorkflowInspectorGateState,
+  WorkflowRunSummary,
 } from "../src/shared/workflow.ts";
 import { DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY, DEFAULT_WORKFLOW_POLICY, emptyWorkflowCommandView, WORKFLOW_EXECUTION_LIMITS } from "../src/shared/workflow.ts";
 import { withInspectorGate, workflowInspectorGate } from "../src/shared/workflow-lifecycle.ts";
@@ -3125,6 +3126,176 @@ test("the timed drain finishes a running Command and preserves the same queued a
     state: "completed", output: { status: "passed", exitCode: 0 },
   });
   assert.equal(store.checkRunsSpent(`run-${waiting}`, "test", null), 1);
+});
+
+/** Calls that go on until the test ends them, or until it is over, so that a failed one can stop its engine. */
+function heldCalls() {
+  const calls: Array<() => void> = [];
+  let over = false;
+  return {
+    calls,
+    hold: () => new Promise<void>((resolve) => { if (over) resolve(); else calls.push(resolve); }),
+    release: () => { over = true; calls.splice(0).forEach((end) => end()); },
+  };
+}
+
+test("a run's live summary counts what is really running, from its start through its wait to its end", async (t) => {
+  const reviewer = (id: string) => ({ id, kind: "persona" as const, persona: persona(id, id, "claude", id), position: { x: 0, y: 0 } });
+  const members = ["one", "two", "three"].map(reviewer);
+  const activityGraph: PublishedWorkflowGraph = {
+    nodes: [...checkGraph.nodes.filter((node) => node.kind !== "persona"), ...members],
+    edges: [
+      ...checkGraph.edges.filter((edge) => [edge.source, edge.target].every((id) => checkGraph.nodes.find((node) => node.id === id)?.kind !== "persona")),
+      ...members.flatMap(({ id }) => [
+        { id: `s-${id}`, source: "session", sourcePort: "submitted" as const, target: id, targetPort: "activate" as const },
+        ...(["pass", "fail"] as const).map((port) => ({ id: `${id}-${port}`, source: id, sourcePort: port, target: "join", targetPort: "result" as const })),
+      ]),
+    ],
+  };
+  const store = seedSubmission("activity", activityGraph);
+  const running = { reviewers: 0, commands: 0 };
+  const { calls, hold, release } = heldCalls();
+  const command = deferred();
+  const published: Array<WorkflowRunSummary["activity"]> = [];
+  const engine = new WorkflowEngine(store, (id) => { published.push(store.runSummary(id)?.activity); }, {
+    // Two of the three reviewers fit, and a Command has a slot of its own.
+    concurrency: 2,
+    runnerFor: (id) => ({
+      ...passingRunner(id),
+      run: async (...args) => {
+        running.reviewers += 1;
+        await hold();
+        running.reviewers -= 1;
+        return passingRunner(id).run(...args);
+      },
+    }),
+    resolveExecution: passingExecution,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: checkCatalog(),
+    checkDeps: () => ({
+      execute: async () => {
+        running.commands += 1;
+        await command.promise;
+        running.commands -= 1;
+        return { kind: "exited" as const, exitCode: 0, output: "ok", truncatedBytes: 0 };
+      },
+    }),
+  });
+  t.after(() => {
+    release();
+    command.resolve();
+    return engine.stop();
+  });
+  engine.start();
+  engine.activateSubmission("submission-activity");
+  /** The newest update sent to the dashboard says what is running at this moment. */
+  const says = async (reviewers: number, commands: number, waiting: number): Promise<void> => {
+    await waitFor(() => running.reviewers === reviewers && running.commands === commands);
+    await waitFor(() => published.at(-1)?.waiting === waiting);
+    assert.deepEqual(published.at(-1), { reviewers, commands, waiting, preparing: false });
+    assert.deepEqual(store.runSummary("run-activity")?.activity, published.at(-1), "and a restart would read the same");
+  };
+  await says(2, 1, 1);
+  calls.shift()!();
+  await waitFor(() => calls.length === 2);
+  await says(2, 1, 0);
+  calls.splice(0).forEach((end) => end());
+  await says(0, 1, 0);
+  command.resolve();
+  await waitFor(() => store.getRun("run-activity")?.status === "completed");
+  assert.equal(published.at(-1), undefined, "a finished run has nothing running");
+});
+
+test("after a restart a run's live summary counts what the new daemon really runs", async (t) => {
+  const id = "activity-restart";
+  const store = seedSubmission(id, graph);
+  const summary = () => store.runSummary(`run-${id}`)?.activity;
+  new WorkflowEngine(store).activateSubmission(`submission-${id}`);
+  // The daemon before this one had both reviewers at work when it went away.
+  for (const node of ["p1", "p2"]) store.claimAttempt(store.latestAttemptForNode(`submission-${id}`, node)!.id, "claude", "fake-model", 5);
+  assert.deepEqual(summary(), { reviewers: 2, commands: 0, waiting: 0, preparing: false });
+
+  const { calls, hold, release } = heldCalls();
+  const published: Array<WorkflowRunSummary["activity"]> = [];
+  const engine = new WorkflowEngine(store, (run) => { published.push(store.runSummary(run)?.activity); }, {
+    concurrency: 1,
+    runnerFor: (runner) => ({
+      ...passingRunner(runner),
+      run: async (...args) => {
+        await hold();
+        return passingRunner(runner).run(...args);
+      },
+    }),
+    resolveExecution: passingExecution,
+  });
+  t.after(() => {
+    release();
+    return engine.stop();
+  });
+  engine.start();
+  for (const waiting of [1, 0]) {
+    await waitFor(() => calls.length === 1);
+    await waitFor(() => published.at(-1)?.waiting === waiting);
+    assert.deepEqual(published.at(-1), { reviewers: 1, commands: 0, waiting, preparing: false });
+    calls.shift()!();
+  }
+  await waitFor(() => store.getRun(`run-${id}`)?.status === "completed");
+  assert.equal(published.at(-1), undefined);
+});
+
+test("Local Inspector counts as a reviewer, a capture as preparing, and a stopped or retrying run as neither", () => {
+  const inspectorGraph: PublishedWorkflowGraph = {
+    ...checkGraph,
+    nodes: checkGraph.nodes.map((node) => (node.kind === "check" ? { ...node, slot: "inspector" as const } : node)),
+  };
+  const id = "activity-rows";
+  const store = seedSubmission(id, inspectorGraph);
+  const activity = () => store.runSummary(`run-${id}`)?.activity;
+  const attempt = store.insertAttempt({
+    id: "activity-inspector", submissionId: `submission-${id}`, nodeId: "gate", attempt: 1, state: "queued",
+    persona: null, inputFingerprint: "x", now: 4,
+  });
+  // Seeded as a run whose evidence is still being captured, so its queued member isn't due yet.
+  assert.deepEqual(activity(), { reviewers: 0, commands: 0, waiting: 0, preparing: true });
+  store.setRunState(`run-${id}`, "running", "activating", null, 5);
+  assert.deepEqual(activity(), { reviewers: 0, commands: 0, waiting: 1, preparing: false });
+  store.claimAttempt(attempt.id, null, null, 5);
+  assert.deepEqual(activity(), { reviewers: 1, commands: 0, waiting: 0, preparing: false });
+  store.finishAttempt(attempt.id, { state: "retry_wait", retryAt: 99, error: "It was busy" }, 6);
+  assert.deepEqual(activity(), { reviewers: 0, commands: 0, waiting: 1, preparing: false });
+  store.claimAttempt(attempt.id, null, null, 9);
+  assert.equal(activity()?.reviewers, 1);
+  store.cancelRun(`run-${id}`, "test_cleanup", 10);
+  assert.equal(activity(), undefined, "a stopped run has nothing at work");
+});
+
+test("a session action is the session's own work, so it never counts, and CodeRabbit counts as a Command", () => {
+  const id = "activity-session-action";
+  const rabbitGraph: PublishedWorkflowGraph = {
+    ...checkGraph,
+    nodes: checkGraph.nodes.map((node) => (node.kind === "check" ? { ...node, slot: "coderabbit" as const } : node)),
+  };
+  const store = seedSubmission(id, rabbitGraph);
+  store.setRunState(`run-${id}`, "running", "activating", null, 4);
+  const activity = () => store.runSummary(`run-${id}`)?.activity;
+  const insert = (nodeId: string, over: Partial<Parameters<typeof store.insertAttempt>[0]> = {}) => store.insertAttempt({
+    id: `${id}-${nodeId}`, submissionId: `submission-${id}`, nodeId, attempt: 1, state: "queued", persona: null, inputFingerprint: "x", now: 4, ...over,
+  });
+  const sessionAction = {
+    sourceSessionActionId: "open-pr", sourceRevision: 1, name: "Open the pull request", description: "", promptMarkdown: "Open it.",
+    requiredSkillId: null, completion: { kind: "session_turn" as const },
+  };
+  const action = insert("action", { sessionAction });
+  assert.deepEqual(action.sessionAction, sessionAction);
+  assert.equal(activity(), undefined, "a queued one isn't waiting work");
+  assert.equal(store.claimAttempt(action.id, null, null, 5)?.state, "running");
+  assert.equal(activity(), undefined, "a running one isn't running work");
+
+  const rabbit = insert("gate");
+  assert.deepEqual(activity(), { reviewers: 0, commands: 0, waiting: 1, preparing: false });
+  store.claimAttempt(rabbit.id, null, null, 6);
+  assert.deepEqual(activity(), { reviewers: 0, commands: 1, waiting: 0, preparing: false }, "and it adds nothing beside one that is");
+  store.cancelRun(`run-${id}`, "test_cleanup", 10);
 });
 
 test("a passing check advances the graph and reaches the End through the Join", async () => {

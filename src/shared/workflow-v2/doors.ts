@@ -11,12 +11,12 @@ export const V2_DOORS = {
   publishCommand: null,
   publishStep: null,
   taskLaunch: null,
-  localPlan: "Local plans can't use a V2 workflow yet. Choose a V1 workflow.",
-  ensemble: "Ensembles can't use a V2 workflow yet. Choose a V1 workflow.",
+  localPlan: null,
+  ensemble: null,
   pullRequestWriting: null,
-  move: "A session with a V2 workflow can't continue in a terminal yet. Unbind the workflow first.",
-  sleep: "A session with a V2 workflow can't be put to sleep yet.",
-  claudeCodeDispatch: "V2 workflows can't be used from Claude Code or mctl yet.",
+  move: null,
+  sleep: null,
+  claudeCodeDispatch: null,
   dashboardLists: "V2 workflows aren't listed in the dashboard yet.",
 } as const satisfies Record<string, string | null>;
 

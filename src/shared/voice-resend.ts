@@ -295,9 +295,11 @@ export function voiceClockTime(at: number): string {
 
 /**
  * The notice sentence for a refusal. `recipient` is the agent the command named, when exactly one
- * did; `now` is when the command was heard.
+ * did; `now` is when the command was heard. `say` puts the
+ * wake word in front of a phrase to say next, while one is needed. It is passed in because the wake
+ * word module reads this one.
  */
-export function resendRefusalText(refusal: ResendRefusal, recipient: string | null, now: number): string {
+export function resendRefusalText(refusal: ResendRefusal, recipient: string | null, now: number, say = (phrase: string): string => phrase): string {
   switch (refusal.rule) {
     case "resend-nothing": {
       const { start } = refusal;
@@ -308,7 +310,7 @@ export function resendRefusalText(refusal: ResendRefusal, recipient: string | nu
     }
     case "resend-stop": {
       const agent = refusal.recipient ?? "the agent";
-      return `Not resent. Your last message was a stop. Say “${agent}, stop” to stop ${agent}.`;
+      return `Not resent. Your last message was a stop. Say “${say(`${agent}, stop`)}” to stop ${agent}.`;
     }
     case "resend-in-flight": {
       const agent = refusal.recipient ?? "its recipient";

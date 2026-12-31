@@ -15,7 +15,7 @@ import {
 } from "../src/server/voice-practice/agent-script.ts";
 import { tourRecipeFor, SERVER_TOURS, VOICE_PRACTICE_RECIPES } from "../src/server/tours.ts";
 import {
-  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, isPushToTalkSequence, practiceCopy, practiceLines, practiceReplies,
+  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, isPushToTalkSequence, practiceCopy, practiceLine, practiceLines, practiceReplies,
   practiceStepBack, practiceStepForward, PRACTICE_LISTENING_MODES, PRACTICE_NO_HOTKEY,
   readPracticeProgress, settlePracticeStep,
   VOICE_PRACTICE_PROGRESS_KEY, writePracticeProgress, type PracticeObservation,
@@ -425,4 +425,29 @@ test("the cancel step's list follows the listening mode: one breath in Always-on
   const focus = tourStageContent("voice-practice", "focus").details;
   assert.deepEqual(practiceLines(focus, "push-to-talk"), practiceLines(focus, "always-on"));
   assert.equal(practiceLines(focus, "always-on").at(-1)!.kind, "action", "sending is something to do, not to say");
+});
+
+test("the copy marks every line that needs the wake word, and the page adds it only there", () => {
+  const names = { agent: "Echo", absent: "Nova", separator: "bagel" };
+  const lines = (mode: "always-on" | "push-to-talk", wakeWord?: string, typed = false) => VOICE_PRACTICE_STEPS.flatMap(step =>
+    practiceLines(tourStageContent("voice-practice", step).details, mode).filter(line => line.kind === "speech")
+      .map(line => practiceLine(line, names, { wakeWord, typed })));
+  assert.deepEqual(lines("always-on", "Houston"), [
+    "Houston, Echo, hello", "Houston, Echo, test", "cancel", "focus Echo", "Houston, any short draft",
+    "Houston, Echo, what time is it on the moon? Answer aloud.", "Houston, Nova, check the build", "Houston, send that to Echo",
+    "Houston, Echo, one, bagel, Echo, two", "Houston, Echo, ask me a question", "option B",
+  ]);
+  assert.ok(lines("always-on", "Houston", true).includes("any short draft"), "a draft typed into the box by hand needs no word");
+  for (const mode of ["always-on", "push-to-talk"] as const) {
+    assert.ok(lines(mode).every(line => !line.includes("Houston")), `${mode} without a wake word reads as it did`);
+  }
+  const cancel = practiceLines(tourStageContent("voice-practice", "cancel").details, "push-to-talk");
+  assert.ok(cancel.every(line => line.wake === undefined), "lines written for Push-to-talk never need it");
+});
+
+test("once the practice box has the caret, the page says to start the draft with the wake word", () => {
+  const focused = checkPracticeStep("focus", observe([], { focusedAt: 60 }), "speech", "Houston");
+  assert.equal(focused.passed ? null : focused.waiting, "The box has the caret. Say “Houston” and a short draft, then press Enter or choose Send.");
+  const typing = checkPracticeStep("focus", observe([], { focusedAt: 60 }), "typing", "Houston");
+  assert.equal(typing.passed ? null : typing.waiting, "The box has the caret. Type a short draft, then press Enter or choose Send.");
 });

@@ -170,6 +170,16 @@ export function setVoiceConfig(patch: VoiceConfigPatch, ticket?: string): VoiceC
 }
 
 /**
+ * The wake word while its flag and its switch are both on, whatever the listening mode: the word a new
+ * agent name must not sound like. Whether speech needs it is `VoiceStateStore.wakeWordGate()`.
+ */
+export function requiredWakeWord(): string | undefined {
+  if (!featureEnabled(VOICE_WAKE_WORD_FLAG)) return undefined;
+  const { wakeWord, wakeWordRequired } = getVoiceConfig();
+  return wakeWordRequired ? wakeWord : undefined;
+}
+
+/**
  * Why `patch` cannot be saved beside the current settings and the agents voice knows, or null. A clash
  * that arrives another way, such as a restored backup, leaves the wake word working: it is matched
  * before any name.

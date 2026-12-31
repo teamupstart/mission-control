@@ -42,7 +42,7 @@ export function registerWorkflowShareRoutes(app: Hono, deps: () => ShareDeps | n
     if (!library) return unavailable(c);
     const file = read(c, parsed.data.file);
     if (file instanceof Response) return file;
-    await readyModels(file);
+    await readyModels(library, file);
     return c.json(planShare(library, file, parsed.data.file).preview);
   });
 
@@ -53,6 +53,7 @@ export function registerWorkflowShareRoutes(app: Hono, deps: () => ShareDeps | n
     if (!library) return unavailable(c);
     const file = read(c, parsed.data.file);
     if (file instanceof Response) return file;
+    await readyModels(library, file);
     const result = importShare(library, file, parsed.data);
     switch (result.status) {
       case "imported":

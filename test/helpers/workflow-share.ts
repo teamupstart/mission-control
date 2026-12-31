@@ -47,10 +47,10 @@ export async function emptyHome() {
   const sessionActions = new SessionActionManager(registry, workflows.store);
   const commands = new WorkflowCommandManager(registry, workflows.store);
   /** What each provider says it has. Left out is not known. */
-  const known: { models: ProviderModelCatalogIds | undefined } = { models: undefined };
+  const known: { models: ProviderModelCatalogIds | undefined; ask: () => void } = { models: undefined, ask: () => undefined };
   const app = new Hono();
   app.onError((error, c) => c.json({ error: error.message }, 500));
-  registerWorkflowShareRoutes(app, () => ({ workflows, personas, sessionActions, models: () => known.models }));
+  registerWorkflowShareRoutes(app, () => ({ workflows, personas, sessionActions, models: () => known.models, askModels: async () => known.ask() }));
   const request = async <T = Record<string, unknown>>(path: string, body?: unknown): Promise<{ status: number; body: T & { error?: string; code?: string } }> => {
     const res = await app.request(`http://localhost${path}`, body === undefined ? {} : {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),

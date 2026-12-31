@@ -41,6 +41,8 @@ export interface ShareDeps {
   sessionActions: SessionActionManager;
   /** The models each provider has, where that is known. */
   models?: () => ProviderModelCatalogIds | undefined;
+  /** Finds out the models of these providers. */
+  askModels?: (runners: readonly LlmRunnerId[]) => Promise<void>;
 }
 
 const sha256 = (value: unknown): string => createHash("sha256").update(canonicalJson(value)).digest("hex");
@@ -189,15 +191,18 @@ function fitExecution({ runner, model, effort }: Execution, models: ProviderMode
   return { runner, model: kept, effort: level, cleared };
 }
 
-/** Ask the providers a file names for their models first. A plan is worked out without waiting. */
-export async function readyModels(share: WorkflowShare): Promise<void> {
+/**
+ * Ask the providers a file names for their models first. A plan is worked out without waiting. The
+ * preview and the import both ask, or a restart in between would look like a change.
+ */
+export async function readyModels(deps: ShareDeps, share: WorkflowShare): Promise<void> {
   const chosen: Execution[] = [
     ...share.personas,
     ...share.workflow.graph.nodes.flatMap((node) =>
       node.kind === "persona" && node.executionOverride ? [{ effort: null, ...node.executionOverride }] : []),
   ];
   const runners = chosen.filter((item) => item.model !== null).map((item) => item.runner ?? llmRunnerChoice().id);
-  await ensureProviderModelCatalogs([...new Set(runners)].filter((runner): runner is LlmRunnerId => isLlmRunnerId(runner) && liveLlmRunnerAvailable(runner)));
+  await (deps.askModels ?? ensureProviderModelCatalogs)([...new Set(runners)].filter((runner): runner is LlmRunnerId => isLlmRunnerId(runner) && liveLlmRunnerAvailable(runner)));
 }
 
 interface Owned { id: string; name: string; normalizedName: string; builtin: boolean; archivedAt: number | null; createdAt: number }
@@ -235,13 +240,19 @@ function byContent<T extends Owned>(items: readonly T[], contentOf: (item: T) =>
 
 // ---- The plan ----
 
-/** Stands for a row that isn't saved yet. As long as a real id, so the published size is right. */
-const placeholderId = (key: string): string => `new:${key}`.padEnd(36, "-");
+/**
+ * Stands for a row that isn't saved yet. As long as a real id, so the published size is right, and
+ * numbered, because two keys can look the same once they are padded.
+ */
+const placeholderId = (index: number): string => `new:${index}`.padEnd(36, "-");
+
+/** The row of each key in the file. A Persona and a Session Action may have the same key. */
+interface Rows { personas: ReadonlyMap<string, string>; sessionActions: ReadonlyMap<string, string> }
 
 interface Plan {
   preview: WorkflowSharePreview;
   /** The draft once each key in the file has its row. */
-  draft: (rows: ReadonlyMap<string, string>) => WorkflowDraftGraph;
+  draft: (rows: Rows) => WorkflowDraftGraph;
   /** The new Personas' settings, by key. */
   executions: ReadonlyMap<string, FittingExecution>;
 }
@@ -343,39 +354,42 @@ export function planShare(deps: ShareDeps, share: WorkflowShare, raw: unknown): 
         code === "effort_cleared" ? "It will use the default." : "It will use the Persona's own choice."}`);
     }
   }
-  const draft = (rows: ReadonlyMap<string, string>): WorkflowDraftGraph => layoutMissingPositions({
+  const draft = (rows: Rows): WorkflowDraftGraph => layoutMissingPositions({
     edges: workflow.graph.edges,
     nodes: workflow.graph.nodes.map((node) => {
-      if (node.kind === "session_action") return { ...node, sessionActionId: rows.get(node.sessionActionId)! };
+      if (node.kind === "session_action") return { ...node, sessionActionId: rows.sessionActions.get(node.sessionActionId)! };
       if (node.kind !== "persona") return node;
       const { executionOverride: _asked, ...rest } = node;
       const override = overrides.get(node.id);
-      return { ...rest, personaId: rows.get(node.personaId)!, ...(override ? { executionOverride: override } : {}) };
+      return { ...rest, personaId: rows.personas.get(node.personaId)!, ...(override ? { executionOverride: override } : {}) };
     }),
   } satisfies WorkflowLayoutInput, null);
 
   // What the workflow would be once saved, checked as Publish checks it.
-  const idOf = (item: { key: string; decision: ShareDecision }): string =>
-    item.decision.kind === "reuse" ? item.decision.id : placeholderId(item.key);
+  const idsOf = (items: ReadonlyArray<{ key: string; decision: ShareDecision }>): Map<string, string> =>
+    new Map(items.map((item, index) => [item.key, item.decision.kind === "reuse" ? item.decision.id : placeholderId(index)]));
+  const ids: Rows = { personas: idsOf(personas), sessionActions: idsOf(sessionActions) };
   const row = { revision: 1, archivedAt: null, createdAt: 0, updatedAt: 0, builtin: false } as const;
   const personaRows = new Map<string, Persona>(allPersonas.map((one) => [one.id, one]));
   for (const item of personas) {
     const execution = executions.get(item.key);
     if (!execution) continue;
-    personaRows.set(idOf(item), {
-      ...row, ...execution, id: idOf(item), name: item.name, normalizedName: normalizePersonaName(item.name), description: item.description,
+    const id = ids.personas.get(item.key)!;
+    personaRows.set(id, {
+      ...row, ...execution, id, name: item.name, normalizedName: normalizePersonaName(item.name), description: item.description,
       guidanceMarkdown: item.guidanceMarkdown, provenance: null, repositoryAccess: item.files === "offered" ? "read" : "none",
     });
   }
   const actionRows = new Map<string, SessionAction>(allActions.map((one) => [one.id, one]));
   for (const item of sessionActions) {
     if (item.decision.kind === "reuse") continue;
-    actionRows.set(idOf(item), {
-      ...row, id: idOf(item), name: item.name, normalizedName: normalizePersonaName(item.name), description: item.description,
+    const id = ids.sessionActions.get(item.key)!;
+    actionRows.set(id, {
+      ...row, id, name: item.name, normalizedName: normalizePersonaName(item.name), description: item.description,
       promptMarkdown: item.promptMarkdown, requiredSkillId: item.requiredSkillId, completion: item.completion,
     });
   }
-  const graph = draft(new Map([...personas, ...sessionActions].map((item) => [item.key, idOf(item)])));
+  const graph = draft(ids);
   const problems = store.validateDraft(
     { draft: graph, completionPolicy: { kind: "none" }, engine: "v2" },
     { personas: [...personaRows.values()], sessionActions: [...actionRows.values()] },
@@ -454,27 +468,27 @@ export function importShare(deps: ShareDeps, share: WorkflowShare, input: Import
       if (preview.personas.find((item) => item.key === key)?.files !== "offered") return { status: "not_offered" };
     }
 
-    const rows = new Map<string, string>();
+    const rows = { personas: new Map<string, string>(), sessionActions: new Map<string, string>() };
     const created = { personas: 0, sessionActions: 0 };
     for (const item of preview.personas) {
       if (item.decision.kind === "reuse") {
-        rows.set(item.key, item.decision.id);
+        rows.personas.set(item.key, item.decision.id);
         continue;
       }
       const { name, description, guidanceMarkdown } = item;
       const made = saved(deps.personas.create({
         name, description, guidanceMarkdown, ...executions.get(item.key)!, repositoryAccess: allowed.has(item.key) ? "read" : "none",
       }));
-      rows.set(item.key, made.persona.id);
+      rows.personas.set(item.key, made.persona.id);
       created.personas += 1;
     }
     for (const item of preview.sessionActions) {
       if (item.decision.kind === "reuse") {
-        rows.set(item.key, item.decision.id);
+        rows.sessionActions.set(item.key, item.decision.id);
         continue;
       }
       const { name, description, promptMarkdown, requiredSkillId, completion } = item;
-      rows.set(item.key, saved(deps.sessionActions.create({ name, description, promptMarkdown, requiredSkillId, completion })).action.id);
+      rows.sessionActions.set(item.key, saved(deps.sessionActions.create({ name, description, promptMarkdown, requiredSkillId, completion })).action.id);
       created.sessionActions += 1;
     }
     const { settings } = preview;

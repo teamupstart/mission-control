@@ -117,6 +117,57 @@ test("a second import adds no Persona when the first cleared its model", async (
   assert.equal(to.counts().personas, 1);
 });
 
+test("an import asks for the models as its preview did, so a restart in between changes nothing", async () => {
+  const file = await oneJudge({ runner: "claude", model: "claude-opus-9" });
+  const to = await home();
+  to.known.ask = () => { to.known.models = { claude: ["claude-opus-5-6"] }; };
+  const { fingerprint } = await to.preview(file);
+  to.known.models = undefined;
+  const { status, body } = await to.request("/api/workflows/import", { file, fingerprint, allowFiles: [] });
+  assert.equal(status, 201, body.error);
+  assert.equal(to.personas.list().find((persona) => !persona.builtin)!.model, null);
+});
+
+/** The same file with other keys. */
+function rekeyed(file: WorkflowShare, keys: { personas?: Record<string, string>; sessionActions?: Record<string, string> }): WorkflowShare {
+  const persona = (key: string): string => keys.personas?.[key] ?? key;
+  const action = (key: string): string => keys.sessionActions?.[key] ?? key;
+  return {
+    ...file,
+    personas: file.personas.map((item) => ({ ...item, key: persona(item.key) })),
+    sessionActions: file.sessionActions.map((item) => ({ ...item, key: action(item.key) })),
+    workflow: {
+      ...file.workflow,
+      graph: {
+        ...file.workflow.graph,
+        nodes: file.workflow.graph.nodes.map((node) => node.kind === "persona" ? { ...node, personaId: persona(node.personaId) }
+          : node.kind === "session_action" ? { ...node, sessionActionId: action(node.sessionActionId) } : node),
+      },
+    },
+  };
+}
+
+test("a Persona and a Session Action with the same key stay apart", async () => {
+  const from = await home();
+  const exported = await from.share(from.workflow("Same key", [[{ persona: from.persona("Ann").id }], [{ action: from.action("Tidy up").id }]]).id);
+  const file = rekeyed(exported, { personas: { p1: "x" }, sessionActions: { a1: "x" } });
+  const to = await home();
+  assert.deepEqual((await to.preview(file)).problems, []);
+  const { workflow } = await to.import(file);
+  const own = <T extends { builtin: boolean }>(items: readonly T[]): T => items.find((item) => !item.builtin)!;
+  assert.deepEqual(workflow.draft.nodes.flatMap((node) => node.kind === "persona" ? [node.personaId] : node.kind === "session_action" ? [node.sessionActionId] : []),
+    [own(to.personas.list()).id, own(to.workflows.store.sessionActionCatalog()).id]);
+});
+
+test("Personas whose keys are nearly the same are each checked with their own text", async () => {
+  const from = await home();
+  const long = from.persona("Long", { guidanceMarkdown: "x".repeat(WORKFLOW_LIMITS.personaGuidanceBytes) });
+  const judges = Math.ceil(WORKFLOW_LIMITS.graphJsonBytes / WORKFLOW_LIMITS.personaGuidanceBytes) + 1;
+  const stage = [...Array.from({ length: judges }, () => ({ persona: long.id })), { persona: from.persona("Short").id }];
+  const file = rekeyed(await from.share(from.workflow("Too large", [stage]).id), { personas: { p1: "p", p2: "p-" } });
+  await blocked(await home(), file, /^This workflow is too large to publish\./);
+});
+
 test("a published version is exported with the texts it froze, and the draft with today's", async () => {
   const from = await home();
   const ann = from.persona("Ann");

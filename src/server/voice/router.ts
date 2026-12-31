@@ -25,7 +25,8 @@ import { spokenNameLabel, type SpokenName } from "@shared/voice-names.ts";
 import { agentDisplayName, sessionDisplayNameInput } from "@shared/display-name.ts";
 import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
-import { voiceHostTimeUs } from "./host-clock.ts";
+import { ONSET_TRANSIT_MS, voiceHostTimeUs } from "./host-clock.ts";
+import type { TypedPhrase } from "./wake-phrases.ts";
 import { matchWakeWord, nothingAfterWakeWord, withoutOpeningWakeWord, withWakeWord } from "@shared/voice-wake-word.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
 import { awaitingVoiceHold, heardCaptureMode, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
@@ -118,8 +119,6 @@ export interface PendingVoiceAction extends ActionTime {
   cancel(): void;
 }
 
-// Allow a final Core Audio tap, its 20 ms VAD frame and a loopback POST to arrive.
-const ONSET_TRANSIT_MS = 250;
 // A missing Cancel result must eventually release its countdown reservation.
 const SPEECH_RESULT_TIMEOUT_MS = 35_000;
 const FLUID_DECODE_MARGIN_MS = 30_000; // Closing silence and CPU decoding after capture.
@@ -496,6 +495,8 @@ export class VoiceRouter {
     boundSequence: number;
     formKey?: string;
     activityKey?: string;
+    /** The words before a short breath that this phrase continues, still in their field. */
+    before?: TypedPhrase;
     timeout: ReturnType<typeof setTimeout>;
   }>();
   private probeSequence = 0;
@@ -752,10 +753,50 @@ export class VoiceRouter {
   retractPreviews(only?: string) {
     for (const [key, capture] of this.dictationCaptures) {
       if (only && key !== only) continue;
-      const field = capture.field;
+      const { field, before } = capture;
+      if (before) this.retractTyped(before);
       if (field) this.questions?.dictate?.(field.windowId, field.target, "", key, false);
       this.speechFinished(key);
     }
+  }
+
+  /** This phrase continues words already in a text field, so its own are typed in their place. */
+  continueTyped(key: string, before: TypedPhrase | undefined): void {
+    const capture = this.dictationCaptures.get(key);
+    if (capture) capture.before = before;
+    else if (before) this.retractTyped(before);
+  }
+
+  /**
+   * Leave a phrase that waits for the rest of its message in the field that heard it, with all its words. A
+   * field that loses the caret takes no more text, so words taken out now could not be typed later.
+   */
+  keepTyped(key: string, text: string, focused: { windowId: string; target: string } | undefined): TypedPhrase | undefined {
+    const capture = this.dictationCaptures.get(key);
+    const field = focused ?? capture?.field ?? capture?.before;
+    if (!field) return;
+    const typed = { windowId: field.windowId, target: field.target, capture: this.typedAs(key, field) };
+    this.questions?.dictate?.(typed.windowId, typed.target, text, typed.capture, true);
+    return typed;
+  }
+
+  /**
+   * The capture this phrase's words are typed under in `field`: that of the words they continue, so they take
+   * their place. When the caret has moved to another field, those words are taken back and typed again there.
+   */
+  private typedAs(key: string, field: { windowId: string; target: string }): string {
+    const capture = this.dictationCaptures.get(key);
+    const before = capture?.before;
+    if (!before) return key;
+    if (before.windowId === field.windowId && before.target === field.target) return before.capture;
+    this.retractTyped(before);
+    capture.before = undefined;
+    return key;
+  }
+
+  /** Take back words `keepTyped` left in a field. */
+  retractTyped({ windowId, target, capture }: TypedPhrase): void {
+    this.questions?.dictate?.(windowId, target, "", capture, false);
   }
 
   async probeDictationCapture(key: string, authorized: () => boolean, preview?: string, activityKey?: string): Promise<boolean> {
@@ -777,7 +818,7 @@ export class VoiceRouter {
     // A preview that could still become a focus command is not typed: the command may move the
     // caret away, and its words would then be left in this field. Later words show at the final.
     if (preview !== undefined && !voiceVerbCommandCouldStart(preview) && !isUnaddressedInboxCommand(preview, this.state())) {
-      this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
+      this.questions?.dictate?.(field.windowId, field.target, preview, this.typedAs(key, field), true);
     }
     return true;
   }
@@ -790,6 +831,19 @@ export class VoiceRouter {
     if (!this.speechCaptures.has(key)) return false;
     const said = spokenWords(words).map(({ word }) => heardForm(word)).filter(word => !isPrefixFillerOrOpener(word));
     return !said.length || (said.length === 1 && "cancel".startsWith(said[0]!));
+  }
+
+  /**
+   * Whether what followed the wake word is no message yet: nothing but hesitation, or only an agent's
+   * name. The name that answers an open “Who is this for?” is an answer.
+   */
+  awaitsMessage(utterance: VoiceUtterance, wakeWord: string, onsetUs: number): boolean {
+    if (nothingAfterWakeWord(utterance.text, wakeWord)) return true;
+    const { roster } = this.state();
+    if (parseVoiceVerbCommand(utterance.text, roster)) return false;
+    const decision = routeUtterance(utterance, { roster: [...roster], prefixRecovery: true, localHold: true,
+      ...this.recipientPicks({ openedAt: utterance.capturedAt, openedAtHostUs: onsetUs }) });
+    return decision.kind === "ignored" && decision.reason === "no-message";
   }
 
   /** Reserve only the action that a cancel at this physical onset could address. */
@@ -1005,7 +1059,7 @@ export class VoiceRouter {
       // held back from the field only when a focus request goes to that field's window; every
       // other outcome (an unknown name, an agent not running, "Focus which?") types it as today.
       const focus = parseVoiceVerbCommand(utterance.text, roster);
-      const phrase = captureKey ?? id;
+      const phrase = captureKey ? this.typedAs(captureKey, field) : id;
       const held = focus ? this.heldFromField(focus, field, phrase, utterance.text) : undefined;
       if (!held) this.questions?.dictate?.(field.windowId, field.target, utterance.text, phrase, false);
       if (!focus || (wake && !this.focusRequestTarget(focus))) return true;

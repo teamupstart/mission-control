@@ -11,7 +11,7 @@ import { VOICE_CONVERSATION_FLAG } from "@shared/voice.ts";
 import { speakerStore } from "./speakers.ts";
 import { TranscriptPreview } from "./transcript.ts";
 import { FormCaptures, type FormCaptureSubscriber, type FormDeadlineResult, type FormWake } from "./form-capture.ts";
-import { WakePhrases } from "./wake-phrases.ts";
+import { WakePhrases, type KeptPhrase } from "./wake-phrases.ts";
 import { CaptureGrants } from "./capture-grants.ts";
 import { voiceProcessBirth } from "./process-birth.ts";
 import { watchCaptureProcess } from "./capture-process.ts";
@@ -99,6 +99,9 @@ export interface VoiceStateDeps {
   setTimer?(fn: () => void, ms: number): unknown;
   clearTimer?(handle: unknown): void;
 }
+
+/** The End-of-speech delay while a message counts down, so that a spoken “cancel” is quick. */
+const COUNTDOWN_END_OF_SPEECH_MS = 500;
 
 type ReleasedHold = { revision: string; pressedAtUs: number; at: number };
 
@@ -373,6 +376,8 @@ export class VoiceStateStore {
     leadIn?: { job: string; from: string; issuedUs: number; issuedAt: number };
   };
   private cancelWindowOpen = false;
+  /** When the last countdown ended, on the listener's clock. */
+  private cancelWindowClosedUs = -1;
   private resolvingOpen = false;
   /** When the longest running countdown ends. Only Always-on bounds its wait by this. */
   private cancelWindowUntil = 0;
@@ -1054,7 +1059,7 @@ export class VoiceStateStore {
           (sample.phase !== "pause" && sample.atUs > withdrawnAtUs)) return false;
       // The reply already changed the mode, and only automatic speech is replied over.
       return this.formCaptures.report(owner, captureRevision, JSON.stringify([owner, captureRevision, sample.onsetUs]), false,
-        ...this.wokenActivity(sample, this.wakeWordGate("finished")));
+        ...this.wokenActivity(sample, captureRevision, this.wakeWordGate("finished")));
     }
     if (!kind) return false;
     const release = this.releasedCapture(submitted);
@@ -1065,14 +1070,16 @@ export class VoiceStateStore {
     if (!release && kind !== "direct" && (issued === undefined || sample.onsetUs < Math.max(issued, press ?? 0))) return false;
     const revision = this.formRevision(submitted)!;
     return this.formCaptures.report(owner, revision, JSON.stringify([owner, revision, sample.onsetUs]), kind !== "current",
-      ...this.wokenActivity(sample, kind === "current" ? this.wakeWordGate() : undefined));
+      ...this.wokenActivity(sample, revision, kind === "current" ? this.wakeWordGate() : undefined));
   }
 
   /** A form report without the wake word it opened with, and whether it had one. `wakeWord` is undefined when none is needed. */
-  private wokenActivity(sample: VoiceFormActivity, wakeWord: string | undefined): [VoiceFormActivity, FormWake?] {
+  private wokenActivity(sample: VoiceFormActivity, grant: string, wakeWord: string | undefined): [VoiceFormActivity, FormWake?] {
     if (wakeWord === undefined || sample.phase !== "words") return [sample];
     const match = matchWakeWord(sample.text, [], wakeWord);
-    return match.kind === "heard" ? [{ ...sample, text: match.text }, "heard"] : [sample, "none"];
+    if (match.kind === "heard") return [{ ...sample, text: match.text }, "heard"];
+    const kept = this.wakePhrases.continuesNear(grant, sample.onsetUs, COUNTDOWN_END_OF_SPEECH_MS * 1000);
+    return kept ? [{ ...sample, text: `${kept.lead} ${sample.text}`.trim() }, "heard"] : [sample, "none"];
   }
 
   invalidateFormCapture(revision: string | undefined, onsetUs?: number) {
@@ -1151,7 +1158,18 @@ export class VoiceStateStore {
       config.listeningMode === "always-on" ? config.wakeWord : undefined;
   }
 
-  private readonly wakePhrases = new WakePhrases();
+  private readonly wakePhrases = new WakePhrases({
+    nowUs: () => this.hostNowUs(),
+    setTimer: (fn, ms) => this.schedule(() => this.changeWakePhrases(fn), ms),
+    clearTimer: handle => (this.deps.clearTimer ?? ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>)))(handle),
+    capturing: grant => this.capturesUnder(grant),
+  });
+
+  /** Whether the listener still records under this grant. */
+  private capturesUnder(grant: string | undefined): boolean {
+    const directive = this.directive();
+    return directive.capture && directive.captureRevision === grant;
+  }
 
   private wakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number) {
     return JSON.stringify([owner, this.formRevision(submitted), onsetUs]);
@@ -1168,21 +1186,66 @@ export class VoiceStateStore {
     if (text === undefined) return known;
     const match = matchWakeWord(text, [], wakeWord);
     if (match.kind !== "heard" && known === undefined) return undefined;
+    if (match.kind === "heard") this.wakePhrases.continues(phrase, true);
     const words = match.kind === "heard" ? match.text : text;
     this.changeWakePhrases(now => this.wakePhrases.open(phrase, words, now));
     return words;
   }
 
+  /** Automatic speech began while the wake word is required. */
+  startWakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number) {
+    this.changeWakePhrases(now => this.wakePhrases.start(this.wakePhrase(owner, submitted, onsetUs), onsetUs, now));
+  }
+
+  /** The phrase with the wake word that this unfinished one follows after a breath, if it follows one. */
+  wakePhraseBefore(owner: string | undefined, submitted: string | undefined, onsetUs: number): KeptPhrase | undefined {
+    return this.wakePhrases.continues(this.wakePhrase(owner, submitted, onsetUs));
+  }
+
+  /**
+   * Keep a finished phrase that holds no message yet, when a countdown made the listener end it early. It
+   * waits out what the operator's End-of-speech delay would have allowed, from its last word. False when it
+   * did not end early or that time is over. `finish` ends it as if nothing had followed. It asks `current`
+   * after any wait of its own whether that capture still runs. `discard` forgets it once it does not.
+   */
+  keepWakePhrase(owner: string | undefined, submitted: string | undefined, phrase: KeptPhrase & { afterUs: number; lastWordUs: number },
+    finish: (current: () => boolean) => Promise<unknown>, discard: () => void): boolean {
+    const { endOfSpeechMs } = this.deps.config();
+    const early = this.cancelWindowOpen || this.cancelWindowClosedUs >= phrase.lastWordUs;
+    if (!early || endOfSpeechMs <= COUNTDOWN_END_OF_SPEECH_MS || !this.ownsCapture(owner)) return false;
+    const { lastWordUs, ...kept } = phrase;
+    const grant = this.formRevision(submitted);
+    const current = () => this.ownsCapture(owner) && this.wakeWordGate("finished") !== undefined && this.capturesUnder(grant);
+    return this.changeWakePhrases(now => this.wakePhrases.keepFinished({ ...kept, grant, deadlineUs: lastWordUs + endOfSpeechMs * 1000,
+      finish: () => finish(current), discard }, now));
+  }
+
+  /** Whether this utterance is a retry of a phrase that was kept. */
+  keptWakePhrase(id: string): boolean {
+    return this.wakePhrases.wasKept(id);
+  }
+
+  /** The kept phrase this one completes, or undefined. One that has the wake word itself completes nothing, and ends the kept one. */
+  async continueWakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number, id: string, text: string): Promise<KeptPhrase | undefined> {
+    const wakeWord = this.wakeWordGate("finished");
+    if (wakeWord === undefined) return;
+    const kept = this.changeWakePhrases(now => this.wakePhrases.take(this.wakePhrase(owner, submitted, onsetUs), onsetUs, id, now));
+    if (!kept || matchWakeWord(text, [], wakeWord).kind !== "heard") return kept;
+    await this.wakePhrases.standAlone(kept, id);
+    return undefined;
+  }
+
   /** Publish when a change to the open phrases turns the indicator's `wakeWord.heard` on or off. */
-  private changeWakePhrases(change: (now: number) => void) {
+  private changeWakePhrases<T>(change: (now: number) => T): T {
     const now = this.deps.now();
     const before = this.wakePhrases.heardUntil(now) !== null;
-    change(now);
+    const result = change(now);
     if (before !== (this.wakePhrases.heardUntil(now) !== null)) this.publish();
+    return result;
   }
 
   finishWakePhrase(owner: string | undefined, submitted: string | undefined, onsetUs: number) {
-    this.changeWakePhrases(() => this.wakePhrases.finish(this.wakePhrase(owner, submitted, onsetUs)));
+    this.changeWakePhrases(now => this.wakePhrases.finish(this.wakePhrase(owner, submitted, onsetUs), now));
   }
 
   /**
@@ -1317,6 +1380,7 @@ export class VoiceStateStore {
       this.clearCancelWindowExpiry();
     }
     const changed = this.cancelWindowOpen !== open;
+    if (changed && !open) this.cancelWindowClosedUs = this.hostNowUs();
     this.cancelWindowOpen = open;
     // A second countdown can start while a message past its own is still on screen. A waiting reply
     // learns of it on a publish, and stops counting its speech wait.
@@ -1401,7 +1465,7 @@ export class VoiceStateStore {
       this.resumedGrant = undefined;
       this.automaticCall = generation && target ? new ConversationCapture(generation, target.listener, scope, () => this.publish()) : undefined;
     }
-    const automaticDelay = generation ? 1000 : this.cancelWindowOpen ? 500 : configuredDelay;
+    const automaticDelay = generation ? 1000 : this.cancelWindowOpen ? COUNTDOWN_END_OF_SPEECH_MS : configuredDelay;
     // An automatic timing edit must not interrupt a hold or revoke its pending key-up delivery.
     const endOfSpeechMs = state.mode === "push-to-talk" || awaitingVoiceHold(state.mode) ? 800 : automaticDelay;
     const press = state.mode === "push-to-talk" ? this.report?.keyChangedHostUs ?? null : null;
@@ -1471,6 +1535,7 @@ export class VoiceStateStore {
     // Only automatic capture ends at the separator. A hold ends on key release.
     const automatic = capture && state.mode === "listening";
     const separator = automatic && !generation ? separatorWord : undefined;
+    const wakeWord = automatic ? this.wakeWordGate() : undefined;
     // The first-preview hold is Always-on only: a hold's preview shows as before.
     const firstPreviewVoicedMs = automatic && this.deps.enabled(VOICE_FIRST_PREVIEW_HOLD_FLAG) ? VOICE_FIRST_PREVIEW_VOICED_MS : undefined;
     const vocabulary = listenerVocabulary(hello, config.customWords, this.deps.enabled(VOICE_CUSTOM_WORDS_FLAG));
@@ -1479,9 +1544,9 @@ export class VoiceStateStore {
     const stopListeningNow = state.mode === "muted" || state.mode === "off" || this.listeningStopped();
     this.pruneReboundServedLocalGrants(binding, previousBinding, conversing, nowUs, holdLimitUs, stopListeningNow, last?.directive);
     if (sameCapture && (!canUpdateTiming || (last.directive.endOfSpeechMs === endOfSpeechMs &&
-        last.directive.separator === separator && last.directive.firstPreviewVoicedMs === firstPreviewVoicedMs &&
+        last.directive.separator === separator && last.directive.wakeWord === wakeWord && last.directive.firstPreviewVoicedMs === firstPreviewVoicedMs &&
         JSON.stringify(last.directive.vocabulary) === JSON.stringify(vocabulary)))) return last.directive;
-    // A timing, separator, preview-hold or vocabulary edit wakes pollers but keeps the same authorization for automatic audio already captured.
+    // A timing, separator, wake word, preview-hold or vocabulary edit wakes pollers but keeps the same authorization for automatic audio already captured.
     const previousGrant = sameCapture ? last.directive.captureRevision : undefined;
     const resume = automatic && generation ? this.resumedGrant : undefined;
     const captureRevision = automatic ? previousGrant ?? resume ?? randomUUID() : undefined;
@@ -1508,7 +1573,7 @@ export class VoiceStateStore {
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;
     const localHold = armed ? previousLocal ?? { session: state.pushToTalkSession!, grant: randomUUID(),
       ...(state.holdLimitMs !== undefined && { holdLimitMs: state.holdLimitMs }) } : undefined;
-    const directive = { ...(generation && { conversation: { generation } }), ...(localHold && { localHold }), capture, speak: null, inputDevice, ...(captureSeconds && { captureSeconds }), endOfSpeechMs, ...(separator && { separator }),
+    const directive = { ...(generation && { conversation: { generation } }), ...(localHold && { localHold }), capture, speak: null, inputDevice, ...(captureSeconds && { captureSeconds }), endOfSpeechMs, ...(separator && { separator }), ...(wakeWord && { wakeWord }),
       ...(firstPreviewVoicedMs && { firstPreviewVoicedMs }), ...(vocabulary && { vocabulary }), roster: state.roster.map(entry => entry.name),
       pauseMs: null, revision: captureRevision ? `${captureRevision}:${this.timingRevision}` : localHold && press !== null ? `${localHold.grant}:${press}` : randomUUID(),
       ...(captureRevision && { captureRevision }) };
@@ -2916,6 +2981,8 @@ export class VoiceStateStore {
     const computed = !!this.lastDirective;
     if (this.lastDirective) {
       const directive = this.directive(state);
+      this.wakePhrases.captureChanged();
+      if (state.wakeWord) state.wakeWord.heard = this.wakePhrases.heardUntil(this.deps.now()) !== null;
       if (this.preview && !this.previewAllowed(this.preview, directive)) {
         this.preview = undefined;
         delete state.transcript;
@@ -3217,6 +3284,8 @@ export class VoiceStateStore {
     this.lastDirective = undefined;
     this.grants?.close();
     this.cancelWindowOpen = false;
+    this.cancelWindowClosedUs = -1;
+    this.wakePhrases.clear();
     this.resolvingOpen = false;
     this.grants = undefined;
     this.hello = null;

@@ -429,7 +429,7 @@ struct FixtureUtterance: HoldTranscript {
         return nil
     }
 
-    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, deferInboxRewrite: Bool) async throws -> FixtureUtterance? {
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, wakeWord: String?, deferInboxRewrite: Bool) async throws -> FixtureUtterance? {
         try await transcribe(segment, boosting: boosting)
     }
 

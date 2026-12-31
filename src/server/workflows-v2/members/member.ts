@@ -18,9 +18,9 @@ export interface RoundContext {
 }
 
 export type MemberOutcome =
-  /** `planCut` says that a judge passed the work without getting all of its saved plan. */
+  /** `planCut` says that a judge gave its verdict without getting all of the saved plan. */
   | { is: "passed"; note?: string; summary?: string; planCut?: true }
-  | { is: "failed"; summary: string; findings: Finding[] }
+  | { is: "failed"; summary: string; findings: Finding[]; planCut?: true }
   /**
    * `tell` also files that card. The run doesn't wait for its answer. `unavailable` says that it
    * never got to look, because its provider failed it.

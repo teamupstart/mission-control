@@ -96,7 +96,7 @@ function reviewOf({ store, deps }: V2Engine, bindingId: string, plan: PlanIdenti
   if (texts.some((text) => had.get(text.itemKey)!.droppedReason !== null)) {
     return { waiting: `Judges get at most ${WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes / 1_024} KB of text, and this revision didn't fit. Save a shorter one and submit it again.` };
   }
-  const cut = store.resultsOf(run.id).find((row) => row.round === run.round && row.kind === "judge" && row.outcome === "passed"
+  const cut = store.resultsOf(run.id).find((row) => row.round === run.round && row.kind === "judge"
     && (row.parts as JudgeParts | null)?.planCut);
   if (cut) return { waiting: `${run.members[cut.nodeId]?.name ?? "A judge"} couldn't be given all of this revision. Save a shorter one and submit it again.` };
   if (run.state === "working") return { waiting: `Round ${run.round} wants changes, so it needs another round.` };

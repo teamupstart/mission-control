@@ -525,12 +525,11 @@ export class V2Engine {
       switch (outcome.is) {
         case "passed":
           this.store.results.update(row.id, {
-            ...done, outcome: "passed", summary: outcome.summary ?? null, note: outcome.note ?? null,
-            ...(outcome.planCut ? { parts: { planCut: true } satisfies JudgeParts } : {}),
+            ...done, outcome: "passed", summary: outcome.summary ?? null, note: outcome.note ?? null, ...cut(outcome),
           });
           return say(row.kind === "step" ? `${name} is done.` : `${name} passed round ${row.round}.`);
         case "failed":
-          this.store.results.update(row.id, { ...done, outcome: "failed", summary: outcome.summary, findings: outcome.findings });
+          this.store.results.update(row.id, { ...done, outcome: "failed", summary: outcome.summary, findings: outcome.findings, ...cut(outcome) });
           return say(`${name} wants changes in round ${row.round}.`);
         case "skipped":
           this.store.results.update(row.id, {
@@ -901,6 +900,8 @@ export class V2Engine {
 
 /** At least this often a copy is tried before the round goes on with less. */
 const COPY_TRIES = 3;
+
+const cut = ({ planCut }: { planCut?: true }): { parts?: JudgeParts } => (planCut ? { parts: { planCut } } : {});
 
 const minutes = (ms: number): string => {
   const count = Math.max(1, Math.round(ms / 60_000));

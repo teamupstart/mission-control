@@ -108,7 +108,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
     });
     if (!asked || "outcome" in asked) return asked?.outcome ?? null;
     const { answer, notes } = asked;
-    if (answer.verdict === "fail") return { is: "failed", summary: answer.summary, findings: answer.findings };
+    if (answer.verdict === "fail") return { is: "failed", summary: answer.summary, findings: answer.findings, ...(planCut ? { planCut } : {}) };
     return { is: "passed", summary: answer.summary, ...(notes.length > 0 ? { note: notes.join(" ") } : {}), ...(planCut ? { planCut } : {}) };
   }
 

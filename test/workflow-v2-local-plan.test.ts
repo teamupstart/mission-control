@@ -243,7 +243,8 @@ test("a judge that passed reads the plan again when a newer revision joins a lat
   assert.equal((await published(second))?.revision, 2);
 });
 
-test("a revision that didn't fit a judge's prompt isn't published, also when its pass is used again", async () => {
+/** A plan task whose real judge has a model that takes less than half of the longest prompt. */
+async function smallModel(reply: object, options: V2FixtureOptions) {
   const { createJudge } = await import("../src/server/workflows-v2/members/judge.ts");
   const { V2Evidence } = await import("../src/server/workflows-v2/evidence.ts");
   const { createReviewScheduler } = await import("../src/server/llm/review-scheduler.ts");
@@ -253,17 +254,36 @@ test("a revision that didn't fit a judge's prompt isn't published, also when its
     run: async (prompt: string) => {
       prompts.push(prompt);
       if (prompt.length > 250_000) throw new Error("prompt is too long: 210000 tokens > 200000 maximum");
-      return JSON.stringify({ verdict: "pass", summary: "Fine." });
+      return JSON.stringify(reply);
     },
   } as unknown as LlmRunner;
   let judge!: ReturnType<typeof createJudge>;
-  const { f, service, save, approve, published } = await planning({
-    stages: [["Ann"], [TEST]],
+  const plans = await planning({
+    ...options,
     realJudge: ({ store, files }) => judge = createJudge({ store, files, evidence: new V2Evidence(store, files), schedule: createReviewScheduler(), runner: () => runner }),
   });
+  return { ...plans, prompts, done: async () => { await judge.settled(); await plans.f.commandsDone(); await plans.f.pass(11_000); } };
+}
+const LONG = "a line of the plan\n".repeat(15_000);
+
+test("a revision that didn't fit a judge's prompt isn't published when you accept what the judge wants changed", async () => {
+  const { f, service, save, approve, published, done } = await smallModel(
+    { verdict: "fail", summary: "Not yet.", requestedChanges: [{ title: "Say why", rationale: "It doesn't." }] }, { repairRounds: 0 },
+  );
+  const long = await save(LONG, 1);
+  approve(long);
+  await f.submit();
+  await done();
+  await f.choose("accept");
+  assert.equal(f.run().result, "accepted");
+  assert.equal(await published(long), null);
+  assert.match(service.readiness(long).reason, /Ann couldn't be given all of this revision/);
+});
+
+test("a revision that didn't fit a judge's prompt isn't published, also when its pass is used again", async () => {
+  const { f, service, save, approve, published, prompts, done } = await smallModel({ verdict: "pass", summary: "Fine." }, { stages: [["Ann"], [TEST]] });
   const fix = fixable(f);
-  const done = async () => { await judge.settled(); await f.commandsDone(); await f.pass(11_000); };
-  const long = await save("a line of the plan\n".repeat(15_000), 1);
+  const long = await save(LONG, 1);
   approve(long);
   await f.submit();
   await done();

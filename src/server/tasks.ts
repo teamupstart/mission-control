@@ -106,6 +106,11 @@ import {
 } from "./work-streams/store.ts";
 import type { WorkStreamManager } from "./work-streams/manager.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import {
+  hibernatedTaskOwningAny,
+  hibernatedWorktreeRefusal,
+  taskOwnedCheckoutPaths,
+} from "./hibernation/worktree-guard.ts";
 import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
@@ -2591,6 +2596,8 @@ export class TaskManager {
     const current = this.registry.getSession(episode.sessionId);
     if ((current && current.managedEpisode?.id !== id) || transferForSource(episode.sessionId))
       return {ok: false, reason: "conflict", error: "The session binding changed or is transferring"};
+    const hibernated = hibernatedTaskOwningAny({ taskId: episode.taskId, paths: episode.checkouts });
+    if (hibernated) return { ok: false, reason: "conflict", error: hibernatedWorktreeRefusal(hibernated) };
 
     const change = endManagedEpisode(episode.id, reason);
     if (episode.taskId) this.autoCompleted.delete(episode.taskId);
@@ -7257,7 +7264,14 @@ export class TaskManager {
       // created during the stop/capture awaits. teardownWorktree also closes the terminal
       // home if it survived the direct stop above.
       const teardownTarget = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
-      await this.teardownWorktree(teardownTarget);
+      await this.teardownWorktree(
+        teardownTarget,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        teardownTarget.status === "hibernated" ? { allowHibernatedTaskId: teardownTarget.id } : undefined,
+      );
     } catch (error) {
       teardownError = error instanceof Error ? error.message : String(error);
       reclaimed = reclaimedFrom(error);
@@ -7270,6 +7284,7 @@ export class TaskManager {
     this.registry.upsertTask({
       ...cur,
       status: "cancelled",
+      hibernation: null,
       // Per TREE, not per teardown. `teardownWorktree` attempts every one of a task's trees
       // even after an earlier one fails, so "the teardown failed" no longer means "nothing
       // came back": clearing the whole collection would have the row forget trees that are
@@ -8175,10 +8190,7 @@ export class TaskManager {
   }
 
   private taskReservedPaths(task: Task): string[] {
-    const paths = this.cleanupPaths(task);
-    const hibernatedPath = task.hibernation?.checkout?.path;
-    if (hibernatedPath) paths.push(canonicalWorktreePath(hibernatedPath));
-    return paths;
+    return taskOwnedCheckoutPaths(task);
   }
 
   private sessionCheckoutPaths(session: Session): string[] {
@@ -9219,6 +9231,8 @@ export class TaskManager {
     // that aged out of the in-memory list can still be reclaimed through SQLite.
     const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    const hibernated = hibernatedTaskOwningAny({ taskId: t.id, paths: taskOwnedCheckoutPaths(t) });
+    if (hibernated) return { ok: false, error: hibernatedWorktreeRefusal(hibernated) };
     // Reserved for the same reason the automatic path is, and against the same set of
     // callers - including that automatic path. Two teardowns of one tree is a double
     // `git worktree remove` and a lease handed back twice; an operator who clicks while a
@@ -9247,8 +9261,10 @@ export class TaskManager {
     const archived = await this.settleArchivesBeforeTeardown(id);
     if (!archived.ok) return archived;
     this.autoCompleted.delete(id);
+    const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
+    const hibernatedNow = hibernatedTaskOwningAny({ taskId: current.id, paths: taskOwnedCheckoutPaths(current) });
+    if (hibernatedNow) return { ok: false, error: hibernatedWorktreeRefusal(hibernatedNow) };
     try {
-      const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       await this.teardownWorktree(current);
     } catch (error) {
       // A partial reclaim still releases what came back. The refusal stands - the operator
@@ -9330,7 +9346,15 @@ export class TaskManager {
     // leaks the tree and its lease with no record left that could ever reclaim them.
     if (taskHasWorktrees(t) || t.homeName) {
       try {
-        await this.teardownWorktree(t);
+        const teardownTarget = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
+        await this.teardownWorktree(
+          teardownTarget,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          teardownTarget.status === "hibernated" ? { allowHibernatedTaskId: teardownTarget.id } : undefined,
+        );
       } catch (error) {
         // The row survives a failed remove, so the same partial-release rule applies to it.
         const partial = this.registry.getTask(id) ?? t;

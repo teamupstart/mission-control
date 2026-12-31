@@ -142,7 +142,11 @@ export function WorktreeCleanupInboxCard({
   const [cleaningCount, setCleaningCount] = useState(0);
   const [feedback, setFeedback] = useState<CleanupFeedback | null>(null);
 
-  const cleanableIssues = useMemo(() => state.issues.filter(isIssueSelectable), [state.issues]);
+  const visibleIssues = useMemo(
+    () => state.issues.filter((issue) => !(issue.ownership.kind === "task" && issue.ownership.taskStatus === "hibernated")),
+    [state.issues],
+  );
+  const cleanableIssues = useMemo(() => visibleIssues.filter(isIssueSelectable), [visibleIssues]);
   const cleanableIds = useMemo(() => cleanableIssues.map((issue) => issue.id), [cleanableIssues]);
   const completedIds = useMemo(
     () => cleanableIssues
@@ -155,20 +159,20 @@ export function WorktreeCleanupInboxCard({
     [cleanableIds, selected],
   );
 
-  const activeCount = state.issues.length - cleanableIssues.length;
-  const hasUnknownRepo = state.issues.some((issue) => issue.targetKind === "unknown-repository");
-  const groups = useMemo(() => cleanupGroups(state.issues, inspect), [state.issues, inspect]);
-  const totalSize = diskSize(state.issues);
+  const activeCount = visibleIssues.length - cleanableIssues.length;
+  const hasUnknownRepo = visibleIssues.some((issue) => issue.targetKind === "unknown-repository");
+  const groups = useMemo(() => cleanupGroups(visibleIssues, inspect), [visibleIssues, inspect]);
+  const totalSize = diskSize(visibleIssues);
   const reclaimableSize = diskSize(cleanableIssues);
   const selectedSize = diskSize(cleanableIssues.filter((issue) => selected.has(issue.id)));
-  const visibleCases = Math.max(state.visibleCases ?? 0, state.issues.length);
+  const visibleCases = Math.max(state.visibleCases ?? 0, visibleIssues.length);
   const noun = inspect ? ["worktree", "worktrees"] : ["case", "cases"];
-  const caseCount = visibleCases > state.issues.length ? `${state.issues.length} of ${visibleCases} ${noun[1]}`
+  const caseCount = visibleCases > visibleIssues.length ? `${visibleIssues.length} of ${visibleCases} ${noun[1]}`
     : `${visibleCases} ${noun[visibleCases === 1 ? 0 : 1]}`;
   const checks = useCleanupChecks(state, inspect, busy !== null, checking => setBusy(checking ? "cleaning" : null));
   const { snoozeCleanup } = useContext(CleanupSnoozesContext);
   const locked = busy !== null || checks.pending || checks.deleting;
-  const deletable = state.issues.filter(isIssueDeletable);
+  const deletable = visibleIssues.filter(isIssueDeletable);
   const selectedDeletable = deletable.filter((issue) => selected.has(issue.id));
   const allSelected = cleanableIds.length > 0 && selectedCleanableIds.length === cleanableIds.length;
   const skips = (count: number) => (count > 0 ? ` Skips ${count} that can’t be deleted here.` : "");

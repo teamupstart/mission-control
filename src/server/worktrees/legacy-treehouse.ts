@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { openDb } from "../db.ts";
+import { hibernatedTaskOwningAny, hibernatedWorktreeRefusal } from "../hibernation/worktree-guard.ts";
 import { run, type RunResult } from "../util/exec.ts";
 import { locateExecutableSync } from "../executables/locator.ts";
 import { NativeWorktreeGit, type WorktreeGit } from "./git.ts";
@@ -504,9 +505,19 @@ export class LegacyTreehouseService {
     return items;
   }
 
-  async previewReturn(ownerRef: LegacyOwnerRef): Promise<LegacyReturnPreview> {
+  async previewReturn(
+    ownerRef: LegacyOwnerRef,
+    options?: { allowHibernatedTaskId?: string },
+  ): Promise<LegacyReturnPreview> {
     const owner = this.owner(ownerRef);
     if (!owner) return { allowed: false, reason: "the persisted legacy owner no longer exists or no longer names Treehouse", item: null };
+    const hibernated = hibernatedTaskOwningAny({
+      taskId: owner.kind === "task" ? owner.id : null,
+      leaseId: owner.leaseId,
+      paths: [owner.path],
+      allowHibernatedTaskId: options?.allowHibernatedTaskId,
+    }, this.db);
+    if (hibernated) return { allowed: false, reason: hibernatedWorktreeRefusal(hibernated), item: null };
     const item = (await this.inventory()).find((candidate) =>
       candidate.owners.some((entry) => entry.kind === owner.kind && entry.id === owner.id &&
         (owner.kind !== "task" || entry.position === owner.position)),
@@ -542,8 +553,12 @@ export class LegacyTreehouseService {
     return { state: "exact", owner };
   }
 
-  async executeReturn(ownerRef: LegacyOwnerRef, beforeReturn?: () => Promise<string | null>): Promise<LegacyTreehouseReturnResult> {
-    const preview = await this.previewReturn(ownerRef);
+  async executeReturn(
+    ownerRef: LegacyOwnerRef,
+    beforeReturn?: () => Promise<string | null>,
+    options?: { allowHibernatedTaskId?: string },
+  ): Promise<LegacyTreehouseReturnResult> {
+    const preview = await this.previewReturn(ownerRef, options);
     if (!preview.allowed) return { outcome: "blocked", reason: preview.reason };
     const current = this.owner(ownerRef);
     if (!current || ownerKey(current) !== ownerKey(preview.owner) || current.path !== preview.owner.path ||
@@ -556,6 +571,13 @@ export class LegacyTreehouseService {
       leaseId: current.leaseId!,
       expectedHolder: current.expectedHolder,
     }, async () => {
+      const hibernated = hibernatedTaskOwningAny({
+        taskId: current.kind === "task" ? current.id : null,
+        leaseId: current.leaseId,
+        paths: [current.path],
+        allowHibernatedTaskId: options?.allowHibernatedTaskId,
+      }, this.db);
+      if (hibernated) return hibernatedWorktreeRefusal(hibernated);
       const unsafe = await this.returnSafetyReason(current.path);
       if (unsafe) return unsafe;
       const blocked = await beforeReturn?.();

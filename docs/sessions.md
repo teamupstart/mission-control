@@ -1130,6 +1130,15 @@ it carries is never pruned for age. Nothing but your Resume changes its status: 
 request that merges while it is hibernated leaves it hibernated, and it is settled by that
 merge only once it is running again.
 
+**Worktree protection while hibernated.** Every checkout a hibernated task holds (its primary
+worktree, any attached repository worktrees, and its saved hibernation checkout) is protected
+from manual and automatic cleanup, background sweeps, leftover removal, session resets, and slot
+reassignment until the task is resumed, cancelled, or deleted. Settings -> Worktrees marks the
+slot **Hibernated** with no cleanup or bulk-delete controls, the Attention Inbox and Session
+history do not offer to clean up or end it, and a cleanup previewed or queued before the task
+hibernates is refused at the point of removal. Deliberately cancelling or deleting a hibernated
+task still tears down its primary and attached worktrees.
+
 **What Resume does.** No prompt is sent either way: the agent comes back idle where it left off,
 still blocked if it was blocked, and the task is bound back to it and returns to the board.
 

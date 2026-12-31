@@ -41,6 +41,7 @@ export function isIssueCleanable(issue: WorktreeCleanupIssue): boolean {
 
 /** Whether the card's checkbox can select the case: any unlocked case, or without recovery a removable one. */
 export function isIssueSelectable(issue: WorktreeCleanupIssue): boolean {
+  if (issue.ownership.kind === "task" && issue.ownership.taskStatus === "hibernated") return false;
   return issue.recovery ? canSelectCleanupCase(issue.recovery) : isIssueCleanable(issue);
 }
 

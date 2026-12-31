@@ -134,9 +134,9 @@ const only = <K extends AttentionItem["kind"]>(fold: AttentionFold, kind: K) =>
 test("every row kind can be dismissed, and a dismissed row leaves the list and the count", () => {
   const before = foldAttention(everyKind());
   assert.deepEqual(kinds(before), [
-    "ensemble_decision",
     "session_reviews",
     "session_dialog",
+    "ensemble_decision",
     "pipeline_commission",
     "pipeline_halt",
     "session_blocked",

@@ -115,6 +115,21 @@ test("shared operatorInputGuidance tells sessions to escalate material or deep-c
   }
 });
 
+test("shared operatorInputGuidance tells sessions not to use request_input for session control and names request_session_control", async () => {
+  const { operatorInputGuidance, askChannelRedirect } = await import("../src/server/ask-channel-prompt.ts");
+  const cases = [
+    { name: "default tool name", text: operatorInputGuidance(), askTool: "request_input", controlTool: "request_session_control" },
+    { name: "Claude MCP redirect", text: askChannelRedirect("mission-control"), askTool: "mcp__mission-control__request_input", controlTool: "mcp__mission-control__request_session_control" },
+    { name: "Claude CLI launch argv", text: String(flag(await askChannelArgs("claude"), "--append-system-prompt")), askTool: ASK_TOOL, controlTool: "mcp__mission-control__request_session_control" },
+  ];
+  for (const { name, text, askTool, controlTool } of cases) {
+    assert.ok(
+      text.includes(`Do not use \`${askTool}\` to ask for permission to inspect or steer other sessions; when your session may request control, call \`${controlTool}\` instead (answering a question cannot grant it).`),
+      `${name}: redirects session-control asks to ${controlTool}`,
+    );
+  }
+});
+
 test("a missing MCP bundle disarms the whole channel, not half of it, and says why", async () => {
   const prior = process.env.HARNESS_MCP_SERVER;
   process.env.HARNESS_MCP_SERVER = join(home, "does-not-exist.mjs");

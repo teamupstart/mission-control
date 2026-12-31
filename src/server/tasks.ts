@@ -4,11 +4,12 @@ import type { CleanupTargetResult, RecoveryIssue } from "@shared/worktree-automa
 import { cleanupReservedCheckout } from "./worktrees/task-checkout-cleanup.ts";
 import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
 import { absentSlotIdentity } from "./worktrees/marker.ts";
+import { CLOSED_WITHOUT_RESUMING, type CloseHibernatedTask } from "@shared/hibernation.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, settleAbandonedManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
-import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
+import { getSdkSession, listSdkSessions, sdkSessionIsLive, setSdkSessionStatus } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
 import { checkoutUseBlocker } from "./worktrees/checkout-use.ts";
 import {
@@ -869,6 +870,7 @@ function pendingTerminalLaunch(task: Task | undefined): PendingTerminalLaunch | 
 }
 
 function needsStartupReconcile(task: Task): boolean {
+  if (task.closedHibernation) return false;
   return (
     task.status === "dispatching" ||
     // `taskHasWorktrees` rather than the primary path alone. A multi-repo teardown clears each
@@ -900,6 +902,7 @@ export class ScoutArchiveNotReadyError extends Error {
 
 /** One completion request, as the owner's serialized path takes it. */
 interface CompletionInput {
+  closedHibernation?: Task["closedHibernation"];
   outcome: string;
   outcomeUrl?: string;
   satisfyDependents: boolean;
@@ -7090,6 +7093,8 @@ export class TaskManager {
     // after it ages out, through the same reservation and archive checks as live tasks.
     const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (t.status === "hibernated") return { ok: false, error: "Close this task from its hibernated card." };
+    if (t.closedHibernation && t.status === "cancelled") return { ok: true };
     if (t.status === "done") {
       return { ok: false, error: "task is done and cannot be cancelled" };
     }
@@ -7303,6 +7308,49 @@ export class TaskManager {
     return cancellationWarnings.length === 0
       ? { ok: true }
       : { ok: false, error: `task cancelled, but ${cancellationWarnings.join("; ")}` };
+  }
+
+  /** Called under HibernationManager's per-task lock. Ordinary Cancel tears down every
+   * checkout. Here both outcomes keep them, including attached repos and native leases. */
+  async closeHibernated(task: Task, input: CloseHibernatedTask): Promise<Task | null> {
+    const record = task.hibernation ?? null;
+    const current = () => {
+      const latest = this.registry.getTask(task.id);
+      return latest?.status === "hibernated" && !latest.sessionId &&
+        (latest.hibernation ?? null) === record && !this.cleanupReservations.has(task.id);
+    };
+    if (!current() || transferForTask(task.id) || isTaskSourceCloseInFlight(task.id)) return null;
+    const closedHibernation = { record };
+    const outcome = CLOSED_WITHOUT_RESUMING;
+    // Retire the sleeping driver in the same transaction. Keep its transcript pointer,
+    // and never change a row which has since been reused for another conversation.
+    const persist = () => {
+      if (record?.runtime !== "sdk") return;
+      const row = getSdkSession(record.sessionId);
+      if (row?.status === "hibernated" && row.agentSessionId === record.agentSessionId) {
+        setSdkSessionStatus(record.sessionId, "exited");
+      }
+    };
+    if (input.status === "done") {
+      return this.runCompletion(task.id, {
+        outcome, closedHibernation, inferredFrom: null, resolvesStackedPrs: true,
+        satisfyDependents: false, requireStopped: false, confirmIncompleteScout: !!input.confirmIncompleteScout,
+        finishGuard: { verify: async () => current(), current },
+        joinCompletion: { persist, publish: () => {} },
+      });
+    }
+    const now = Date.now();
+    const updated: Task = {
+      ...task, status: "cancelled", hibernation: null, closedHibernation,
+      outcome, outcomeUrl: null, error: null, completedAt: now, updatedAt: now,
+    };
+    const displaced = inTransaction(() => {
+      persist();
+      return dbUpsertTask(updated);
+    });
+    this.autoCompleted.delete(task.id);
+    this.registry.publishPersistedTask(updated, displaced);
+    return updated;
   }
 
   /** A resident without worktrees still owes a durable stop of this exact SDK session. */
@@ -7561,6 +7609,9 @@ export class TaskManager {
     this.assertCompletable(id, input.requireStopped);
     const t = this.registry.getTask(id);
     if (!t) return null;
+    if (t.status === "hibernated" && !input.closedHibernation) {
+      throw new TaskStatusConflictError("Close this task from its hibernated card.");
+    }
     const episode = episodeForTask(t);
     if (episode && t.status === "done") {
       if (episode.disposition) return null;
@@ -7584,6 +7635,7 @@ export class TaskManager {
     const updated: Task = {
       ...t,
       status: "done",
+      ...(input.closedHibernation ? { hibernation: null, closedHibernation: input.closedHibernation } : {}),
       outcome: input.outcome,
       outcomeUrl: input.outcomeUrl ?? null,
       error: null,
@@ -8077,6 +8129,7 @@ export class TaskManager {
     this.registry.upsertTask({
       ...cur,
       status: "backlog",
+      closedHibernation: null,
       // Publish the scheduling permission with the backlog transition, never afterward:
       // Foreman must not see a runnable row while Return to backlog is parking it.
       enabled,
@@ -8250,8 +8303,9 @@ export class TaskManager {
         await this.rebuildDeletedTaskSlot(slot, owner.taskId);
         continue;
       }
-      const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
-        ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null);
+      const settled = (task: Task) => !task.closedHibernation && (
+        (task.status === "done" && task.completedAt !== null) ||
+        ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null));
       if (!settled(original) || new ArchiveCaptureStore().heldForTask(original.id)) continue;
       const generation = taskResourceGeneration(original);
       const current = () => {

@@ -326,18 +326,21 @@ export type AttentionItem =
  * order is a separate matter (the backstop must run after every section that claims a session),
  * so the fold builds its rows in whatever order it must and then sorts them by this.
  *
+ * Agents' questions (`session_reviews`) always lead, followed directly by `session_control_request`
+ * (a session or resident asking for Control other sessions), then stranded `authoring_card` rows,
+ * `workflow_run`, `session_dialog`, `ensemble_decision`, and everything else in fixed order.
  * A later section is inserted at its fixed place, never appended by push order: Stuck goes
  * directly after Waiting on you, System alerts directly after Worktree cleanup, Did not start
- * directly after them, and Reports after it as the final entry. Snoozed is not a fold kind: the inbox draws it after every fold section, so Reports
- * always sits immediately before it.
+ * directly after them, and Reports after it as the final entry. Snoozed is not a fold kind: the
+ * inbox draws it after every fold section, so Reports always sits immediately before it.
  */
 export const INBOX_SECTION_ORDER = [
-  "ensemble_decision",
   "session_reviews",
+  "session_control_request",
   "authoring_card",
   "workflow_run",
-  "session_control_request",
   "session_dialog",
+  "ensemble_decision",
   "pipeline_commission",
   "pipeline_halt",
   "session_blocked",
@@ -920,22 +923,30 @@ export function workflowInboxRows(
  * a mixed list would sort a one-click gate above a run that has been parked for an hour. The
  * order is `INBOX_SECTION_ORDER`:
  *
- *  1. **Ensemble decisions** - a run parked on you; nothing else in the run moves until it is answered.
- *  2. **Session reviews** - answerable inline, right here, which is what makes this an inbox.
+ *  1. **Session reviews** - answerable inline, right here, which is what makes this an inbox.
  *     Sessions stopped on their questions lead it; one still working past message-mode
  *     questions follows (`stoppedOnQuestions`).
- *  3. **Pane dialogs** - a TUI menu, answered on the card (see the inbox's comment).
- *  4. **Pipeline lifecycle** - a commission whose provider lifecycle needs a person.
- *  5. **Pipeline halts** - an external engine stopped a feature and is waiting for a person.
- *  6. **Blocked sessions** - amber on the fleet with no row above; the invariant's backstop.
- *  7. **Stuck sessions** - the daemon's stall rules fired; derived before the
+ *  2. **Session control requests** - a live session or resident asking for Control other sessions,
+ *     directly below questions from agents.
+ *  3. **Workflow cards** (`authoring_card`) - workflow authoring or V2 run cards whose requesting
+ *     session is settling or gone.
+ *  4. **Workflow runs** - waiting or stalled V1 workflow runs.
+ *  5. **Pane dialogs** - a TUI menu, answered on the card (see the inbox's comment).
+ *  6. **Ensemble decisions** - a run parked on you; nothing else in the run moves until it is answered.
+ *  7. **Pipeline lifecycle** - a commission whose provider lifecycle needs a person.
+ *  8. **Pipeline halts** - an external engine stopped a feature and is waiting for a person.
+ *  9. **Blocked sessions** - amber on the fleet with no row above; the invariant's backstop.
+ * 10. **Stuck sessions** - the daemon's stall rules fired; derived before the
  *     backstop so a stuck session is not drawn twice.
- *  8. **Parked finalizations** - a stuck destructive step.
- *  9. **Did not start** - open launch failures, under `launchFailures` only. Counted in neither
+ * 11. **Turns that did not fit** (`session_context`) - provider refused the last turn as too long.
+ * 12. **Parked finalizations** - a stuck destructive step.
+ * 13. **Worktree cleanup** - flagged worktrees needing an operator decision.
+ * 14. **System alerts** - open alerts Mission Control raised about itself.
+ * 15. **Did not start** - open launch failures, under `launchFailures` only. Counted in neither
  *     figure: the top bar's `did not start` already counts them.
- * 10. **Replies** - filed voice Replies, grouped by speaker, oldest first. Counted in `toRead`.
+ * 16. **Replies** - filed voice Replies, grouped by speaker, oldest first. Counted in `toRead`.
  *     A speaker whose Replies are muted (`mutedReplySpeakers`) is left out, never marked read.
- * 11. **Reports** - agent reports waiting to be read, grouped by author. Last, so the inbox's own
+ * 17. **Reports** - agent reports waiting to be read, grouped by author. Last, so the inbox's own
  *     Snoozed heading always follows it, and counted in `toRead` rather than `total`. A muted
  *     author's reports are left out (`mutedAuthors`) without being marked read.
  *

@@ -1573,6 +1573,11 @@ server.registerTool(
       "question, or different options, never withdraws an earlier one. " +
       "Pass `options` whenever the answer is a choice between discrete alternatives. Omit " +
       "`options` only for open-ended asks. " +
+      (missionMcpToolOffered(ALLOWED_CALLS, "request_session_control")
+        ? "Never use request_input to ask for permission to inspect or steer other sessions: answering a " +
+          "question cannot grant it; call request_session_control instead. "
+        : "Never use request_input to ask for permission to inspect or steer other sessions: answering a " +
+          "question cannot grant it. ") +
       DECISION_CONTEXT_RULE + " " +
       EXTERNAL_LINK_RULE,
     inputSchema: {

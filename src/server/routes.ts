@@ -2921,7 +2921,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     ensembleMember: (taskId) => Boolean(ensembles?.store.memberForTask(taskId)),
     cleanupReserved: (taskId) => Boolean(tasks?.taskCleanupIsReserved(taskId)),
   });
-  registerHibernationRoutes(app, hibernation);
+  registerHibernationRoutes(app, hibernation, tasks);
 
   // --- Keep Awake: the idle-sleep inhibitor ---
   //
@@ -2984,7 +2984,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
-    () => workflowsV2 ?? null);
+    () => workflowsV2 ?? null, (sessionId) => residents ? residents.sessionControlMenuScope(sessionId) : "control");
   registerWorkflowV2Routes(app, {
     registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
     authed: (c) => checkToken(c.req.header("x-harness-token")),

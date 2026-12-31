@@ -285,3 +285,69 @@ test("a replaced conversation or an ended session expires the ask without granti
   assert.equal(settled.status, "expired");
   assert.equal(settled.detail, SESSION_CONTROL_REQUEST_EXPIRED.ended);
 });
+
+test("cross-session 403 refusals direct eligible callers to request_session_control and keep read-only callers off it", async () => {
+  const { Hono } = await import("hono");
+  const { registerSessionControlRoutes, SESSION_CONTROL_REQUEST_HINT } = await import("../src/server/session-control.ts");
+  const { registerWorkflowMcpRoutes } = await import("../src/server/workflows/mcp.ts");
+  const f = fixture();
+
+  // Eligible ordinary session: read_sessions and control_session 403s name request_session_control.
+  const readRefusal = await f.call("/mcp/session-control/read", {}, f.agentHeaders());
+  assert.equal(readRefusal.status, 403);
+  const readBody = await readRefusal.json() as { error: string };
+  assert.ok(readBody.error.includes(SESSION_CONTROL_REQUEST_HINT), readBody.error);
+  assert.match(readBody.error, /do not ask through request_input/);
+
+  const actRefusal = await f.call(
+    "/mcp/session-control/act",
+    { sessionId: f.target.id, command: { action: "interrupt" } },
+    f.agentHeaders(),
+  );
+  assert.equal(actRefusal.status, 403);
+  const actBody = await actRefusal.json() as { error: string };
+  assert.match(actBody.error, /^Session control is not enabled for this caller\./);
+  assert.ok(actBody.error.includes(SESSION_CONTROL_REQUEST_HINT), actBody.error);
+
+  // Unverified caller (no valid session credential): does not receive the request_session_control hint.
+  const unverified = await f.call("/mcp/session-control/read", {}, f.agentHeaders("forged.credential"));
+  assert.equal(unverified.status, 403);
+  assert.equal((await unverified.json() as { error: string }).error.includes("request_session_control"), false);
+
+  // Read-only inspection resident (menuScope === "read"): neither session-control nor workflow 403 suggests request_session_control.
+  const scopedApp = new Hono();
+  const readOnlyScope = (id: string) => (id === f.asker.id ? ("read" as const) : ("control" as const));
+  registerSessionControlRoutes(scopedApp, f.registry, async () => false, { menuScope: readOnlyScope });
+  registerWorkflowMcpRoutes(
+    scopedApp,
+    f.registry,
+    () => null,
+    () => null,
+    () => null,
+    () => ({
+      matching: () => [],
+      ownerOf: () => "other-note-key",
+      readForSession: () => ({ noteKey: "other-note-key", run: {} }),
+      commandOutput: () => null,
+      configurable: () => null,
+      configured: () => {},
+    }),
+    readOnlyScope,
+  );
+  const req = (path: string, body: unknown, credential: string) =>
+    scopedApp.request(path, { method: "POST", headers: f.agentHeaders(credential), body: JSON.stringify(body) });
+
+  const inspectorRead = await req("/mcp/session-control/read", {}, f.askerCredential);
+  assert.equal(inspectorRead.status, 403);
+  assert.equal((await inspectorRead.json() as { error: string }).error.includes("request_session_control"), false);
+
+  const inspectorWorkflow = await req("/mcp/workflows/read", { runId: "run-1" }, f.askerCredential);
+  assert.equal(inspectorWorkflow.status, 403);
+  assert.equal((await inspectorWorkflow.json() as { error: string }).error.includes("request_session_control"), false);
+
+  // Eligible caller on cross-session workflow read DOES get the request_session_control hint.
+  const ordinaryWorkflow = await req("/mcp/workflows/read", { runId: "run-1" }, f.controllerCredential);
+  assert.equal(ordinaryWorkflow.status, 403);
+  const wfBody = await ordinaryWorkflow.json() as { error: string };
+  assert.ok(wfBody.error.includes(SESSION_CONTROL_REQUEST_HINT), wfBody.error);
+});

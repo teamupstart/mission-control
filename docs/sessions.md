@@ -1124,11 +1124,21 @@ stop, the task goes back to running on its session and the menu says why.
 in a **Hibernated** section, with its title, the blocker it was waiting on, how long it has been
 hibernated, and **Resume**. In the Console layout, the Line's Backlog drawer shows the same
 section, and its Backlog stage reads `1 hibernated` when nothing else is queued. A hibernated
-task stays hibernated across a Mission Control restart until you resume it. Foreman's backlog
-autopilot never starts it, a recurring mission treats it as still in flight, and a blocker
-it carries is never pruned for age. Nothing but your Resume changes its status: even a pull
-request that merges while it is hibernated leaves it hibernated, and it is settled by that
-merge only once it is running again.
+task stays hibernated across a Mission Control restart until you resume or close it. Foreman's
+backlog autopilot never starts it, a recurring mission treats it as still in flight, and a
+blocker it carries is never pruned for age. Even a pull request that merges while it is
+hibernated leaves it hibernated.
+
+**Close without resuming.** Choose **Mark done** or **Cancel task** on the card, before or
+after a failed Resume. Check the warning and confirm, or choose **Keep hibernated** to go
+back. If an agent is still running, stop it first. Closing removes the card from Hibernated
+and records **Closed without resuming** in Sitrep under **Recent outcomes**. It preserves the
+saved conversation reference even if the transcript or checkout is missing.
+
+Closing leaves every checkout in place and excludes it from automatic cleanup, including
+early pool returns. Uncommitted changes, untracked files and Git-ignored files may exist only
+there. Copy anything you need before choosing **Clean up** separately in Sitrep or rescheduling
+a cancelled task. Either action can remove the checkout.
 
 **Worktree protection while hibernated.** Every checkout a hibernated task holds (its primary
 worktree, any attached repository worktrees, and its saved hibernation checkout) is protected
@@ -3273,6 +3283,10 @@ forged browser headers.
 A session that needs this grant can ask for it with the `request_session_control` tool, giving a
 reason. The ask appears as a **Permission** card in the attention inbox,
 showing the session's name and its reason verbatim, with **Decline** and **Accept**.
+Sessions are guided through their operator-input instructions, `request_input`'s tool description,
+and cross-session `403` refusals from `read_sessions`, `control_session`, and workflow tools to
+call `request_session_control` rather than asking through `request_input` (answering a question
+cannot grant access). Copilot and read-only inspection residents stay excluded from this hint.
 
 - **Accept** gives the session exactly the grant the menu above gives, through the same real
   desktop click. A scripted click, a browser dashboard, an agent, Foreman or another session

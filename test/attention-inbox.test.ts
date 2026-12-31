@@ -78,7 +78,7 @@ function fold(over: {
   });
 }
 
-test("the sections are fixed in order: decisions, questions, parked menus, then the rest", () => {
+test("the sections are fixed in order: questions, parked menus, decisions, then the rest", () => {
   const member = mkMemberSession({
     id: "s-member",
     paneDialog: { options: [], highlighted: 0, prompt: "Allow rm -rf?" } as Session["paneDialog"],
@@ -99,9 +99,9 @@ test("the sections are fixed in order: decisions, questions, parked menus, then 
   assert.deepEqual(
     result.items.map((item) => item.kind),
     [
-      "ensemble_decision",
       "session_reviews",
       "session_dialog",
+      "ensemble_decision",
       "parked_finalization",
     ],
   );
@@ -235,7 +235,7 @@ test("the oldest wait leads its section, and the order is total", () => {
   });
   assert.deepEqual(
     result.items.map((item) => item.id),
-    ["ensemble-decision:run-old", "ensemble-decision:run-new", "reviews:s-b", "reviews:s-a"],
+    ["reviews:s-b", "reviews:s-a", "ensemble-decision:run-old", "ensemble-decision:run-new"],
   );
   // Same state in, same list out: two renders of one fleet must not reshuffle the queue.
   assert.deepEqual(
@@ -569,15 +569,15 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 });
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
-  // R24: Decisions, Questions from agents, Workflow cards, Workflow runs, Session control requests, Parked on a menu, Pipeline lifecycle, Pipeline halts,
+  // R24: Questions from agents, Session control requests, Workflow cards, Workflow runs, Parked on a menu, Decisions, Pipeline lifecycle, Pipeline halts,
   // Waiting on you, Stuck, Did not fit, Stuck finalizations, Worktree cleanup, System alerts, Did not start, Replies, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
-    "ensemble_decision",
     "session_reviews",
+    "session_control_request",
     "authoring_card",
     "workflow_run",
-    "session_control_request",
     "session_dialog",
+    "ensemble_decision",
     "pipeline_commission",
     "pipeline_halt",
     "session_blocked",
@@ -1484,7 +1484,48 @@ test("a workflow authoring card whose requester is settling or gone keeps its ow
   const after = foldAttention({ sessions: [live, stopping], reviews: [review({ id: "card-gone", sessionId: "s-gone", decisions })], ensembles: [], dismissed });
   assert.deepEqual(after.items, []);
   assert.equal(after.total, 0);
-  assert.ok(INBOX_SECTION_ORDER.indexOf("authoring_card") === INBOX_SECTION_ORDER.indexOf("session_reviews") + 1);
+  assert.equal(INBOX_SECTION_ORDER.indexOf("session_control_request"), INBOX_SECTION_ORDER.indexOf("session_reviews") + 1);
+  assert.equal(INBOX_SECTION_ORDER.indexOf("authoring_card"), INBOX_SECTION_ORDER.indexOf("session_control_request") + 1);
+  assert.equal(INBOX_SECTION_ORDER.indexOf("workflow_run"), INBOX_SECTION_ORDER.indexOf("authoring_card") + 1);
+});
+
+test("session control requests rank directly below questions from agents and above workflow runs, with or without questions", () => {
+  const asker = mkSession({ id: "s-ask", name: "Asking" });
+  const requester = mkSession({
+    id: "s-control",
+    name: "Shepherd",
+    sessionControlRequest: { id: "ctrl-1", reason: "Steer a blocked worker", requestedAt: 500 },
+  });
+  const runner = mkSession({ id: "s-run", name: "Runner", state: "idle" });
+  const run = {
+    ...ladderDetail("changes").summary,
+    id: "wf-1",
+    sessionId: runner.id,
+    attention: { need: "hard" as const, since: 100, cause: "out of rounds", stopKey: "wf-1:hard" },
+  };
+  const withQuestion = foldAttention({
+    sessions: [runner, requester, asker],
+    reviews: [review({ id: "q-1", sessionId: asker.id, createdAt: 2000 })],
+    workflowRuns: [run],
+    ensembles: [mkEnsembleSummary({ id: "ens-1", status: "awaiting_decision" })],
+  });
+  assert.deepEqual(
+    withQuestion.items.map((item) => item.kind),
+    ["session_reviews", "session_control_request", "workflow_run", "ensemble_decision"],
+  );
+  assert.equal(withQuestion.total, 4);
+
+  const withoutQuestion = foldAttention({
+    sessions: [runner, requester],
+    reviews: [],
+    workflowRuns: [run],
+    ensembles: [mkEnsembleSummary({ id: "ens-1", status: "awaiting_decision" })],
+  });
+  assert.deepEqual(
+    withoutQuestion.items.map((item) => item.kind),
+    ["session_control_request", "workflow_run", "ensemble_decision"],
+  );
+  assert.equal(withoutQuestion.total, 3);
 });
 
 test("workflow rows lead with the cause under Needs you then Stalled, in the fold's own order", async () => {

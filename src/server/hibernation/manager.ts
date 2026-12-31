@@ -4,6 +4,7 @@ import {
   HIBERNATE_OPEN_RUN_REFUSAL,
   hibernateRefusal,
   hibernationPermissionMode,
+  type CloseHibernatedTask,
   type TaskHibernation,
   type TaskHibernationLaunch,
 } from "@shared/hibernation.ts";
@@ -21,6 +22,7 @@ import type { PauseRelease } from "../pause/release.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import { resumeContext } from "../resume-context.ts";
 import { requestSessionStop } from "../sdk/control.ts";
+import type { TaskManager } from "../tasks.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
 import { homeRecord, killHome, type SpawnedHome } from "../terminal/home.ts";
 import { belongsToLaunch } from "../terminal/launch-process.ts";
@@ -113,7 +115,7 @@ export interface TerminalHibernationDeps {
  *    nothing about the worktree is touched.
  */
 export class HibernationManager {
-  /** Task ids with a hibernate or resume in flight: one at a time per task. */
+  /** Task ids with a hibernate, resume or close in flight: one at a time per task. */
   private readonly busy = new Set<string>();
   private readonly terminal: TerminalHibernationDeps;
   private readonly workflowRouter: Pick<WorkflowEngineRouter, "resumeNeedsEvidence" | "move" | "runs"> | null;
@@ -292,6 +294,34 @@ export class HibernationManager {
       return { ok: true, task: this.registry.getTask(task.id) ?? task };
     } finally {
       this.busy.delete(task.id);
+    }
+  }
+
+  /** Close the exact hibernation the operator saw, even if its checkout is inaccessible. */
+  async close(taskId: string, input: CloseHibernatedTask, tasks: TaskManager): Promise<HibernationResult> {
+    const task = this.registry.getTask(taskId);
+    if (!task) return { ok: false, status: 404, error: "no such task" };
+    const record = task.hibernation;
+    if (task.status !== "hibernated" || (record?.hibernatedAt ?? null) !== input.hibernatedAt) {
+      return { ok: false, status: 409, error: "This task is no longer in the same hibernation." };
+    }
+    if (this.busy.has(taskId)) {
+      return { ok: false, status: 409, error: "Wait for the current operation to finish." };
+    }
+    const session = record && this.registry.getSession(record.sessionId);
+    const launch = record?.failure?.launch;
+    if ((session && session.state !== "exited") ||
+        (record?.runtime === "sdk" && this.supervisor?.handleFor(record.sessionId)) ||
+        (launch && this.terminal.launchLive(launch))) {
+      return { ok: false, status: 409, error: "Its agent may still be running. Stop it before closing this task." };
+    }
+    this.busy.add(taskId);
+    try {
+      const closed = await tasks.closeHibernated(task, input);
+      return closed ? { ok: true, task: closed }
+        : { ok: false, status: 409, error: "The task changed or is busy. Check its status and try again." };
+    } finally {
+      this.busy.delete(taskId);
     }
   }
 

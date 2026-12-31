@@ -176,6 +176,7 @@ export function assignedSources(items: readonly Source[]) {
 
 export function verifyInspectorUnit(input: QueryJournal & {
   items: Assignment[]; raw: string; changed: ReadonlySet<string>; prior: readonly LocalInspectorFinding[];
+  hasUnitAudit?: boolean;
   onParsed?: (reply: InspectorUnit) => void;
 }) {
   const { unit, items, changed } = input;
@@ -194,6 +195,7 @@ export function verifyInspectorUnit(input: QueryJournal & {
   // Recovery needs the original obligations even when assignment or evidence
   // checks below fail. Never let a malformed payload supply those obligations.
   input.onParsed?.(reply);
+  if (!input.reviewer && input.hasUnitAudit === false) throw new ReviewGap("workload", unit);
   if (reply.unitId !== unit) throw new AssignmentGap(unit, "unit_id", items.length, reply.items.length);
   if (reply.items.length !== items.length) throw new AssignmentGap(unit, "item_count", items.length, reply.items.length);
   const unique = new Set(reply.items.map(item => item.id)).size;
@@ -226,7 +228,10 @@ export function verifyInspectorUnit(input: QueryJournal & {
       : matchesAnchor(audits, item.anchor, evidence);
     // A refusal can explain an evidence request, never a pass or resolution.
     const request = input.reviewer && reply.gaps.length && input.audits.some(a => a.operationId === evidence);
-    if (!cited && !request) throw new ReviewGap(input.reviewer ? "invalid_verdict" : "anchor", id);
+    // Even a real citation from the daemon's prior reads cannot replace
+    // the reviewer's own query. Keep the parsed issues for correction.
+    if (input.hasUnitAudit === false || (!cited && !request))
+      throw new ReviewGap(input.reviewer ? "invalid_verdict" : "anchor", id);
     const inherited = new Set(item.edges?.map(edge => edge.id));
     if (confirmed.some(key => !inherited.delete(key)) || inherited.size) throw new ReviewGap("disagreement", id);
     for (const [i, query] of item.searches.entries()) {

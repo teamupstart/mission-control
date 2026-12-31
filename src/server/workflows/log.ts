@@ -23,6 +23,8 @@ const WORKFLOW_LOG_FIELDS = [
   "effort",
   "role",
   "check",
+  "parsed",
+  "assignment",
   "expected",
   "received",
   "findings",

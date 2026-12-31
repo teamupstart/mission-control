@@ -13,6 +13,7 @@ import type { RepositoryQueryAuditMetadata } from "../src/shared/repository-acce
 import type { InspectorUnit, LocalInspectorFinding } from "../src/shared/inspector-review.ts";
 import type { Assignment, ReviewCapacity } from "../src/server/workflows/local-inspector-assignment.ts";
 import type { FollowUp } from "../src/server/workflows/local-inspector-recovery.ts";
+import type { RepositoryProvider } from "../src/server/workflows/persona-workload/contracts.ts";
 import type { ProviderLaunch } from "./helpers/local-inspector-accounting-fixture.ts";
 import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
 import { LiveRunDraining } from "../src/server/live-run.ts";
@@ -683,7 +684,7 @@ function singleInspectorGraph() {
       .map(e => e.id === "end" ? { ...e, source: "inspect" } : e) };
 }
 
-async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
+async function exercise(id: string, large = false, capacity?: ReviewCapacity, provider?: RepositoryProvider) {
   exerciseInFlight = id;
   process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = large ? "480" : "400000";
   const source = submission(large, id);
@@ -794,6 +795,7 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
         if (id === "auto-quota") throw new ProviderFailure("insufficient_quota");
         if ((id.startsWith("auto-fit") || id.startsWith("auto-named-split")) &&
             launches.length <= (id === "auto-fit-512" ? 2 : 1)) throw new ProviderFailure("maximum context length");
+        if (provider) return await provider(launch);
         const result = await respond(launch, id.startsWith("auto-malformed") && launches.length === 1 ? "malformed" : id, prior);
         if (id.endsWith("-prior-twice") && launch.request.prompt.includes("Correct the rejected resolution")) {
           // Even an authentic read of the right line belongs to the original call only.
@@ -840,6 +842,112 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
   } finally { await engine.stop(); exerciseInFlight = null; }
+}
+
+for (const fault of ["syntax", "schema", "blank", "citation", "no-query"] as const) {
+  test("invalid verdict recovery through the workflow gate: " + fault, async t => {
+    const id = "auto-reviewer-large-invalid-" + fault;
+    const refused = new Map<string, string>();
+    const logs = unitLogs(t);
+    // The executor normally decodes the reply first. Inject invalid JSON at
+    // the receipt boundary to exercise the verifier's own syntax check.
+    if (fault === "syntax") {
+      const run = RepositoryReview.prototype.run;
+      t.mock.method(RepositoryReview.prototype, "run", function (this: InstanceType<typeof RepositoryReview>, ...args: Parameters<typeof run>) {
+        const input = args[0];
+        args[0] = { ...input, commitUnit(raw) {
+          input.commitUnit!(refused.get(input.inspectorUnit!.role) === input.accounting.callId ? "private invalid JSON" : raw);
+        } };
+        return run.apply(this, args);
+      });
+    }
+    const { launches, attempt, store, runId, op, match } = await exercise(id, true, undefined, async launch => {
+      const { inspectorUnit, workloadId } = launch.request;
+      const role = inspectorUnit!.role;
+      const first = !refused.has(role);
+      if (first) refused.set(role, workloadId);
+      const result = await respond(launch, first && fault === "no-query" ? "unit-without-query" : id);
+      const reply = result.verdict;
+      reply.findings = [];
+      reply.summary = "private summary";
+      if (first && fault === "blank") return { ...result, verdict: { ...reply, findings: "  ", resolved: "", gaps: "\t" } };
+      if (first && fault === "schema") return { ...result, verdict: { ...reply, summary: null } };
+      if (first && fault === "citation") reply.items[0]!.evidence = randomUUID();
+      return result;
+    });
+    assert.equal(match.kind, "passed", attempt.error ?? logs.join("\n"));
+    assert.deepEqual([...refused.keys()].sort(), ["content", "group", "integration"]);
+    assert.equal(op?.retries, 3);
+    assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+    const db = openDb();
+    const retries = db.prepare("SELECT call_id,unit_id,kind FROM workflow_inspector_retries WHERE attempt_id=?").all(attempt.id);
+    assert.equal(retries.length, 3);
+    assert.equal(launches.filter(r => r.prompt.includes("Correction required")).length, 3);
+    for (const [role, call] of refused) {
+      const i = launches.findIndex(r => r.workloadId === call);
+      const replacement = launches[i + 1]!;
+      assert.equal(replacement.inspectorUnit!.role, role);
+      assert.match(replacement.prompt, /Correction required/);
+      assert.deepEqual({ ...retries.find(row => row.call_id === call) },
+        { call_id: call, unit_id: launches[i]!.inspectorUnit!.unitId, kind: "correct" });
+      assert.equal(db.prepare("SELECT 1 FROM workflow_inspector_units WHERE call_id=?").get(call), undefined);
+      assert.ok(logs.some(line => line.includes("role=" + role) && line.includes("error=invalid_verdict state=correct")), logs.join("\n"));
+    }
+    assert.doesNotMatch(logs.join("\n"), /private|<assignment>|removedHelper/);
+  });
+}
+
+test("invalid verdict recovery through the workflow gate: zero-query findings and questions survive a clean correction", async t => {
+  const logs = unitLogs(t);
+  const id = "auto-reviewer-no-query-carry";
+  const { launches, attempt, op } = await exercise(id, false, undefined, async launch => {
+    if (launch.request.accounting.attempt > 1) return respond(launch, id);
+    const result = await respond(launch, "unit-without-query");
+    result.verdict.findings.push(issue("submitted.txt", "Private finding"));
+    result.verdict.gaps.push({ item: result.verdict.items[0]!.id, missing: "private subject", check: "Show the caller test" });
+    return result;
+  });
+  assert.equal(launches.length, 2);
+  assert.equal(op?.retries, 1);
+  const outcome = WorkflowCheckOutcomeSchema.parse(attempt.output);
+  assert.equal(outcome.localInspector?.status, "blocked");
+  assert.equal(outcome.localInspector.findingCount, 1);
+  assert.match(outcome.output, /Show the caller test/);
+  assert.match(logs.join("\n"), /state=correct parsed=true findings=1 gaps=1 resolutions=0 interactions=0/);
+  assert.doesNotMatch(logs.join("\n"), /Private|private|Show the caller|submitted.txt/);
+});
+
+for (const fault of ["blank", "no-query", "finding", "resolution", "question"]) {
+  test("invalid verdict human hold through the workflow gate: " + fault, async t => {
+    const logs = unitLogs(t);
+    const id = "auto-reviewer-large-" + (fault === "no-query" ? "prior-" : "") + "hold-" + fault;
+    const { launches, attempt, store, runId, op } = await exercise(id, true, undefined, async launch => {
+      const result = await respond(launch, fault === "no-query" ? "unit-without-query" : id);
+      const reply = result.verdict;
+      reply.summary = "private summary";
+      if (fault === "no-query") {
+        // The daemon's own prior read cannot stand in for a query by the reviewer.
+        reply.items[0]!.evidence = priorRead(launch.request).evidenceHandleId!;
+        return result;
+      }
+      if (fault === "resolution") reply.resolved.push({ fingerprint: "private", evidence: reply.items[0]!.evidence });
+      if (fault === "question") reply.gaps.push({ item: reply.items[0]!.id, missing: "private subject", check: "private request" });
+      return { ...result, verdict: { ...reply, summary: null,
+        findings: fault === "finding" ? [issue("zz-last.ts", "Private finding")] : "" } };
+    });
+    const unsafe = fault !== "blank" && fault !== "no-query";
+    assert.equal(launches.length, unsafe ? 1 : 2, logs.join("\n"));
+    assert.equal(op?.retries, unsafe ? 0 : 1);
+    assert.equal(op?.aggregate_json, null);
+    assert.equal(store.getRun(runId)?.currentPhase, "command_action_required");
+    assert.match(attempt.error!, /\(invalid verdict\)/);
+    const stops = logs.filter(line => line.includes("state=stop"));
+    assert.equal(stops.length, 1);
+    assert.match(stops[0]!, /role=content/);
+    assert.match(stops[0]!, unsafe ? /check=no_correction:unverified_obligations/ : /check=no_correction:correction_limit/);
+    assert.match(stops[0]!, fault === "no-query" ? /parsed=true findings=0 gaps=0 resolutions=0 interactions=0/ : /parsed=false/);
+    assert.doesNotMatch(logs.join("\n"), /private|Private|<assignment>|removedHelper|zz-last/);
+  });
 }
 
 for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-schema", "defect",
@@ -892,12 +1000,7 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
     }
     await captureRound();
     const calls: ProviderLaunch["request"][] = [];
-    const logs: string[] = [];
-    const info = console.info;
-    t.mock.method(console, "info", (line: string) => {
-      if (line.includes("event=inspector_unit")) logs.push(line);
-      else info(line);
-    });
+    const logs = unitLogs(t);
     const engine = new WorkflowEngine(store, undefined, {
       workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 4 }),
       workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
@@ -977,7 +1080,7 @@ for (const mode of ["clean", "carry", "unsafe-gap", "unsafe-finding", "unsafe-sc
     const unsafe = mode.startsWith("unsafe") || mode === "defect";
     assert.deepEqual(roles.slice(prefix), unsafe ? ["integration"] : ["integration", "integration"]);
     assert.equal(first.op.retries, unsafe ? 0 : 1);
-    if (!closure && mode !== "unsafe-schema") assert.ok(logs.some(line => /error=assignment/.test(line) && /check=unit_id/.test(line)
+    if (!closure && mode !== "unsafe-schema") assert.ok(logs.some(line => /error=assignment/.test(line) && /(?:check|assignment)=unit_id/.test(line)
       && /role=integration/.test(line) && /expected=\d+/.test(line) && /received=\d+/.test(line)), logs.join("\n"));
     assert.doesNotMatch(logs.join("\n"), /private|Private|Show the caller|<assignment>|removedHelper/);
     if (["clean", "carry", "closure", "closure-across-units", "closure-confirmed"].includes(mode)) {
@@ -3017,19 +3120,19 @@ function deletionEvidence() {
   return { args, reply, audit, deleted, verify };
 }
 
-function inventoryWarnings(t: TestContext) {
+function unitLogs(t: TestContext, level: "info" | "warn" = "info") {
   const lines: string[] = [];
-  const warn = console.warn;
-  t.mock.method(console, "warn", (line: string) => {
+  const original = console[level];
+  t.mock.method(console, level, (line: string) => {
     if (line.includes("event=inspector_unit")) lines.push(line);
-    else warn(line);
+    else original(line);
   });
   return lines;
 }
 
 test("missing_edit stops inventory before dispatch and logs only assignment counts", async t => {
   const { replay, requests, attemptId } = await directReview("missing-edit", repository(), []);
-  const lines = inventoryWarnings(t);
+  const lines = unitLogs(t, "warn");
   // Supply a range without its edit index after the operation opens. The
   // normal inventory producer assigns every range an edit before dispatch.
   const result = await replay(true, undefined, () => {
@@ -3048,12 +3151,12 @@ test("missing_edit stops inventory before dispatch and logs only assignment coun
   const op = openDb().prepare("SELECT state, retries FROM workflow_inspector_operations WHERE attempt_id=?").get(attemptId);
   assert.deepEqual({ ...op }, { state: "incomplete", retries: 0 });
   assert.deepEqual(lines, [
-    "[workflow] event=inspector_unit role=inventory state=stop error=assignment check=missing_edit expected=1 received=0 reused=0 retried=0",
+    "[workflow] event=inspector_unit role=inventory state=stop error=assignment check=missing_edit expected=1 received=0 parsed=false findings=null gaps=null resolutions=null interactions=null reused=0 retried=0",
   ]);
 });
 
 test("duplicate_source stops an audited unit without correction and logs only assignment counts", async t => {
-  const lines = inventoryWarnings(t);
+  const lines = unitLogs(t);
   const run = RepositoryReview.prototype.run;
   // Inject a repeated leaf at the receipt boundary with a real successful
   // workload and audit so the correction guard must refuse the assignment.
@@ -3073,7 +3176,7 @@ test("duplicate_source stops an audited unit without correction and logs only as
   assert.equal(op?.retries, 0);
   assert.equal(op?.aggregate_json, null);
   assert.deepEqual(lines, [
-    "[workflow] event=inspector_unit role=inventory state=stop error=assignment check=duplicate_source expected=1 received=2 reused=0 retried=0",
+    "[workflow] event=inspector_unit run=run-auto-duplicate-source role=single error=assignment state=stop check=no_correction:duplicate_source assignment=duplicate_source expected=1 received=2 parsed=false findings=null gaps=null resolutions=null interactions=null reused=0 retried=0",
   ]);
 });
 
@@ -3692,7 +3795,7 @@ test("automatic recovery shares two replacements across transport backoff and in
       (SELECT count(*) FROM workflow_inspector_retries WHERE attempt_id=o.attempt_id) AS records
     FROM workflow_inspector_operations o JOIN workflow_inspector_recovery r USING(attempt_id)
     LEFT JOIN workflow_llm_calls l ON l.id=o.active_call WHERE o.attempt_id=?`).get(owner.attempt)!;
-  assert.ok(initial.recover(claim(initial).id, new ReviewGap("workload"), transport));
+  assert.equal(initial.recover(claim(initial).id, new ReviewGap("workload"), transport), "scheduled");
   const wake = Number(state().wake);
   assert.ok(wake >= now + 1000 && wake <= now + 1500);
   now = wake;
@@ -3703,7 +3806,7 @@ test("automatic recovery shares two replacements across transport backoff and in
   assert.equal(last.number, 3);
   const before = state();
   assert.deepEqual({ ...before }, { active_call: last.id, calls: 3, retries: 2, wake: null, state: "running", records: 2 });
-  assert.equal(resumed.recover(last.id, new ReviewGap("workload"), transport), false);
+  assert.equal(resumed.recover(last.id, new ReviewGap("workload"), transport), "replacement_limit");
   assert.deepEqual(state(), before);
   assert.throws(() => openInspectorLedger(store, scope), { code: "restart_limit" });
   assert.deepEqual(state(), before);

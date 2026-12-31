@@ -246,7 +246,9 @@ for (const previousVersion of [73, 84, 88, 90, 91]) {
 }
 
 test("retention config defaults old blobs and rejects unsafe ranges", () => {
-  assert.deepEqual(WorkflowConfigSchema.parse({}), DEFAULT_WORKFLOW_CONFIG);
+  // The daemon reports `builtinDefaults`. Nothing saves it.
+  const { builtinDefaults: _reported, ...saved } = DEFAULT_WORKFLOW_CONFIG;
+  assert.deepEqual(WorkflowConfigSchema.parse({}), saved);
   assert.throws(() => WorkflowConfigSchema.parse({
     retention: { rawEvidenceDays: 0, completedRunDays: 29, maxCompletedRuns: 99 },
   }));

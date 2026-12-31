@@ -126,6 +126,31 @@ test("a plan filed under V1 says it stays there when its storage changes, and do
   expect([saved.planPolicy?.storage, saved.workflowId]).toEqual(["local", "builtin-workflow:local-plan-validation"]);
 });
 
+test("a plan filed under V1 stays there when its storage changes before the form could read the defaults", async ({ dashboard: page, daemon }) => {
+  const plan = await api(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, intent: "Plan it", title: "Plan it", agent: "claude", kind: "plan", planStorage: "repository", backlog: true,
+  }) as Task;
+  await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, true);
+  await api(daemon, "/api/workflows/config", { useV2ByDefault: true }, "PATCH");
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  // The form opens without the defaults, and can read them again by the time it saves.
+  await page.route("**/api/workflows/config", (route) => route.abort());
+  await page.reload();
+  await page.locator(".bl-card", { hasText: plan.title }).getByRole("button", { name: plan.title, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit a backlog task" });
+  await editor.getByRole("button", { name: /^Advanced/ }).click();
+  // Switching the kind there and back drops the plan's Workflow, so the save has to settle it.
+  const kind = editor.getByRole("combobox", { name: "Kind", exact: true });
+  await kind.selectOption("document");
+  await kind.selectOption("plan");
+  await editor.getByRole("combobox", { name: "Plan storage", exact: true }).selectOption("local");
+  await page.unroute("**/api/workflows/config");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+  const saved = (await api(daemon, "/api/tasks") as Task[]).find((task) => task.id === plan.id)!;
+  expect([saved.planPolicy?.storage, saved.workflowId]).toEqual(["local", "builtin-workflow:local-plan-validation"]);
+});
+
 test("a V2 workflow picked while editing a V1 plan stays V2 when its storage changes", async ({ dashboard: page, daemon }) => {
   await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, true);
   const plan = await api(daemon, "/api/tasks", {

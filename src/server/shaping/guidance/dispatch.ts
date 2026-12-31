@@ -15,7 +15,7 @@ import { signInFor } from "../transports/remote.ts";
 import type { ShaperOf, TransportReply } from "../transports/types.ts";
 import { connectionId } from "../sign-in/connection.ts";
 import { guidanceCacheStore, type GuidanceCacheStore } from "./cache.ts";
-import { guidanceSignInEpoch } from "./sign-in-epoch.ts";
+import { guidanceSignInChangeCount, guidanceSignInEpoch } from "./sign-in-epoch.ts";
 import { readDecisions, type DecisionsRead } from "./decisions-store.ts";
 import {
   capForRepository, continuationOf, GUIDANCE_STORE_SCHEMA, mergeReply, nextRetry, planCall, resolveLocally,
@@ -85,6 +85,11 @@ export interface GuidanceCall {
   failed(reply: Extract<TransportReply, { kind: "failed" | "timed_out" | "unavailable" }>): Promise<GuidanceOutcome>;
   /** Ends this call's claim on its repository's assessment. Idempotent. */
   release(): void;
+  /**
+   * At the launch's own delivery boundary, after every other stage: null while the sign-in this
+   * call's guidance was obtained under is still the current one, otherwise the outcome that replaces it.
+   */
+  revalidate(calls: number): Promise<GuidanceOutcome | null>;
 }
 
 /** Launches of one repository waiting on the same assessment wait for the first, then look again. */
@@ -244,15 +249,16 @@ export function createGuidanceCall(input: {
   let expiredAt: string | null = null;
   const warnings: Array<{ code: GuidanceDeliveryWarning; message: string }> = [];
   let releaseClaim: (() => void) | null = null;
-  /** The sign-in connection, and the epoch the partition was keyed by: rechecked before the call and before a write. */
+  /** The sign-in connection this launch's selector uses, if any. */
   let connection: string | null = null;
-  let keyedEpoch: string | null = null;
   /**
    * The epoch of the sign-in whatever this launch holds was obtained under: the keyed one, or the one
    * a detected change moved to. Read from `epochStore`, which outlives the cache being dropped.
    */
   let servedEpoch: string | null = null;
   let epochStore: GuidanceCacheStore | null = null;
+  /** The connection's change count when this launch's sign-in was read; null when it uses none. */
+  let servedMark: number | null = null;
   /** The snapshot the call resumed, to tell whether the store still holds it when the reply comes. */
   let resumed: GuidanceSnapshot | null = null;
 
@@ -386,11 +392,15 @@ export function createGuidanceCall(input: {
    * partition is resumed or sent, and nothing the reply says is written into it.
    */
   const keyStillCurrent = async (): Promise<boolean> => {
-    // No sign-in epoch was ever read: nothing was cached or delivered under one.
-    if (!connection || !epochStore || keyedEpoch === null) return true;
-    const current = await epochNow();
-    if (current === servedEpoch) return true;
+    // No sign-in is used: nothing was obtained under one.
+    if (!connection || servedMark === null) return true;
+    // The epoch, when the connection has one, and the change count whether or not it does: an
+    // uncached call made while a new sign-in was held is caught by the count when it is released.
+    const current = epochStore ? await epochNow() : null;
+    const mark = guidanceSignInChangeCount(connection);
+    if (current === servedEpoch && mark === servedMark) return true;
     servedEpoch = current;
+    servedMark = mark;
     release();
     store = null;
     key = null;
@@ -427,7 +437,7 @@ export function createGuidanceCall(input: {
     return result;
   };
 
-  const inner: GuidanceCall = {
+  const inner: Omit<GuidanceCall, "revalidate"> = {
     release,
     async prepare() {
       if (!repo.path) {
@@ -467,8 +477,8 @@ export function createGuidanceCall(input: {
       // not usable, so such a launch never touches the epoch at all.
       epochStore = target && store && signedIn ? store : null;
       const epoch = epochStore ? await epochNow() : null;
-      keyedEpoch = epoch;
       servedEpoch = epoch;
+      servedMark = connection && signedIn ? guidanceSignInChangeCount(connection) : null;
       const identity = await (deps.repositoryIdentity ?? gitCommonDir)(root).catch(() => null);
       if (!signedIn || identity === null || (target !== null && epoch === null)) store = null;
       else key = partitionKey(shaper, setting, request.context.caller, identity, epoch, deps.environment ?? process.env);
@@ -649,6 +659,14 @@ export function createGuidanceCall(input: {
     },
     async failed(reply) {
       try { return await finish(await inner.failed(reply), 1); } finally { release(); }
+    },
+    async revalidate(calls) {
+      // Fails closed: a sign-in that cannot be confirmed is treated as changed.
+      try {
+        return (await keyStillCurrent()) ? null : signInChanged(calls);
+      } catch {
+        return signInChanged(calls);
+      }
     },
   };
 }

@@ -270,7 +270,12 @@ interface CallResult {
   /** The reply said it was truncated as a whole, whether or not any entry says so. */
   truncated: boolean;
   /** The opted-in guidance selector's record for this repository, and each entry's delivery tier. */
-  guidance?: { record: GuidanceDeliveryRecord; tiers: number[] };
+  guidance?: {
+    record: GuidanceDeliveryRecord;
+    tiers: number[];
+    /** Rechecks the sign-in its entries were obtained under, at the launch's delivery boundary. */
+    revalidate?: (calls: number) => Promise<GuidanceOutcome | null>;
+  };
 }
 
 /** `fn` over `items`, at most `limit` at a time, results in the items' order. */
@@ -448,14 +453,19 @@ async function runShaping(
   const callOne = async (stage: ShapingStage, entry: ResolvedShaper, repoIndex: number): Promise<CallResult> => {
     const guide: GuideState = { call: null, settled: false, code: null };
     const started = performance.now();
+    // The call stays reachable after it settles, so the end of the launch can recheck its sign-in.
+    const revalidating = (result: CallResult): CallResult => {
+      const call = guide.call;
+      return call && result.guidance ? { ...result, guidance: { ...result.guidance, revalidate: (calls) => call.revalidate(calls) } } : result;
+    };
     try {
       const result = await callOneInner(stage, entry, repoIndex, guide);
-      if (!guide.call || guide.settled) return result;
+      if (!guide.call || guide.settled) return revalidating(result);
       // No usable reply: what the repository's snapshot already holds is still delivered, and the rest is kept for later.
       const outcome = result.record.outcome;
       const kind = outcome === "timed_out" || outcome === "unavailable" ? outcome : "failed";
       const out = await guide.call.failed({ kind, reason: result.record.reason ?? "", ...(guide.code ? { code: guide.code } : {}) });
-      return withGuidance(result, out);
+      return revalidating(withGuidance(result, out));
     } catch (error) {
       // Cached dispatch reads files, a cache and Git. Whatever it throws stays with this one selector
       // and repository: the call is failed, the record says so, and every other shaper runs as before.
@@ -857,6 +867,21 @@ async function runShaping(
     scope.close();
   }
 
+  // The launch's delivery boundary: every stage has settled. Guidance obtained under a sign-in that has
+  // changed since, while later calls or the route stage still ran, is dropped here, with its warning.
+  let revoked = false;
+  for (const item of results) {
+    const guidance = item.result.guidance;
+    if (!guidance?.revalidate || item.result.entries.length === 0) continue;
+    const out = await guidance.revalidate(guidance.record.calls);
+    if (!out) continue;
+    revoked = true;
+    item.result = withGuidance({
+      ...item.result,
+      record: { ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome, reason: bounded(out.note) },
+    }, out);
+  }
+  if (revoked) allocated = null;
   const allocation = allocated ?? allocateEntries();
   const entries = allocation.entries.map(({ slot: _slot, slots: _slots, ...entry }) => entry);
   const contextSection = composeShapingSection(entries.map((entry) => ({

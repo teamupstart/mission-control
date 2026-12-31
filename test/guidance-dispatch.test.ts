@@ -1764,3 +1764,67 @@ test("a snapshot whose window closes after it was read but before it is delivere
   assert.deepEqual(ids(run), [], "nothing past the three-day window is delivered");
   assert.ok(records(run)[0]!.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")));
 });
+
+test("guidance whose sign-in changes while a later stage still runs is dropped at the launch's delivery boundary", async () => {
+  const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({}, shaper);
+    const connection = await SIGNED_IN_CONNECTION();
+    const repo = repository();
+    const router = ShaperSchema.parse({ id: "router", label: "Router", stage: "route", transport: { type: "command", command: "/usr/bin/true" } });
+    // Another account signs in while the route stage runs, after the selector's call has settled.
+    h.transports = {
+      ...h.transports,
+      command: (async () => {
+        await rotateGuidanceSignInEpoch(connection, h.store);
+        return { kind: "data", data: JSON.stringify({ skills: [] }) } as TransportReply;
+      }) as ShapingTransportCalls["command"],
+    };
+    const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [shaper, router], overrides: { [shaper.id]: true, router: true } });
+    const run = await shapeTask(taskInput([repo]), {
+      config, discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+    });
+    assert.equal(h.fake.stats.calls, 1);
+    assert.deepEqual(ids(run), [], "none of the previous account's guidance reaches the launch");
+    assert.doesNotMatch(run.section, /global/);
+    const [record] = records(run);
+    assert.equal(record!.counts.delivered, 0);
+    assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("sign-in to the selector changed")));
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});
+
+test("an uncached call made while a new sign-in is held, and answered after it is released, is not delivered", async () => {
+  const { forgetGuidanceSignInEpochs, holdGuidanceSignInEpoch, releaseGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({}, shaper);
+    const connection = await SIGNED_IN_CONNECTION();
+    const repo = repository();
+    // A new sign-in is completing: the connection has no usable epoch, so the call runs uncached,
+    // under the previous account's still-usable token. The sign-in completes while the call is out.
+    await holdGuidanceSignInEpoch(connection, h.store);
+    const base = h.transports.mcp;
+    const crossing = (async (...args: Parameters<typeof base>) => {
+      const reply = await base(...args);
+      releaseGuidanceSignInEpoch(connection);
+      return reply;
+    }) as typeof base;
+    h.transports = { command: crossing, mcp: crossing, http: crossing, builtin: crossing } as unknown as ShapingTransportCalls;
+    const run = await shapeTask(taskInput([repo]), {
+      config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+    });
+    assert.equal(h.fake.stats.calls, 1, "the call was made, uncached");
+    assert.deepEqual(ids(run), [], "its reply crossed the sign-in change, so none of it is delivered");
+    assert.ok(records(run)[0]!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("sign-in to the selector changed")));
+    assert.equal(readdirSync(h.storeDir).filter((name) => /^[0-9a-f]{64}\.json$/.test(name)).length, 0, "and nothing was cached");
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});

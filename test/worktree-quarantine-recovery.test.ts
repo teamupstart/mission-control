@@ -613,6 +613,7 @@ for (const category of ["state", "transition", null] as const) {
       "Recorded HEAD",
       "Merged into remote default",
       "No active lease",
+      "No hibernated task",
       "Complete release history",
       "Released owner",
       "Process occupancy",

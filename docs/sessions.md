@@ -3264,6 +3264,10 @@ forged browser headers.
 A session that needs this grant can ask for it with the `request_session_control` tool, giving a
 reason. The ask appears as a **Permission** card in the attention inbox,
 showing the session's name and its reason verbatim, with **Decline** and **Accept**.
+Sessions are guided through their operator-input instructions, `request_input`'s tool description,
+and cross-session `403` refusals from `read_sessions`, `control_session`, and workflow tools to
+call `request_session_control` rather than asking through `request_input` (answering a question
+cannot grant access). Copilot and read-only inspection residents stay excluded from this hint.
 
 - **Accept** gives the session exactly the grant the menu above gives, through the same real
   desktop click. A scripted click, a browser dashboard, an agent, Foreman or another session

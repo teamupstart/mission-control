@@ -194,7 +194,7 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
   plan: [PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL, "publish_plan"],
   pipeline: [],
   chat: [PLAN_SCHEDULING_TOOL, "dispatch_task"],
-  resident: ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes"],
+  resident: ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes", "request_session_control"],
 };
 
 /** The Mission MCP tools declared required by one task kind. */

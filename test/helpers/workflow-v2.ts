@@ -97,7 +97,7 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
   const { patchWorkflowPolicy } = await import("../../src/server/workflows/config.ts");
   const { createCheckScheduler } = await import("../../src/server/workflows/checks.ts");
   const { WorkflowCommandManager } = await import("../../src/server/workflows/commands.ts");
-  const { WorkflowStore } = await import("../../src/server/workflows/store.ts");
+  const { createWorkflowLibraryStore } = await import("../../src/server/workflow-engines/catalog.ts");
   const { createReviewResolver } = await import("../../src/server/resolve-review.ts");
   const { submitWork } = await import("../../src/server/workflows-v2/submit.ts");
   const { WorkflowsV2: Engine } = await import("../../src/server/workflows-v2/port.ts");
@@ -115,7 +115,7 @@ export async function createV2Fixture(options: V2FixtureOptions = {}) {
 
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
-  const workflows = new WorkflowStore();
+  const workflows = createWorkflowLibraryStore();
   const library = new WorkflowCommandManager(registry, workflows);
   /** What the Library wouldn't let anyone save, such as a time limit of a second. */
   const tweaks = new Map<WorkflowCheckSlot, Partial<WorkflowCommandView>>();

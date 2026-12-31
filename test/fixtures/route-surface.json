@@ -224,7 +224,8 @@
   "GET /api/workflows/:id/versions": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/workflows/:id/versions/:version": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/workflows/:id/versions/:version/export": "503 {\"error\":\"Workflow manager unavailable\"}",
-  "GET /api/workflows/config": "200 {\"autoTrustRepos\":true,\"checkCommands\":[],\"checkConcurrency\":2,\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
+  "GET /api/workflows/config": "200 {\"autoTrustRepos\":true,\"builtinDefaults\":{\"kinds\":{\"bugfix\":\"builtin-workflow:bug-fix-review\",\"chat\":null,\"document\":\"builtin-workflow:documentation-review\",\"plan\":\"builtin-workflow:plan-validation\",\"scout\":null,\"ship\":\"builtin-workflow:no-mistakes-review\"},\"localPlan\":\"builtin-workflow:local-plan-validation\"},\"checkCommands\":[],\"checkConcurrency\":2,\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
+  "GET /api/workflows/engines": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/workflows/status": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/workflows/test-evidence-audit": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/worktrees": "503 {\"error\":\"worktree operations unavailable\"}",
@@ -457,6 +458,7 @@
   "POST /api/tasks/:id/assign": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"sessionId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/tasks/:id/call-sign/replace": "404 {\"error\":\"no such task\",\"ok\":false}",
   "POST /api/tasks/:id/cancel": "404 {\"error\":\"no such task\",\"ok\":false}",
+  "POST /api/tasks/:id/close-hibernated": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"done\\\",\\n      \\\"cancelled\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"status\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"done\\\\\\\"|\\\\\\\"cancelled\\\\\\\"\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"hibernatedAt\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/tasks/:id/complete": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"outcome\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/tasks/:id/delete-with-source-close": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"operationKey\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/tasks/:id/dispatch": "404 {\"error\":\"no such task\"}",
@@ -558,6 +560,7 @@
   "POST /api/workflows-v2/runs/:id/skip-step": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"requestId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/workflows-v2/runs/:id/stop": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"requestId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/workflows-v2/runs/:id/submit": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"requestId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
+  "POST /api/workflows/:id/copy-to-v2": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflows/:id/delete": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflows/:id/publish": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflows/:id/unarchive": "503 {\"error\":\"Workflow manager unavailable\"}",
@@ -752,6 +755,6 @@
   "PUT /api/voice/speakers/mute": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"sourceKey\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"muted\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received undefined\\\"\\n  }\\n]\"}",
   "PUT /api/workflow-commands/:slot": "503 {\"error\":\"Command catalog unavailable\"}",
   "PUT /api/workflows/:id/round-limit": "503 {\"error\":\"Workflow manager unavailable\"}",
-  "PUT /api/workflows/config": "200 {\"autoTrustRepos\":true,\"checkCommands\":[],\"checkConcurrency\":2,\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
+  "PUT /api/workflows/config": "200 {\"autoTrustRepos\":true,\"builtinDefaults\":{\"kinds\":{\"bugfix\":\"builtin-workflow:bug-fix-review\",\"chat\":null,\"document\":\"builtin-workflow:documentation-review\",\"plan\":\"builtin-workflow:plan-validation\",\"scout\":null,\"ship\":\"builtin-workflow:no-mistakes-review\"},\"localPlan\":\"builtin-workflow:local-plan-validation\"},\"checkCommands\":[],\"checkConcurrency\":2,\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
   "PUT /api/worktrees/config": "503 {\"error\":\"worktree operations unavailable\"}"
 }

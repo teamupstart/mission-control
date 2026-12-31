@@ -139,6 +139,7 @@ import {
   workflowRuntimeFailure,
 } from "./workflows/routes.ts";
 import {
+  registerWorkflowEngineRoutes,
   WorkflowEngineRouter,
   wrapWorkflowManager,
 } from "./workflow-engines/index.ts";
@@ -927,12 +928,15 @@ import type {
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import type { WorkflowCommandMutation } from "./workflows/commands.ts";
 import {
+  builtinWorkflowDefaults,
   getWorkflowPolicy,
   getWorkflowRetentionForSweep,
   legacyWorkflowRetention,
+  offeredWorkflows,
   workflowHistoryMode,
   patchWorkflowPolicy,
   setWorkflowPolicy,
+  v2DefaultRefusal,
 } from "./workflows/config.ts";
 import type { ScheduleService } from "./schedules/manager.ts";
 import type { ResidentManager } from "./residents/manager.ts";
@@ -2923,8 +2927,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     workflows: resolvedWorkflowRouter ?? undefined,
     pause: pauses,
     ensembleMember: (taskId) => Boolean(ensembles?.store.memberForTask(taskId)),
+    cleanupReserved: (taskId) => Boolean(tasks?.taskCleanupIsReserved(taskId)),
   });
-  registerHibernationRoutes(app, hibernation);
+  registerHibernationRoutes(app, hibernation, tasks);
 
   // --- Keep Awake: the idle-sleep inhibitor ---
   //
@@ -2987,7 +2992,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
-    () => workflowsV2 ?? null);
+    () => workflowsV2 ?? null, (sessionId) => residents ? residents.sessionControlMenuScope(sessionId) : "control");
   registerWorkflowV2Routes(app, {
     registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
     authed: (c) => checkToken(c.req.header("x-harness-token")),
@@ -3390,6 +3395,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   const legacyWorkflowConfig = (): WorkflowConfig => ({
     ...getWorkflowPolicy(),
+    builtinDefaults: builtinWorkflowDefaults(),
     retentionMode: workflowHistoryMode(),
     ...(getWorkflowRetentionForSweep() === null && { retentionNeedsRepair: true }),
     checkCommands: legacyCheckCommands(workflowCommandManager()?.list() ?? []),
@@ -3427,7 +3433,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   ) => {
     refuseNewBroadAllowlistEntry(getWorkflowPolicy().repoAllowlist, patch.repoAllowlist);
     if (retentionNeedsConfirmation(patch.retention, confirmation)) throw new InvalidSettingValue(retentionConfirmationError);
-    const error = patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults);
+    const error = v2DefaultRefusal(patch.useV2ByDefault)
+      ?? (patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults));
     if (error) throw new InvalidSettingValue(error);
     return patchWorkflowPolicy(patch);
   };
@@ -3476,7 +3483,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     if (retentionNeedsConfirmation(retention)) return c.json({ error: retentionConfirmationError }, 409);
-    const error = workflowDefaultError(parsed.data.kindWorkflowDefaults);
+    const error = v2DefaultRefusal(parsed.data.useV2ByDefault) ?? workflowDefaultError(parsed.data.kindWorkflowDefaults);
     if (error) return c.json({ error }, 409);
     // ONE transaction over both halves, because the old route's contract is that its body is
     // one object. `checkCommands` belongs to the Command catalog now and everything else to
@@ -3611,8 +3618,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // V1-only workflow definition, evidence, submit, reattach, and run routes.
+  registerWorkflowEngineRoutes(app, workflowManager);
   registerV1WorkflowRoutes(app, {
     workflowManager,
+    workflowRouter,
     queues,
     authorizeSessionControl,
     authorizeWorkflowDecision,
@@ -10666,7 +10675,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const manager = workflowManager();
       const router = workflowRouter();
       return manager
-        ? { list: () => manager.list(), facts: router ? (id) => router.facts(id) : undefined }
+        ? { list: () => offeredWorkflows(manager.list()), facts: router ? (id) => router.facts(id) : undefined }
         : null;
     },
     applyWorkflowPreferences,

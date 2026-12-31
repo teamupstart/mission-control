@@ -183,7 +183,7 @@ import { SessionActionManager } from "./workflows/session-actions.ts";
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import { WorkflowManager } from "./workflows/manager.ts";
 import { LocalPlanPublication } from "./plans/publication.ts";
-import { V1WorkflowEngineAdapter, WorkflowEngineRouter } from "./workflow-engines/index.ts";
+import { createWorkflowLibraryStore, V1WorkflowEngineAdapter, WorkflowEngineRouter } from "./workflow-engines/index.ts";
 import { WorkflowsV2 } from "./workflows-v2/port.ts";
 import { connectCatalogEffects } from "./workflows/catalog-effects.ts";
 import { EnsembleManager } from "./ensembles/manager.ts";
@@ -683,7 +683,7 @@ const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
   unboundWrapup: (session) => workflowRouter.unboundWrapup(session),
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
-const personas = new PersonaManager(registry);
+const personas = new PersonaManager(registry, createWorkflowLibraryStore());
 const modelCatalogs = configureDaemonModelCatalogs(() => personas.refreshExecution());
 // Shares the Persona manager's store handle, so both catalogs and the workflow family are
 // read through one connection and one transaction boundary.

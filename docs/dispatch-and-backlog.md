@@ -439,7 +439,7 @@ answers:
 
 | Row | What a new task of that kind arms |
 | --- | --- |
-| **Built-in default (…)** | The kind's built-in, named in the label: **No-Mistakes Review** for ship, **Bug Fix Review** for bugfix, **Documentation Review** for document, **Plan Validation** for plan, and **None** for scout and chat. A plan pinned to local storage always arms **Local Plan Validation**. Nothing is stored, so a later build that changes a built-in reaches the row. |
+| **Built-in default (…)** | The kind's built-in, named in the label: **No-Mistakes Review** for ship, **Bug Fix Review** for bugfix, **Documentation Review** for document, **Plan Validation** for plan, and **None** for scout and chat. A plan pinned to local storage always arms **Local Plan Validation**. Nothing is stored, so a later build that changes a built-in reaches the row. These are V1's, or V2's once you [made V2 the default](workflows-v2.md#make-v2-the-default). |
 | A published Workflow | That Workflow, for example your own copy of a built-in. Any active published Workflow may be chosen for any kind. |
 | **None** | Nothing runs after the work. |
 
@@ -1068,7 +1068,9 @@ remote-tracking ref update. Timeouts, signals, and ordinary remote refusals stop
 
 A task whose agent you [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) leaves the
 board and waits in a **Hibernated** section above the queued cards, in the Board's Backlog column
-and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not queued work:
+and in the Line's **Backlog** drawer. Each row offers **Resume** (or **Retry**), **Mark done**
+and **Cancel task**. Closing without resuming keeps the conversation record and leaves checkout
+cleanup to you. These rows are not queued work:
 they are never ordered, selected, or taken by the backlog autopilot. The column's count includes
 them, and both the fleet filter and the backlog's own search narrow them like any card.
 

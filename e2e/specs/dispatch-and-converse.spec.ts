@@ -533,7 +533,7 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   await expect(confirmation).toBeVisible();
   await confirmation.getByRole("button", { name: "Run review" }).click();
   const sent = await request;
-  expect(sent.postDataJSON()).toEqual({ requestId: expect.any(String), evidence: [] });
+  expect(sent.postDataJSON()).toEqual({ requestId: expect.any(String), engine: "v1", evidence: [] });
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
     console.log("OBSERVED POST /api/sessions/:id/workflow-review with a requestId");

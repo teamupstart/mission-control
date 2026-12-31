@@ -88,7 +88,8 @@ const { getPipelinesConfig, setPipelinesConfig } = await import("../src/server/p
 const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
 const { voiceStateStore } = await import("../src/server/voice/state.ts");
 const { getTaskSourcesConfig } = await import("../src/server/task-sources/config.ts");
-const { getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { getWorkflowPolicy, patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { WORKFLOWS_V2_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { dispatchSetting } = await import("../src/server/settings-dispatcher.ts");
 const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
@@ -967,6 +968,20 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await call(claude, { ...set, key, value: "$inherit" });
     assert.equal(getWorkflowPolicy().kindWorkflowDefaults.ship, undefined);
     await assertPreference(key, NO_MISTAKES_REVIEW_WORKFLOW_ID);
+  });
+
+  await t.test("V2 becomes the default only while its preview is on, and a refusal stores nothing", async t => {
+    const key = "workflows.useV2ByDefault";
+    const preview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: WORKFLOWS_V2_FLAG_ID, enabled });
+    t.after(() => { patchWorkflowPolicy({ useV2ByDefault: false }); preview(false); });
+    preview(false);
+    await call(claude, { ...set, key, value: true }, "invalid_value");
+    assert.equal(getWorkflowPolicy().useV2ByDefault, undefined);
+    // Turning the preview on afterwards finds no choice waiting: the second step is still to take.
+    preview(true);
+    await assertPreference(key, false);
+    await setPreference(key, true);
+    assert.equal(getWorkflowPolicy().useV2ByDefault, true);
   });
 
   await t.test("plan workflow defaults report the validator for local plan storage", async t => {

@@ -261,7 +261,8 @@ The manual **Run No-Mistakes Review** button on the **Ship it?** card follows th
 workflow path. It reuses the active built-in binding when one exists, creates a manual
 built-in binding for an unbound conversation, and refuses to replace a different workflow.
 The review starts in **Live** only when Workflows Live authorizes the repository; otherwise
-it starts in **Preview**.
+it starts in **Preview**. Once you [made V2 the default](workflows-v2.md#make-v2-the-default), an
+unbound conversation gets the V2 review instead, which takes no images.
 
 **Foreman verification is evidence-only by design.** It reads the diff and the transcript and
 does not run tests. Its job is the narrower question: *was the thing you asked for actually

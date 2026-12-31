@@ -86,8 +86,9 @@ export function judgePrompt(input: PromptInput, halved = 0): { text: string; lef
       evidenceLabel: "text from the session, the evidence, the Commands and the repository",
     }),
     `This is round ${input.round}. Every change you ask for goes back to the session, and the work is reviewed again after it. Ask only for changes the work needs to meet the request and your guidance. Say exactly what is wrong and what would settle it.`,
+    "Your guidance decides what fails the work. When you find something it fails work for, send the work back, however small the repair is. Never pass the work and only mention such a problem in your summary.",
     "Nothing else checks the evidence. If something the request needs isn't shown to work, ask for that proof and say what would show it. Don't ask for proof of something the diff already settles.",
-    "Work that belongs to a later step, such as opening the pull request or its checks, isn't missing yet.",
+    "Work that belongs to a later step, such as opening the pull request or its checks, isn't missing yet. A test or check that is known to fail on this work is a problem now, wherever it ran.",
     "Never fail the work because you couldn't read something here. Say so in your summary instead.",
     ...(opens ? [
       "You may also read files in the folders named below. They are the session's own checkout, which can already be ahead of the copy you are reviewing. Where they differ, the copy counts. Never open anything outside those folders.",

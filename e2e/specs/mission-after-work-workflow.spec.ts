@@ -199,7 +199,7 @@ test("a Workflow that doesn't exist is refused beside After work, and the missio
     return body?.includes(workflowId) ? route.continue({ postData: body.replaceAll(workflowId, "v2-gone") }) : route.continue();
   });
   await dashboard.getByRole("button", { name: "Save & enable" }).click();
-  const refusal = dashboard.getByText("There is no workflow with this id. Choose one from the Library, or None.");
+  const refusal = dashboard.getByText("There is no workflow with this id. Choose one from the Library, or None.", { exact: true });
   await expect(refusal).toBeVisible();
   await shoot(dashboard, "04-unknown-workflow", refusal);
   expect(await storedWorkflowId(daemon, mission.id)).toBe(null);

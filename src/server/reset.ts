@@ -5,6 +5,7 @@ import type { ResetResult, Session } from "@shared/types.ts";
 import { resetToOrigin, withPaneLockWait, type DriverClear, type PaneLockToken } from "./actions.ts";
 import type { Registry } from "./registry.ts";
 import { noteKeyFor } from "./registry.ts";
+import { hibernatedCheckoutResetRefusal, hibernatedTaskOwningAny } from "./hibernation/worktree-guard.ts";
 
 /**
  * The one thing a reset needs from the SDK supervisor - structural, so a test satisfies it
@@ -80,6 +81,15 @@ export async function resetSession(
 ): Promise<ResetResult> {
   const transferBlock = transferHold(session);
   if (transferBlock) return { ok: false, error: transferBlock, root: session.cwd, cleared: false, detached: false };
+  const hibernatedBlocker = () => {
+    const owner = hibernatedTaskOwningAny({
+      taskId: session.task?.id ?? null,
+      paths: [session.cwd, session.gitRoot, session.workspaceRoot],
+    });
+    return owner ? hibernatedCheckoutResetRefusal(owner) : null;
+  };
+  const initialHibernated = hibernatedBlocker();
+  if (initialHibernated) return { ok: false, error: initialHibernated, root: session.cwd, cleared: false, detached: false };
   const workflowBlock = registry.workflowResetBlocker(noteKeyFor(session));
   if (workflowBlock) return { ok: false, error: workflowBlock, root: session.cwd, cleared: false, detached: false };
   if (session.pause && pause) {
@@ -100,6 +110,8 @@ export async function resetSession(
       ? await pendingTurns.invalidateForReset(session.id)
       : [];
     return await withPaneLockWait(session, async (lockOwner) => {
+      const hibernatedNow = hibernatedBlocker();
+      if (hibernatedNow) return { ok: false, error: hibernatedNow, root: session.cwd, cleared: false, detached: false };
       const blocker = registry.workflowResetBlocker(noteKeyFor(session));
       if (blocker) return { ok: false, error: blocker, root: session.cwd, cleared: false, detached: false };
       const r = reset

@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 import { CHECK_WORKTREES_DIR, WORKTREES_DIR } from "../config.ts";
+import { taskOwnedCheckoutPaths } from "../hibernation/worktree-guard.ts";
 import { CheckLeaseStore } from "../workflows/check-lease.ts";
 import { gitInfo, worktreeRepositoryIdentity } from "../util/git.ts";
 import { canonicalWorktreePath } from "./path.ts";
@@ -35,6 +36,9 @@ export async function disposableWorktreeCensus(tasks: readonly Task[]) {
   for (const task of tasks) {
     for (const ref of taskRepoRefs(task)) {
       if (ref.worktreePath) ownership.set(canonicalWorktreePath(ref.worktreePath), { taskId: task.id, repoRoot: ref.repoRoot });
+    }
+    for (const ownedPath of taskOwnedCheckoutPaths(task)) {
+      if (!ownership.has(ownedPath)) ownership.set(ownedPath, { taskId: task.id, repoRoot: task.repoRoot });
     }
   }
   const [tasksRoot, checksRoot] = await Promise.all([readRoot(WORKTREES_DIR), readRoot(CHECK_WORKTREES_DIR)]);

@@ -1,4 +1,5 @@
 import { liveRun, LiveRunDraining } from "./live-run.ts";
+import { hibernatedTaskOwningAny, hibernatedWorktreeRefusal } from "./hibernation/worktree-guard.ts";
 import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { connectFactoryDispatch } from "./harness/factory.ts";
 import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
@@ -3825,6 +3826,15 @@ export async function teardownWorktree(
       position: index + 1,
     })),
   ] : [];
+  const checkHibernated = () => {
+    const owner = hibernatedTaskOwningAny({
+      taskId,
+      paths: trees.map((tree) => tree.worktreePath),
+      allowHibernatedTaskId: extensions.allowHibernatedTaskId,
+    });
+    if (owner) throw new Error(hibernatedWorktreeRefusal(owner));
+  };
+  checkHibernated();
   // A repository-free resident can still own a terminal home.
   if (task.homeName) {
     // A newly unsafe tree keeps the home as well as the checkout. Check the whole
@@ -3865,6 +3875,7 @@ export async function teardownWorktree(
       throw new Error("task repository ownership changed before cleanup");
     }
   }
+  checkHibernated();
   const failures: string[] = [];
   const reclaimed: string[] = [];
   for (const tree of trees) {
@@ -3912,6 +3923,11 @@ export interface TeardownExtensions {
    * the move, so a process or a change arriving meanwhile refuses it.
    */
   holdCheckout?: (path: string, repoRoot: string, beforeMove: () => Promise<string | null>) => Promise<void>;
+  /**
+   * Explicit operator cancel or delete of one specific hibernated task may authorize tearing down
+   * that exact task's own worktrees; any other hibernated owner is still refused.
+   */
+  allowHibernatedTaskId?: string;
 }
 
 /**
@@ -4022,6 +4038,17 @@ async function teardownOneWorktree(
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
+  const hibernatedBlocker = (): string | null => {
+    const owner = hibernatedTaskOwningAny({
+      taskId: task.taskId,
+      leaseId: task.worktreeLeaseId,
+      paths: [worktreePath],
+      allowHibernatedTaskId: extensions.allowHibernatedTaskId,
+    });
+    return owner ? hibernatedWorktreeRefusal(owner) : null;
+  };
+  const initialHibernated = hibernatedBlocker();
+  if (initialHibernated) throw new Error(initialHibernated);
   const sweep = beforeReturn && task.provider === "git" ? extensions.disposableIgnored?.(worktreePath) : undefined;
   const blocked = await (sweep ? sweep.guard() : beforeReturn?.(worktreePath));
   if (blocked) throw new Error(blocked);
@@ -4054,6 +4081,7 @@ async function teardownOneWorktree(
     const { beforeLeaseCleanup } = extensions;
     const released = await manager.release(lookup.lease, {
       ownerAuthorized: true,
+      allowHibernatedTaskId: extensions.allowHibernatedTaskId,
       retainedUnder: extensions.retainedUnder?.get(worktreePath),
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
       beforeLeaseCleanup: beforeLeaseCleanup && (() => beforeLeaseCleanup(worktreePath)),
@@ -4075,7 +4103,9 @@ async function teardownOneWorktree(
       position: task.position,
       path: worktreePath,
       leaseId: task.worktreeLeaseId,
-    }, beforeReturn ? () => beforeReturn(worktreePath) : undefined);
+    }, beforeReturn ? () => beforeReturn(worktreePath) : undefined, {
+      allowHibernatedTaskId: extensions.allowHibernatedTaskId,
+    });
     if (returned.outcome !== "returned") {
       throw new Error(
         `legacy Treehouse cleanup refused for ${task.repoRoot} at ${worktreePath} ` +
@@ -4085,11 +4115,13 @@ async function teardownOneWorktree(
     return;
   }
   if (beforeReturn && extensions.holdCheckout) {
-    await extensions.holdCheckout(worktreePath, task.repoRoot, () => beforeReturn(worktreePath));
+    await extensions.holdCheckout(worktreePath, task.repoRoot, async () => hibernatedBlocker() ?? await beforeReturn(worktreePath));
     if (!(await pathAbsent(worktreePath))) throw new Error("the checkout's move to the holding area could not be verified");
     manager?.reportCheckoutChange(worktreePath, "removed");
     return;
   }
+  const finalHibernated = hibernatedBlocker();
+  if (finalHibernated) throw new Error(finalHibernated);
   const removeOptions = beforeReturn ? ["--"] : ["--force"];
   const removed = await run("git", ["-C", task.repoRoot, "worktree", "remove", ...removeOptions, worktreePath], {
     env: beforeReturn ? isolatedGitEnvironment() : undefined,

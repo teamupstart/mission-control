@@ -93,7 +93,11 @@ export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episode
     if (!active || active === document.body) cards.current.get(focusTo.id)?.querySelector<HTMLElement>(focusTo.selector)?.focus();
     setFocusTo(null);
   }, [focusTo]);
-  if (!episodes.length && !readError) return null;
+  const visibleEpisodes = episodes.filter((e) => {
+    const task = e.taskId ? tasks.find((t) => t.id === e.taskId) : undefined;
+    return task?.status !== "hibernated";
+  });
+  if (!visibleEpisodes.length && !readError) return null;
   const FOOT = ":scope > .mh-acts button:not(:disabled)";
   function setError(episodeId: string, message: string | null) {
     setErrors(({ [episodeId]: _, ...rest }) => message === null ? rest : { ...rest, [episodeId]: message });
@@ -109,9 +113,9 @@ export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episode
   }
   return <section className="board-col tone-attention mh-col" aria-label="Managed session history">
     <header className="board-col-head"><span className="board-swatch" aria-hidden="true" /><h2>Session history</h2>
-      <span className="board-col-n">{episodes.length}</span></header>
+      <span className="board-col-n">{visibleEpisodes.length}</span></header>
     {readError && <p className="mh-banner" role="alert"><i aria-hidden="true" />{readError}</p>}
-    <div className="board-col-body">{episodes.map(e => {
+    <div className="board-col-body">{visibleEpisodes.map(e => {
       const task = tasks.find(t => t.id === e.taskId);
       const blocked = tasks.filter(t => t.dependencies.some(d => d.type === "task" && d.taskId === e.taskId && d.satisfiedAt === null)).length;
       const state = episodeState(e);

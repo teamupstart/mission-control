@@ -11,6 +11,33 @@ export function builtinWorkflowId(slug: string): string {
   return `${BUILTIN_WORKFLOW_ID_PREFIX}${slug}`;
 }
 
+/**
+ * The same six workflows for the second engine (`docs/workflows-v2.md`). The prefix alone says
+ * which engine runs one, so an id never needs a catalog to be routed.
+ */
+export const BUILTIN_WORKFLOW_V2_ID_PREFIX = "builtin-workflow-v2:";
+
+export function builtinWorkflowV2Id(slug: string): string {
+  return `${BUILTIN_WORKFLOW_V2_ID_PREFIX}${slug}`;
+}
+
+/** Whether an id names a workflow that ships with Mission Control, for either engine. */
+export function isBuiltinWorkflowId(workflowId: string): boolean {
+  return workflowId.startsWith(BUILTIN_WORKFLOW_ID_PREFIX) || workflowId.startsWith(BUILTIN_WORKFLOW_V2_ID_PREFIX);
+}
+
+/** The V2 built-in with the same name as a V1 one, or null for any other id. */
+export function v2TwinOf(workflowId: string): string | null {
+  return workflowId.startsWith(BUILTIN_WORKFLOW_ID_PREFIX)
+    ? builtinWorkflowV2Id(workflowId.slice(BUILTIN_WORKFLOW_ID_PREFIX.length)) : null;
+}
+
+/** The V1 built-in with the same name as a V2 one, or null for any other id. */
+export function v1TwinOf(workflowId: string): string | null {
+  return workflowId.startsWith(BUILTIN_WORKFLOW_V2_ID_PREFIX)
+    ? builtinWorkflowId(workflowId.slice(BUILTIN_WORKFLOW_V2_ID_PREFIX.length)) : null;
+}
+
 /** The synthetic version id a binding or run stores. Append-only, per version. */
 export function builtinWorkflowVersionId(slug: string, version: number): string {
   return `${builtinWorkflowId(slug)}@${version}`;
@@ -31,9 +58,10 @@ export function builtinWorkflowVersionId(slug: string, version: number): string 
 export function parseBuiltinWorkflowVersionId(
   versionId: string,
 ): { workflowId: string; version: number } | null {
-  if (!versionId.startsWith(BUILTIN_WORKFLOW_ID_PREFIX)) return null;
+  const prefix = [BUILTIN_WORKFLOW_ID_PREFIX, BUILTIN_WORKFLOW_V2_ID_PREFIX].find((known) => versionId.startsWith(known));
+  if (!prefix) return null;
   const at = versionId.lastIndexOf("@");
-  if (at <= BUILTIN_WORKFLOW_ID_PREFIX.length) return null;
+  if (at <= prefix.length) return null;
   const version = Number(versionId.slice(at + 1));
   if (!Number.isInteger(version) || version < 1) return null;
   return { workflowId: versionId.slice(0, at), version };

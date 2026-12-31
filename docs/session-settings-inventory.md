@@ -143,6 +143,8 @@ follow the dashboard's feature and build gates.
 | `foreman-episodes` | 3 | Status | Foreman decision history |
 | `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
+| `workflow-default-engine` | 2 | Read/write | Workflow policy `useV2ByDefault`, stored only once chosen. Refused as `true` while `workflows-v2` is off, and without effect then. The flag itself is operator only |
+| `workflow-v2-next-to-v1` | 3 | Status | Run history of both workflow engines, shown while `workflows-v2` is on |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
 | `workflow-check-concurrency` | 2 | Read/write | Workflow policy `checkConcurrency` (1 to 16, default 2). It applies to a running daemon within a second and never stops a check already running. |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |

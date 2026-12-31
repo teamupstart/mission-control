@@ -16,6 +16,7 @@ import { versionSupportsWorkflowEvidence, type WorkflowManager } from "../workfl
 import { PullRequestPublicationError } from "../workflows/pull-request-writing.ts";
 import { reviewerRowsFor, runChecksFor } from "../workflows/round-rows.ts";
 import { WorkflowStore } from "../workflows/store.ts";
+import { createWorkflowLibraryStore } from "./catalog.ts";
 import {
   decodeV1PinnedBindings,
   encodeV1PinnedBinding,
@@ -501,8 +502,8 @@ export function localPlanStoreForConversation(noteKey: string): LocalPlanValidat
   return workflowOwnerEngine(noteKey) === "v1" ? new WorkflowStore() : null;
 }
 
-/** DB-backed definitions for a local plan's workflow. Both engines keep them in the same tables. */
+/** DB-backed definitions for a local plan's workflow, of either engine, with what ships for both. */
 export function localPlanStoreForWorkflow(workflowId: string): LocalPlanDefinitions | null {
-  const store = new WorkflowStore();
+  const store = createWorkflowLibraryStore();
   return store.getWorkflow(workflowId) ? store : null;
 }

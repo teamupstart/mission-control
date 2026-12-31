@@ -164,7 +164,7 @@ function catalogs(store: WorkflowStore): WorkflowDraftCatalogs & { personas: Per
 }
 
 /** The check slots this build offers. Local Inspector is hidden while its flag is off. */
-function offeredSlots(): WorkflowWarningInputs["offeredSlots"] {
+export function offeredSlots(): NonNullable<WorkflowWarningInputs["offeredSlots"]> {
   const inspectorOffered = featureEnabled(LOCAL_INSPECTOR_FLAG_ID);
   return WORKFLOW_CHECK_SLOTS.filter((slot) => slot !== "inspector" || inspectorOffered);
 }

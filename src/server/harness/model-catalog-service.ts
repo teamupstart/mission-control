@@ -104,6 +104,11 @@ export class HarnessModelCatalogService {
     await this.readOne("codex", false);
   }
 
+  /** Resolve these providers' lists, so what follows can compare a model with them. */
+  async ensureCatalogs(agents: readonly AgentType[]): Promise<void> {
+    await Promise.all(agents.map((agent) => this.readOne(agent, false)));
+  }
+
   async getCatalogs(options: { refresh?: boolean } = {}): Promise<HarnessModelCatalogs> {
     const refresh = options.refresh === true;
     const entries = await Promise.all(
@@ -264,4 +269,8 @@ export function daemonProviderModelIds(): ProviderModelCatalogIds | undefined {
 
 export function ensureProviderModelCatalog(runner: LlmRunnerId): Promise<void> | undefined {
   return runner === "codex" ? daemonCatalogs?.ensureCodexCatalog() : undefined;
+}
+
+export async function ensureProviderModelCatalogs(runners: readonly LlmRunnerId[]): Promise<void> {
+  await daemonCatalogs?.ensureCatalogs(runners);
 }

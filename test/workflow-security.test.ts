@@ -54,6 +54,7 @@ test("workflow routes keep all mutations schema-parsed and exports explicitly re
   const routes = [
     readFileSync(new URL("../src/server/routes.ts", import.meta.url), "utf8"),
     readFileSync(new URL("../src/server/workflows/routes.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/server/workflows-v2/share-routes.ts", import.meta.url), "utf8"),
   ].join("\n");
   const mutationBlocks = [...routes.matchAll(
     /app\.(?:post|put|patch|delete)\("\/api\/(?:workflows|workflow-runs|workflow-deliveries)[\s\S]*?\n  \}\);/g,

@@ -63,6 +63,8 @@ export const OVERLAY_IDS = {
   // Asks which engine a new workflow runs on, before it is made.
   workflowEngine: "workflow-engine",
   workflowV2Rounds: "workflow-v2-rounds",
+  workflowExport: "workflow-export",
+  workflowImport: "workflow-import",
   palette: "palette",
   recurringMissions: "recurring-missions",
   personaDirective: "persona-directive",

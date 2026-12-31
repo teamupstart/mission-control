@@ -103,8 +103,10 @@ export const command: CommandSpec = {
     try {
       return await (action === "check" ? check : add)(io, path, flags.has("json"));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      io.stderr(`mctl plugin: ${message}${action === "check" || error instanceof DaemonAnswerError ? "" : " (is the Mission Control daemon running?)"}\n`);
+      const reason = error instanceof Error ? error.message : String(error);
+      const message = `${reason}${action === "check" || error instanceof DaemonAnswerError ? "" : " (is the Mission Control daemon running?)"}`;
+      if (flags.has("json")) io.stdout(`${JSON.stringify({ ok: false, problems: [message], ...(action === "check" ? { notes: [] } : {}) })}\n`);
+      else io.stderr(`mctl plugin: ${message}\n`);
       return 1;
     }
   },

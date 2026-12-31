@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { UI_PLUGIN_DESKTOP_REQUIRED, UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_SERVICE_APPROVAL, type UiPluginVersionView, type UiPluginView } from "../src/shared/ui-plugins.ts";
+import { UI_PLUGIN_DESKTOP_REQUIRED, UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_SERVICE_APPROVAL, UI_PLUGIN_UNCHECKED, type UiPluginVersionView, type UiPluginView } from "../src/shared/ui-plugins.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
 import { PluginApprovalWindow, PluginRow, PluginsPanel } from "../src/web/components/PluginsPanel.tsx";
 import { NO_UI_PLUGINS, uiPluginsAfter } from "../src/web/lib/ui-plugins.ts";
@@ -24,8 +24,8 @@ const plugin = (over: Partial<UiPluginView> = {}): UiPluginView => ({
 const text = (html: string) => html.replace(/<span class="sr-only[\s\S]*?<\/span>/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&gt;/g, ">").replace(/\s+/g, " ");
 
 const approval = (over: Partial<Parameters<typeof PluginApprovalWindow>[0]> = {}) => renderToStaticMarkup(withOverlayHost(createElement(PluginApprovalWindow, {
-  plugin: plugin(), version: version(), stale: false, canApprove: true, channel: "app", busy: false, error: null,
-  onApprove() {}, onReread() {}, onClose() {}, ...over,
+  plugin: plugin(), version: version(), stale: false, canApprove: true, channel: "app", readError: null, busy: false, error: null,
+  onApprove() {}, onReread() {}, onRetry() {}, onClose() {}, ...over,
 })));
 const approveButton = (html: string) => /<button[^>]*>Approve<\/button>/.exec(html)?.[0] ?? null;
 
@@ -53,6 +53,9 @@ test("Approve is absent where a click cannot be proved, and off while it would n
   assert.match(approveButton(stale)!, /disabled/);
   assert.match(text(stale), /changed since you opened this window\. Read the new version/);
   assert.match(approveButton(approval({ channel: null }))!, /disabled/, "until the daemon has answered");
+  const unread = approval({ channel: null, readError: "Mission Control could not check your plugins. No answer." });
+  assert.equal(approveButton(unread), null);
+  assert.match(text(unread), /could not check your plugins\. No answer\..*Try again/);
   assert.match(text(approval({ plugin: plugin({ current: version({ approvedAt: 2 }, "0.9.0") }) })), /It replaces Acme Board 0\.9\.0/);
 });
 
@@ -71,6 +74,9 @@ test("a row offers what its state allows", () => {
   const damaged = text(row(plugin({ waiting: null, current: approved, problem: UI_PLUGIN_FILES_CHANGED })));
   assert.match(damaged, /Not running/);
   assert.match(damaged, /These files are not the ones you approved\. Add the plugin again to repair it\./);
+  const unchecked = text(row(plugin({ waiting: null, current: approved, problem: UI_PLUGIN_UNCHECKED })));
+  assert.match(unchecked, /Not running.*has not checked these files yet\./);
+  assert.doesNotMatch(unchecked, /repair/);
 });
 
 test("the panel says that nothing runs yet, and how to add the first plugin", () => {

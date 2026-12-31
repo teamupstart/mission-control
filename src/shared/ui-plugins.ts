@@ -60,6 +60,8 @@ export const ApproveUiPluginSchema = z.strictObject({
 });
 export const SetUiPluginEnabledSchema = z.strictObject({ enabled: z.boolean() });
 
+/** Shown from the moment plugins turn on until an approved copy has been read. */
+export const UI_PLUGIN_UNCHECKED = "Mission Control has not checked these files yet.";
 /** Shown when the files kept for an approved version are missing or different. */
 export const UI_PLUGIN_FILES_CHANGED = "These files are not the ones you approved.";
 export const UI_PLUGIN_DESKTOP_REQUIRED = "Open the desktop app to approve this plugin.";

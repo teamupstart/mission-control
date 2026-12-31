@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describeParts, readManifest, type PluginManifest } from "@shared/plugin-api/v1/manifest.ts";
 import {
-  UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_LIMIT,
+  UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_LIMIT, UI_PLUGIN_UNCHECKED,
   type UiPluginSource, type UiPluginVersionView, type UiPluginView,
 } from "@shared/ui-plugins.ts";
 import { UI_PLUGINS_DIR } from "../config.ts";
@@ -59,8 +59,8 @@ const conflict = (problem: string): UiPluginRefusal => ({ ok: false, status: 409
 export class UiPluginStore {
   private readonly contents = new Map<string, CopyContents>();
   private readonly checks = new Map<string, PluginCopyCheck>();
-  /** Fingerprints of approved copies whose files were found missing or different. */
-  private readonly changed = new Set<string>();
+  /** Whether each approved copy was exact when last checked. Absent until it is checked. */
+  private readonly checked = new Map<string, boolean>();
   private readonly listeners = new Set<() => void>();
   /** Changes run one at a time, so a copy is never deleted while another change relies on it. */
   private work: Promise<unknown> = Promise.resolve();
@@ -78,10 +78,15 @@ export class UiPluginStore {
     return () => { this.listeners.delete(listener); };
   }
 
-  /** Check every approved copy and clear away what no version names. Called when plugins turn on. */
+  /**
+   * Check every approved copy and clear away what no version names. Called when plugins turn on.
+   * From this call until its check ends, `list` says a copy is unchecked: its files may have
+   * changed while plugins were off.
+   */
   start(): Promise<void> {
+    this.checks.clear();
+    this.checked.clear();
     return this.serially(async () => {
-      this.checks.clear();
       await this.checkCurrent();
       await this.tidy();
       this.announce();
@@ -169,7 +174,7 @@ export class UiPluginStore {
       const check = new PluginCopyCheck(join(this.dir, fingerprint), contents.files);
       if (!await check.exact()) return conflict("The files Mission Control copied have changed. Add the plugin again.");
       this.checks.set(fingerprint, check);
-      this.changed.delete(fingerprint);
+      this.checked.set(fingerprint, true);
       const now = this.now();
       inTransaction(() => {
         this.db.prepare("DELETE FROM ui_plugin_versions WHERE plugin_id = ? AND status = 'previous'").run(id);
@@ -270,8 +275,9 @@ export class UiPluginStore {
     const [current, waiting, previous] = [version("current"), version("waiting"), version("previous")];
     const problem = !current ? null
       : !current.manifest ? this.read(plugin.id, "current", current.fingerprint).problems.join(" ")
-      : this.changed.has(current.fingerprint) ? UI_PLUGIN_FILES_CHANGED
-      : null;
+      : !this.checked.has(current.fingerprint) ? UI_PLUGIN_UNCHECKED
+      : this.checked.get(current.fingerprint) ? null
+      : UI_PLUGIN_FILES_CHANGED;
     return {
       id: plugin.id,
       name: (current ?? waiting)?.manifest?.displayName ?? source.path,
@@ -292,9 +298,8 @@ export class UiPluginStore {
 
   /** Remember what a check found. True when that is news. */
   private noteCheck(fingerprint: string, exact: boolean): boolean {
-    if (exact) return this.changed.delete(fingerprint);
-    if (this.changed.has(fingerprint)) return false;
-    this.changed.add(fingerprint);
+    if (this.checked.get(fingerprint) === exact) return false;
+    this.checked.set(fingerprint, exact);
     return true;
   }
 
@@ -311,8 +316,7 @@ export class UiPluginStore {
   private async tidy(): Promise<void> {
     const keep = new Set((this.db.prepare("SELECT DISTINCT fingerprint FROM ui_plugin_versions").all() as Array<{ fingerprint: string }>)
       .map((row) => row.fingerprint));
-    for (const known of [this.contents, this.checks]) for (const fingerprint of known.keys()) if (!keep.has(fingerprint)) known.delete(fingerprint);
-    for (const fingerprint of this.changed) if (!keep.has(fingerprint)) this.changed.delete(fingerprint);
+    for (const known of [this.contents, this.checks, this.checked]) for (const fingerprint of known.keys()) if (!keep.has(fingerprint)) known.delete(fingerprint);
     // The rows are already right. A copy that cannot be deleted now is tried again next time.
     await deleteOtherCopies(this.dir, keep).catch((error: unknown) => {
       console.warn(`[plugins] could not delete an unused copy: ${error instanceof Error ? error.message : String(error)}`);

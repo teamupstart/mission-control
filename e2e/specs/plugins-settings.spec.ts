@@ -171,6 +171,75 @@ test("a plugin an agent adds appears at once, and an approved copy that changes 
   await expect(dashboard.getByRole("alert")).toContainText("may need a newer Mission Control");
 });
 
+test("a late approval answers only the window that asked, and a failed read says so and can be retried", async ({ dashboard, daemon }) => {
+  // A plain page that looks like the desktop app. The daemon's answers are held here, so the
+  // operator can move on to another plugin before the first one is answered.
+  await dashboard.addInitScript(() => {
+    Object.defineProperty(window, "missionDesktop", { configurable: true, value: {
+      onOpenSettings: () => () => undefined,
+      claimSessionControlAuthorization: () => "e2e-capability",
+      authorizePluginApproval: () => true,
+    } });
+  });
+  let readable = false;
+  await dashboard.route("**/api/plugins", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    if (!readable) return route.fulfill({ status: 500, json: { error: "The disk is busy." } });
+    const response = await route.fetch();
+    return route.fulfill({ response, json: { ...(await response.json()), approval: "app" } });
+  });
+  let answer: (status: number, body: object) => void = () => {};
+  await dashboard.route("**/api/plugins/*/approve", async (route) => {
+    const [status, json] = await new Promise<[number, object]>((resolve) => { answer = (...reply) => resolve(reply); });
+    await route.fulfill({ status, json });
+  });
+  await dashboard.reload();
+  await setPlugins(daemon, true);
+  await openPlugins(dashboard);
+  await expect(dashboard.getByRole("alert")).toContainText("Mission Control could not check your plugins. The disk is busy.");
+
+  await addFolder(dashboard, sampleFolder(daemon));
+  const first = dashboard.getByRole("dialog", { name: "Approve Acme Board 1.0.0?" });
+  await expect(first.getByText("Mission Control could not check your plugins. The disk is busy.")).toBeVisible();
+  await expect(first.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expectContentClearsBorder(first);
+  await evidence(dashboard, "read-failed");
+  readable = true;
+  await first.getByRole("button", { name: "Try again" }).click();
+  await expect(first.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
+  await expect(dashboard.getByRole("alert")).toHaveCount(0);
+  await first.getByRole("button", { name: "Not now" }).click();
+
+  const other = sampleFolder(daemon, "other-board");
+  editManifest(other, '"displayName": "Acme Board"', '"displayName": "Other Board"');
+  await addFolder(dashboard, other);
+  const second = dashboard.getByRole("dialog", { name: "Approve Other Board 1.0.0?" });
+  await second.getByRole("button", { name: "Not now" }).click();
+  const row = (name: string) => dashboard.getByRole("listitem", { name });
+  const approveThenMoveOn = async () => {
+    await row("Acme Board").getByRole("button", { name: "Review" }).click();
+    const asked = dashboard.waitForRequest((request) => request.url().endsWith("/approve"));
+    await first.getByRole("button", { name: "Approve", exact: true }).click();
+    await asked;
+    await first.getByRole("button", { name: "Not now" }).click();
+    await row("Other Board").getByRole("button", { name: "Review" }).click();
+    await expect(second).toBeVisible();
+  };
+
+  await approveThenMoveOn();
+  answer(409, { error: "The first plugin was refused." });
+  await expect(row("Acme Board").getByText("The first plugin was refused.")).toBeAttached();
+  await expect(second.getByRole("alert")).toHaveCount(0);
+  await second.getByRole("button", { name: "Not now" }).click();
+
+  await approveThenMoveOn();
+  const answered = dashboard.waitForResponse((response) => response.url().endsWith("/approve"));
+  answer(200, { plugin: {} });
+  await answered;
+  await expect(row("Acme Board").getByRole("button", { name: "Remove", includeHidden: true })).toBeEnabled();
+  await expect(second).toBeVisible();
+});
+
 test("a click in the desktop app approves exactly the copy its window shows", async ({ daemon, browser }) => {
   test.skip(process.platform !== "darwin", "the sandboxed desktop fixture requires macOS");
   await setPlugins(daemon, true);

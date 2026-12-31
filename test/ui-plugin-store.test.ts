@@ -3,7 +3,7 @@ import { chmodSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSy
 import { join } from "node:path";
 import test, { after, beforeEach } from "node:test";
 import { PLUGIN_SECTION } from "../src/shared/plugin-api/v1/manifest.ts";
-import { UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_LIMIT } from "../src/shared/ui-plugins.ts";
+import { UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_LIMIT, UI_PLUGIN_UNCHECKED } from "../src/shared/ui-plugins.ts";
 import { pluginManifestText, writeFiles, writePluginFolder } from "./helpers/ui-plugin-folder.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -137,7 +137,14 @@ test("changing one byte of an approved copy stops it, and adding it again repair
 
   // A daemon that starts with a damaged copy finds it before anything asks to run it.
   const restarted = new UiPluginStore();
-  await restarted.start();
+  const starting = restarted.start();
+  assert.equal(restarted.get(plugin.id)?.problem, UI_PLUGIN_UNCHECKED, "never shown as fine before it is checked");
+  await starting;
+  // A check that cannot finish leaves it unchecked, never fine.
+  const failing = new UiPluginStore();
+  Object.assign(failing, { checkCurrent: async () => { throw new Error("no disk"); } });
+  await assert.rejects(failing.start(), /no disk/);
+  assert.equal(failing.get(plugin.id)?.problem, UI_PLUGIN_UNCHECKED);
   assert.equal(restarted.get(plugin.id)?.problem, UI_PLUGIN_FILES_CHANGED);
 
   const again = await store.add(root);

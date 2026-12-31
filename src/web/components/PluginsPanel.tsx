@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  UI_PLUGIN_DESKTOP_REQUIRED, UI_PLUGIN_SERVICE_APPROVAL,
+  UI_PLUGIN_DESKTOP_REQUIRED, UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_SERVICE_APPROVAL,
   type UiPluginApprovalChannel, type UiPluginVersionView, type UiPluginView,
 } from "@shared/ui-plugins.ts";
 import { api } from "../lib/api.ts";
@@ -26,7 +26,7 @@ const focusTitle = (heading: HTMLElement | null): void => heading?.focus({ preve
 
 /** What the operator reads before approving. It stays on the copy it opened with. */
 export function PluginApprovalWindow({
-  plugin, version, stale, canApprove, channel, busy, error, onApprove, onReread, onClose,
+  plugin, version, stale, canApprove, channel, readError, busy, error, onApprove, onReread, onRetry, onClose,
 }: {
   plugin: UiPluginView;
   version: UiPluginVersionView;
@@ -36,14 +36,17 @@ export function PluginApprovalWindow({
   canApprove: boolean;
   /** Null until the daemon has said how it takes an approval. */
   channel: UiPluginApprovalChannel | null;
+  /** Why the daemon has not said, when asking it failed. */
+  readError: string | null;
   busy: boolean;
   error: string | null;
   onApprove: () => void;
   onReread: () => void;
+  onRetry: () => void;
   onClose: () => void;
 }): React.JSX.Element {
   const title = `Approve ${titled(version, plugin.name)}?`;
-  const blocked = channel === "none" ? UI_PLUGIN_SERVICE_APPROVAL : !canApprove ? UI_PLUGIN_DESKTOP_REQUIRED : null;
+  const blocked = channel === "none" ? UI_PLUGIN_SERVICE_APPROVAL : !canApprove ? UI_PLUGIN_DESKTOP_REQUIRED : readError;
   return (
     <Overlay id={OVERLAY_IDS.pluginApproval} className="modal plugin-approval" role="dialog" ariaLabel={title} ariaModal onClose={onClose}>
       <header className="modal-head">
@@ -78,6 +81,7 @@ export function PluginApprovalWindow({
         <Tooltip label="Close without approving. The plugin stays in this list">
           <button type="button" className="btn btn-ghost" onClick={onClose}>Not now</button>
         </Tooltip>
+        {blocked && blocked === readError && <RetryRead onRetry={onRetry} />}
         {!blocked && (
           <Tooltip label="Approve exactly these files">
             <button type="button" className="btn btn-primary" disabled={busy || stale || channel === null} onClick={onApprove}>
@@ -87,6 +91,14 @@ export function PluginApprovalWindow({
         )}
       </footer>
     </Overlay>
+  );
+}
+
+function RetryRead({ onRetry }: { onRetry: () => void }): React.JSX.Element {
+  return (
+    <Tooltip label="Ask Mission Control again">
+      <button type="button" className="btn" onClick={onRetry}>Try again</button>
+    </Tooltip>
   );
 }
 
@@ -128,7 +140,7 @@ export function PluginRow({ plugin, busy, error, onReview, onEnabled, onRemove }
         <dt>From</dt><dd>{plugin.source.path}</dd>
         {shown && shown.adds.length > 0 && <><dt>Adds</dt><dd>{shown.adds.join(", ")}</dd></>}
       </dl>
-      {plugin.problem && <p className="settings-warn" role="alert">{plugin.problem} Add the plugin again to repair it.</p>}
+      {plugin.problem && <p className="settings-warn" role="alert">{plugin.problem}{plugin.problem === UI_PLUGIN_FILES_CHANGED && " Add the plugin again to repair it."}</p>}
       {plugin.current && plugin.waiting && (
         <p className="plugin-row-waiting">{titled(plugin.waiting, plugin.name)} is waiting for your approval.</p>
       )}
@@ -172,18 +184,26 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
   const [busy, setBusy] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ id: string; text: string } | null>(null);
   const [reviewing, setReviewing] = useState<{ plugin: UiPluginView; version: UiPluginVersionView } | null>(null);
-  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  /** Why one exact copy was not approved. It belongs to that copy, whichever window is open now. */
+  const [approvalError, setApprovalError] = useState<{ id: string; fingerprint: string; text: string } | null>(null);
   const alive = useRef(true);
 
+  // Also checks the approved copies, so a change made on disk shows here. The list itself arrives
+  // on the event stream.
+  const read = useCallback(async (): Promise<void> => {
+    const reply = await api.uiPlugins();
+    if (!alive.current) return;
+    if (reply.ok && reply.approval) {
+      setChannel(reply.approval);
+      setReadError(null);
+    } else setReadError(`Mission Control could not check your plugins. ${reply.error ?? "It did not answer."}`);
+  }, []);
   useEffect(() => {
     alive.current = true;
-    // Also checks the approved copies, so a change made on disk shows here. The list itself
-    // arrives on the event stream.
-    void api.uiPlugins().then((read) => {
-      if (alive.current && read.ok && read.approval) setChannel(read.approval);
-    });
+    void read();
     return () => { alive.current = false; };
-  }, []);
+  }, [read]);
 
   const review = (plugin: UiPluginView | undefined): void => {
     setApprovalError(null);
@@ -212,16 +232,18 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
     const requestId = crypto.randomUUID();
     setApprovalError(null);
     // Armed inside the click itself. After any await the click is over and arms nothing.
+    const failed = (text: string) => setApprovalError({ id: plugin.id, fingerprint, text });
     if (!authorizePluginApproval({ requestId, pluginId: plugin.id, fingerprint })) {
-      setApprovalError("The desktop app could not confirm your click. Choose Approve again.");
+      failed("The desktop app could not confirm your click. Choose Approve again.");
       return;
     }
     setBusy(plugin.id);
     const result = await api.approveUiPlugin(plugin.id, { requestId, fingerprint });
     if (!alive.current) return;
-    setBusy(null);
-    if (result.ok) setReviewing(null);
-    else setApprovalError(result.error ?? "Mission Control could not approve this plugin.");
+    // Another plugin's window may be open by now. This answer is not about it.
+    setBusy((current) => current === plugin.id ? null : current);
+    if (result.ok) setReviewing((open) => open?.plugin.id === plugin.id && open.version.fingerprint === fingerprint ? null : open);
+    else failed(result.error ?? "Mission Control could not approve this plugin.");
   };
 
   const change = async (id: string, work: Promise<{ ok: boolean; error?: string }>): Promise<void> => {
@@ -229,10 +251,14 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
     setRowError(null);
     const result = await work;
     if (!alive.current) return;
-    setBusy(null);
+    setBusy((current) => current === id ? null : current);
     if (!result.ok) setRowError({ id, text: result.error ?? "That did not work." });
   };
 
+  const reviewError = approvalError && reviewing?.plugin.id === approvalError.id
+    && reviewing.version.fingerprint === approvalError.fingerprint ? approvalError.text : null;
+  const errorOn = (id: string): string | null =>
+    rowError?.id === id ? rowError.text : !reviewError && approvalError?.id === id ? approvalError.text : null;
   const latest = reviewing && plugins.find((plugin) => plugin.id === reviewing.plugin.id);
   return (
     <section className="settings-section plugins-settings" aria-label="Plugins">
@@ -257,6 +283,7 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
         )}
         {added && <p className="settings-hint" role="status">{added}</p>}
       </form>
+      {readError && <div className="settings-error plugins-read-error" role="alert"><span>{readError}</span> <RetryRead onRetry={() => void read()} /></div>}
       <div data-anchor="plugins/list">
         {plugins.length === 0 ? (
           <p className="settings-hint">No plugins yet. Enter a folder that holds a <code>plugin.json</code>, or let an agent add one with <code>mctl plugin add</code>.</p>
@@ -264,7 +291,7 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
           <ul className="plugins-list" aria-label="Your plugins">
             {plugins.map((plugin) => (
               <PluginRow key={plugin.id} plugin={plugin} busy={busy === plugin.id}
-                error={rowError?.id === plugin.id ? rowError.text : null}
+                error={errorOn(plugin.id)}
                 onReview={() => review(plugin)}
                 onEnabled={(enabled) => void change(plugin.id, api.setUiPluginEnabled(plugin.id, enabled))}
                 onRemove={() => void change(plugin.id, api.removeUiPlugin(plugin.id))} />
@@ -276,8 +303,8 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
         <PluginApprovalWindow plugin={reviewing.plugin} version={reviewing.version}
           // The list can be a moment behind the reply that opened this window.
           stale={latest?.waiting != null && latest.waiting.fingerprint !== reviewing.version.fingerprint}
-          canApprove={canAuthorizePluginApproval()} channel={channel} busy={busy === reviewing.plugin.id} error={approvalError}
-          onApprove={() => void approve()} onReread={() => review(latest ?? undefined)} onClose={() => setReviewing(null)} />
+          canApprove={canAuthorizePluginApproval()} channel={channel} readError={readError} busy={busy === reviewing.plugin.id} error={reviewError}
+          onApprove={() => void approve()} onRetry={() => void read()} onReread={() => review(latest ?? undefined)} onClose={() => setReviewing(null)} />
       )}
     </section>
   );

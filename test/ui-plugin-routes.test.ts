@@ -16,7 +16,7 @@ const home = tempDir("ui-plugin-routes-");
 process.env.MISSION_HOME = home;
 const db = await import("../src/server/db.ts");
 const { PLUGINS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-const { UI_PLUGIN_SERVICE_APPROVAL } = await import("../src/shared/ui-plugins.ts");
+const { UI_PLUGIN_SERVICE_APPROVAL, UI_PLUGIN_UNCHECKED } = await import("../src/shared/ui-plugins.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { armSessionControlAuthorization, armUiPluginApproval } = await import("../src/main/session-control-authorization.ts");
 const { uiPluginApproval } = await import("../src/server/session-control-authorization.ts");
@@ -264,6 +264,11 @@ test("windows get the list in the snapshot and on every change, and an empty lis
     assert.equal(frames.length, quiet, "nothing is sent while the flag is off");
     flag(true);
     assert.equal(frames.at(-1)?.[0]?.enabled, false);
+    // The files may have changed while the flag was off, so nothing says they are fine until read.
+    assert.equal(frames.at(-1)?.[0]?.problem, UI_PLUGIN_UNCHECKED);
+    assert.equal(registry.snapshot().uiPlugins?.[0]?.problem, UI_PLUGIN_UNCHECKED);
+    await uiPluginStore().refresh();
+    assert.equal(frames.at(-1)?.[0]?.problem, null);
   } finally {
     stop();
     stopListening();

@@ -7,7 +7,8 @@ import { uiPluginStore, type UiPluginStore } from "./store.ts";
  * Keep open windows' plugin list right, wired once at daemon start.
  *
  * While the `plugins` flag is off the store is not read, checked or tidied, and nothing is
- * deleted. Turning it on, or starting with it on, checks every approved copy and sends the list.
+ * deleted. Turning it on, or starting with it on, sends the list with every approved copy unchecked, then
+ * checks them and sends it again. If that check fails, they stay unchecked until the next one.
  * Turning it off sends an empty list, which clears every window. Returns the unsubscribe.
  */
 export function wireUiPluginEvents(
@@ -24,8 +25,10 @@ export function wireUiPluginEvents(
     }
     if (stopStore) return;
     stopStore = store.onChanged(() => emit(store.list()));
+    // Started first, so the list sent now says which copies are still unchecked.
+    const started = store.start();
     emit(store.list());
-    void store.start().catch((error: unknown) => {
+    void started.catch((error: unknown) => {
       console.warn(`[plugins] could not check the approved copies: ${error instanceof Error ? error.message : String(error)}`);
     });
   };

@@ -80,6 +80,18 @@ test("add explains a refusal, a switched-off preview and a daemon that is not th
   const down = await mctl(["add", root]);
   assert.equal(down.code, 1);
   assert.match(down.stderr, /is the Mission Control daemon running\?/);
+  // With --json every failure is still one JSON object, and nothing else.
+  for (const [answer, problem] of [
+    [json({ error: "This feature is disabled.", feature: "plugins" }, 404), /Turn Plugins on in Settings > Feature flags$/],
+    [undefined, /is the Mission Control daemon running\?/],
+  ] as const) {
+    const failed = await mctl(["add", root, "--json"], answer);
+    assert.equal(failed.code, 1);
+    assert.equal(failed.stderr, "");
+    const reply = JSON.parse(failed.stdout) as { ok: boolean; problems: string[] };
+    assert.equal(reply.ok, false);
+    assert.match(reply.problems.join(), problem);
+  }
 });
 
 test("anything else is a usage error, and there is no way to approve from here", async () => {

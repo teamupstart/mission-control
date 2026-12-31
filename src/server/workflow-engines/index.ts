@@ -18,6 +18,8 @@ export {
   workflowGoalAmendmentBlocked,
   workflowLiveIntentRuns,
 } from "./v1-adapter.ts";
+export { createWorkflowLibraryStore } from "./catalog.ts";
+export { registerWorkflowEngineRoutes } from "./routes.ts";
 export { wrapWorkflowManager } from "./compat.ts";
 export {
   INTENT_PROPOSAL_OPEN_MESSAGE,

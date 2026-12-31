@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session, SessionQueue, WorkItem } from "@shared/types.ts";
-import type { WorkflowBindingSummary, WorkflowUploadEvidenceLocator } from "@shared/workflow.ts";
+import { v1TwinOf } from "@shared/builtin-workflow.ts";
+import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
+import type { WorkflowBindingSummary, WorkflowEngine, WorkflowUploadEvidenceLocator } from "@shared/workflow.ts";
 import { WRAPUP_PR, wrapupAskCopy } from "@shared/queue.ts";
 import { workQueueBlockedReason } from "@shared/harness-capabilities.ts";
 import { withAttachments } from "@shared/attachments.ts";
 import { isTerminal, isWaiting, itemLabel, moveTarget } from "../lib/queue.ts";
 import { allowlistSuggestion, foremanSendBlock } from "../lib/foreman.ts";
-import { api, fetchQueue } from "../lib/api.ts";
+import { api, fetchKindWorkflowDefaults, fetchQueue } from "../lib/api.ts";
 import { useSessionDraft } from "../lib/drafts.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -35,6 +37,7 @@ export function WorkQueue({
   foremanMode,
   foremanEnabled,
   allowlisted,
+  workflowBinding,
   collapsed = false,
   onToggleCollapsed,
 }: {
@@ -180,6 +183,7 @@ export function WorkQueue({
           <Wrapup
             session={session}
             queue={queue}
+            workflowBinding={workflowBinding}
             onDone={() => void refresh()}
           />
         )}
@@ -639,6 +643,7 @@ export function WorkQueue({
         <Wrapup
           session={session}
           queue={queue}
+          workflowBinding={workflowBinding}
           onDone={() => void refresh()}
         />
       )}
@@ -963,17 +968,20 @@ const wrapupSent = new Set<string>();
 function Wrapup({
   session,
   queue,
+  workflowBinding,
   onDone,
 }: {
   session: Session;
   queue: SessionQueue;
+  workflowBinding?: WorkflowBindingSummary | null;
   onDone: () => void;
 }): React.JSX.Element | null {
   const [text, setText] = useState(WRAPUP_PR);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  const [reviewOpen, setReviewOpen] = useState(false);
+  /** Which engine's review the open dialog is about, or null while it is closed. */
+  const [reviewOpen, setReviewOpen] = useState<WorkflowEngine | null>(null);
   const requestId = useRef<string | null>(null);
   const sessionId = session.id;
   const evidenceScopeSet = useMemo(() => workflowEvidenceScopes(session), [session]);
@@ -986,6 +994,14 @@ function Wrapup({
   const [sent, setSent] = useState(() => wrapupSent.has(sentKey));
 
   if (dismissed || queue.wrapupAnswer !== null) return null;
+
+  /** The engine this conversation is on already, else the one new work uses. The daemon decides the same way. */
+  async function openReview(): Promise<void> {
+    setBusy(true);
+    const review = workflowBinding ? null : (await fetchKindWorkflowDefaults())?.builtinDefaults.kinds.ship;
+    setBusy(false);
+    setReviewOpen(isWorkflowV2Id(workflowBinding?.id ?? "") || (review && v1TwinOf(review)) ? "v2" : "v1");
+  }
 
   async function runReview(evidence: WorkflowUploadEvidenceLocator[] = []): Promise<void> {
     if (busy) return;
@@ -1068,7 +1084,7 @@ function Wrapup({
       </p>
       <div className="wq-actions">
         <Tooltip label="Bind and start the built-in review workflow for this session">
-          <button className="btn btn-primary" disabled={busy} onClick={() => setReviewOpen(true)}>
+          <button className="btn btn-primary" disabled={busy} onClick={() => void openReview()}>
             Run No-Mistakes Review
           </button>
         </Tooltip>
@@ -1113,14 +1129,19 @@ function Wrapup({
         <WorkflowConfirmModal
           request={{
             title: "Run No-Mistakes Review",
-            body: "Capture this session's current diff and transcript, freeze the image evidence packet, and start the built-in review workflow.",
+            ...(reviewOpen === "v2" ? {
+              body: "Start No-Mistakes Review (V2) on this session's work as it is now. What the judges find goes back to the session in one message.",
+              confirmHint: "Starts No-Mistakes Review (V2) for this session",
+            } : {
+              body: "Capture this session's current diff and transcript, freeze the image evidence packet, and start the built-in review workflow.",
+              confirmHint: "Starts No-Mistakes Review with this evidence packet",
+              captureEvidence: true,
+            }),
             confirmLabel: "Run review",
-            confirmHint: "Starts No-Mistakes Review with this evidence packet",
-            captureEvidence: true,
             onConfirm: (evidence) => void runReview(evidence),
           }}
           evidence={{ controller: evidenceDraft, scopes: evidenceScopeSet.options }}
-          onClose={() => setReviewOpen(false)}
+          onClose={() => setReviewOpen(null)}
         />
       )}
     </div>

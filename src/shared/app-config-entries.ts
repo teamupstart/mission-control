@@ -244,6 +244,7 @@ const workflowFields = {
   liveEnabled: "setting",
   repoAllowlist: "setting",
   kindWorkflowDefaults: "setting",
+  useV2ByDefault: "setting",
   retention: "setting",
   checksEnabled: "setting",
   skipPassedJudges: "setting",

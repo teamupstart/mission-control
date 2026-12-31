@@ -9,8 +9,7 @@ import { tempDir } from "./temp-root.mjs";
 
 // The 48 causes behind the 810 times V1's runs stopped between December 8 and 29, 2026, by name
 // (docs/plans/workflows-v2/phase-3-runs-itself.md, section 7). Each is played against V2, or V2 has
-// no such step. A cause marked `open` belongs to the phase that builds what it needs. Phase 8
-// removes `open` from this file, so none can be left.
+// no such step. A cause without either fails.
 
 const home = tempDir("mission-workflow-v2-replays-");
 process.env.MISSION_HOME = home;
@@ -30,7 +29,7 @@ const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 
 const NO_STEP = "V2 has no such step";
-type End = typeof NO_STEP | { open: number } | (() => Promise<void>);
+type End = typeof NO_STEP | (() => Promise<void>);
 interface Group { stops: number; causes: Record<string, End> }
 
 /** The round goes on as if nothing had happened. */
@@ -453,15 +452,17 @@ const GROUPS: Record<string, Group> = {
       } } },
 };
 
-test("every cause is here once, and only later phases have open ones", () => {
+test("every cause is here once, with its replay or the sentence that V2 has no such step", () => {
   const names = Object.values(GROUPS).flatMap((group) => Object.keys(group.causes));
   assert.deepEqual([names.length, new Set(names).size], [48, 48]);
   assert.equal(Object.values(GROUPS).reduce((sum, group) => sum + group.stops, 0), 810);
+  const without = Object.values(GROUPS).flatMap((group) => Object.entries(group.causes))
+    .filter(([, end]) => typeof end !== "function" && end !== NO_STEP).map(([cause]) => cause);
+  assert.deepEqual(without, []);
 });
 
 for (const [group, { causes }] of Object.entries(GROUPS)) {
   for (const [cause, end] of Object.entries(causes)) {
     if (typeof end === "function") test(`${group}: ${cause}`, end);
-    else if (typeof end === "object") test(`${group}: ${cause}`, { todo: `phase ${end.open}` }, () => {});
   }
 }

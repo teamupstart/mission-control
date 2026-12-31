@@ -222,6 +222,7 @@ import { workflowInboxRows } from "@shared/inbox/fold.ts";
 import { sessionActionFitsEngine, workflowRunParkedOnSession } from "@shared/workflow.ts";
 import { workflowActivityTotals } from "@shared/workflow-activity.ts";
 import { useStalls } from "./lib/stalls.ts";
+import { workflowOffered } from "@shared/workflow-v2/doors.ts";
 import { enginesShown } from "./workflows/pickable.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
@@ -640,8 +641,14 @@ export function App(): React.JSX.Element {
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
+  const workflowsV2On = resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags);
   // An action only V2 workflows can run says nothing to somebody who doesn't have them.
-  const showsV2 = enginesShown(resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags), workflowSummaries);
+  const showsV2 = enginesShown(workflowsV2On, workflowSummaries);
+  const openedAssetId = requestedRoute.page === "library" ? requestedRoute.assetId : undefined;
+  const libraryWorkflows = useMemo(
+    () => workflowSummaries.filter((workflow) => workflowOffered(workflow, workflowsV2On, [openedAssetId])),
+    [openedAssetId, workflowSummaries, workflowsV2On],
+  );
   const sessionActions = useMemo(
     () => showsV2 ? streamSessionActions : streamSessionActions.filter((action) => sessionActionFitsEngine(action, "v1")),
     [streamSessionActions, showsV2],
@@ -6536,7 +6543,7 @@ export function App(): React.JSX.Element {
     ? (
       <main className="lib-surface">
         <WorkflowLibrary
-          summaries={workflowSummaries}
+          summaries={libraryWorkflows}
           personas={personas}
           providers={llm.status?.runners ?? []}
           sessionActions={sessionActions}
@@ -6584,7 +6591,7 @@ export function App(): React.JSX.Element {
         <main className="lib-surface">
           <PersonaLibrary
             personas={personas}
-            workflowSummaries={workflowSummaries}
+            workflowSummaries={libraryWorkflows}
             workflowRuns={workflowRuns}
             hasSnapshot={hasSnapshot}
             providers={llm.status?.runners ?? []}
@@ -6614,7 +6621,7 @@ export function App(): React.JSX.Element {
           <main className="lib-surface">
             <SessionActionLibrary
               sessionActions={sessionActions}
-              workflowSummaries={workflowSummaries}
+              workflowSummaries={libraryWorkflows}
               workflowRuns={workflowRuns}
               hasSnapshot={hasSnapshot}
               initialActionId={libraryAssetId}
@@ -6629,7 +6636,7 @@ export function App(): React.JSX.Element {
         : (
           <LibraryPage
             filter={filter}
-            workflowSummaries={workflowSummaries}
+            workflowSummaries={libraryWorkflows}
             personas={personas}
             foremanSummary={{
               runner: foreman.status?.runner ?? null,

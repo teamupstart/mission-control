@@ -70,7 +70,9 @@ rather than on a blank pane.
 With the [Workflows V2](workflows-v2.md) preview on, or once you have a V2 workflow, every workflow
 card says **V1** or **V2**, and **All / V1 / V2** filters the Workflows shelf and the builder's list.
 While the preview is on, **New workflow** asks which engine to use, because that can't be changed
-later. Some Commands never block in V2. When one of them is set to block, the builder says so. With the preview off and no V2 workflow, the Library shows none of this.
+later, and a V1 workflow has [**Copy to V2**](workflows-v2.md#copy-a-workflow-to-v2), or **Open V2
+version** for a built-in. Some Commands never block in V2. When one of them is set to block, the
+builder says so. With the preview off and no V2 workflow, the Library shows none of this.
 
 ### Commands
 

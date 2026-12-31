@@ -62,6 +62,7 @@ export const OVERLAY_IDS = {
   workflowConfirm: "workflow-confirm",
   // Asks which engine a new workflow runs on, before it is made.
   workflowEngine: "workflow-engine",
+  workflowCopied: "workflow-copied",
   workflowV2Rounds: "workflow-v2-rounds",
   palette: "palette",
   recurringMissions: "recurring-missions",

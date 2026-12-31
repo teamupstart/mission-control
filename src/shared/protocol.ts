@@ -9293,6 +9293,8 @@ export const WorkflowPolicySchema = z.object({
   repoAllowlist: z.array(z.string().min(1).max(4_096)).max(500).default([]),
   kindWorkflowDefaults: KindWorkflowDefaultsSchema
     .default(DEFAULT_WORKFLOW_POLICY.kindWorkflowDefaults),
+  // No default: missing means "never chosen", and a full save mustn't write a choice down.
+  useV2ByDefault: z.boolean().optional(),
   retention: z.object({
     rawEvidenceDays: z.number().int().min(1).max(365)
       .default(DEFAULT_WORKFLOW_POLICY.retention.rawEvidenceDays),
@@ -9457,6 +9459,7 @@ function readStoredPolicyWith<Retention>(retentionSchema: z.ZodType<Retention>) 
   // authorization pair above, so it must not drag the allowlist back to defaults with it.
   const preferences = WorkflowPolicySchema.omit({ retention: true }).extend({
     checkConcurrency: WorkflowPolicySchema.shape.checkConcurrency.unwrap().catch(DEFAULT_WORKFLOW_POLICY.checkConcurrency),
+    useV2ByDefault: WorkflowPolicySchema.shape.useV2ByDefault.catch(undefined),
   });
   const readPreferences = z.preprocess(migrateLegacyDefaultWorkflowId, preferences).catch(() => preferences.parse({}));
   const container = z.object({ retention: z.unknown().optional() });

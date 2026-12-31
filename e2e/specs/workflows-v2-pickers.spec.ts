@@ -18,7 +18,8 @@ import { v2DoorClosed, type V2Door } from "../../src/shared/workflow-v2/doors.ts
 
 test.use({ daemonEnv: V2_FAST });
 const capture = capturer("workflows-v2-pickers");
-const V1 = /^General Review/;
+const V1 = /^General Review(?! \(V2\))/;
+const BUILTIN_V2 = /^General Review \(V2\)/;
 const V2 = /^Second opinion \(V2\)/;
 
 async function openBind(page: Page, daemon: DaemonHandle): Promise<Locator> {
@@ -48,6 +49,7 @@ for (const on of [true, false]) {
     const offers = async (picker: Locator, ...doors: V2Door[]): Promise<void> => {
       await expect(picker.getByRole("option", { name: V1 })).toHaveCount(1);
       await expect(picker.getByRole("option", { name: V2 })).toHaveCount(on && doors.every((door) => v2DoorClosed(door) === null) ? 1 : 0);
+      await expect(picker.getByRole("option", { name: BUILTIN_V2 })).toHaveCount(on && doors.every((door) => v2DoorClosed(door) === null) ? 1 : 0);
     };
 
     await page.goto(`${daemon.baseURL}/#/fleet`);

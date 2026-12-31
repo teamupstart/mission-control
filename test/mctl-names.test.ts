@@ -2,6 +2,7 @@
 // catalogs and the did-you-mean for commands and flags. Commands run through the CLI's injectable IO
 // and fetch seam against a fake daemon whose catalogs and session rows come from the real builders
 // of `GET /dispatch/catalog/:name` and `GET /dispatch/sessions`, so no table lives in the test either.
+import { BUILTIN_WORKFLOW_DEFAULTS } from "../src/shared/task.ts";
 import { resolve as resolvePath } from "node:path";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -105,7 +106,7 @@ function fakeDaemon(reg: Registries, calls: string[] = []): NonNullable<CliIo["f
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
     const catalog = /^\/dispatch\/catalog\/(.+)$/.exec(parsed.pathname)?.[1];
     if (catalog === "kinds") return json(kindsCatalog());
-    if (catalog === "workflows") return json(workflowsCatalog({ workflows: reg.workflows, configured: {} as never, planStorage: "repository" }, ledger("workflows")));
+    if (catalog === "workflows") return json(workflowsCatalog({ workflows: reg.workflows, configured: {} as never, builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1, planStorage: "repository" }, ledger("workflows")));
     if (catalog === "models") return json(modelsCatalog());
     if (catalog === "personas") return json(personasCatalog(reg.personas, ledger("personas")));
     if (catalog === "profiles") return json(profilesCatalog(reg.profiles, ledger("profiles")));

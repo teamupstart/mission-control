@@ -2,6 +2,11 @@
 // holds it. When V1 is deleted, this list is what still has to move out first.
 
 export { afterCommit } from "../workflows/post-commit.ts";
+export { PULL_REQUEST_SESSION_ACTION_ID } from "../workflows/builtin-session-actions.ts";
+export {
+  action, builtinWorkflow, check, CODE_REVIEW_ROUND_LIMITS, PLAN_AND_DOCS_ROUND_LIMITS, reviewer,
+  type BuiltinWorkflow, type BuiltinWorkflowSource,
+} from "../workflows/builtin-workflows.ts";
 export type { CheckGroupRecovery, CheckProcessRegistry } from "../workflows/check-lease.ts";
 export { TailRing } from "../workflows/check-spawn.ts";
 export { createCheckGroupRecovery, runSupervisedCheck } from "../workflows/check-supervisor.ts";

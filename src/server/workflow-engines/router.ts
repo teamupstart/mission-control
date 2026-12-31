@@ -1,3 +1,4 @@
+import { BUILTIN_WORKFLOW_ID_PREFIX, BUILTIN_WORKFLOW_V2_ID_PREFIX } from "@shared/builtin-workflow.ts";
 import type { SessionIntentRun } from "@shared/intent.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import type { PullRequestEdit } from "@shared/pr-command.mjs";
@@ -26,6 +27,7 @@ import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
 import { isWorkflowV2Id } from "@shared/workflow-v2/lists.ts";
 import { openDb } from "../db.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
+import { v2ByDefault } from "../workflows/config.ts";
 import type {
   ConversationRef,
   DeliveredPromptRef,
@@ -76,8 +78,8 @@ export interface WorkflowEngineRouterOptions {
 
 /** Which engine a workflow id belongs to, whether or not that engine is running. */
 export function workflowEngineOfId(workflowId: string): WorkflowEngine | null {
-  if (workflowId.startsWith("builtin-workflow-v2:")) return "v2";
-  if (workflowId.startsWith("builtin-workflow:")) return "v1";
+  if (workflowId.startsWith(BUILTIN_WORKFLOW_V2_ID_PREFIX)) return "v2";
+  if (workflowId.startsWith(BUILTIN_WORKFLOW_ID_PREFIX)) return "v1";
   try {
     const row = openDb()
       .prepare(`SELECT engine FROM workflow_definitions WHERE id = ?`)
@@ -91,8 +93,8 @@ export function workflowEngineOfId(workflowId: string): WorkflowEngine | null {
 }
 
 function defaultResolveVersionEngine(versionId: string): WorkflowEngine | null {
-  if (versionId.startsWith("builtin-workflow-v2:")) return "v2";
-  if (versionId.startsWith("builtin-workflow:")) return "v1";
+  if (versionId.startsWith(BUILTIN_WORKFLOW_V2_ID_PREFIX)) return "v2";
+  if (versionId.startsWith(BUILTIN_WORKFLOW_ID_PREFIX)) return "v1";
   try {
     const row = openDb()
       .prepare(
@@ -542,6 +544,17 @@ export class WorkflowEngineRouter {
       if (wrapup) return wrapup;
     }
     return null;
+  }
+
+  /**
+   * **Ship it**: the engine this conversation already has a workflow on, else the default one. Null
+   * is V1, whose review its own route starts.
+   */
+  shipReview(sessionId: string, requestId: string): WorkflowRuntimeMutation<{ run: { id: string } }> | null {
+    const session = this.registry.getSession(sessionId);
+    if (!session || session.state === "exited") return null;
+    const engine = this.ownership(noteKeyFor(session))?.engine ?? (v2ByDefault() ? "v2" : "v1");
+    return this.engineFor(engine)?.shipReview?.(session, requestId) ?? null;
   }
 
   /** A run's reviewers and Commands, from the engine it is on. */

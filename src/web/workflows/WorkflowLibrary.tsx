@@ -35,9 +35,11 @@ import {
   type WorkflowWarningInputs,
 } from "@shared/workflow-graph.ts";
 import { WORKFLOW_MCP_AUTHORING_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { CopyToV2Result } from "@shared/workflow-v2/copy.ts";
 import { v2DraftDiagnostics } from "@shared/workflow-v2/doors.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { EngineFilterControl } from "./EngineFilter.tsx";
+import { CopiedToV2Modal } from "./CopiedToV2Modal.tsx";
 import { NewWorkflowEngineModal } from "./NewWorkflowEngineModal.tsx";
 import { ENGINE_LABELS, enginesShown, type EngineFilter } from "./pickable.ts";
 import {
@@ -353,6 +355,7 @@ export function WorkflowLibrary({
   const listed = (showArchived ? ordered : active)
     .filter((workflow) => engineFilter === null || workflowEngineOf(workflow) === engineFilter);
   const [choosingEngine, setChoosingEngine] = useState(false);
+  const [copied, setCopied] = useState<CopyToV2Result | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [transitioning, setTransitioning] = useState(false);
   const transitionRef = useRef(false);
@@ -720,6 +723,19 @@ export function WorkflowLibrary({
         nextWorkflowName(current.name, ordered, " copy", workflowEngineOf(current)),
       );
       if (summary) openWorkflow(summary.id);
+    });
+  };
+
+  /** A copy of a workflow of yours, or for a built-in the V2 version that ships next to it. */
+  const copyToV2 = async (): Promise<void> => {
+    await runTransition(async () => {
+      if (!(await draft.saveNow())) return;
+      const current = draft.current();
+      if (!current) return;
+      const result = await workflowRequest<CopyToV2Result>(`/api/workflows/${encodeURIComponent(current.id)}/copy-to-v2`, { method: "POST" });
+      setEngineFilter((shown) => shown === "v1" ? null : shown);
+      if (!result.builtin) setCopied(result);
+      openWorkflow(result.summary.id);
     });
   };
 
@@ -1127,6 +1143,15 @@ export function WorkflowLibrary({
                   : "Copy this workflow into a new draft"}>
                   <button className="btn btn-ghost" disabled={transitioning || v2Off} onClick={() => void duplicate()}>Duplicate</button>
                 </Tooltip>
+                {workflowsV2On && engine === "v1" && (
+                  <Tooltip label={workflow.builtin
+                    ? "Open the V2 version of this built-in workflow"
+                    : "Make a V2 workflow from this one. This one stays as it is"}>
+                    <button className="btn btn-ghost" disabled={transitioning} onClick={() => void copyToV2()}>
+                      {workflow.builtin ? "Open V2 version" : "Copy to V2"}
+                    </button>
+                  </Tooltip>
+                )}
                 {mode === "graph" && (
                   <>
                     <Tooltip label={duplicableIds.length > 0 ? "Duplicate selected Persona, All-pass Join, Command, or End nodes" : "Select a Persona, All-pass Join, Command, or End node first"}>
@@ -1464,6 +1489,7 @@ export function WorkflowLibrary({
       {confirm && (
         <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />
       )}
+      {copied && <CopiedToV2Modal copied={copied} onClose={() => setCopied(null)} />}
       {choosingEngine && (
         <NewWorkflowEngineModal
           onChoose={(chosen) => {

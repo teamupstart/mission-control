@@ -86,7 +86,7 @@ import { noteKeyFor, type Registry } from "../registry.ts";
 import { recordWorkflowLibraryAction } from "../telemetry/workflow-actions.ts";
 import { trialWrite, type AuthoringProposals, type AuthoringRequest, type PersonaEditOperation } from "./authoring-proposals.ts";
 import { repositoryAccessRule } from "./authoring-rules.ts";
-import { getWorkflowPolicy } from "./config.ts";
+import { getWorkflowPolicy, offeredWorkflows } from "./config.ts";
 import { LibraryAuditWriteError, logLibraryWrite } from "./library-audit.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import type { WorkflowManager } from "./manager.ts";
@@ -279,7 +279,7 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
     list_workflows: (input) => {
       const library = store();
       if (!library) return unavailable("workflow library");
-      const listed = page(library.listWorkflows(input.includeArchived ?? false), input);
+      const listed = page(offeredWorkflows(library.listWorkflows(input.includeArchived ?? false)), input);
       if (!listed) return invalidCursor();
       return ok({
         workflows: listed.items.map((workflow) => {

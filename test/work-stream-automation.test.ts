@@ -1,3 +1,4 @@
+import { BUILTIN_WORKFLOW_DEFAULTS } from "../src/shared/task.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -1625,6 +1626,7 @@ test("Work streams subsystem owns canonical selector resolution, open catalogue 
       conductorEnabled: false,
       workflows: [],
       configured: {},
+      builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1,
       planStorage: "local",
       defaultAgent: () => "claude",
       defaultModel: () => "opus",

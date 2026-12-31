@@ -1,8 +1,9 @@
 import type { TaskKind } from "@shared/types.ts";
-import { taskDefaultWorkflowId } from "@shared/task.ts";
+import { BUILTIN_WORKFLOW_DEFAULTS, taskDefaultWorkflowId, type BuiltinWorkflowDefaults, type KindWorkflowDefaults } from "@shared/task.ts";
 import type { WorkflowPolicyInput, WorkflowPolicyPatch } from "@shared/protocol.ts";
 import { storedWorkflowPolicySchema, WorkflowPolicySchema, workflowRetentionSchema, WorkflowPolicyPatchSchema } from "@shared/protocol.ts";
-import type { WorkflowCheckSlot, WorkflowPolicy } from "@shared/workflow.ts";
+import type { WorkflowCheckSlot, WorkflowDefinition, WorkflowPolicy } from "@shared/workflow.ts";
+import { workflowOffered } from "@shared/workflow-v2/doors.ts";
 import { DEFAULT_WORKFLOW_POLICY, WORKFLOW_CHECK_SLOTS } from "@shared/workflow.ts";
 import { WorkflowCheckCommandSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
@@ -10,7 +11,7 @@ import { getAppConfig, hasAppConfig, inTransaction, openDb, setAppConfig } from 
 
 import { InvalidSettingValue } from "../settings-dispatcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { WORKFLOW_HISTORY_RETENTION_FLAG } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_HISTORY_RETENTION_FLAG, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { WorkflowRetentionPolicy } from "./retention.ts";
 
 const CONFIG_ENTRY = APP_CONFIG_ENTRIES.workflows;
@@ -166,6 +167,33 @@ function keepPreFieldCommandConsent(blob: unknown): unknown {
   return Object.keys(held).length === 0 ? blob : { ...(blob as Record<string, unknown>), ...held };
 }
 
+/** What a list of workflows shows. V2's built-ins need the flag, unless a kind of task already uses one. */
+export function offeredWorkflows<T extends Pick<WorkflowDefinition, "id" | "engine" | "builtin">>(workflows: readonly T[]): T[] {
+  const chosen = Object.values(getWorkflowPolicy().kindWorkflowDefaults);
+  const v2On = featureEnabled(WORKFLOWS_V2_FLAG_ID);
+  return workflows.filter((workflow) => workflowOffered(workflow, v2On, chosen));
+}
+
+/** Whether new tasks use V2's built-ins: the flag is on, and V2 was chosen. Anything else is V1. */
+export function v2ByDefault(): boolean {
+  return featureEnabled(WORKFLOWS_V2_FLAG_ID) && getWorkflowPolicy().useV2ByDefault === true;
+}
+
+/** Why V2 can't be made the default right now, or null. The flag is the first step, this the second. */
+export function v2DefaultRefusal(useV2ByDefault: boolean | undefined): string | null {
+  return useV2ByDefault === true && getWorkflowPolicy().useV2ByDefault !== true && !featureEnabled(WORKFLOWS_V2_FLAG_ID)
+    ? "Turn on the Workflows V2 preview in Settings > Feature flags before you make V2 the default" : null;
+}
+
+/** What a kind of task arms when it has no row of its own. */
+export function builtinWorkflowDefaults(): BuiltinWorkflowDefaults {
+  return BUILTIN_WORKFLOW_DEFAULTS[v2ByDefault() ? "v2" : "v1"];
+}
+
+/** Only a build from before per-kind defaults reads this back, and that one has no V2. */
+const legacyShipDefault = (rows: KindWorkflowDefaults): string | null =>
+  taskDefaultWorkflowId("ship", rows, BUILTIN_WORKFLOW_DEFAULTS.v1);
+
 /** A creator's explicit choice (a workflow or `null`) wins; an omitted one takes the kind's row. */
 export function resolveTaskWorkflowId(
   workflowId: string | null | undefined,
@@ -173,7 +201,7 @@ export function resolveTaskWorkflowId(
   storage: "repository" | "local" = "repository",
 ): string | null {
   return workflowId === undefined
-    ? taskDefaultWorkflowId(kind, getWorkflowPolicy().kindWorkflowDefaults, storage)
+    ? taskDefaultWorkflowId(kind, getWorkflowPolicy().kindWorkflowDefaults, builtinWorkflowDefaults(), storage)
     : workflowId;
 }
 
@@ -198,7 +226,7 @@ export function setWorkflowPolicy(input: WorkflowPolicyInput): WorkflowPolicy {
     ...next,
     // Store only validated overrides the caller supplied. Reads resolve absent fields by mode.
     retention: retentionOverridesSchema.parse(input.retention ?? {}),
-    defaultWorkflowId: taskDefaultWorkflowId("ship", next.kindWorkflowDefaults),
+    defaultWorkflowId: legacyShipDefault(next.kindWorkflowDefaults),
   };
   // A full replace always carries the field, so only a change is the operator setting it.
   commitPolicyAndMarker(() => setAppConfig(CONFIG_ENTRY, value), next.liveEnabled !== priorLive);
@@ -219,7 +247,7 @@ export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy 
       ? { retention: validateRetentionEdit(retention, storedRetention(stored)) } : {}),
     ...(kindWorkflowDefaults && {
       kindWorkflowDefaults,
-      defaultWorkflowId: taskDefaultWorkflowId("ship", kindWorkflowDefaults),
+      defaultWorkflowId: legacyShipDefault(kindWorkflowDefaults),
     }),
   };
   // Every path that changes Live delivery lands here, so it records the choice in one place.
@@ -254,7 +282,7 @@ export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy 
 function keepStoredCommandConsent(input: WorkflowPolicyInput): WorkflowPolicyInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
   const has = (key: string) => Object.prototype.hasOwnProperty.call(input, key);
-  if (has("checksEnabled") && has("autoTrustRepos")) return input;
+  if (has("checksEnabled") && has("autoTrustRepos") && has("useV2ByDefault")) return input;
   // Both fields are consent a request that is silent about them must not grant: `.default()` would
   // answer "on" for a stored policy that reads them as off (an install from before they existed).
   const stored = getWorkflowPolicy();
@@ -262,6 +290,9 @@ function keepStoredCommandConsent(input: WorkflowPolicyInput): WorkflowPolicyInp
     ...input,
     ...(has("checksEnabled") ? {} : { checksEnabled: stored.checksEnabled }),
     ...(has("autoTrustRepos") ? {} : { autoTrustRepos: stored.autoTrustRepos }),
+    // Not consent, but a client that doesn't know the setting mustn't undo it, nor write down a
+    // `false` nobody chose.
+    ...(has("useV2ByDefault") || stored.useV2ByDefault === undefined ? {} : { useV2ByDefault: stored.useV2ByDefault }),
   };
 }
 

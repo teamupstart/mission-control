@@ -185,12 +185,18 @@ test("Ship it starts the V2 review once V2 is the default", async ({ dashboard: 
   await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Ready to ship/ }).first().click();
   await page.getByRole("tab", { name: "Work queue" }).click();
   const review = page.getByRole("button", { name: "Run No-Mistakes Review" });
+  // Every run this session has, in either engine.
+  const engines = async () => {
+    const { items } = await api(daemon, `/api/workflow-runs?session=${encodeURIComponent(session.id)}`) as { items: Array<{ engine?: string }> };
+    return items.map((run) => run.engine ?? "v1");
+  };
   const confirm = page.getByRole("dialog", { name: "Run No-Mistakes Review" });
   // Without the settings there is no telling which review it is, so it says so and can be tried again.
   await page.route("**/api/workflows/config", (route) => route.abort());
   await review.click();
   await expect(page.getByText("Couldn't read which review this session gets. Try again.")).toBeVisible();
   await expect(confirm).toBeHidden();
+  expect(await engines()).toEqual([]);
   await page.unroute("**/api/workflows/config");
   // The dialog named V1's review, and then the default changed. That starts neither.
   await api(daemon, "/api/workflows/config", { useV2ByDefault: false }, "PATCH");
@@ -199,6 +205,7 @@ test("Ship it starts the V2 review once V2 is the default", async ({ dashboard: 
   await api(daemon, "/api/workflows/config", { useV2ByDefault: true }, "PATCH");
   await confirm.getByRole("button", { name: "Run review" }).click();
   await expect(page.getByText("Nothing was started. Run it again to see the current one.", { exact: false })).toBeVisible();
+  expect(await engines()).toEqual([]);
   await review.click();
   await expect(confirm).toContainText("Start No-Mistakes Review (V2)");
   // V2 reviews what the session hands in, so there is nothing to attach here.
@@ -208,7 +215,8 @@ test("Ship it starts the V2 review once V2 is the default", async ({ dashboard: 
   await confirm.getByRole("button", { name: "Run review" }).click();
   await expect(review).toBeHidden();
 
-  // Its run is a V2 one, and the only one.
+  // Its run is a V2 one, and the only one in either engine.
+  await expect.poll(engines).toEqual(["v2"]);
   await page.goto(`${daemon.baseURL}/#/runs`);
   const started = page.getByRole("button", { name: /V2.*No-Mistakes Review/ });
   await expect(started).toHaveCount(1);

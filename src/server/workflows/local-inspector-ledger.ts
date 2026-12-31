@@ -236,16 +236,16 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
     if (!call || !unit) throw new ReviewGap("ownership");
     const { kind } = request;
     let wake: number | undefined;
-    if (kind === "correct" && row.calls >= row.work_limit) return false;
+    if (kind === "correct" && row.calls >= row.work_limit) return "work_limit";
     if (kind === "transport" || kind === "interrupted") {
       // Both paths spend the same persisted allowance. Refuse before
       // settling the call, releasing ownership or recording a wake.
       const prior = Number(db.prepare(`SELECT count(*) AS n FROM workflow_inspector_retries
         WHERE attempt_id=? AND unit_id=? AND kind IN ('transport','interrupted')`).get(attempt, unit)?.n);
-      if (prior >= INSPECTOR_REPLACEMENT_LIMIT) return false;
+      if (prior >= INSPECTOR_REPLACEMENT_LIMIT) return "replacement_limit";
       if (kind === "transport") {
         wake = transportWake(request.error, prior, Date.now(), row.deadline);
-        if (wake === undefined) return false;
+        if (wake === undefined) return "transport_deadline";
       }
     }
     store.finishLlmCall(call, "failed", 0, code);
@@ -260,7 +260,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
     db.prepare(`UPDATE workflow_inspector_recovery SET wake=?,login_retry=max(login_retry,?),
       pending=max(pending,?) WHERE attempt_id=?`).run(wake ?? null, Number(kind === "login" || kind === "login_wait"),
       step ? Math.max(1, step.gaps.length) : 0, attempt);
-    return true;
+    return "scheduled";
   }
   function sealGap(db: DatabaseSync, generation: number, chain: string, gap: ReviewGap, rejectedCall?: string, held?: HeldIssues) {
     const record = { ...gapRecord(identity, gap), ...(scope && {
@@ -327,7 +327,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         JOIN workflow_inspector_retries r ON r.call_id=l.id
         WHERE l.run_id=? AND r.unit_id=? AND r.kind='interrupted' LIMIT 1`).get(paid.run_id, unit);
       if (spent) return stop("restart_limit");
-      if (!retry(db, row, "workload_interrupted", { kind: "interrupted" })) return stop("replacement_limit");
+      if (retry(db, row, "workload_interrupted", { kind: "interrupted" }) !== "scheduled") return stop("replacement_limit");
       const returned = db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call);
       restart = { unit, reason: returned ? "unsealed_return" : "workload_interrupted" };
     }
@@ -404,6 +404,11 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
   }
   return {
     identity, generation, deadline, current, lookup, save,
+    // The audit list also includes daemon pre-reads. Only a provider query
+    // has a corresponding event, both on first verification and on replay.
+    hasUnitAudit: (call: string) => store.transact(db => !!db.prepare(
+      "SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='repository_query' LIMIT 1"
+    ).get(call)),
     get reused() { return reused; },
     get restartReason() { return restart?.reason; },
     // A failed correction may itself report new issues. Resubmit can replace
@@ -464,12 +469,12 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         const workload = db.prepare("SELECT state FROM workflow_repository_workloads WHERE id=?").get(call);
         if (workload && workload.state !== "failed") throw new ReviewGap("recovery_workload_not_failed", row.active_unit);
         if (request.kind === "login" && (db.prepare("SELECT login_retry FROM workflow_inspector_recovery WHERE attempt_id=?").get(attempt)?.login_retry ||
-            db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))) return false;
+            db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))) return "login_limit";
         // A failed preflight can wait for rotation even if it was the reread after
         // a refusal. A second launch, spent allowance or prior wait cannot buy another.
         if (request.kind === "login_wait" && (!workload || row.calls >= row.work_limit ||
             db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind IN ('persona_started','persona_returned')").get(call) ||
-            db.prepare("SELECT 1 FROM workflow_inspector_retries WHERE attempt_id=? AND kind='login_wait'").get(attempt))) return false;
+            db.prepare("SELECT 1 FROM workflow_inspector_retries WHERE attempt_id=? AND kind='login_wait'").get(attempt))) return "login_wait_refused";
         return retry(db, row, request.kind === "login_wait" ? "provider_authentication_required" : gap.code, request);
       });
     },
@@ -486,7 +491,7 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
           store.finishLlmCall(call, "interrupted", 0, "inspector_authorization_lost");
           return "interrupted";
         }
-        if (transport && retry(db, row, gap.code, { kind: "transport", error: transport })) return "waiting";
+        if (transport && retry(db, row, gap.code, { kind: "transport", error: transport }) === "scheduled") return "waiting";
         store.finishLlmCall(call, "failed", 0, errorCode);
         sealGap(db, generation, chain, gap, call, held);
         return "stopped";

@@ -4810,10 +4810,17 @@ If a reviewer cites invalid proof to close a finding, Inspector retries just
 that reviewer once with fresh evidence. A second rejection keeps the merge
 on hold. Only Inspector can provide the required audit from its own review call.
 
-If a reply is malformed, mismatches its assignment or contradicts a finding
-by claiming it was resolved, Inspector can ask that unit once for a correction.
-The extra call spends the existing work and retry allowance. A clean replacement
-cannot erase a finding on a changed path or a question tied to an assigned item.
+Inspector can ask a unit for one correction per frozen snapshot if the reply
+is invalid JSON, fails the unit schema, mismatches its assignment, cites
+unverified evidence or contradicts a finding by claiming it was resolved.
+A reviewer must make a repository query of its own. Citing only a read
+supplied by the daemon fails the evidence check and uses the same correction.
+The extra call spends the existing work and retry allowance.
+
+Blank or whitespace-only strings in place of findings, resolutions, questions
+or interactions still fail validation. They count as empty only when deciding
+whether a correction is safe. A clean replacement cannot erase a finding
+on a changed path or a question tied to an assigned item.
 Resubmit also preserves findings and assigned questions from a failed correction.
 Inspector stops for operator action if it cannot safely preserve a reported
 issue or obligation, or if the correction fails. The merge stays on hold.
@@ -4840,8 +4847,14 @@ complete verified review can pass. Older checkpoints created before this
 capability remain local to the original attempt.
 
 For diagnosis, look for `event=inspector_unit` in `daemon.log`. The entry
-identifies the unit role, decision, reason, reused and retried counts, and
-which assignment check failed with counts. A restart reports
+identifies the unit role, decision, reason and reused and retried counts.
+On a stop, `check` names the refusing gate. For example,
+`no_correction:unverified_obligations` means the worker detected a possible
+issue in a malformed reply. `no_correction:correction_limit` means the unit
+already spent its correction. `parsed=true` means the reply passed the unit
+schema. With `parsed=false`, finding, gap, resolution and interaction counts
+are unknown (`null`). Assignment failures also name the assignment check
+and give expected and received counts. A restart reports
 `workload_interrupted` or `unsealed_return`. Reused counts include reviewed
 units and syntheses, excluding inventory pages. The log omits prompt and reply text,
 repository paths and tool arguments.

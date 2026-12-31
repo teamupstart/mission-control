@@ -173,6 +173,12 @@ function reviewerItems(items: (Content | Child)[]) {
 const maxFindingsBytes = 4 << 20;
 class SettledFailure extends ReviewGap {}
 
+// Only a schema-valid unit has trustworthy counts. Unknown is distinct from zero.
+function replyCounts(reply?: InspectorUnit) {
+  return { parsed: !!reply, findings: reply?.findings.length ?? null, gaps: reply?.gaps.length ?? null,
+    resolutions: reply?.resolved.length ?? null, interactions: reply?.interactions.length ?? null };
+}
+
 // Only a synthetic review commit can be outside the sealed object store. Phase 1
 // checks its exact object id, tree and parent before exposing any of its inputs.
 async function syntheticCommit(repo: string, head: string) {
@@ -335,11 +341,12 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     }
     const gap = outer.signal.aborted ? new ReviewGap("deadline") : error instanceof ReviewGap ? error : error instanceof InventoryGap ? new ReviewGap(error.reason, error.entryId)
       : new ReviewGap(signal.aborted ? "interrupted" : "unverified");
-    if (gap instanceof AssignmentGap && (gap.check === "missing_edit" || gap.check === "duplicate_source"))
+    if (gap instanceof AssignmentGap && gap.check === "missing_edit")
       workflowLog("warn", { event: "inspector_unit", role: "inventory", state: "stop", error: gap.code,
-        check: gap.check, expected: gap.expected, received: gap.received, reused: ledger?.reused ?? 0, retried: ledger?.retried ?? 0 });
+        check: gap.check, expected: gap.expected, received: gap.received, ...replyCounts(), reused: ledger?.reused ?? 0, retried: ledger?.retried ?? 0 });
     else if (runtime.automatic && !ledger)
-      workflowLog("warn", { event: "inspector_unit", run: runId, role: "inventory", state: "stop", error: gap.code, reused: 0 });
+      workflowLog("warn", { event: "inspector_unit", run: runId, role: "inventory", state: "stop", error: gap.code,
+        check: "no_correction:inventory", ...replyCounts(), reused: 0, retried: 0 });
     const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
     const repair = (gap.code === "authentication" || gap.code === "capability" || gap.code === "token_exhausted")
       && typeof gap.detail === "string"
@@ -413,6 +420,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     function accept(call: string, raw: string, replay?: string, origin = attemptId) {
       const audits = store.inspectorAudits(call);
       const { reply, edges, resolutions } = verifyInspectorUnit({
+        hasUnitAudit: ledger.hasUnitAudit(call),
         unit, call, attempt: origin, snapshot, raw, items, audits, changed, prior: open, queryBytes: plan.queryBytes, reviewer,
         onParsed: parsed => { candidate = parsed; },
       });
@@ -566,12 +574,21 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
                   : error instanceof ReviewGap ? error : new ReviewGap("workload", unit);
             const code = auth ? "provider_authentication_required"
               : gap.code === "resolution" ? "resolution" : "inspector_review_unavailable";
-            if (!runtime.automatic) {
-              if (!ledger.failed(id, gap, code, auth && credentials.takeRetry())) return gap;
-              return "login";
-            }
             const reason = error instanceof ReviewGap ? error.code : error instanceof ProviderFailure
               ? error.kind : error instanceof RepositoryWorkloadFailure ? error.code : "workload";
+            function logDecision(...[state, refused]: [FollowUp["kind"]] | ["stop", string]) {
+              const assignment = error instanceof AssignmentGap ? error : undefined;
+              workflowLog("info", { event: "inspector_unit", run: runId, role, error: reason, state,
+                check: refused ? "no_correction:" + refused : assignment?.check,
+                assignment: refused ? assignment?.check : undefined,
+                expected: assignment?.expected, received: assignment?.received,
+                ...replyCounts(candidate), reused: ledger.reused, retried: ledger.retried });
+            }
+            if (!runtime.automatic) {
+              if (ledger.failed(id, gap, code, auth && credentials.takeRetry())) return "login";
+              logDecision("stop", "recovery_disabled");
+              return gap;
+            }
             // The reply can fail before assignment validation or be ineligible
             // for any next step. Keep each independently attributable issue.
             const findings = correction && candidate?.findings.filter(f => changed.has(f.path));
@@ -582,33 +599,50 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
               const failure = new SettledFailure(reason, unit, gap.detail);
               const outcome = ledger.interrupt(id, failure, code, transport, heldIssues);
               if (outcome === "waiting") return new InspectorWaitPersisted();
+              logDecision("stop", signal.aborted ? "interrupted" : "authorization");
               if (outcome === "stopped") return failure;
               return new ReviewGap("authorization", unit);
             }
-            if (auth && credentials.loginWait && runtime.waitForLogin && ledger.recover(id, gap, { kind: "login_wait" })) {
+            let refused: string | undefined;
+            function recover(request: Parameters<Ledger["recover"]>[2]) {
+              try {
+                const result = ledger.recover(id, gap, request);
+                if (result === "scheduled") return true;
+                refused = result;
+                return false;
+              } catch (failure) {
+                logDecision("stop", failure instanceof ReviewGap ? failure.code : "ledger");
+                throw failure;
+              }
+            }
+            if (auth && credentials.loginWait && runtime.waitForLogin && recover({ kind: "login_wait" })) {
               runtime.waitForLogin(id, input.timeoutMs, ledger.deadline);
               return new InspectorWaitPersisted();
             }
-            if (auth && credentials.takeRetry() && ledger.recover(id, gap, { kind: "login" })) return "login";
-            if (transport && ledger.recover(id, gap, { kind: "transport", error: transport }))
-              return new InspectorWaitPersisted();
+            if (auth && credentials.takeRetry() && recover({ kind: "login" })) return "login";
+            if (transport && recover({ kind: "transport", error: transport })) return new InspectorWaitPersisted();
             const missing = gap instanceof MissingConsumerGap ? gap.missing : [];
             const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id), queryBytes: plan.queryBytes, reviewer });
-            // A failed correction cannot start another review branch
-            // that would discard its retained findings or questions.
-            const carrying = correction && (correction.findings?.length || correction.gaps.length ||
-              correction.code === "resolution" || correction.code === "resolution_conflict");
-            const step = evidence instanceof ReviewGap || gap.detail === "obligations" ||
-              (error instanceof RepositoryWorkloadFailure && error.unverifiedObligations) ||
-              (error instanceof AssignmentGap && error.check === "duplicate_source") ? undefined
+            const step = evidence instanceof ReviewGap ? evidence.code
+              : gap.detail === "obligations" ? "obligations"
+              : error instanceof RepositoryWorkloadFailure && error.unverifiedObligations ? "unverified_obligations"
+              : error instanceof AssignmentGap && error.check === "duplicate_source" ? error.check
               : nextStep(error, reason, missing, evidence, candidate, Date.now() >= deadline, assignedSources(items), items, changed, reviewer);
-            const stop = step && refusalFor(step);
-            const retry = step && !carrying && !stop && ledger.recover(id, gap, step);
-            workflowLog("info", { event: "inspector_unit", run: runId, role, error: reason, state: retry ? step.kind : "stop",
-              ...(error instanceof AssignmentGap && { check: error.check, expected: error.expected, received: error.received }),
-              findings: candidate?.findings.length, gaps: candidate?.gaps.length, resolutions: candidate?.resolved.length,
-              interactions: candidate?.interactions.length, reused: ledger.reused, retried: ledger.retried });
-            if (retry) return new Redirect(step);
+            let stop: string | undefined;
+            if (typeof step === "string") {
+              refused ??= step;
+            } else {
+              stop = refusalFor(step);
+              if (stop) refused = step.kind === "correct" ? "correction_limit" : stop;
+              // Never start another branch that discards retained issues.
+              else if (correction && (correction.findings?.length || correction.gaps.length ||
+                  correction.code === "resolution" || correction.code === "resolution_conflict")) refused = "carrying";
+              else if (recover(step)) {
+                logDecision(step.kind);
+                return new Redirect(step);
+              }
+            }
+            logDecision("stop", refused ?? "not_recoverable");
             const refusal = stop ? new ReviewGap(stop, unit)
               : error instanceof ReviewGap ? error
               : (auth || capabilityFailure || quotaFailure) ? gap

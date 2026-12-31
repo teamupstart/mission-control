@@ -345,3 +345,44 @@ test("a name said into a text field during a countdown stays there, whether or n
     listener.stop();
   }
 });
+
+test("a message whose caret moves during the breath is typed whole in one field", async ({ dashboard: page, daemon }) => {
+  await requireWakeWord(page, daemon);
+  const listener = await beListener(daemon);
+  try {
+    await runningAgent(page, daemon, "Steve");
+    await runningAgent(page, daemon, "Carol");
+    await speak(daemon, "Houston, Carol, run the tests");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    const task = dialog.getByPlaceholder("What should this agent do?");
+    await dialog.getByRole("button", { name: /^Backlog details/ }).click();
+    const title = dialog.getByPlaceholder("summarized from the task if left blank");
+    await expect(title).toBeVisible();
+
+    // To another field: the name goes with it.
+    await task.focus();
+    await speak(daemon, "Houston, Steve,");
+    await expect(task).toHaveValue("Steve,");
+    await title.focus();
+    await page.waitForTimeout(500);
+    await speak(daemon, "check the build");
+    await expect(title).toHaveValue("Steve, check the build");
+    await expect(task).toHaveValue("");
+
+    // Away and back: the rest still takes the name's place.
+    await task.focus();
+    await speak(daemon, "Houston, Steve,");
+    await expect(task).toHaveValue("Steve,");
+    await task.blur();
+    await task.focus();
+    await page.waitForTimeout(500);
+    await speak(daemon, "check the logs");
+    await expect(task).toHaveValue("Steve, check the logs");
+    await expect(title).toHaveValue("Steve, check the build");
+    await evidence(dialog, "message-moved-field");
+  } finally {
+    listener.stop();
+  }
+});

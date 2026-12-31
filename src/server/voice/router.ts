@@ -750,8 +750,9 @@ export class VoiceRouter {
   retractPreviews(only?: string) {
     for (const [key, capture] of this.dictationCaptures) {
       if (only && key !== only) continue;
-      const field = capture.field ?? capture.before;
-      if (field) this.questions?.dictate?.(field.windowId, field.target, "", capture.before?.capture ?? key, false);
+      const { field, before } = capture;
+      if (before) this.retractTyped(before);
+      if (field) this.questions?.dictate?.(field.windowId, field.target, "", key, false);
       this.speechFinished(key);
     }
   }
@@ -771,9 +772,23 @@ export class VoiceRouter {
     const capture = this.dictationCaptures.get(key);
     const field = focused ?? capture?.field ?? capture?.before;
     if (!field) return;
-    const typed = { windowId: field.windowId, target: field.target, capture: capture?.before?.capture ?? key };
+    const typed = { windowId: field.windowId, target: field.target, capture: this.typedAs(key, field) };
     this.questions?.dictate?.(typed.windowId, typed.target, text, typed.capture, true);
     return typed;
+  }
+
+  /**
+   * The capture this phrase's words are typed under in `field`: that of the words they continue, so they take
+   * their place. When the caret has moved to another field, those words are taken back and typed again there.
+   */
+  private typedAs(key: string, field: { windowId: string; target: string }): string {
+    const capture = this.dictationCaptures.get(key);
+    const before = capture?.before;
+    if (!before) return key;
+    if (before.windowId === field.windowId && before.target === field.target) return before.capture;
+    this.retractTyped(before);
+    capture.before = undefined;
+    return key;
   }
 
   /** Take back words `keepTyped` left in a field. */
@@ -800,7 +815,7 @@ export class VoiceRouter {
     // A preview that could still become a focus command is not typed: the command may move the
     // caret away, and its words would then be left in this field. Later words show at the final.
     if (preview !== undefined && !voiceVerbCommandCouldStart(preview) && !isUnaddressedInboxCommand(preview, this.state())) {
-      this.questions?.dictate?.(field.windowId, field.target, preview, capture.before?.capture ?? key, true);
+      this.questions?.dictate?.(field.windowId, field.target, preview, this.typedAs(key, field), true);
     }
     return true;
   }
@@ -1041,7 +1056,7 @@ export class VoiceRouter {
       // held back from the field only when a focus request goes to that field's window; every
       // other outcome (an unknown name, an agent not running, "Focus which?") types it as today.
       const focus = parseVoiceVerbCommand(utterance.text, roster);
-      const phrase = capture?.before?.capture ?? captureKey ?? id;
+      const phrase = captureKey ? this.typedAs(captureKey, field) : id;
       const held = focus ? this.heldFromField(focus, field, phrase, utterance.text) : undefined;
       if (!held) this.questions?.dictate?.(field.windowId, field.target, utterance.text, phrase, false);
       if (!focus || (wake && !this.focusRequestTarget(focus))) return true;

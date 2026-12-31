@@ -89,9 +89,10 @@ function dashboard(t: TestContext, target?: string) {
   t.after(registry.subscribe(event => {
     if (event.type === "voice_confirm_focus" && event.windowId === windowId) open.report(body, { confirmed: event.sequence });
   }));
-  /** The caret leaves the field. */
-  return () => {
-    delete body.dictationTarget;
+  /** The caret moves to another field, or to none. */
+  return (next?: string) => {
+    if (next) body.dictationTarget = next;
+    else delete body.dictationTarget;
     assert.ok(open.report(body));
   };
 }
@@ -212,6 +213,26 @@ for (const [follows, last] of [[false, "Steve,"], [true, "Steve, check the build
     assert.deepEqual([pending(), await rows()], [[WILL], []]);
   });
 }
+
+test("when the caret moves to another field during the breath, the whole message is typed there", async t => {
+  dashboard(t);
+  await countdown();
+  const [first, second] = [randomUUID(), randomUUID()];
+  const focus = dashboard(t, first);
+  const fields = new Map<string, string>();
+  t.after(registry.subscribe(event => { if (event.type === "voice_dictation") fields.set(event.target, event.text); }));
+  await say("Houston, Steve,");
+  assert.deepEqual([...fields], [[first, "Steve,"]]);
+  focus(second);
+  await wait(300);
+  const next = phrase();
+  await next.start();
+  await next.live("check the");
+  assert.deepEqual([...fields], [[first, ""], [second, "Steve, check the"]]);
+  await next.final("check the build");
+  assert.deepEqual([...fields], [[first, ""], [second, "Steve, check the build"]]);
+  assert.deepEqual([pending(), await rows()], [[WILL], []]);
+});
 
 test("a name kept in a text field leaves it when the capture ends", async t => {
   t.after(() => config({ muted: false }));

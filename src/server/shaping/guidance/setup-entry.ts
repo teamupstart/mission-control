@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
-  applyGuidanceDecisionChanges, diffGuidanceReleases, GUIDANCE_CHOICES_NOT_APPLIED_NOTICE, GUIDANCE_DECISIONS_PATH,
+  applyGuidanceDecisionChanges, diffGuidanceReleases, GUIDANCE_CHOICES_APPLY_NOTICE, GUIDANCE_DECISIONS_PATH,
   GUIDANCE_NOT_CONFIGURED_MESSAGE, GUIDANCE_SETUP_PAGE_NODES, guidanceEvidenceBytes, reviewableRows,
   type GuidanceCatalogRelease, type GuidanceEvidence,
   type GuidanceReleaseDiff, type GuidanceSetupNode, type GuidanceSetupReadInput, type GuidanceSetupReadReply,
@@ -174,7 +174,7 @@ function buildReply(
     configured: true, available: true, repository: checkout.repository,
     catalog: { name: release.catalog, release: release.release, indexSha256: release.indexSha256, reviewable: rows.length, page, pages },
     nodes: slice,
-    notice: GUIDANCE_CHOICES_NOT_APPLIED_NOTICE,
+    notice: GUIDANCE_CHOICES_APPLY_NOTICE,
   };
   if (input.page !== 1) return reply;
   const inRelease = new Set(release.rows.map((row) => row.id));
@@ -254,11 +254,11 @@ export async function guidanceSetupSave(checkout: SetupCheckout, input: Guidance
       if (latest.digest !== input.expectedDigest) {
         return { saved: false, kind: "conflict", reason: "The decisions file changed since it was read, so nothing was written. Read it again and review the differences." };
       }
-      return { saved: true, changed: false, digest: decisions.digest, path: GUIDANCE_DECISIONS_PATH, decisions: Object.keys(applied.file.decisions).length, notice: GUIDANCE_CHOICES_NOT_APPLIED_NOTICE };
+      return { saved: true, changed: false, digest: decisions.digest, path: GUIDANCE_DECISIONS_PATH, decisions: Object.keys(applied.file.decisions).length, notice: GUIDANCE_CHOICES_APPLY_NOTICE };
     }
     const written = await writeDecisions(root, applied.text, input.expectedDigest, signal);
     if (!written.ok) return { saved: false, kind: written.kind === "io" ? "unavailable" : written.kind, reason: written.reason };
-    return { saved: true, changed: true, digest: written.digest, path: GUIDANCE_DECISIONS_PATH, decisions: Object.keys(applied.file.decisions).length, notice: GUIDANCE_CHOICES_NOT_APPLIED_NOTICE };
+    return { saved: true, changed: true, digest: written.digest, path: GUIDANCE_DECISIONS_PATH, decisions: Object.keys(applied.file.decisions).length, notice: GUIDANCE_CHOICES_APPLY_NOTICE };
   } catch (error) {
     logFailure("save", error);
     return { saved: false, kind: "unavailable", reason: "The save could not finish, so nothing was written." };

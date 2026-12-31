@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Clock,
   Layers,
@@ -26,6 +26,7 @@ import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { EngineFilterControl } from "../workflows/EngineFilter.tsx";
+import { ImportWorkflow } from "../workflows-v2/ImportWorkflow.tsx";
 import { ENGINE_LABELS, enginesShown, type EngineFilter } from "../workflows/pickable.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
@@ -269,8 +270,17 @@ export function LibraryPage({
   onOpenMissions: () => void;
   onOpenTaskSources: () => void;
 }): React.JSX.Element {
-  const showEngines = enginesShown(useFeatureFlag(WORKFLOWS_V2_FLAG_ID), workflowSummaries);
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
+  const showEngines = enginesShown(workflowsV2On, workflowSummaries);
   const [chosenEngine, setEngine] = useState<EngineFilter>(null);
+  // Opened only once the list has it: the builder opens another workflow when it can't find this one.
+  const [importedId, setImportedId] = useState<string | null>(null);
+  const importedHere = importedId !== null && workflowSummaries.some((summary) => summary.id === importedId);
+  useEffect(() => {
+    if (!importedHere || importedId === null) return;
+    setImportedId(null);
+    onOpenAsset("workflows", importedId);
+  }, [importedHere, importedId, onOpenAsset]);
   const engine = showEngines ? chosenEngine : null;
   const workflows = workflowCards(workflowSummaries, { showEngine: showEngines, engine });
   const reviewers = [foremanProfileCard(foremanSummary), ...personaCards(personas, personaUpstream)];
@@ -339,7 +349,12 @@ export function LibraryPage({
           onClick: () => onCreateAsset("workflows"),
         }}
         empty={engine ? `No ${ENGINE_LABELS[engine]} workflows yet.` : "No workflows yet."}
-        tools={showEngines && <EngineFilterControl value={engine} onChange={setEngine} />}
+        tools={showEngines && (
+          <div className="lib-shelf-tools">
+            <EngineFilterControl value={engine} onChange={setEngine} />
+            {workflowsV2On && <ImportWorkflow onImported={(summary) => setImportedId(summary.id)} />}
+          </div>
+        )}
       />
 
       <Shelf

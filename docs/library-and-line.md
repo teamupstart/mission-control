@@ -74,6 +74,10 @@ later, and a V1 workflow has [**Copy to V2**](workflows-v2.md#copy-a-workflow-to
 version** for a built-in. Some Commands never block in V2. When one of them is set to block, the
 builder says so. With the preview off and no V2 workflow, the Library shows none of this.
 
+**Export** in the builder saves a V2 workflow as a file. **Import**, on the Workflows shelf and above
+the builder's list while the preview is on, shows what is in such a file and adds it. See
+[Share a workflow as a file](workflows-v2.md#share-a-workflow-as-a-file).
+
 ### Commands
 
 A workflow's Command node names a portable slot and never an argv, so the same workflow runs

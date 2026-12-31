@@ -22,6 +22,7 @@ export const SIGN_IN_PAGE_FAILURES: Readonly<Record<SignInPageFailure, string>> 
   no_code: `The authorization server sent no authorization code. ${START_AGAIN}`,
   wrong_issuer: `The sign-in was answered by another authorization server than the one it was started with. ${START_AGAIN}`,
   cancelled: `The sign-in was signed out before it finished, so nothing was kept. ${START_AGAIN}`,
+  not_kept: `Mission Control could not set aside what an earlier sign-in to this server left in its local cache, so this sign-in was not kept. Check that Mission Control's state folder is writable. ${START_AGAIN}`,
   flag_off: `Shaper sign-in was switched off before the sign-in finished. Turn on the Shaper sign-in feature flag (shaper-sign-in). ${START_AGAIN}`,
   malformed: `The address this page was opened with is not one a sign-in sends. ${START_AGAIN}`,
   client_rejected: `The authorization server no longer accepts Mission Control's client registration. ${START_AGAIN}`,

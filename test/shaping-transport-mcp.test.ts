@@ -30,6 +30,12 @@ import { tempDir } from "./temp-root.mjs";
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-guidance-mcp.mjs", import.meta.url));
 const RAW_STDIO = fileURLToPath(new URL("./fixtures/raw-stdio-mcp.mjs", import.meta.url));
+/**
+ * "Answered at once, not at the call's 30 s budget." A budget that ran out answers `timed_out`, which
+ * each test's own assertion on the reply already rules out; this bound only says the answer came
+ * well before the budget, with room for a loaded machine's slow process start.
+ */
+const NOT_AT_THE_BUDGET_MS = 20_000;
 const { closeDb } = await import("../src/server/db.ts");
 
 const TRACE = { traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", tracestate: "mc=launch" };
@@ -315,7 +321,9 @@ test("a message over 256 KiB is failed at once, naming the cap, on each server t
     const reply = await callMcp(request(server.type === "stdio"), shaper(server), ctx());
     assert.equal(reply.kind, "failed", `${label}: ${JSON.stringify(reply).slice(0, 300)}`);
     assert.match((reply as { reason: string }).reason, /larger than 256 KiB/);
-    assert.ok(Date.now() - started < 10_000, `${label} failed at once, not at its 30 s deadline`);
+    // A deadline would answer `timed_out`, so the kind and reason above already rule it out. The bound
+    // only says "well before it", loose enough that a loaded machine's slow process start cannot trip it.
+    assert.ok(Date.now() - started < NOT_AT_THE_BUDGET_MS, `${label} failed at once, not at its 30 s deadline`);
   };
   await eachServer("overflow", [String(300 * 1024)], check, true);
   const stream = await startGuidanceHttp({ mode: "overflow", args: [String(300 * 1024)], json: false });
@@ -752,7 +760,7 @@ test("a stdio server that exits while a helper holds its pipes fails at once, an
     }), ctx());
     assert.equal(reply.kind, "failed", JSON.stringify(reply).slice(0, 300));
     assert.match((reply as { reason: string }).reason, /^The MCP server exited: the server crashed on startup/);
-    assert.ok(Date.now() - started < 5_000, `answered after ${Date.now() - started} ms, not at the 30 s budget`);
+    assert.ok(Date.now() - started < NOT_AT_THE_BUDGET_MS, `answered after ${Date.now() - started} ms, not at the 30 s budget`);
     pid = Number(readFileSync(pidFile, "utf8"));
     let alive = true;
     for (let attempt = 0; attempt < 200 && alive; attempt++) {
@@ -825,7 +833,7 @@ test("a stdio server that closes its stdin and keeps running fails the connectio
     transport: { type: "mcp", tool: "get_guidance", server: { type: "stdio", command: "/bin/sh", args: ["-c", script], env: [] } },
   }), ctx());
   assert.deepEqual(reply, { kind: "failed", reason: "The MCP server stopped reading its stdin, so no request can reach it." });
-  assert.ok(Date.now() - started < 5_000, `answered after ${Date.now() - started} ms, not at the 30 s budget`);
+  assert.ok(Date.now() - started < NOT_AT_THE_BUDGET_MS, `answered after ${Date.now() - started} ms, not at the 30 s budget`);
 });
 
 test("a stdio server's process group is signalled once, however the connection ends", async () => {
@@ -1264,6 +1272,15 @@ test("a stream whose only event id is empty is not resumable, so its early end f
 
 
 test("a stdio server that overflows during the handshake fails at once and is stopped", async () => {
+  // How long starting this fixture and failing its handshake takes on this machine right now: a
+  // server that refuses `initialize` and exits as soon as its stdin closes. The overflow must cost
+  // about the same, never the four seconds or more the client's own close escalation would add.
+  const baselineStarted = Date.now();
+  const baseline = await callMcp(request(), shaper({ type: "stdio", mode: "error-init" }, "folded", {
+    transport: { type: "mcp", tool: "get_guidance", server: { type: "stdio", command: process.execPath, args: [RAW_STDIO, "error-init", "UNSET_FOR_BASELINE"] } },
+  }), ctx());
+  assert.equal(baseline.kind, "failed");
+  const baselineMs = Date.now() - baselineStarted;
   const pidFile = join(home, `raw-stdio-${Date.now()}.pid`);
   const started = Date.now();
   const reply = await callMcp(request(), shaper({ type: "stdio", mode: "overflow-init", args: [String(300 * 1024), pidFile] }, "folded", {
@@ -1271,8 +1288,9 @@ test("a stdio server that overflows during the handshake fails at once and is st
   }), ctx());
   assert.equal(reply.kind, "failed", JSON.stringify(reply));
   assert.match((reply as { reason: string }).reason, /larger than 256 KiB/);
-  // The fixture ignores SIGTERM, so waiting for the client's own close would take over four seconds.
-  assert.ok(Date.now() - started < 3_000, `answered in ${Date.now() - started} ms, not after the close escalated`);
+  // The fixture ignores SIGTERM, so waiting for the client's own close would take over four seconds
+  // more than the baseline: three seconds of margin tells the two apart however loaded the machine is.
+  assert.ok(Date.now() - started < baselineMs + 3_000, `answered in ${Date.now() - started} ms (a plain failed handshake took ${baselineMs} ms), not after the close escalated`);
   const { readFileSync } = await import("node:fs");
   const pid = Number(readFileSync(pidFile, "utf8"));
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };

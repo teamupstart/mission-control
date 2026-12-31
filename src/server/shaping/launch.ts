@@ -233,7 +233,8 @@ export async function shapeLaunch(input: LaunchShapingInput, deps: LaunchShaping
       console.warn("[shaping] the shaping step failed; launching without its context:", message);
       return { summary: stepRecord("failed", `The shaping step failed: ${message}`, startedAt, durationMs), section: "" };
     }
-    const shaped = recordLimit(run, allowance, config.limits.totalBytes);
+    // The run's own total: larger than the configured one while the guidance integration applies.
+    const shaped = recordLimit(run, allowance, run.totalBytes ?? config.limits.totalBytes);
     // Its own short bound past the step's deadline, so an engine that answered just in time still
     // gets its check, and a check that never settles drops the section rather than hold the launch.
     // A check that answers "does not fit" is a size limit, recorded as truncation like any other cut.
@@ -268,7 +269,7 @@ export async function shapeLaunch(input: LaunchShapingInput, deps: LaunchShaping
  * delivered: each shaper keeps its outcome, and an answer that had entries reads as truncated,
  * as the record does. `state` is the record's own unless the caller says otherwise.
  */
-function withoutDeliveredSection(summary: TaskShaping, reason: string, state: TaskShaping["state"] = summary.state): TaskShaping {
+export function withoutDeliveredSection(summary: TaskShaping, reason: string, state: TaskShaping["state"] = summary.state): TaskShaping {
   return {
     ...summary,
     state,
@@ -287,6 +288,10 @@ function withoutDeliveredSection(summary: TaskShaping, reason: string, state: Ta
           ...(summary.overlap.skills ? { skills: { ...summary.overlap.skills, kept: 0 } } : {}),
         },
       }
+      : {}),
+    // Each repository's guidance record keeps what it chose and left out, but none of it was delivered.
+    ...(summary.guidance
+      ? { guidance: summary.guidance.map((delivery) => (delivery.counts.delivered ? { ...delivery, counts: { ...delivery.counts, delivered: 0 } } : delivery)) }
       : {}),
   };
 }

@@ -1,6 +1,8 @@
 /** Audited operations owned by earlier phases or explicitly excluded from action counts. */
 export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/submit-work", "Flagged (workflows-v2) submission of a session's work to its V2 workflow (submit_work). The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows/import/preview", "Flagged (workflows-v2) look at what is in a workflow file. It saves nothing."],
+  ["POST", "/api/workflows/import", "Flagged (workflows-v2) operator import of a workflow file. The new version records that it came from the Library. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/bindings/:id/start", "Flagged (workflows-v2) operator start of a V2 review, or Review again. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/runs/:id/submit", "Flagged (workflows-v2) operator Submit now on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/runs/:id/stop", "Flagged (workflows-v2) operator stop of a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],

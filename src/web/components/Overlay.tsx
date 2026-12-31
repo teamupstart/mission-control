@@ -64,6 +64,8 @@ export const OVERLAY_IDS = {
   workflowEngine: "workflow-engine",
   workflowCopied: "workflow-copied",
   workflowV2Rounds: "workflow-v2-rounds",
+  workflowExport: "workflow-export",
+  workflowImport: "workflow-import",
   palette: "palette",
   recurringMissions: "recurring-missions",
   personaDirective: "persona-directive",

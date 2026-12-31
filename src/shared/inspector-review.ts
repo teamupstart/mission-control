@@ -124,9 +124,12 @@ export type InspectorUnit = z.infer<typeof InspectorUnitSchema>;
 export function hasInspectorObligations(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
+  // A blank string cannot carry an issue. It still fails the unit schema and
+  // can only authorize a fresh attempt, never a successful verdict.
+  const empty = (field: unknown) => field == null || (typeof field === "string" && !field.trim());
   const links = row.interactions;
   // Compatible search hits are recovered independently from the audit.
-  return (links != null && (!Array.isArray(links) || links.some(link => link?.disposition !== "compatible"))) ||
+  return (!empty(links) && (!Array.isArray(links) || links.some(link => link?.disposition !== "compatible"))) ||
     ["findings", "gaps", "resolved"].some(key =>
-      row[key] != null && (!Array.isArray(row[key]) || row[key].length > 0));
+      !empty(row[key]) && (!Array.isArray(row[key]) || row[key].length > 0));
 }

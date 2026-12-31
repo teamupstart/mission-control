@@ -22,9 +22,9 @@
 // the store confirmed a removal, or a write that was still wanted when it ended, with no later
 // sign-out of that connection since it began. See `markSignedOut`.
 
-import { createHash, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import {
-  SHAPING_SIGN_IN_CLIENTS, SHAPING_SIGNED_OUT_CONNECTIONS, SIGN_IN_REASONS,
+  SHAPING_SIGN_IN_CLIENTS, SHAPING_SIGN_IN_GENERATIONS, SHAPING_SIGNED_OUT_CONNECTIONS, SIGN_IN_REASONS,
   type ShapingSignInClient, type ShapingSignInConfig, type ShapingSignInView, type SignInReason, type SignInTarget,
 } from "@shared/shaping.ts";
 import { connectionId } from "./connection.ts";
@@ -77,6 +77,7 @@ export const SIGN_IN_COMPLETE_REFUSALS = Object.freeze({
   no_code: "The authorization server sent no authorization code. Start the sign-in again at Settings > Task shaping.",
   wrong_issuer: "The sign-in was answered by another authorization server than the one it was started with. Start it again at Settings > Task shaping.",
   cancelled: "The sign-in was signed out before it finished, so nothing was kept. Start it again at Settings > Task shaping.",
+  not_kept: "Mission Control could not set aside what the previous sign-in to this server left in its local cache, so this sign-in was not kept. Check that Mission Control's state folder is writable, then start it again at Settings > Task shaping.",
 } as const);
 
 /** The five steps of `flow.ts`, injected so a test can watch them. */
@@ -123,6 +124,27 @@ export interface ShaperSignInServiceDeps {
   flowTimeoutMs?: number;
   /** Told what failed. Never given a token, a code, a `state` or a verifier. */
   warn?: (message: string) => void;
+  /**
+   * Awaited for a new interactive sign-in, before its record is stored or any token of it is handed
+   * out, with the connection's id. Never for a refresh. Cached guidance uses it to start a new
+   * partition, so what one account was told is never reused for the next one to sign in. A hook
+   * that throws refuses the sign-in: nothing is kept, what was received is revoked, and the answer
+   * is `not_kept`.
+   */
+  beforeNewSignIn?: (connection: string) => Promise<void | { keepInMemory?: boolean }>;
+  /**
+   * Called, synchronously, the moment a sign-in's record leaves memory: a sign-out, an ended or
+   * expired sign-in. Cached guidance closes the connection's partition here, so what the account
+   * was told can never be read back. A hook that throws is only warned about.
+   */
+  onSignInEnded?: (connection: string) => void;
+  /**
+   * Called, synchronously, once a new sign-in whose `beforeNewSignIn` succeeded has ended its
+   * attempt: right after its record is kept, or as soon as it is not. Cached guidance holds the
+   * connection uncached from the rotation until now, so the previous account's token, which stays
+   * usable until the new record replaces it, cannot fill the new partition.
+   */
+  afterNewSignIn?: (connection: string) => void;
 }
 
 export type AccessTokenAnswer = { ok: true; token: string } | { ok: false; reason: SignInReason };
@@ -173,6 +195,20 @@ export interface ShaperSignInService {
   onChanged(listener: (view: ShapingSignInView[]) => void): () => void;
   /** Resolves when no store call, refresh, revocation, load or `begin` is left in flight. */
   idle(): Promise<void>;
+  /**
+   * The connection's sign-in generation (`ShapingSignInConfig.generations`): a string, null for a
+   * connection that has none yet, or undefined when it is not known, because the settings cannot be
+   * read or this run could not save the last new sign-in's generation. Read from the settings each time.
+   */
+  generation(connection: string): string | null | undefined;
+  /**
+   * The generation cached guidance writes and trusts epochs under: as `generation`, except that a
+   * connection with none (signed in before generations existed, or whose entry made room for newer
+   * ones) is given one now. So no epoch is ever written or trusted under no generation, and one left
+   * under an entry that was later dropped never matches again. Undefined when it cannot be saved.
+   * With `mint: false` (a dry run, which writes nothing) a connection with none reads as null instead.
+   */
+  guidanceGeneration(connection: string, options?: { mint?: boolean }): string | null | undefined;
 }
 
 interface Pending {
@@ -248,6 +284,9 @@ function compareViews(a: ShapingSignInView, b: ShapingSignInView): number {
   }
   return 0;
 }
+
+/** A new sign-in's hook refused it: nothing was stored or handed out. */
+class SignInNotKept extends Error {}
 
 export function createShaperSignInService(deps: ShaperSignInServiceDeps): ShaperSignInService {
   const now = deps.now ?? Date.now;
@@ -512,6 +551,46 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
    */
   const failClosed = (): ShapingSignInConfig => ({ ...emptyConfig(), signedOutOverflow: true });
 
+  /** Connections whose last new sign-in's generation could not be saved: unknown until one is. */
+  const unsavedGenerations = new Set<string>();
+  /** Sign-ins kept in memory only, at their hook's word, until a refresh saves a generation of their own. */
+  const heldInMemory = new Set<string>();
+
+  /**
+   * A new interactive sign-in replaces the connection's generation before anything of it is kept or
+   * handed out, whether or not cached guidance is in use: an epoch left by an earlier account then
+   * names an older generation and is never trusted again. Settings that cannot be read are not
+   * written over; the generation is then unknown for this run, which cached guidance treats as closed.
+   */
+  const rotateGeneration = (id: string): boolean => {
+    const value = readConfig();
+    if (value) {
+      const others = Object.entries(value.generations ?? {}).filter(([key]) => key !== id);
+      const kept = others.slice(Math.max(0, others.length - (SHAPING_SIGN_IN_GENERATIONS - 1)));
+      const generations = Object.fromEntries([...kept, [id, randomBytes(16).toString("hex")]]);
+      if (writeConfig({ ...value, generations })) {
+        unsavedGenerations.delete(id);
+        return true;
+      }
+    }
+    unsavedGenerations.add(id);
+    warn("a sign-in's generation could not be saved, so cached guidance is not used for its connection until one is");
+    return false;
+  };
+
+  const generation = (id: string): string | null | undefined => {
+    if (unsavedGenerations.has(id)) return undefined;
+    const value = readConfig();
+    if (!value) return undefined;
+    return value.generations?.[id] ?? null;
+  };
+
+  const guidanceGeneration = (id: string, options: { mint?: boolean } = {}): string | null | undefined => {
+    const known = generation(id);
+    if (known !== null || options.mint === false) return known;
+    return rotateGeneration(id) ? generation(id) ?? undefined : undefined;
+  };
+
   /**
    * Lists the connection as signed out, before the store is asked to remove its record, so a
    * restart never loads that record whatever the store answers. A full list sets the overflow
@@ -604,12 +683,66 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
   const commit = (conn: Connection, record: StoredSignIn, stillWanted: () => boolean, newSignIn: boolean): Promise<boolean> =>
     enqueue(conn.id, async () => {
       if (!stillWanted()) return false;
-      let storage: SignInStorage = getStore().kind;
-      let reason: SignInReason | null = null;
-      let written = false;
-      const since = marks.get(conn.id);
-      // Saved before the store is asked, as `storeRemove` does: if this write fails, the old record stays covered.
-      if (unsaved.has(conn.id)) saveUnsaved();
+      // Every new sign-in replaces the connection's generation. A sign-in is kept in memory only in
+      // the one case its hook reports: the generation could not be saved and the previous account's
+      // cache epoch may survive, so after a restart the two could match. Its refreshes then stay in
+      // memory too, until one of them saves a generation of its own. Every other sign-in, with the
+      // feature on or off, is stored exactly as before.
+      let durable = true;
+      // A held sign-in's refresh saves a generation of its own first. Cached guidance still treats the
+      // connection as unknown until the record has really been written: while the write is pending, or
+      // if it is refused, the previous account's record may still be the stored one.
+      let recovering = false;
+      if (newSignIn) rotateGeneration(conn.id);
+      else if (heldInMemory.has(conn.id)) {
+        if (rotateGeneration(conn.id)) {
+          recovering = true;
+          unsavedGenerations.add(conn.id);
+        } else durable = false;
+      }
+      if (!(newSignIn && deps.beforeNewSignIn)) return commitNow(conn, record, stillWanted, newSignIn, durable, recovering);
+      try {
+        const answer = await deps.beforeNewSignIn(conn.id);
+        if (answer?.keepInMemory) {
+          heldInMemory.add(conn.id);
+          durable = false;
+        } else heldInMemory.delete(conn.id);
+      } catch (error) {
+        warn(`a new sign-in was not kept, because its hook failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw new SignInNotKept();
+      }
+      try {
+        return stillWanted() ? await commitNow(conn, record, stillWanted, newSignIn, durable) : false;
+      } finally {
+        try { deps.afterNewSignIn?.(conn.id); } catch (error) {
+          warn(`a new sign-in's closing hook failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    });
+
+  /** One commit's write and adoption, once its turn has come and any new sign-in's hook has run. */
+  const commitNow = async (conn: Connection, record: StoredSignIn, stillWanted: () => boolean, newSignIn: boolean, durable = true, recovering = false): Promise<boolean> => {
+    let storage: SignInStorage = getStore().kind;
+    let reason: SignInReason | null = null;
+    let written = false;
+    const since = marks.get(conn.id);
+    // Saved before the store is asked, as `storeRemove` does: if this write fails, the old record stays covered.
+    if (unsaved.has(conn.id)) saveUnsaved();
+    if (!durable) {
+      // Kept in memory only, as for a store that refuses the write. On the new sign-in, the previous
+      // account's stored record goes too, and the connection is listed as signed out first, so a
+      // removal the store refuses still keeps a restart from loading it once the list is saved (it is
+      // tried again before every later store call). A refresh writes nothing either until it has saved
+      // a generation of its own.
+      storage = "memory";
+      reason = "memoryOnly";
+      if (newSignIn) {
+        markSignedOut(conn.id);
+        try { await getStore().remove(conn.id); } catch (error) {
+          warn(`the previous stored sign-in could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    } else {
       try {
         await getStore().write(conn.id, record);
         written = true;
@@ -617,36 +750,50 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
         storage = "memory";
         reason = "memoryOnly";
         warn(`a sign-in is kept in memory only: ${error instanceof Error ? error.message : String(error)}`);
+        if (newSignIn || recovering) {
+          // The previous account's record is still stored and loads after a restart, under the
+          // generation this sign-in was just given. So this sign-in caches nothing in this run, and
+          // its epoch's partition stays empty for whoever loads under that generation. Its next
+          // refresh saves a generation of its own before it is stored, as a held sign-in's does.
+          unsavedGenerations.add(conn.id);
+          heldInMemory.add(conn.id);
+        }
       }
-      if (!stillWanted()) {
-        // Signed out, superseded or replaced meanwhile: what this turn wrote is not left behind.
-        if (written) await restoreStored(conn);
-        return false;
-      }
-      // A wanted write replaced whatever was stored: a sign-out listed before it began is done.
-      // While the key may still list it, the next start removes this record, so it is reported
-      // as memory-only. The next write that lands clears the entry again.
-      if (written && !clearSignedOut(conn.id, since)) {
-        storage = "memory";
-        reason = "memoryOnly";
-        warn("a sign-in is kept in memory only: its earlier sign-out could not be cleared from the sign-in settings");
-      }
-      conn.record = record;
-      conn.generation += 1;
-      conn.storage = storage;
-      conn.reason = reason;
-      conn.refusedGeneration = null;
-      conn.held = null;
-      conn.retries = 0;
-      conn.nextAt = refreshDue(record);
-      if (newSignIn) {
-        conn.refusals = 0;
-        conn.lastRefusalRefreshAt = null;
-      }
-      plan(conn);
-      notify();
-      return true;
-    });
+    }
+    if (!stillWanted()) {
+      // Signed out, superseded or replaced meanwhile: what this turn wrote is not left behind.
+      if (written) await restoreStored(conn);
+      return false;
+    }
+    // This sign-in's own record is stored now: cached guidance may use its generation.
+    if (written && recovering) {
+      unsavedGenerations.delete(conn.id);
+      heldInMemory.delete(conn.id);
+    }
+    // A wanted write replaced whatever was stored: a sign-out listed before it began is done.
+    // While the key may still list it, the next start removes this record, so it is reported
+    // as memory-only. The next write that lands clears the entry again.
+    if (written && !clearSignedOut(conn.id, since)) {
+      storage = "memory";
+      reason = "memoryOnly";
+      warn("a sign-in is kept in memory only: its earlier sign-out could not be cleared from the sign-in settings");
+    }
+    conn.record = record;
+    conn.generation += 1;
+    conn.storage = storage;
+    conn.reason = reason;
+    conn.refusedGeneration = null;
+    conn.held = null;
+    conn.retries = 0;
+    conn.nextAt = refreshDue(record);
+    if (newSignIn) {
+      conn.refusals = 0;
+      conn.lastRefusalRefreshAt = null;
+    }
+    plan(conn);
+    notify();
+    return true;
+  };
 
   /** Puts the store back to what memory holds for the connection: its record, or none. */
   const restoreStored = async (conn: Connection): Promise<void> => {
@@ -675,6 +822,9 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
     conn.retries = 0;
     clearConnTimer(conn);
     void removeStored(conn);
+    try { deps.onSignInEnded?.(conn.id); } catch (error) {
+      warn(`an ended sign-in's hook failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
     notify();
     return record;
   };
@@ -1126,7 +1276,16 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
         scope: tokens.scope,
         obtainedAt: tokens.obtainedAt,
       };
-      if (!wanted() || !(await commit(target, record, wanted, true))) {
+      let kept: boolean;
+      try {
+        kept = wanted() && await commit(target, record, wanted, true);
+      } catch (error) {
+        if (!(error instanceof SignInNotKept)) throw error;
+        // A hook refused it before anything was stored or handed out: keep nothing, and revoke what was received.
+        await revokePair(target, record);
+        return completeRefusal("not_kept");
+      }
+      if (!kept) {
         // Signed out while the code was exchanged or stored: keep nothing, and revoke what was received.
         await revokePair(target, record);
         return completeRefusal("cancelled");
@@ -1259,5 +1418,7 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
       return () => { listeners.delete(listener); };
     },
     idle,
+    generation,
+    guidanceGeneration,
   };
 }

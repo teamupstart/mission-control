@@ -906,6 +906,7 @@ import type { SessionActionManager, SessionActionMutation } from "./workflows/se
 import { sessionActionCapabilities } from "./workflows/session-action-adapters.ts";
 import type { WorkflowManager } from "./workflows/manager.ts";
 import type { WorkflowsV2 } from "./workflows-v2/port.ts";
+import { registerWorkflowShareRoutes } from "./workflows-v2/share-routes.ts";
 import { registerWorkflowV2Routes } from "./workflows-v2/routes.ts";
 import { IntentProposalOpenError } from "./workflow-engines/index.ts";
 import {
@@ -2991,6 +2992,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
     authed: (c) => checkToken(c.req.header("x-harness-token")),
   });
+  registerWorkflowShareRoutes(app, () => workflows && personas && sessionActions ? { workflows, personas, sessionActions } : null);
   registerWorkflowLibraryMcpRoute(app, {
     registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
     proposals: () => authoringProposals,

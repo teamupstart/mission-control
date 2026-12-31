@@ -3,7 +3,6 @@ import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   addableSessionActions,
-  normalizeWorkflowName,
   personasForDisplay,
   WORKFLOW_CHECK_SLOTS,
   WORKFLOW_LIMITS,
@@ -23,6 +22,7 @@ import {
   type WorkflowVersion,
   type WorkflowVersionMetadata,
 } from "@shared/workflow.ts";
+import { nextWorkflowName } from "@shared/workflow-names.ts";
 import type { LlmProviderView } from "@shared/types.ts";
 import {
   WORKFLOW_NODE_SOURCE_PORTS,
@@ -38,6 +38,8 @@ import { WORKFLOW_MCP_AUTHORING_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/fe
 import type { CopyToV2Result } from "@shared/workflow-v2/copy.ts";
 import { v2DraftDiagnostics } from "@shared/workflow-v2/doors.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { ExportDialog } from "../workflows-v2/ExportDialog.tsx";
+import { ImportWorkflow } from "../workflows-v2/ImportWorkflow.tsx";
 import { EngineFilterControl } from "./EngineFilter.tsx";
 import { CopiedToV2Modal } from "./CopiedToV2Modal.tsx";
 import { NewWorkflowEngineModal } from "./NewWorkflowEngineModal.tsx";
@@ -86,27 +88,6 @@ import { useTourTargetRef } from "../tour/target-context.tsx";
 interface CreateResponse { summary: WorkflowSummary }
 
 const V2_OFF_HINT = "Workflows V2 is turned off. Turn it on in Settings > Feature flags first";
-
-export function nextWorkflowName(
-  base: string,
-  summaries: WorkflowSummary[],
-  requiredSuffix = "",
-  engine: WorkflowEngine = "v1",
-): string {
-  const names = new Set(
-    summaries
-      .filter((workflow) => workflowEngineOf(workflow) === engine)
-      .map((workflow) => normalizeWorkflowName(workflow.name)),
-  );
-  let n = 1;
-  while (true) {
-    const suffix = `${requiredSuffix}${n === 1 ? "" : ` ${n}`}`;
-    const stem = base.trim().slice(0, WORKFLOW_LIMITS.workflowName - suffix.length).trimEnd();
-    const candidate = `${stem}${suffix}`;
-    if (!names.has(normalizeWorkflowName(candidate))) return candidate;
-    n += 1;
-  }
-}
 
 export function workflowSelectionRestore(
   initialized: boolean,
@@ -356,6 +337,8 @@ export function WorkflowLibrary({
     .filter((workflow) => engineFilter === null || workflowEngineOf(workflow) === engineFilter);
   const [choosingEngine, setChoosingEngine] = useState(false);
   const [copied, setCopied] = useState<CopyToV2Result | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const exportButton = useRef<HTMLButtonElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [transitioning, setTransitioning] = useState(false);
   const transitionRef = useRef(false);
@@ -994,7 +977,11 @@ export function WorkflowLibrary({
         ref={tourRailRef}
       >
         <LibraryBackRow onLeave={onLeave} />
-        <header><div><h3>Workflows</h3><p>Drafts and published versions</p></div><Tooltip label="Create a new workflow draft"><button className="btn" disabled={transitioning} onClick={create}>New</button></Tooltip></header>
+        <header><div><h3>Workflows</h3><p>Drafts and published versions</p></div>{workflowsV2On && <ImportWorkflow disabled={transitioning} onImported={(summary) => {
+          // A filter that hides it would make it look as if nothing happened.
+          setEngineFilter((shown) => shown === "v1" ? null : shown);
+          void select(summary.id);
+        }} />}<Tooltip label="Create a new workflow draft"><button className="btn" disabled={transitioning} onClick={create}>New</button></Tooltip></header>
         {showEngines && <EngineFilterControl value={engineFilter} onChange={setEngineFilter} />}
         <div className="workflow-library-list">
           {listed.length === 0 && <p>{engineFilter ? `No ${ENGINE_LABELS[engineFilter]} workflows yet.` : "No workflow drafts yet."}</p>}
@@ -1150,6 +1137,13 @@ export function WorkflowLibrary({
                     <button className="btn btn-ghost" disabled={transitioning} onClick={() => void copyToV2()}>
                       {workflow.builtin ? "Open V2 version" : "Copy to V2"}
                     </button>
+                  </Tooltip>
+                )}
+                {engine === "v2" && (
+                  <Tooltip label="Save this workflow as a file that another Mission Control can import">
+                    <button ref={exportButton} className="btn btn-ghost" disabled={transitioning} onClick={() => void runTransition(async () => {
+                      if (await draft.saveNow()) setExporting(true);
+                    })}>Export</button>
                   </Tooltip>
                 )}
                 {mode === "graph" && (
@@ -1490,6 +1484,13 @@ export function WorkflowLibrary({
         <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />
       )}
       {copied && <CopiedToV2Modal copied={copied} onClose={() => setCopied(null)} />}
+      {exporting && workflow && (
+        <ExportDialog workflow={workflow} versions={draft.versions} onClose={() => {
+          setExporting(false);
+          // Saving the draft turned the button off for a moment, so the dialog doesn't know who opened it.
+          exportButton.current?.focus({ preventScroll: true });
+        }} />
+      )}
       {choosingEngine && (
         <NewWorkflowEngineModal
           onChoose={(chosen) => {

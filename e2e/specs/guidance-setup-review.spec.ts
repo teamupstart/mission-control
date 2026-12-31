@@ -244,7 +244,7 @@ test("a configured review reads the catalog over the selector's connection, asks
     ].join("\n");
     const confirmQuestion = "Save exactly these changes to .agents/guidance-decisions.json?";
     const confirm = await ask(daemon, cwd, requestInputReview({
-      question: confirmQuestion, context: `${changes}\n\nNot answered, so not saved: technology/service/rest/go (proposal left unticked) and business-domain/cross-cutting/core-engineering (unsure). Kept: business-domain/payments, saved no, whose ID the release no longer has.\n\nThe choices are recorded but not applied at launch yet.`,
+      question: confirmQuestion, context: `${changes}\n\nNot answered, so not saved: technology/service/rest/go (proposal left unticked) and business-domain/cross-cutting/core-engineering (unsure). Kept: business-domain/payments, saved no, whose ID the release no longer has.\n\nThe choices are recorded and apply from the next launch while both switches are on.`,
       options: [{ label: "Save these changes", recommended: true }, { label: "Cancel, save nothing" }],
     }));
     const fourth = await openInbox(page);

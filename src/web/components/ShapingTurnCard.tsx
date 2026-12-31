@@ -11,7 +11,7 @@ import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
-  deliveredState, isMultiRepository, OverlapNote, reviewIsOpen, sessionShaping, shapingLaunchKey, ShapingViewer, type ShapingFileOpener,
+  deliveredState, GuidanceNote, isMultiRepository, OverlapNote, reviewIsOpen, sessionShaping, shapingLaunchKey, ShapingViewer, type ShapingFileOpener,
 } from "./ShapingChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -95,7 +95,9 @@ export function shapedTurnFor(messages: readonly TranscriptMessage[], shaping: D
   // A launch that added nothing still has something to say when it compared several repositories and
   // left an entry or a skill out, so that comparison is never hidden just because no text was
   // delivered. One that left nothing out says nothing more than a launch that added nothing does.
-  if (delivered.kind === "none" && shaping.record.state !== "degraded" && shapingOverlapLeftOutCount(shaping.record.overlap) === 0) return null;
+  // Nor is a guidance warning: a launch goes ahead with its warnings even when nothing fit.
+  const guidanceWarned = (shaping.record.guidance ?? []).some((delivery) => delivery.warnings.length > 0);
+  if (delivered.kind === "none" && shaping.record.state !== "degraded" && shapingOverlapLeftOutCount(shaping.record.overlap) === 0 && !guidanceWarned) return null;
   // With no text to match, the turn is the launch this delivery produced: one typed after shaping
   // began. A session's earlier launch is not it, and the card is not drawn on that instead.
   const launch = messages.find((message) => message.presentation?.kind === "launch"
@@ -216,6 +218,7 @@ export function ShapingTurnCardView({
               </p>
             )}
             <OverlapNote record={record} />
+            <GuidanceNote record={record} />
             {delivered.kind === "none" ? (
               // `shapedTurnFor` places a launch that delivered nothing only when it was degraded, such
               // as the Pi fallback. It still has a card, so the header's mark has something to open.

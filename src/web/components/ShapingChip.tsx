@@ -14,6 +14,7 @@ import {
   type TaskShaping,
   type TaskSkillPrompt,
 } from "@shared/shaping.ts";
+import { guidanceDeliverySentence } from "@shared/guidance-matching.ts";
 import type { Session } from "@shared/types.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { api, fetchTaskShaping, type TaskShapingView } from "../lib/api.ts";
@@ -116,6 +117,30 @@ export function OverlapNote({ record }: { record: Pick<TaskShaping, "overlap" | 
         </ul>
       )}
     </>
+  );
+}
+
+/**
+ * What cached guidance dispatch did for each repository: where its guidance came from, how complete
+ * and old it was, and every warning, from the record alone. Drawn wherever the comparison note is,
+ * and nothing at all for a launch the guidance integration did not apply to.
+ */
+export function GuidanceNote({ record }: { record: Pick<TaskShaping, "guidance" | "at"> }): React.JSX.Element | null {
+  const deliveries = record.guidance ?? [];
+  if (deliveries.length === 0) return null;
+  return (
+    <section className="task-context-guidance" aria-label="Guidance matching">
+      {deliveries.map((delivery, at) => (
+        <div key={`${delivery.repository}-${at}`} className="task-context-guidance-repo">
+          <p className="task-context-note" role="note">{guidanceDeliverySentence(delivery, record.at)}</p>
+          {delivery.warnings.length > 0 && (
+            <ul className="task-context-left-out task-context-guidance-warnings" aria-label={`Guidance warnings for ${delivery.repository}`}>
+              {delivery.warnings.map((warning) => <li key={warning.code}>{warning.message}</li>)}
+            </ul>
+          )}
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -323,6 +348,7 @@ export function ShapingViewer({
           </p>
         )}
         <OverlapNote record={record} />
+        <GuidanceNote record={record} />
         {/* The find bar lives on the Delivered text tab only, so leaving it ends find: an Escape on another
             tab must close the dialog, not a bar that is no longer drawn. */}
         <ShapingViewerTabs tabs={tabs} current={shown} onChoose={(next) => {

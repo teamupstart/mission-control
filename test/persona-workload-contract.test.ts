@@ -147,6 +147,10 @@ test("Inspector refusal preserves malformed obligations but allows compatible-on
     { ...compatible, findings: [], gaps: [], resolved: [] }]) {
     assert.equal(hasInspectorObligations(value), false, JSON.stringify(value));
   }
+  for (const field of ["findings", "gaps", "resolved", "interactions"]) {
+    for (const value of ["", "  \t\n"]) assert.equal(hasInspectorObligations({ [field]: value }), false, field);
+    for (const value of [" issue ", "[]", false, 0, {}, [null]]) assert.equal(hasInspectorObligations({ [field]: value }), true, field);
+  }
   for (const interactions of [{ disposition: "compatible" }, [null], [{}], [{ disposition: "uncertain" }],
     [...compatible.interactions, { disposition: "defect" }]]) {
     assert.equal(hasInspectorObligations({ interactions }), true, JSON.stringify(interactions));

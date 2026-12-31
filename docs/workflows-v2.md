@@ -387,6 +387,54 @@ delivery off or take back the repository's trust.
 An agent finds V1 and V2 runs with `list_workflow_runs` and reads one with `get_workflow_run`. A V2 run
 needs no recovery, so `trigger_workflow_action` refuses it and names `submit_work` instead.
 
+## Share a workflow as a file
+
+**Export**, on a V2 workflow in the builder, saves it as one JSON file: the draft, or a published
+version. The file holds the full text of every Persona and Session Action it uses, built-in ones
+included. It names the Commands it uses, but never has your command lines, folders or trusted
+repositories. Export also works while the preview is off.
+
+**Import**, on the Library's Workflows shelf and above the builder's list, opens such a file and shows
+what is in it before anything is saved: the stages, the settings, every Persona and Session Action
+with its full text, and what is good to know. **Add workflow** then adds it as a published workflow,
+ready to bind.
+
+- **What you already have is used.** A Persona or Session Action of yours with the same text and
+  settings is used as it is, whatever it is called. So importing a file again adds only another
+  workflow. If several of yours are equal, the same built-in comes first, then the same name, then
+  the oldest. An archived one doesn't count.
+- **A name you already use** becomes "Name (imported)", then "Name (imported) 2".
+- **Repository access is never given by the file.** If a new Persona asks for it, there is a box for
+  it, and the box is off. Your own Personas keep what they have.
+- **If something changed since you looked**, nothing is added and you see the new preview.
+
+Some things are pointed out, and don't stop the import: the file was edited after it was exported, a
+provider, model or effort you don't have (your default is used instead), a skill you don't have, a
+Command that isn't set, a built-in whose text differs from yours, a new name, and findings that can't
+be typed into the session because live delivery is off or no repository is trusted yet.
+
+These stop it: a file that isn't a workflow file, comes from a newer Mission Control, or holds a V1
+workflow; a field, step type or Command this Mission Control doesn't know, named in the message; a
+workflow that is too large to publish; and anything else that publishing refuses, such as steps that
+aren't connected.
+
+### The file
+
+| Field | What it holds |
+|---|---|
+| `format`, `formatVersion` | `mission-control-workflow` and `1`. A newer version is refused |
+| `exportedAt`, `appVersion` | When, and by which Mission Control |
+| `workflow` | `engine` (`v2`), `name`, `description`, `graph` and `settings` |
+| `workflow.graph` | Steps and connections as in a draft. `personaId` and `sessionActionId` are keys in the two lists below |
+| `workflow.settings` | `start`, `delivery`, `maxRepairRounds`, and `judgeLimit` with `rounds` and `then` |
+| `personas` | `key`, `sha256`, `builtinId`, `name`, `description`, `guidanceMarkdown`, `runner`, `model`, `effort`, and `requests.repositoryAccess` |
+| `sessionActions` | `key`, `sha256`, `builtinId`, `name`, `description`, `promptMarkdown`, `requiredSkillId`, `completion` |
+| `sha256` | The hash of everything else in the file |
+
+Hashes are SHA-256 of the canonical JSON. A Persona's covers its guidance, provider, model and effort.
+A Session Action's covers its text, its skill and how it ends. A hash that doesn't match says that the
+file was edited and nothing more: what is reused is decided by hashes worked out from the content.
+
 ## When the preview is off
 
 Turning the preview off stops new V2 workflows and new bindings. Runs that are already open go on to
@@ -406,6 +454,7 @@ workflows again, also after you [made V2 the default](#make-v2-the-default).
 | Built-in workflows | `src/server/workflows-v2/builtins.ts` |
 | Copy to V2, and the comparison with V1 | `copy-to-v2.ts` and `comparison.ts` in `src/server/workflow-engines/` |
 | The default | `v2ByDefault` and `builtinWorkflowDefaults` in `src/server/workflows/config.ts` |
+| The workflow file: format and refusals, export and import | `src/shared/workflow-v2/share.ts`, `src/server/workflows-v2/share.ts` and `share-routes.ts` |
 | Tables | `workflow2_*` in `src/server/db.ts` |
 | Copies | `refs/mission-control/workflows-v2/` in the repository, evidence, diffs and Command output in `workflow-v2-evidence/` under the state directory. CodeRabbit's temporary checkouts are in `workflow-v2-checkouts/` |
 

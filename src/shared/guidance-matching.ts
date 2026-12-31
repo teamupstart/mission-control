@@ -2,8 +2,7 @@ import { z } from "zod";
 import { boundedRecord } from "./zod-shapes.ts";
 
 /**
- * The repository guidance matching contract that setup review and (in a later phase) dispatch
- * share: the manifest setting that opts a selector in, the generic evidence package and its
+ * The repository guidance matching contract that setup review and dispatch share: the manifest setting that opts a selector in, the generic evidence package and its
  * allowlist policy, the saved decisions file, and the catalog pages a setup review reads.
  *
  * Everything here is generic. A catalog, a team scheme or a metadata format is never named: the
@@ -147,6 +146,19 @@ export const GuidanceMatchingSettingSchema = z.strictObject({
   }),
 });
 export type GuidanceMatchingSetting = z.output<typeof GuidanceMatchingSettingSchema>;
+
+/**
+ * Whether a shaper takes part in guidance matching: a `select`-stage selector reached over `mcp`
+ * whose manifest sets `guidanceMatching.enabled`. The one statement of the rule: setup's selector
+ * lookup, dispatch's routing and the sign-in epoch's connection scan all ask it.
+ */
+export function optsInToGuidanceMatching(shaper: {
+  readonly stage: string;
+  readonly transport: { readonly type: string };
+  readonly guidanceMatching?: { readonly enabled: boolean } | undefined;
+}): boolean {
+  return shaper.stage === "select" && shaper.transport.type === "mcp" && shaper.guidanceMatching?.enabled === true;
+}
 
 /**
  * What the collector is allowed to export, as one value: the built-in types plus the configured
@@ -538,9 +550,9 @@ export function diffGuidanceReleases(previous: Pick<GuidanceCatalogRelease, "row
 
 /* ------------------------------------------------------------------------ the setup entry points */
 
-/** What setup tells a user when it saves choices, until launches apply them. Phase 6 removes it. */
-export const GUIDANCE_CHOICES_NOT_APPLIED_NOTICE =
-  "These choices are recorded in the repository, but they are not applied at launch yet.";
+/** What setup tells a user when it saves choices: where they take effect. */
+export const GUIDANCE_CHOICES_APPLY_NOTICE =
+  "These choices are recorded in the repository and apply from the next launch, while the guidance-matching flag and this integration are both on.";
 
 /** The answer when no opted-in selector is configured, or a switch is off: nothing else is returned. */
 export const GUIDANCE_NOT_CONFIGURED_MESSAGE =
@@ -633,3 +645,238 @@ export type GuidanceSetupReadReply =
 export type GuidanceSetupSaveReply =
   | { saved: true; changed: boolean; digest: string; path: string; decisions: number; notice: string }
   | { saved: false; kind: "not-configured" | "conflict" | "invalid" | "unsafe-path" | "unavailable"; reason: string };
+
+/* --------------------------------------------------------------------------- dispatch */
+
+/**
+ * The bounds of cached dispatch: what a launch sends to the opted-in selector, what it keeps on
+ * disk, and how much of turn one the integration may use. See `docs/task-shaping.md#cached-dispatch`.
+ */
+export const GUIDANCE_DISPATCH = Object.freeze({
+  /** A snapshot lives at most this long from its first assessment, whatever the server says. */
+  snapshotMs: 72 * 60 * 60 * 1000,
+  /** Unfinished repository checks wait at least this long, doubling per attempt up to `retryMaxMs`. */
+  retryBaseMs: 30_000,
+  retryMaxMs: 15 * 60_000,
+  /** Entries one repository's reply may deliver, and their serialized bytes. */
+  replyEntries: 32,
+  replyBytes: 32 * KIB,
+  /** The integration's room across every attached repository, when nothing tighter is configured. */
+  groupBytes: 64 * KIB,
+  /** The whole section's room while the integration applies, when nothing tighter is configured. */
+  sectionBytes: 64 * KIB,
+  /** Ordinals one reply may name, in any one list. */
+  ordinals: 4096,
+  /** Bodies a continuation says the client already holds. */
+  held: 4096,
+  /** IDs a warning names. The count is always given. */
+  listedIds: 16,
+  /** Warnings one repository's record carries, and the characters of one warning's message. */
+  warnings: 16,
+  warningChars: 500,
+  /** Snapshots one store keeps, the bytes of one, and of all of them. Least recently used go first. */
+  storeSnapshots: 64,
+  snapshotBytes: 1024 * KIB,
+  storeBytes: 16 * 1024 * KIB,
+} as const);
+
+const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
+const UtcSecondSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/).refine((value) => Number.isFinite(Date.parse(value)), {
+  message: "A timestamp is a UTC time to the second.",
+});
+const OrdinalSchema = z.number().int().nonnegative().max(GUIDANCE_DISPATCH.ordinals * 16);
+const OrdinalListSchema = z.array(OrdinalSchema).max(GUIDANCE_DISPATCH.ordinals);
+
+/**
+ * The release-bound coverage record an opted-in selector's reply carries. Parsed strictly enough to trust what a cache keeps: every list is
+ * bounded, and coherence across fields is checked by the dispatcher, not here.
+ */
+export const GuidanceCoverageSchema = z.object({
+  schema: z.literal(1),
+  catalog: GuidanceCatalogNameSchema,
+  version: GuidanceReleaseSchema,
+  index_sha256: Sha256Schema,
+  scope: z.string().min(1).max(256),
+  started_at: UtcSecondSchema,
+  expires_at: UtcSecondSchema,
+  total: z.number().int().nonnegative().max(GUIDANCE_DISPATCH.ordinals),
+  complete: z.boolean(),
+  assessed: z.array(z.object({ at: UtcSecondSchema, yes: OrdinalListSchema, no: OrdinalListSchema })).max(128),
+  outstanding: z.array(z.tuple([OrdinalSchema, OrdinalSchema])).max(GUIDANCE_DISPATCH.ordinals),
+  task_outstanding: OrdinalListSchema.default([]),
+  selected: OrdinalListSchema,
+  withheld: OrdinalListSchema.default([]),
+  rules: z.array(z.tuple([OrdinalSchema, z.string().min(1).max(4096), z.number().min(0).max(1), Sha256Schema])).max(GUIDANCE_DISPATCH.ordinals).default([]),
+  rules_omitted: z.number().int().nonnegative().default(0),
+  mapping: z.object({ from: OrdinalSchema, ids: z.array(GuidanceIdSchema).max(GUIDANCE_DISPATCH.ordinals), next: OrdinalSchema.nullable() }),
+  mapping_from: OrdinalSchema,
+  cursor: z.string().min(1).max(256),
+});
+export type GuidanceCoverage = z.output<typeof GuidanceCoverageSchema>;
+
+/** The counts a reply's diagnostics give. Each part is optional: an unreadable part is left out, never guessed. */
+export const GuidanceDiagnosticsSchema = z.object({
+  model: z.boolean().optional().catch(undefined),
+  unused_decisions: z.object({ count: z.number().int().nonnegative(), ids: z.array(z.string().max(GUIDANCE_LIMITS.idChars)).max(64) }).optional().catch(undefined),
+  repository: z.object({ asked: z.number().int().nonnegative().optional(), unanswered: z.number().int().nonnegative().optional() }).optional().catch(undefined),
+  tasks: z.object({ asked: z.number().int().nonnegative().optional(), unanswered: z.number().int().nonnegative().optional() }).optional().catch(undefined),
+  deadline_hit: z.boolean().optional().catch(undefined),
+  warnings: z.array(z.string().max(64)).max(32).optional().catch(undefined),
+});
+export type GuidanceDiagnostics = z.output<typeof GuidanceDiagnosticsSchema>;
+
+/** The two fields an opted-in selector's entry adds to an ordinary shaping entry. */
+export const GuidanceReplyEntryExtraSchema = z.object({
+  ordinal: OrdinalSchema.optional().catch(undefined),
+  sha256: Sha256Schema.optional().catch(undefined),
+});
+
+/** The error names a selector leads a failed call's text with, that dispatch acts on. */
+export const GUIDANCE_CONFIRMED_LOSS_ERRORS = ["unknown_version", "invalid_cursor"] as const;
+
+/**
+ * What a launch's record says went wrong or was left out for one repository. Each has a fixed
+ * sentence built by the dispatcher from counts and IDs only: never task text, a description,
+ * evidence or the saved-choice map.
+ */
+export const GUIDANCE_DELIVERY_WARNINGS = [
+  "not-applied", "incoherent", "decisions-invalid", "unused-decisions", "outstanding", "backoff",
+  "task-unanswered", "withheld", "cut", "budget", "reply-lost", "release-lost", "refreshed",
+  "no-model", "deadline", "no-checkout", "no-evidence", "ambiguous", "expired", "internal",
+] as const;
+export type GuidanceDeliveryWarning = (typeof GUIDANCE_DELIVERY_WARNINGS)[number];
+
+/** Where one repository's guidance came from on this launch. */
+export const GUIDANCE_DELIVERY_SOURCES = ["cache", "selector", "selector-uncached", "none"] as const;
+
+export const GuidanceDeliveryRecordSchema = z.object({
+  /** The repository's name, with its slot when two attached worktrees share one. */
+  repository: z.string().max(300),
+  shaper: z.string().max(64),
+  /** The release the guidance came from, or null when none is known. */
+  release: z.string().max(64).nullable(),
+  /**
+   * `cache`: answered from the local snapshot, no call. `selector`: one call, merged into the
+   * snapshot. `selector-uncached`: one call whose answer was used but not kept. `none`: no usable answer.
+   */
+  source: z.enum(GUIDANCE_DELIVERY_SOURCES),
+  /** Selector calls this launch made for the repository: 0 or 1. */
+  calls: z.number().int().nonnegative(),
+  /** `complete`: every node has a result or a saved choice. `unknown`: no coverage was available. */
+  coverage: z.enum(["complete", "partial", "unknown"]),
+  /** When the snapshot's first assessment was made, and when it expires. Epoch ms. */
+  assessedAt: z.number().int().nonnegative().nullable(),
+  expiresAt: z.number().int().nonnegative().nullable(),
+  /** The earliest launch that may resume unfinished repository checks. Epoch ms. */
+  retryAt: z.number().int().nonnegative().nullable(),
+  /** Null where the count is not known, which is not the same as zero. */
+  counts: z.object({
+    /** Entries chosen for this repository before the per-repository and section limits. */
+    candidates: z.number().int().nonnegative(),
+    /** Entries that reached turn one, set once the section is allocated. */
+    delivered: z.number().int().nonnegative().nullable(),
+    /** Entries over the per-repository limit of entries or bytes. */
+    cut: z.number().int().nonnegative(),
+    /** Chosen entries whose body did not arrive. Not a rejection. */
+    withheld: z.number().int().nonnegative(),
+    /** Nodes with neither a result nor a saved choice. */
+    outstanding: z.number().int().nonnegative().nullable(),
+    /** Task checks left unanswered. */
+    taskUnanswered: z.number().int().nonnegative().nullable(),
+    /** Saved choices whose ID this release does not have. */
+    unused: z.number().int().nonnegative(),
+  }),
+  /** Up to 16 of the unused IDs, saved no first. */
+  unused: z.array(z.string().max(GUIDANCE_LIMITS.idChars)).max(GUIDANCE_DISPATCH.listedIds),
+  warnings: z.array(z.object({ code: z.enum(GUIDANCE_DELIVERY_WARNINGS), message: z.string().max(GUIDANCE_DISPATCH.warningChars) })).max(GUIDANCE_DISPATCH.warnings),
+  /** The room the integration had for this launch, and what set it. */
+  ceiling: z.object({ bytes: z.number().int().nonnegative(), source: z.enum(["integration", "configured", "launch"]) }).optional(),
+});
+export type GuidanceDeliveryRecord = z.output<typeof GuidanceDeliveryRecordSchema>;
+
+/**
+ * Whether release `a` is newer than `b`: by semantic version when both read as one (a leading
+ * `v` allowed, prereleases older than their release), otherwise any other spelling counts as newer,
+ * so an unreadable tag still causes its one refresh.
+ */
+export function guidanceReleaseNewer(a: string, b: string): boolean {
+  if (a === b) return false;
+  const parse = (tag: string) => /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(tag);
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return true;
+  for (let part = 1; part <= 3; part++) {
+    const difference = compareDigits(left[part]!, right[part]!);
+    if (difference !== 0) return difference > 0;
+  }
+  if (left[4] === undefined) return right[4] !== undefined;
+  if (right[4] === undefined) return false;
+  return comparePrerelease(left[4], right[4]) > 0;
+}
+
+/**
+ * Semantic-version precedence of two prerelease parts: dot-separated identifiers compared one at a
+ * time, numeric ones as numbers and below alphanumeric ones, and a longer list above a shorter one
+ * it begins with. So `rc.10` is newer than `rc.2`, and `rc.1` older than `rc.1.1`.
+ */
+function comparePrerelease(a: string, b: string): number {
+  const left = a.split(".");
+  const right = b.split(".");
+  for (let at = 0; at < Math.max(left.length, right.length); at++) {
+    const x = left[at];
+    const y = right[at];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    if (x === y) continue;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric && yNumeric) return compareDigits(x, y);
+    if (xNumeric) return -1;
+    if (yNumeric) return 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Two runs of decimal digits compared exactly, at any length: `Number` would round past 2^53. */
+function compareDigits(a: string, b: string): number {
+  const x = a.replace(/^0+(?=\d)/, "");
+  const y = b.replace(/^0+(?=\d)/, "");
+  if (x.length !== y.length) return x.length - y.length;
+  return x === y ? 0 : x < y ? -1 : 1;
+}
+
+function hoursPhrase(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round(minutes / 6) / 10;
+  return `${hours} h`;
+}
+
+/**
+ * One repository's guidance delivery in plain words, measured from the launch (`at`, epoch ms), so
+ * the same record always reads the same. The one place the card, the review and the dry run take
+ * their words from. Counts only: no task text, description, evidence or saved-choice map.
+ */
+export function guidanceDeliverySentence(record: GuidanceDeliveryRecord, at: number): string {
+  const source = record.source === "cache" ? "answered from the local cache with no selector call"
+    : record.source === "selector" ? "one selector call, kept in the local cache"
+      : record.source === "selector-uncached" ? "one selector call, not cached"
+        : record.calls > 0 ? "one selector call with no usable answer" : "no usable answer";
+  const release = record.release ? `release ${record.release}` : "release unknown";
+  const coverage = record.coverage === "complete" ? "every node has a result or a saved choice"
+    : record.coverage === "partial"
+      ? `${record.counts.outstanding === null ? "an unknown number of" : record.counts.outstanding} ${record.counts.outstanding === 1 ? "node has" : "nodes have"} no result yet`
+      : "coverage is not known";
+  const delivered = record.counts.delivered === null ? "an unknown number" : String(record.counts.delivered);
+  const parts = [
+    `${record.repository}: ${source}, ${release}; ${coverage}.`,
+    `Delivered ${delivered} of ${record.counts.candidates} chosen ${record.counts.candidates === 1 ? "entry" : "entries"}.`,
+  ];
+  // Only a kept snapshot is reused: a dry run's, or an answer that was not cached, is not.
+  const kept = record.source === "cache" || record.source === "selector";
+  if (record.assessedAt !== null) parts.push(`Assessed ${hoursPhrase(at - record.assessedAt)} before this launch${kept && record.expiresAt !== null ? `, reused for ${hoursPhrase(record.expiresAt - at)} more` : ""}.`);
+  if (record.ceiling) parts.push(`Room for this guidance: ${Math.round(record.ceiling.bytes / 1024)} KiB, set by ${record.ceiling.source === "integration" ? "the integration's default" : record.ceiling.source === "launch" ? "this launch's delivery path" : "the configured limits"}.`);
+  return parts.join(" ");
+}

@@ -14,6 +14,11 @@ import { isWorktreeOwnerKind, type WorktreeOwnerKind, type WorktreeRecoveryCheck
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { WORKTREE_POOLS_DIR, envVar } from "../config.ts";
 import { openDb } from "../db.ts";
+import {
+  hibernatedTaskOwningSlot,
+  hibernatedWorktreeRefusal,
+  type HibernatedWorktreeOwner,
+} from "../hibernation/worktree-guard.ts";
 import { liveRun } from "../live-run.ts";
 import { run, unansweredOutcome } from "../util/exec.ts";
 import { removeTree } from "../util/remove-tree.ts";
@@ -187,6 +192,8 @@ export interface NativeSlotStatus {
   legacyReturnBlockers: string[];
   occupancy: WorktreeOccupancy;
   ownerReferenced: boolean | null;
+  /** Durable hibernated task holding this slot or its path, when any. */
+  hibernatedOwner?: HibernatedWorktreeOwner | null;
   mergedIntoDefault: boolean | null;
   /**
    * Proven only for an exact native path in a pool whose identity and marker hold, when a
@@ -1144,6 +1151,7 @@ export class WorktreeManager {
           continue;
         }
       }
+      if (hibernatedTaskOwningSlot(slot, this.db)) continue;
       const observedOccupancy = occupancy.get(slot.path);
       if (!observedOccupancy || observedOccupancy.status === "unknown") {
         // The listing is machine-wide, so this is every slot at once, never one slot's fault.
@@ -1848,6 +1856,8 @@ export class WorktreeManager {
       if (slot.state !== "available" || slot.activeLeaseId !== null) {
         throw new Error("only an available slot holding no lease can rebuild its layer");
       }
+      const hibernated = hibernatedTaskOwningSlot(slot, this.db);
+      if (hibernated) throw new Error(hibernatedWorktreeRefusal(hibernated));
       // The same proof a return needs before it resets: this is the pool's own registered
       // worktree at its exact physical path, so a slot path replaced by a link to some other
       // directory can never aim the removal there.
@@ -1864,6 +1874,8 @@ export class WorktreeManager {
         const keep = await this.configuredPreservation(slot.path, pool.gitCommonDirectory);
         const blocker = await this.occupancyBlocker(slot.path);
         if (blocker) throw new Error(blocker);
+        const hibernatedNow = hibernatedTaskOwningSlot(slot, this.db);
+        if (hibernatedNow) throw new Error(hibernatedWorktreeRefusal(hibernatedNow));
         const removed = await removeLayer(slot.path, slot.preparedLayer ?? [], { keep });
         if (!removed.ok) throw new Error(removed.reason);
         if (!this.store.clearPreparedLayer(slot.id, slot.version)) throw new Error("the slot changed before its layer was cleared");
@@ -2209,6 +2221,11 @@ export class WorktreeManager {
        * required when the caller’s write exclusion lapsed between attempts.
        */
       accountingOnly?: boolean;
+      /**
+       * Explicit operator cancel or delete of one specific hibernated task may authorize releasing
+       * that exact task's own lease; any other hibernated owner is still refused.
+       */
+      allowHibernatedTaskId?: string;
     } = {},
   ): Promise<WorktreeReleaseResult> {
     if (lease.provider !== "mission") return { outcome: "refused", reason: "lease provider is not mission" };
@@ -2253,6 +2270,12 @@ export class WorktreeManager {
     if (!reference || reference === "invalid") {
       return { outcome: "refused", reason: "active lease identity is incomplete or invalid" };
     }
+    const hibernatedBlocker = () => {
+      const owner = hibernatedTaskOwningSlot(slot, this.db, options.allowHibernatedTaskId);
+      return owner ? hibernatedWorktreeRefusal(owner) : null;
+    };
+    const initialHibernated = hibernatedBlocker();
+    if (initialHibernated) return { outcome: "refused", reason: initialHibernated };
     const initialBlocker = options.ownerAuthorized
       ? await this.occupancyBlocker(slot.path)
       : await this.releaseBlocker(reference, slot.path);
@@ -2296,6 +2319,8 @@ export class WorktreeManager {
     }
     // Fetch and target validation may take long enough for a process or domain reference
     // to appear. Re-read both immediately before persisting the destructive reset intent.
+    const freshHibernated = hibernatedBlocker();
+    if (freshHibernated) return { outcome: "refused", reason: freshHibernated };
     const freshBlocker = options.ownerAuthorized
       ? await this.occupancyBlocker(slot.path)
       : await this.releaseBlocker(reference, slot.path);
@@ -2313,8 +2338,8 @@ export class WorktreeManager {
     }
     const policyBlocker = await options.beforeReset?.();
     if (policyBlocker) return { outcome: "refused", reason: policyBlocker };
-    const checkAccess = () => options.ownerAuthorized
-      ? this.occupancyBlocker(slot.path) : this.releaseBlocker(reference, slot.path);
+    const checkAccess = async () => hibernatedBlocker() ?? (options.ownerAuthorized
+      ? await this.occupancyBlocker(slot.path) : await this.releaseBlocker(reference, slot.path));
     const recheck = async () => await checkAccess() ?? await options.beforeReset?.() ?? null;
     const unrecorded = await this.unrecordedEnvRefusal(slot);
     if (unrecorded) return unrecorded;
@@ -2361,7 +2386,9 @@ export class WorktreeManager {
   private async resumeReturning(slot: WorktreeSlotRow, pool: WorktreePoolRow, reference: WorktreeOwnerReference,
     request: Parameters<WorktreeManager["release"]>[1] = {},
     authorizeCleanup?: () => Promise<string | null>): Promise<WorktreeReleaseResult> {
-    const { beforeReset, requireClean, accountingOnly } = request;
+    const { beforeReset, requireClean, accountingOnly, allowHibernatedTaskId } = request;
+    const hibernatedOwner = hibernatedTaskOwningSlot(slot, this.db, allowHibernatedTaskId);
+    if (hibernatedOwner) return { outcome: "refused", reason: hibernatedWorktreeRefusal(hibernatedOwner) };
     const target = slot.requestedHeadSha;
     if (!target || !SHA.test(target)) return { outcome: "refused", reason: "interrupted return has no exact target HEAD" };
     const { leaseReset, progress, retention, legacy } = this.returnPolicy(pool.gitCommonDirectory, slot);
@@ -2391,7 +2418,9 @@ export class WorktreeManager {
           (checkout.dirty && !(allowPendingCleanup && !requireClean && checkout.trackedDirty === false))) {
         return "interrupted return failed exact verification";
       }
-      return await occupancy() ?? (leaseClean && !allowPendingCleanup ? null : await beforeReset?.() ?? null);
+      return (hibernatedTaskOwningSlot(slot, this.db, allowHibernatedTaskId)
+        ? hibernatedWorktreeRefusal(hibernatedTaskOwningSlot(slot, this.db, allowHibernatedTaskId)!)
+        : null) ?? await occupancy() ?? (leaseClean && !allowPendingCleanup ? null : await beforeReset?.() ?? null);
     };
     try {
       const unrecorded = await this.unrecordedEnvRefusal(slot);
@@ -2728,6 +2757,8 @@ export class WorktreeManager {
     check("Merged into remote default", merge, merge ? "HEAD is merged into the observed remote default" : merge === false ? "slot HEAD is not merged into the observed remote default" : "slot merge relationship is unknown");
     const active = activeReference(slot);
     check("No active lease", active === null, active === null ? "No active lease identity" : "quarantined slot still carries active lease identity");
+    const hibernated = hibernatedTaskOwningSlot(slot, this.db);
+    check("No hibernated task", hibernated === null, hibernated === null ? "No hibernated task owns this slot" : hibernatedWorktreeRefusal(hibernated));
     const prior = lastReference(slot);
     check("Complete release history", prior !== "invalid", prior !== "invalid" ? "Last-released lease identity is complete or absent" : "last-released lease identity is incomplete");
     let referenced: boolean | null = null;
@@ -3194,6 +3225,7 @@ export class WorktreeManager {
           legacyReturnBlockers,
           occupancy: occupancy.get(slot.path) ?? { status: "unknown", reason: "path is missing" },
           ownerReferenced: referenced,
+          hibernatedOwner: hibernatedTaskOwningSlot(slot, this.db),
           mergedIntoDefault,
           orphaned,
         };
@@ -3282,7 +3314,8 @@ export class WorktreeManager {
           slot.version !== input.expectedVersion || slot.state !== "quarantined" ||
           slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE || lastReference(slot) !== null ||
           slot.activeOwnerKind !== "task" || slot.activeOwnerKey !== input.ownerKey ||
-          slot.activeLeaseId !== input.leaseId || !input.handoff.current()) return false;
+          slot.activeLeaseId !== input.leaseId || !input.handoff.current() ||
+          hibernatedTaskOwningSlot(slot, this.db) !== null) return false;
       const current = () => {
         const identity = this.identity(pool.mainCheckoutRoot);
         return !!identity && exactSlotPath(pool, identity, slot) &&
@@ -3336,6 +3369,8 @@ export class WorktreeManager {
     return this.withSlot(input.slotId, async (): Promise<WorktreeRemoveResult> => {
       const slot = this.store.slot(input.slotId);
       if (!slot) return { outcome: "alreadyRemoved" };
+      const initialHibernated = hibernatedTaskOwningSlot(slot, this.db);
+      if (initialHibernated) return { outcome: "refused", reason: hibernatedWorktreeRefusal(initialHibernated) };
       if (input.expectedVersion !== undefined && slot.version !== input.expectedVersion) {
         return { outcome: "conflict", reason: "slot version changed after preview" };
       }
@@ -3362,6 +3397,8 @@ export class WorktreeManager {
       }
       const unreferenced = [active, prior].filter((ref): ref is WorktreeOwnerReference => ref !== null && !(authority && ref === reference));
       const ownershipBlocker = async (): Promise<WorktreeRemoveResult | null> => {
+        const hibernated = hibernatedTaskOwningSlot(slot, this.db);
+        if (hibernated) return { outcome: "refused", reason: hibernatedWorktreeRefusal(hibernated) };
         for (const reference of unreferenced) {
           try {
             if (await this.ownerReferenced(reference) !== false) {
@@ -3844,6 +3881,7 @@ export function maintenanceCandidates(status: NativePoolStatus[]): NativeMainten
       else if (!entry.nativePath) reason = "slot path is outside its exact native pool location";
       else if (entry.repositoryMatches !== true) reason = "slot repository ownership is not proven";
       else if (entry.slot.state !== "available") reason = `slot is ${entry.slot.state}`;
+      else if (entry.hibernatedOwner) reason = hibernatedWorktreeRefusal(entry.hibernatedOwner);
       else if (entry.ownerReferenced !== false) reason = "domain ownership is referenced or unknown";
       else if (entry.registered !== true) reason = "Git registration is not proven";
       else if (entry.dirtyForRemoval !== false) reason = "slot cleanliness is not proven";

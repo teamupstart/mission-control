@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { EmptyPoolOrdinalView } from "@shared/worktrees.ts";
 import { counted } from "../../lib/worktree-action-copy.ts";
-import { stopsRunningTask, type RepositorySummary } from "../../lib/worktree-view.ts";
+import { heldByHibernatedTask, stopsRunningTask, type RepositorySummary } from "../../lib/worktree-view.ts";
 import type { WorktreeActions } from "../../useWorktreeActions.ts";
 import type { WorktreesState } from "../../useWorktrees.ts";
 import { Tooltip } from "../Tooltip.tsx";
@@ -27,6 +27,7 @@ export function RepositoryDetail({ summary, emptyFolders, overridden, actions, u
   const [view, setView] = useState<(typeof VIEWS)[number]["id"]>("worktrees");
   const { repo, safe, safeOver, over } = summary;
   const total = repo.slots.length;
+  const hibernated = repo.slots.filter(heldByHibernatedTask).length;
   const running = new Set(repo.slots.filter(stopsRunningTask).map((slot) => slot.owner!.key.replace(/:\d+$/, ""))).size;
   const clean = (source: HTMLButtonElement) => actions.request({ action: "prune", poolId: repo.id, mode: "safe" }, source);
   const menu: MenuAction[] = [
@@ -37,7 +38,7 @@ export function RepositoryDetail({ summary, emptyFolders, overridden, actions, u
     ...(emptyFolders?.length ? [{ label: `Remove ${counted(emptyFolders.length, "empty folder")}…`, note: "Left behind by deleted worktrees. Nothing is in them",
       tooltip: "Review removing empty folders that no worktree uses",
       run: (source: HTMLButtonElement) => actions.request({ action: "removeEmptyOrdinals", poolId: repo.id }, source) }] : []),
-    ...(total > 0 ? [{ label: `Delete all ${counted(total, "worktree")}…`, danger: true,
+    ...(total > 0 && hibernated === 0 ? [{ label: `Delete all ${counted(total, "worktree")}…`, danger: true,
       note: running > 0 ? `Stops ${counted(running, "task")} first. Your main checkout stays` : "Your main checkout is not touched",
       tooltip: "Review every worktree in this repository before deleting them all",
       run: (source: HTMLButtonElement) => actions.request({ action: "destroy", target: { kind: "pool", poolId: repo.id } }, source) }] : []),

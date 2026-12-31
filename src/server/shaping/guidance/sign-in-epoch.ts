@@ -44,8 +44,12 @@ const heldEpochs = new Map<string, OpenEpoch | null>();
  * signed in before generations existed), or undefined when it is not known, which keeps the
  * connection uncached. The daemon reads it from the sign-in service; tests set their own.
  */
-let generationOf: (connection: string) => string | null | undefined = () => null;
-export function configureGuidanceSignInGenerations(read: (connection: string) => string | null | undefined): void {
+let generationOf: (connection: string, options: { mint: boolean }) => string | null | undefined = () => null;
+/**
+ * `mint`: whether a connection with no generation may be given one now. A read-only reader (a dry
+ * run) never may, and treats such a connection as uncached.
+ */
+export function configureGuidanceSignInGenerations(read: (connection: string, options: { mint: boolean }) => string | null | undefined): void {
   generationOf = read;
 }
 /**
@@ -85,7 +89,7 @@ export function rotateGuidanceSignInEpoch(connection: string, store?: GuidanceCa
     const target = storeOf(store);
     const epoch = fresh();
     // Written under the generation of the sign-in it belongs to. One that is not known opens nothing.
-    const generation = generationOf(connection);
+    const generation = generationOf(connection, { mint: true });
     if (generation !== undefined && await target.writeEpoch(connection, epoch, generation)) {
       // Only the latest rotation may open the connection: an earlier one finishing later never reopens it.
       if (rotating.get(connection) !== done) return;
@@ -110,18 +114,23 @@ export function rotateGuidanceSignInEpoch(connection: string, store?: GuidanceCa
   return done;
 }
 
-/** The connection's epoch, or null when none can be kept. */
-export async function guidanceSignInEpoch(connection: string, store?: GuidanceCacheStore): Promise<string | null> {
+/**
+ * The connection's epoch, or null when none can be kept. `readOnly` (a dry run): an epoch already
+ * open or on disk is used, but none is written, the in-memory state is left as it was, and a
+ * connection without one is uncached.
+ */
+export async function guidanceSignInEpoch(connection: string, store?: GuidanceCacheStore, options: { readOnly?: boolean } = {}): Promise<string | null> {
+  const readOnly = options.readOnly === true;
   // Bounded: a reader that keeps losing to rotations gives up uncached rather than spinning.
   for (let attempt = 0; attempt < 8; attempt++) {
-    const outcome = await readEpochOnce(connection, store);
+    const outcome = await readEpochOnce(connection, store, readOnly);
     if (outcome !== "changed") return outcome;
   }
   return null;
 }
 
 /** One attempt: the epoch, null, or `changed` when a rotation, hold or drop ran while it awaited the disk. */
-async function readEpochOnce(connection: string, store?: GuidanceCacheStore): Promise<string | null | "changed"> {
+async function readEpochOnce(connection: string, store: GuidanceCacheStore | undefined, readOnly: boolean): Promise<string | null | "changed"> {
   // A rotation in flight decides the epoch: wait for it, and for any started meanwhile.
   for (let pending = rotating.get(connection); pending; pending = rotating.get(connection)) {
     await pending.catch(() => {});
@@ -133,8 +142,8 @@ async function readEpochOnce(connection: string, store?: GuidanceCacheStore): Pr
   // A sign-in is completing: neither the old account nor the new one may use the cache yet.
   if (known === "held") return null;
   // Not known whose sign-in this is: nothing is cached.
-  const generation = generationOf(connection);
-  if (generation === undefined) return null;
+  const generation = generationOf(connection, { mint: !readOnly });
+  if (generation === undefined || (readOnly && generation === null)) return null;
   if (known !== undefined && known !== "closed" && known.generation === generation) return known.epoch;
   const target = storeOf(store);
   // An epoch on disk is trusted only when it names the current generation. One from an earlier
@@ -143,10 +152,11 @@ async function readEpochOnce(connection: string, store?: GuidanceCacheStore): Pr
     const kept = await target.readEpoch(connection);
     if (stale()) return "changed";
     if (kept && kept.generation === generation) {
-      epochs.set(connection, kept);
+      if (!readOnly) epochs.set(connection, kept);
       return kept.epoch;
     }
   }
+  if (readOnly) return null;
   const epoch = fresh();
   const written = await target.writeEpoch(connection, epoch, generation);
   // A sign-in held or rotated the connection while this wrote: its state wins, and this starts over.
@@ -220,7 +230,7 @@ export function guidanceSignInHooks(active: (connection: string) => Promise<bool
       // Inactive: a sign-in is never refused. With the old epoch gone, or the generation saved, a
       // stored sign-in can never reach the old partition, so it is kept as it always was.
       const gone = await dropGuidanceSignInEpoch(connection, store);
-      if (!gone && generationOf(connection) === undefined) return { keepInMemory: true };
+      if (!gone && generationOf(connection, { mint: false }) === undefined) return { keepInMemory: true };
     },
     afterNewSignIn: (connection) => releaseGuidanceSignInEpoch(connection),
     onSignInEnded(connection) {

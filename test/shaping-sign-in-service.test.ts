@@ -3093,3 +3093,35 @@ test("cached guidance gives a connection with no generation one on first use, so
   const other = "f0".repeat(16);
   assert.equal(h.svc.guidanceGeneration(other), undefined, "one that cannot be saved leaves the connection unknown, never none");
 });
+
+test("a held sign-in's refresh keeps cached guidance off until its own record is really written, through consecutive refused writes", async (t) => {
+  const store = controlledStore("keychain");
+  const regs = memoryRegistrations();
+  const h = await harness(t, { store, regs });
+  const context = target(h.fake);
+  const id = connectionId(context);
+  h.svc.setInUse([use(context)]);
+  await signIn(h, context);
+  store.failWrites = true;
+  await signIn(h, context);
+  await settle(h);
+  assert.equal(h.svc.generation(id), undefined, "the replacement's write was refused: unknown");
+  // The first refresh saves a generation, but its write is refused too: still unknown.
+  await h.clock.advance(46 * MINUTE);
+  await settle(h);
+  assert.ok(refreshesSeen(h.fake).length >= 1);
+  assert.equal(viewOf(h, id)?.storage, "memory");
+  assert.equal(h.svc.generation(id), undefined, "a refused refresh write leaves cached guidance off");
+  // While a refresh's write is pending, the connection stays unknown too.
+  store.failWrites = false;
+  const pending = store.holdWrites();
+  // Not awaited: the clock settles the refresh it starts, and that refresh's write is held here.
+  const advancing = h.clock.advance(46 * MINUTE);
+  await pending.started;
+  assert.equal(h.svc.generation(id), undefined, "unknown while the write is pending");
+  pending.release();
+  await advancing;
+  await settle(h);
+  assert.equal(viewOf(h, id)?.storage, "keychain", "stored at last");
+  assert.match(h.svc.generation(id) ?? "", /^[0-9a-f]{32}$/, "and only then known");
+});

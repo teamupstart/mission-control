@@ -244,6 +244,11 @@ export function createGuidanceCall(input: {
   let expiredAt: string | null = null;
   const warnings: Array<{ code: GuidanceDeliveryWarning; message: string }> = [];
   let releaseClaim: (() => void) | null = null;
+  /** The sign-in connection, and the epoch the partition was keyed by: rechecked before the call and before a write. */
+  let connection: string | null = null;
+  let keyedEpoch: string | null = null;
+  /** The snapshot the call resumed, to tell whether the store still holds it when the reply comes. */
+  let resumed: GuidanceSnapshot | null = null;
 
   const warn = (code: GuidanceDeliveryWarning, message: string) => {
     if (warnings.length < GUIDANCE_DISPATCH.warnings && !warnings.some((warning) => warning.code === code)) warnings.push({ code, message: boundedWarning(message) });
@@ -346,6 +351,33 @@ export function createGuidanceCall(input: {
 
   const release = () => { const free = releaseClaim; releaseClaim = null; free?.(); };
 
+  /** Whether the store still holds the snapshot the call resumed (true for a call that resumed none). */
+  const stillHeld = async (): Promise<boolean> => {
+    if (!resumed || !store || !key) return true;
+    const current = await store.readSnapshot(key);
+    return current !== null && current.release === resumed.release && current.startedAt === resumed.startedAt;
+  };
+
+  /** The connection's epoch now. A dry run only reads it: it never writes an epoch, nor gives a connection a generation. */
+  const epochNow = (): Promise<string | null> =>
+    connection && store ? guidanceSignInEpoch(connection, store, { readOnly: !persist }) : Promise.resolve(null);
+
+  /**
+   * Whether the partition still belongs to the sign-in it was keyed by. A sign-in that changed since
+   * (a sign-out, a new account, a sign-in still completing) makes the call uncached: nothing of the
+   * partition is resumed or sent, and nothing the reply says is written into it.
+   */
+  const keyStillCurrent = async (): Promise<boolean> => {
+    if (!connection || !key) return true;
+    if ((await epochNow()) === keyedEpoch) return true;
+    release();
+    store = null;
+    key = null;
+    snapshot = null;
+    retry = null;
+    return false;
+  };
+
   /**
    * Forget a snapshot whose window has closed since it was opened, with a warning: every answer a
    * launch delivers from the cache is at most three days old. True when one was dropped.
@@ -392,9 +424,12 @@ export function createGuidanceCall(input: {
       // A sign-in that is not usable now cannot read what it was used to fetch.
       const target = shaperSignInTarget(shaper);
       const signedIn = target === null || (deps.signedIn ? deps.signedIn(shaper) : signInFor(shaper)?.ok === true);
+      connection = target ? connectionId(target) : null;
       // A sign-in carries no account identity Mission Control can read: the epoch of the current
-      // sign-in stands for it, and without one nothing is cached.
-      const epoch = target && store ? await guidanceSignInEpoch(connectionId(target), store) : null;
+      // sign-in stands for it, and without one nothing is cached. Not looked up for a sign-in that is
+      // not usable, so such a launch never touches the epoch at all.
+      const epoch = target && store && signedIn ? await epochNow() : null;
+      keyedEpoch = epoch;
       const identity = await (deps.repositoryIdentity ?? gitCommonDir)(root).catch(() => null);
       if (!signedIn || identity === null || (target !== null && epoch === null)) store = null;
       else key = partitionKey(shaper, setting, request.context.caller, identity, epoch, deps.environment ?? process.env);
@@ -428,6 +463,10 @@ export function createGuidanceCall(input: {
         }
         return { kind: "skip", outcome: fromCache(resolution, "Answered from the local guidance cache; the selector was not called.", "cache", 0) };
       }
+      // Rechecked as late as possible before the call authenticates: a sign-in that changed while this
+      // launch waited or prepared never has the previous account's continuation sent under its token.
+      await keyStillCurrent();
+      resumed = snapshot;
       if (evidenceMissing) {
         warn("no-evidence", "The repository's evidence could not be collected, so repository checks rest on its name and summary.");
       }
@@ -480,8 +519,11 @@ export function createGuidanceCall(input: {
         if (!merged.ok) return await unusable("incoherent", `${merged.reason} None of its guidance was used${snapshot ? "; what the local cache already answers was delivered" : ""}.`);
         const kept = merged.snapshot;
         // Whether the answer really reached the cache: a write the store refused is reported as not kept.
+        // Nor is one whose partition changed hands meanwhile, or whose resumed snapshot was removed
+        // meanwhile (a confirmed loss, a newer review): a late reply never puts back what was ended.
         let cached = false;
-        if (store && key && persist) {
+        const writable = store && key && persist && await keyStillCurrent() && await stillHeld();
+        if (writable && store && key) {
           cached = await store.writeSnapshot(kept);
           if (merged.outstanding > 0) {
             retry = nextRetry(retry, key, now(), random);

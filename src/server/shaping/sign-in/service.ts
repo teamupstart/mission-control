@@ -206,8 +206,9 @@ export interface ShaperSignInService {
    * connection with none (signed in before generations existed, or whose entry made room for newer
    * ones) is given one now. So no epoch is ever written or trusted under no generation, and one left
    * under an entry that was later dropped never matches again. Undefined when it cannot be saved.
+   * With `mint: false` (a dry run, which writes nothing) a connection with none reads as null instead.
    */
-  guidanceGeneration(connection: string): string | undefined;
+  guidanceGeneration(connection: string, options?: { mint?: boolean }): string | null | undefined;
 }
 
 interface Pending {
@@ -584,9 +585,9 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
     return value.generations?.[id] ?? null;
   };
 
-  const guidanceGeneration = (id: string): string | undefined => {
+  const guidanceGeneration = (id: string, options: { mint?: boolean } = {}): string | null | undefined => {
     const known = generation(id);
-    if (known !== null) return known;
+    if (known !== null || options.mint === false) return known;
     return rotateGeneration(id) ? generation(id) ?? undefined : undefined;
   };
 
@@ -688,12 +689,18 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
       // memory too, until one of them saves a generation of its own. Every other sign-in, with the
       // feature on or off, is stored exactly as before.
       let durable = true;
+      // A held sign-in's refresh saves a generation of its own first. Cached guidance still treats the
+      // connection as unknown until the record has really been written: while the write is pending, or
+      // if it is refused, the previous account's record may still be the stored one.
+      let recovering = false;
       if (newSignIn) rotateGeneration(conn.id);
       else if (heldInMemory.has(conn.id)) {
-        if (rotateGeneration(conn.id)) heldInMemory.delete(conn.id);
-        else durable = false;
+        if (rotateGeneration(conn.id)) {
+          recovering = true;
+          unsavedGenerations.add(conn.id);
+        } else durable = false;
       }
-      if (!(newSignIn && deps.beforeNewSignIn)) return commitNow(conn, record, stillWanted, newSignIn, durable);
+      if (!(newSignIn && deps.beforeNewSignIn)) return commitNow(conn, record, stillWanted, newSignIn, durable, recovering);
       try {
         const answer = await deps.beforeNewSignIn(conn.id);
         if (answer?.keepInMemory) {
@@ -714,7 +721,7 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
     });
 
   /** One commit's write and adoption, once its turn has come and any new sign-in's hook has run. */
-  const commitNow = async (conn: Connection, record: StoredSignIn, stillWanted: () => boolean, newSignIn: boolean, durable = true): Promise<boolean> => {
+  const commitNow = async (conn: Connection, record: StoredSignIn, stillWanted: () => boolean, newSignIn: boolean, durable = true, recovering = false): Promise<boolean> => {
     let storage: SignInStorage = getStore().kind;
     let reason: SignInReason | null = null;
     let written = false;
@@ -743,7 +750,7 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
         storage = "memory";
         reason = "memoryOnly";
         warn(`a sign-in is kept in memory only: ${error instanceof Error ? error.message : String(error)}`);
-        if (newSignIn) {
+        if (newSignIn || recovering) {
           // The previous account's record is still stored and loads after a restart, under the
           // generation this sign-in was just given. So this sign-in caches nothing in this run, and
           // its epoch's partition stays empty for whoever loads under that generation. Its next
@@ -757,6 +764,11 @@ export function createShaperSignInService(deps: ShaperSignInServiceDeps): Shaper
       // Signed out, superseded or replaced meanwhile: what this turn wrote is not left behind.
       if (written) await restoreStored(conn);
       return false;
+    }
+    // This sign-in's own record is stored now: cached guidance may use its generation.
+    if (written && recovering) {
+      unsavedGenerations.delete(conn.id);
+      heldInMemory.delete(conn.id);
     }
     // A wanted write replaced whatever was stored: a sign-out listed before it began is done.
     // While the key may still list it, the next start removes this record, so it is reported

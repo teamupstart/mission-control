@@ -1893,7 +1893,11 @@ the least recently used snapshot goes first, whole, with its retry file.
   so nothing is ever left in the partition the previous record loads under after a restart, and its
   next refresh saves a generation of its own before it is stored. A launch reading an epoch while a
   sign-in holds or rotates the connection starts over rather than reopening it, and a sign-out whose
-  rotation runs late never closes or reopens a connection a newer sign-in holds.
+  rotation runs late never closes or reopens a connection a newer sign-in holds. A launch checks the
+  epoch again just before its call and again before writing the reply: if the sign-in changed after
+  its partition was chosen, the call is uncached, sends none of that partition's continuation and
+  writes nothing. A held sign-in's refresh keeps the connection uncached until its own record is
+  really written, while the write is pending and through any refused writes.
 - **Kept.** The pinned release, index digest and scope, the window, the ordinal to ID map, the
   inferred repository results with their assessment times, which nodes are global, each qualified
   node's task condition and threshold from the catalog, and verified bodies. **Never kept:** the
@@ -1912,6 +1916,8 @@ the least recently used snapshot goes first, whole, with its retry file.
   asked at once, never held back by the backoff. A timeout or temporary failure keeps completed
   work and still delivers what the snapshot answers. Only a confirmed loss (`unknown_version` or
   `invalid_cursor` on a resume) discards the snapshot, with a warning, so the next launch starts fresh.
+  A reply that arrives after its resumed snapshot was removed (a confirmed loss, a newer review) is
+  used for its own launch but never written, so it cannot put back what was ended.
 - **Concurrent launches** of one repository wait for the one already asking, then look again, so a
   cold repository is assessed once. A launch that needs only its own task checks calls at once,
   without waiting, and a launch cancelled while it waits takes no claim.
@@ -1935,7 +1941,8 @@ open checks resume, counts of chosen, delivered, cut and withheld entries, open 
 task checks (`null` where unknown, which is not zero), the unused saved choices, and each warning in
 a fixed sentence of at most 500 characters, cut at a word when a long list of IDs would run past it. The Task context card, its review and the dry run show the same words. A launch
 goes ahead with its warnings even when nothing fit. A dry run reads the cache but never changes what
-it holds: it writes no snapshot, retry or epoch file, so no answer, window or retry time changes. Like
+it holds: it writes no snapshot, retry or epoch file, and gives no connection a sign-in generation (a signed-in
+connection without an epoch on disk is simply uncached for it), so no answer, window or retry time changes. Like
 any read, it does mark the snapshot it read as recently used (the file's timestamps), which only
 affects which snapshot is evicted first when the store is full. It also says when no checkout was
 available, so saved choices and evidence were not used.

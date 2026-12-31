@@ -59,7 +59,7 @@ export const shaperSignIns = createShaperSignInService({
 });
 
 // Cached guidance trusts an epoch only under the connection's current sign-in generation.
-configureGuidanceSignInGenerations((connection) => shaperSignIns.guidanceGeneration(connection));
+configureGuidanceSignInGenerations((connection, options) => shaperSignIns.guidanceGeneration(connection, options));
 
 /**
  * The connections the known shapers name: every registered shaper this build knows and every

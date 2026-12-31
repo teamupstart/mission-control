@@ -1493,3 +1493,115 @@ test("an entry another shaper already delivered in the same words is not reporte
   assert.ok(run.entries.some((entry) => entry.shaperId === gatherer.id), "the gatherer's copies were delivered");
   assert.ok(!record.warnings.some((warning) => warning.code === "budget"), "the selector's duplicates were not cut for room");
 });
+
+const signedInShaper = () => ShaperSchema.parse({
+  id: "shared-context", label: "Shared context", stage: "select", guidanceMatching: SETTING,
+  transport: { type: "mcp", tool: "get_guidance", server: { type: "http", url: "https://guidance.example.test/mcp", headers: {}, auth: { type: "oauth", scope: "mcp:context" } } },
+});
+const SIGNED_IN_CONNECTION = async () => {
+  const { connectionId } = await import("../src/server/shaping/sign-in/connection.ts");
+  return connectionId({ url: "https://guidance.example.test/mcp", scope: "mcp:context", issuer: null });
+};
+
+test("a cold dry run of a signed-in selector writes no epoch and gives the connection no generation; one that is not signed in never looks", async () => {
+  const { configureGuidanceSignInGenerations, forgetGuidanceSignInEpochs } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  const { dryRunShaper } = await import("../src/server/shaping/engine.ts");
+  const minted: boolean[] = [];
+  configureGuidanceSignInGenerations((_connection, options) => { minted.push(options.mint); return options.mint ? "5".repeat(32) : null; });
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({}, shaper);
+    const repo = repository();
+    const dry = (signedIn: boolean) => dryRunShaper("shared-context", taskInput([repo]), {
+      config: configFor(shaper), discovered: [], guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => signedIn },
+    });
+    const result = await dry(true);
+    assert.ok(result.ok);
+    assert.equal(h.fake.stats.calls, 1);
+    assert.equal(existsSync(h.storeDir) ? readdirSync(h.storeDir).length : 0, 0, "no epoch file, no snapshot");
+    assert.ok(minted.length > 0 && minted.every((mint) => mint === false), "the dry run never asked for a generation to be given");
+    minted.length = 0;
+    await dry(false);
+    assert.deepEqual(minted, [], "a selector that is not signed in never reads the epoch");
+    assert.equal(existsSync(h.storeDir) ? readdirSync(h.storeDir).length : 0, 0);
+  } finally {
+    configureGuidanceSignInGenerations(() => null);
+    forgetGuidanceSignInEpochs();
+  }
+});
+
+test("a sign-in that changes while a launch prepares makes its call uncached: no continuation is sent, and its reply is not written", async () => {
+  const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({
+      releases: { "v1.0.0": [{ id: "global", kind: "global" }, { id: "technology/http-validation", task_criteria: "The task changes HTTP validation.", task_threshold: 0.7 }] },
+      taskJudge: () => true,
+    }, shaper);
+    const connection = await SIGNED_IN_CONNECTION();
+    const repo = repository();
+    const launch = () => shapeTask(taskInput([repo]), {
+      config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+    });
+    await launch();
+    const before = readdirSync(h.storeDir).filter((name) => /^[0-9a-f]{64}\.json$/.test(name));
+    assert.equal(before.length, 1, "the first account's partition");
+    // The next launch needs a task check; the connection's sign-in changes after its key was taken.
+    let rotated = false;
+    const store = h.store;
+    const readSnapshot = store.readSnapshot.bind(store);
+    // Rotate right after the snapshot is loaded, before the call's arguments are built.
+    (store as { readSnapshot: typeof readSnapshot }).readSnapshot = async (key) => {
+      const value = await readSnapshot(key);
+      if (!rotated) { rotated = true; await rotateGuidanceSignInEpoch(connection, store); }
+      return value;
+    };
+    const second = await launch();
+    (store as { readSnapshot: typeof readSnapshot }).readSnapshot = readSnapshot;
+    assert.equal(h.args()[1]!.continuation, undefined, "the previous account's continuation was not sent");
+    assert.equal(records(second)[0]!.source, "selector-uncached");
+    assert.deepEqual(readdirSync(h.storeDir).filter((name) => /^[0-9a-f]{64}\.json$/.test(name)), before, "nothing new was written");
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});
+
+test("a late reply never puts back a snapshot a confirmed loss removed meanwhile", async () => {
+  const h = harness({
+    releases: { "v1.0.0": [{ id: "global", kind: "global" }, { id: "technology/http-validation", task_criteria: "The task changes HTTP validation.", task_threshold: 0.7 }] },
+    taskJudge: () => true,
+  });
+  const repo = repository();
+  await h.launch([repo]);
+  const snapshots = () => readdirSync(h.storeDir).filter((name) => /^[0-9a-f]{64}\.json$/.test(name));
+  assert.equal(snapshots().length, 1);
+  // The first task-only call is slow; a second one meets the withdrawn release and discards the snapshot.
+  const base = h.transports.mcp;
+  let calls = 0;
+  let releaseFirst!: () => void;
+  const firstHeld = new Promise<void>((done) => { releaseFirst = done; });
+  const gated = (async (...args: Parameters<typeof base>) => {
+    const mine = calls++;
+    if (mine === 0) {
+      const reply = await base(...args);
+      await firstHeld;
+      return reply;
+    }
+    h.fake.set({ served: [] });
+    return base(...args);
+  }) as typeof base;
+  h.transports = { command: gated, mcp: gated, http: gated, builtin: gated } as unknown as ShapingTransportCalls;
+  const slow = h.launch([repo]);
+  await new Promise((done) => setTimeout(done, 300));
+  const lost = await h.launch([repo]);
+  assert.ok(records(lost)[0]!.warnings.some((warning) => warning.code === "release-lost"));
+  assert.equal(snapshots().length, 0, "the confirmed loss removed it");
+  releaseFirst();
+  const late = await slow;
+  assert.equal(records(late)[0]!.source, "selector-uncached", "the late reply is used for its own launch but not kept");
+  assert.equal(snapshots().length, 0, "and the withdrawn release's snapshot stays removed");
+});

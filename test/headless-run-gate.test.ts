@@ -65,7 +65,7 @@ test("the hint tells Claude to preview with run_task, show it whole, wait, then 
   const save = runHint("backlog");
   assert.match(save, /create_task/);
   assert.match(save, /with no preview/);
-  assert.match(save, /pass enabled false so backlog autopilot leaves it/);
+  assert.match(save, /pass enabled false so backlog autopilot does not start it/);
   assert.match(save, /Do not call run_task unless they order it run/);
   assert.ok(!hint.includes("create_task"), "a run request is started, not saved");
   assert.match(runHint("each"), /task by task/);
@@ -791,4 +791,17 @@ test("inspector round 4: a brief is never split, and a put-off reply does not st
     assert.equal(startModeIn(reply), "backlog", reply);
   }
   for (const reply of ["start it", "run it, the report is due tomorrow"]) assert.equal(startModeIn(reply), "now", reply);
+});
+
+test("inspector round 5: a later time keeps a saved task disabled, and a no-start is scoped to its task", () => {
+  for (const timing of ["backlog", "each"] as const) {
+    assert.match(runHint(timing), /named a later time for it[^.]*pass enabled false/);
+  }
+  assert.equal(startTimingFor("In Mission Control, run the retro fix and file the docs task but don't start it"), "each");
+  assert.equal(startTimingFor("In MC, file the docs task, don't start it, and run the retro fix"), "each");
+  for (const words of [
+    "Add this to Mission Control but don't start it",
+    "Create a task in MC, then start it, but don't run it",
+    "In Mission Control, file the docs task and do not start it",
+  ]) assert.equal(startTimingFor(words), "backlog", words);
 });

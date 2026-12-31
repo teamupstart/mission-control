@@ -373,7 +373,8 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
     const files = filedWork(clause) !== null;
     const asks = files || WORK_VERB.test(clause) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
-    if (NOT_STARTED.test(instruction)) return "backlog";
+    // "Don't start it" is about the work named last. A separate order before the filing keeps the request mixed.
+    if (NOT_STARTED.test(instruction)) return files && orderBeside(instruction, start, end) === "each" ? "each" : "backlog";
     // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
     // instruction. Both are read in the clause that names Mission Control, so the task's own description
     // ("fix the error shown when the client reconnects later") cannot change when it starts.

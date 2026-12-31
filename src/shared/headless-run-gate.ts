@@ -200,7 +200,7 @@ const START_STEPS = [
 ];
 
 /** How to save a task: `create_task`, with no preview. */
-const SAVE_STEPS = "Call create_task, which saves it to the backlog without starting it, with no preview: give it a title and the brief as its intent, and only the settings their words imply. If they said not to start it, or to shelve or park it, also pass enabled false so backlog autopilot leaves it.";
+const SAVE_STEPS = "Call create_task, which saves it to the backlog without starting it, with no preview: give it a title and the brief as its intent, and only the settings their words imply. If they said not to start it, to shelve or park it, or named a later time for it (\"tomorrow\", \"at 3 pm\", \"later\"), also pass enabled false so backlog autopilot does not start it.";
 
 /** The hint a prompt that asks for Mission Control work carries. */
 export function runHint(timing: StartTiming): string {

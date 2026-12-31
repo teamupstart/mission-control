@@ -255,3 +255,35 @@ export function hibernatedTaskOwningAny(
   }
   return null;
 }
+
+/**
+ * In-flight git reset reservations keyed by canonical checkout path. Held from before the
+ * pre-mutation hibernation check in `resetToOrigin` through `git clean -fd` so another
+ * session sharing or nested inside the same checkout cannot hibernate mid-reset.
+ */
+const activeResetCheckouts = new Map<string, number>();
+
+export function acquireResetCheckoutReservation(path: string): () => void {
+  const canonical = canonicalWorktreePath(path);
+  activeResetCheckouts.set(canonical, (activeResetCheckouts.get(canonical) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const count = activeResetCheckouts.get(canonical) ?? 0;
+    if (count <= 1) activeResetCheckouts.delete(canonical);
+    else activeResetCheckouts.set(canonical, count - 1);
+  };
+}
+
+export function checkoutResetInProgress(paths: readonly (string | null | undefined)[]): boolean {
+  if (activeResetCheckouts.size === 0) return false;
+  for (const raw of paths) {
+    if (!raw) continue;
+    const candidate = canonicalWorktreePath(raw);
+    for (const reserved of activeResetCheckouts.keys()) {
+      if (pathsOverlap(candidate, reserved)) return true;
+    }
+  }
+  return false;
+}

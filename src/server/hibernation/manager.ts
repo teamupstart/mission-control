@@ -29,6 +29,7 @@ import { belongsToLaunch } from "../terminal/launch-process.ts";
 import { readResumeLease, resumeLeaseStatus } from "../terminal/resume-lease.ts";
 import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { checkoutIdentity, checkoutMismatch } from "./checkout.ts";
+import { checkoutResetInProgress, taskOwnedCheckoutPaths } from "./worktree-guard.ts";
 
 export type HibernationResult =
   | { ok: true; task: Task }
@@ -215,6 +216,9 @@ export class HibernationManager {
     }
     if (this.options.cleanupReserved?.(task.id)) {
       return { ok: false, status: 409, error: "Its worktree is being cleaned up right now." };
+    }
+    if (checkoutResetInProgress([session.cwd, session.gitRoot, session.workspaceRoot, ...taskOwnedCheckoutPaths(task)])) {
+      return { ok: false, status: 409, error: "It is being reset right now." };
     }
     if (this.openWorkflowRun(session)) {
       return { ok: false, status: 409, error: HIBERNATE_OPEN_RUN_REFUSAL };

@@ -19,6 +19,7 @@ import { resetSession } from "../src/server/reset.ts";
 import { HibernationManager } from "../src/server/hibernation/manager.ts";
 import { checkoutIdentity } from "../src/server/hibernation/checkout.ts";
 import {
+  acquireResetCheckoutReservation,
   hibernatedTaskOwningAny,
   hibernatedTaskOwningPath,
   hibernatedTaskOwningSlot,
@@ -904,13 +905,70 @@ test("deliberate operator cancel and delete of a hibernated task still tear down
   registry.upsertTask(cancelTask);
 
   const cancelRes = await tasks.cancel(cancelId);
-  assert.equal(cancelRes.ok, true, cancelRes.error);
-  const afterCancel = getTask(cancelId);
-  assert.equal(afterCancel?.status, "cancelled");
-  assert.equal(afterCancel?.worktreePath, null);
-  assert.equal(afterCancel?.extraRepos[0]?.worktreePath, null);
-  assert.equal(worktrees.store.slot(c1.lease.slotId)?.state, "available");
-  assert.equal(worktrees.store.slot(c2.lease.slotId)?.state, "available");
+  assert.equal(cancelRes.ok, false, "generic cancel must direct operator to close from the hibernated card");
+  assert.match(cancelRes.error ?? "", /hibernated card/i);
+  assert.equal(getTask(cancelId)?.status, "hibernated");
+  assert.equal(worktrees.store.slot(c1.lease.slotId)?.state, "leased");
+  assert.equal(worktrees.store.slot(c2.lease.slotId)?.state, "leased");
+
+  // Closing from the hibernated card marks the task cancelled while keeping both checkouts in place
+  const hibernation = new HibernationManager(registry, null);
+  const closedRes = await hibernation.close(
+    cancelId,
+    { status: "cancelled", hibernatedAt: cancelTask.hibernation!.hibernatedAt },
+    tasks,
+  );
+  assert.equal(closedRes.ok, true, closedRes.ok ? "" : closedRes.error);
+  const afterClose = getTask(cancelId);
+  assert.equal(afterClose?.status, "cancelled");
+  assert.equal(afterClose?.worktreePath, c1.lease.path);
+  assert.equal(afterClose?.extraRepos[0]?.worktreePath, c2.lease.path);
+  assert.equal(worktrees.store.slot(c1.lease.slotId)?.state, "leased");
+  assert.equal(worktrees.store.slot(c2.lease.slotId)?.state, "leased");
+
+  // Deliberate delete (remove) of a hibernated task with primary + attached native pool slots tears down both
+  const delPoolId = "task-hib-delete-pool";
+  const dp1 = await worktrees.acquire({
+    repositoryPath: repo,
+    baseSha: sha,
+    owner: { kind: "task", key: taskOwnerKey(delPoolId, 0) },
+  });
+  const dp2 = await worktrees.acquire({
+    repositoryPath: repo2,
+    baseSha: sha2,
+    owner: { kind: "task", key: taskOwnerKey(delPoolId, 1) },
+  });
+  assert.equal(dp1.outcome, "acquired");
+  assert.equal(dp2.outcome, "acquired");
+  writeFileSync(join(dp1.lease.path, "del-pool-wip.txt"), "discard on delete\n");
+  writeFileSync(join(dp2.lease.path, "del-pool-wip2.txt"), "discard attached on delete\n");
+  const delPoolTask = mkTask({
+    id: delPoolId,
+    title: "Deliberately deleted hibernated pool task",
+    repoRoot: repo,
+    worktreePath: dp1.lease.path,
+    provider: "mission",
+    worktreeLeaseId: dp1.lease.leaseId,
+    baseSha: sha,
+    extraRepos: [{
+      repoRoot: repo2,
+      worktreePath: dp2.lease.path,
+      branch: "harness/hib-del-pool",
+      provider: "mission",
+      worktreeLeaseId: dp2.lease.leaseId,
+      baseSha: sha2,
+      prUrl: null,
+      prState: null,
+      mergedAt: null,
+    }],
+  });
+  upsertTask(delPoolTask);
+  registry.upsertTask(delPoolTask);
+  const delPoolRes = await tasks.remove(delPoolId);
+  assert.equal(delPoolRes.ok, true, delPoolRes.error);
+  assert.equal(getTask(delPoolId), undefined);
+  assert.equal(worktrees.store.slot(dp1.lease.slotId)?.state, "available");
+  assert.equal(worktrees.store.slot(dp2.lease.slotId)?.state, "available");
 
   // 2. Deliberate delete (remove) of a hibernated task with primary + attached disposable git worktrees
   const delId = "task-hib-delete";
@@ -2174,7 +2232,21 @@ test("hibernate refuses during active reset or cleanup reservation, and resetToO
     registry.endSessionReset(sessionId);
   }
 
-  // 2. Active cleanup reservation blocks hibernate
+  // 2. Active checkout-wide reset reservation (e.g. another session running resetToOrigin on the same checkout) blocks hibernate
+  const releaseCheckout = acquireResetCheckoutReservation(wt);
+  try {
+    const duringCheckoutReset = await hibernation.hibernate(sessionId);
+    assert.equal(duringCheckoutReset.ok, false);
+    if (!duringCheckoutReset.ok) {
+      assert.equal(duringCheckoutReset.status, 409);
+      assert.match(duringCheckoutReset.error, /reset/i);
+    }
+    assert.equal(getTask(taskId)?.status, "running");
+  } finally {
+    releaseCheckout();
+  }
+
+  // 3. Active cleanup reservation blocks hibernate
   reserved = true;
   try {
     const duringCleanup = await hibernation.hibernate(sessionId);

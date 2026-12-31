@@ -24,6 +24,9 @@ const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
 const { isVoiceInboxName } = await import("../src/shared/voice-inbox-command.ts");
 const { namesSoundAlike, validateSpokenName } = await import("../src/shared/voice-names.ts");
 const { allocateCallSign, callSignClaims } = await import("../src/server/voice/call-sign-allocation.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { setVoiceConfig } = await import("../src/server/voice/config.ts");
+const { VOICE_WAKE_WORD_FLAG } = await import("../src/shared/voice-wake-word.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -342,4 +345,24 @@ test("with every name held but one finished task's, a launch reuses that exact n
   });
   await dispatcher.dispatch(unnamed.id).catch(() => {});
   assert.equal(getTask(unnamed.id)!.callSign, freed, "the finished task's name is taken over");
+});
+
+test("a name that sounds like the required wake word is skipped for the next one", (t) => {
+  const setup = (enabled: boolean, wakeWordRequired: boolean) => {
+    assert.ok(applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled }).ok);
+    setVoiceConfig({ wakeWord: "Juniper", wakeWordRequired });
+  };
+  t.after(() => { setup(false, false); setVoiceConfig({ wakeWord: "Houston" }); });
+  assert.equal(chooseAutoCallSign([], "seed", ["Juniper", "Maple"], "Juniper"), "Maple");
+  assert.equal(chooseAutoCallSign([], "seed", ["Juniper"], "Juniper"), null, "even when it is the only name left");
+  // A task whose own walk of the dictionary starts at the word.
+  const id = Array.from({ length: 5000 }, (_, i) => `wake-${i}`).find((seed) => chooseAutoCallSign([], seed) === "Juniper")!;
+  assert.ok(id);
+  setup(true, true);
+  const next = allocateCallSign(mkTask({ id }), [], []);
+  assert.ok(next && next !== "Juniper");
+  for (const [flag, required] of [[false, true], [true, false]] as const) {
+    setup(flag, required);
+    assert.equal(allocateCallSign(mkTask({ id }), [], []), "Juniper", `flag ${flag}, switch ${required}`);
+  }
 });

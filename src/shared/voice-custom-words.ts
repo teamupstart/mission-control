@@ -16,6 +16,7 @@ import type { SpokenName } from "./voice-names.ts";
 import { VOICE_COMMON_WORDS } from "./voice-common-words.ts";
 import { VOICE_FOCUS_VERB_WORDS } from "./voice-focus-verbs.ts";
 import { matchesVoiceInboxCommand } from "./voice-inbox-command.ts";
+import { matchWakeWord } from "./voice-wake-word.ts";
 
 /** The preview flag for custom words. */
 export const VOICE_CUSTOM_WORDS_FLAG = "voice-custom-words" as const;
@@ -318,6 +319,8 @@ export type VoiceCustomWordWarning =
   | { kind: "roster-form"; form: string; name: string }
   | { kind: "roster-word"; name: string }
   | { kind: "separator"; text: string }
+  /** `wakes` says the word written instead still has the wake word where voice looks for it. */
+  | { kind: "wake-word"; form: string; word: string; wakes: boolean }
   | { kind: "common"; form: string }
   | { kind: "shared-form"; form: string; word: string };
 
@@ -336,12 +339,14 @@ function sameWords(a: string, b: string): boolean {
 
 /**
  * What could go wrong with one entry: a heard-as form that is how an agent is addressed, a word
- * already on the roster, the separator word, an everyday word, or a form another word also
- * claims. Warnings never block a save: each is a choice the operator may mean.
+ * already on the roster, the separator word, a form that is the wake word while one is required, an
+ * everyday word, or a form another word also claims. Warnings never block a save: each is a choice the operator may mean.
  */
 export function customWordWarnings(entry: Pick<VoiceCustomWord, "word" | "heardAs">, context: {
   roster: readonly Pick<SpokenName, "name">[];
   separator?: string | null;
+  /** The wake word while Always-on requires it. */
+  wakeWord?: string;
   others?: readonly Pick<VoiceCustomWord, "word" | "heardAs">[];
 }): VoiceCustomWordWarning[] {
   const warnings: VoiceCustomWordWarning[] = [];
@@ -355,6 +360,11 @@ export function customWordWarnings(entry: Pick<VoiceCustomWord, "word" | "heardA
   if (separator) {
     const hit = [entry.word, ...entry.heardAs].find(text => sameWords(text, separator));
     if (hit) warnings.push({ kind: "separator", text: hit });
+  }
+  const wakeWord = context.wakeWord;
+  if (wakeWord !== undefined && !sameWords(entry.word, wakeWord)) {
+    const form = entry.heardAs.find(heard => sameWords(heard, wakeWord));
+    if (form) warnings.push({ kind: "wake-word", form, word: entry.word, wakes: matchWakeWord(entry.word, [], wakeWord).kind === "heard" });
   }
   for (const form of entry.heardAs) {
     const keys = spokenKeys(form);
@@ -376,6 +386,8 @@ export function customWordWarningText(warning: VoiceCustomWordWarning): string {
       return `“${warning.name}” is already a name voice listens for in Who you can address.`;
     case "separator":
       return `“${warning.text}” is your separator word. Replacing it stops it splitting messages.`;
+    case "wake-word":
+      return `“${warning.form}” is your wake word. Voice writes “${warning.word}” before it looks for the wake word${warning.wakes ? "" : ", so saying it no longer wakes voice"}.`;
     case "common":
       return `“${warning.form}” is an everyday word. Every time voice hears it, it is replaced.`;
     case "shared-form":

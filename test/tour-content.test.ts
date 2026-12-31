@@ -133,17 +133,20 @@ test("an entry's kind and mode annotations are data on the parsed entry, read fr
     "- **Say:** hello <!-- kind: speech -->",
     "- **Release:** the key <!-- mode: push-to-talk --> <!-- kind: action -->",
     "- **Plain:** no annotation",
+    "- **Wake:** hello <!-- kind: speech --> <!-- wake: required -->",
     "- **Pipeline:** run it <!-- kind: action --> <!-- requires: ai-conductor -->",
   ]), [
     { label: "Say", description: "hello", kind: "speech" },
     { label: "Release", description: "the key", kind: "action", mode: "push-to-talk" },
     { label: "Plain", description: "no annotation" },
+    { label: "Wake", description: "hello", kind: "speech", wake: "required" },
     { label: "Pipeline", description: "run it", kind: "action" },
   ]);
   // `requires` still hides the entry, whatever else it carries.
   assert.deepEqual(details(["- **Pipeline:** run it <!-- kind: action --> <!-- requires: ai-conductor -->"], { "ai-conductor": false }), undefined);
   // Mistakes are refused, never rendered as a guess.
   assert.throws(() => details(["- **Say:** hi <!-- kind: shout -->"]), /unknown kind shout/);
+  assert.throws(() => details(["- **Say:** hi <!-- wake: maybe -->"]), /unknown wake maybe/);
   assert.throws(() => details(["- **Say:** hi <!-- colour: red -->"]), /unknown annotation colour/);
   assert.throws(() => details(["- **Say:** hi <!-- kind: speech --> <!-- kind: action -->"]), /repeats the kind annotation/);
 });

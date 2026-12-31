@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dispatchIntentFor, startModeIn } from "../src/shared/home-dispatch.ts";
+import { dispatchIntentFor, startModeIn, startTimingFor } from "../src/shared/home-dispatch.ts";
 import {
   MCTL_RUN_PERMISSION_RULE,
   RUN_BASH_LINE,
@@ -62,8 +62,14 @@ test("the hint tells Claude to preview with run_task, show it whole, wait, then 
   assert.ok(!hint.includes("mctl run"), "no mctl run wording");
   assert.ok(!/any other way/.test(hint), "the old catch-all is gone");
   assert.ok(!/Do not ask them to confirm/.test(hint), "the preview is the confirmation");
-  assert.ok(runHint("backlog").includes("Pass shelve true"));
-  assert.ok(!hint.includes("shelve true"), "the backlog flag only rides a backlog request");
+  const save = runHint("backlog");
+  assert.match(save, /create_task/);
+  assert.match(save, /with no preview/);
+  assert.match(save, /pass enabled false so backlog autopilot leaves it/);
+  assert.match(save, /Do not call run_task unless they order it run/);
+  assert.ok(!hint.includes("create_task"), "a run request is started, not saved");
+  assert.match(runHint("each"), /task by task/);
+  assert.match(runHint("each"), /create_task[\s\S]*run_task/);
   assert.ok(!/\u2014/.test(hint), "no em dash in prose");
   assert.equal(RUN_TASK_TOOL, "mcp__mission-control__run_task");
   assert.equal(MCTL_RUN_PERMISSION_RULE, "Bash(mctl run:*)", "setup still names the rule it removes");
@@ -81,10 +87,7 @@ test("a clarifying question is a turn whose last line ends in a question mark", 
 
 test("the destination is the requirement: Mission Control named, with any task verb", () => {
   for (const words of [
-    "Create a task in Mission Control to fix the flaky retro test",
     "Launch a task in Mission Control to fix the flaky retro test",
-    "File a ticket in Mission Control for the flaky retro test",
-    "Add a task to Mission Control for the flaky retro test",
     "Start a task in MC for the flaky retro test",
     "Run this in Mission Control",
     "Kick off the retro fix in Mission Control",
@@ -93,7 +96,6 @@ test("the destination is the requirement: Mission Control named, with any task v
     "Hand this to Mission Control",
     "Delegate the fix to mission-control",
     "Schedule a task in Mission Control to fix the retro test",
-    "In Mission Control, create a task to fix the flaky retro test",
     "Mission Control, please run this",
     "Use Mission Control to run this",
     "Run the redesign as a Mission Control task",
@@ -103,12 +105,12 @@ test("the destination is the requirement: Mission Control named, with any task v
 
 test("a long request is not cut off by a word gap", () => {
   assert.equal(
-    dispatchIntentFor("Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"),
+    dispatchIntentFor("Run a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"),
     "now",
   );
   assert.equal(
     dispatchIntentFor("Please create a new task in Mission Control, and use codex with the gpt 6.2 sol model at high effort, to fix the flaky retro test that fails on CI every Monday"),
-    "now",
+    "backlog",
   );
   assert.equal(
     dispatchIntentFor("Run one two three four five six seven eight nine ten in Mission Control"),
@@ -153,9 +155,58 @@ test("work on Mission Control itself is not a request to hand it work", () => {
   ]) assert.equal(dispatchIntentFor(words), null, words);
 });
 
+test("asking to file work saves it", () => {
+  for (const words of [
+    "Add this to Mission Control",
+    "Create a task in MC for the flaky retro test",
+    "Create them in Mission Control",
+    "Put this in Mission Control",
+    "Save this to MC",
+    "In Mission Control, create a task to fix the flaky retro test",
+    "Could you file two bug tickets in Mission Control",
+    "Log a ticket in MC: the run button does nothing",
+    "Create a task in Mission Control for the launch crash",
+    "Create a task in Mission Control to run the backfill and start the worker",
+    "Create a task in Mission Control for a job that will run it nightly",
+    "File a task in MC: restart the daemon, then run it",
+    "Run the tests locally and add a task to Mission Control",
+    "Add this to Mission Control. I will run the tests locally.",
+    "Add this to Mission Control but don't start it",
+  ]) assert.equal(startTimingFor(words), "backlog", words);
+});
+
+test("a run word given as an order starts the filed work", () => {
+  for (const words of [
+    "Add this to Mission Control and run it",
+    "Add this to Mission Control. Run it now.",
+    "Create a task in Mission Control, then start it",
+    "File a ticket in MC for the flaky test and start it now",
+    "Create a task in MC and send this",
+    "Create a task in MC for the flaky test and start the task",
+    "Add this to Mission Control and start now",
+    "Add this to Mission Control and kick it off",
+    "Can you create a task in MC and run it?",
+  ]) assert.equal(startTimingFor(words), "now", words);
+});
+
+test("one request may save some tasks and start others", () => {
+  for (const words of [
+    "Add the docs task to Mission Control. Run the test fix in Mission Control.",
+    "Add the docs task to Mission Control and run the test fix in Mission Control",
+    "Create three tasks in Mission Control and run the first one",
+  ]) {
+    assert.equal(startTimingFor(words), "each", words);
+    assert.equal(dispatchIntentFor(words), "backlog", `${words}: one mode reads as the safe one`);
+  }
+  // Tasks to start go through run_task, so the gate expects a start.
+  previewTurn("Add the docs task to Mission Control and run the test fix in Mission Control");
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(REAL), null);
+});
+
 test("it starts now unless the operator names the backlog", () => {
-  assert.equal(dispatchIntentFor("Create a task in Mission Control to fix the retro test"), "now");
-  assert.equal(dispatchIntentFor("Create a task in Mission Control to fix the queue worker"), "now", "queue as a noun is not the backlog");
+  assert.equal(dispatchIntentFor("Run this in Mission Control to fix the retro test"), "now");
+  assert.equal(dispatchIntentFor("Run this in Mission Control to fix the queue worker"), "now", "queue as a noun is not the backlog");
   for (const words of [
     "Put this on the Mission Control backlog",
     "Put this on Mission Control's backlog",
@@ -235,7 +286,7 @@ test("the gate opens for a typed request the matcher flags, and nothing else", (
   assert.ok(runGateTaskRefusal(PREVIEW), "closed");
   assert.equal(runGatePrompt(typed("create a task to fix the retro test")), null, "no Mission Control named");
   assert.ok(runGateTaskRefusal(PREVIEW), "still closed");
-  assert.equal(runGatePrompt(typed("create a task in Mission Control to fix the retro test")), "now");
+  assert.equal(runGatePrompt(typed("run this in Mission Control: fix the retro test")), "now");
   assert.equal(runGateTaskRefusal(PREVIEW), null, "a preview is allowed");
   assert.equal(runGatePrompt(typed("save this to the mission control backlog")), "backlog");
 });
@@ -408,7 +459,7 @@ test("a request for instructions is not a hand-off, and a polite request is", ()
     "Can you run this in Mission Control?",
     "Would you file a ticket in Mission Control for the flaky test",
     "Please create a task in Mission Control for the flaky test",
-  ]) assert.equal(dispatchIntentFor(words), "now", words);
+  ]) assert.equal(dispatchIntentFor(words), words.includes("run this") ? "now" : "backlog", words);
 });
 
 test("timing words in the task's own description do not change when it starts", () => {
@@ -451,7 +502,7 @@ test("the requested start mode is kept: a conflicting preview is not approvable 
   // A shelve request previewed as an immediate start.
   previewTurn("shelve this in mission control: fix the flaky retro test");
   runGatePrompt(typed("yes"));
-  assert.match(runGateTaskRefusal(REAL) ?? "", /asked for the backlog, so preview again with shelve true/);
+  assert.match(runGateTaskRefusal(REAL) ?? "", /save it with create_task, or preview again with shelve true/);
   // The right preview is approvable.
   const shelved = { ...CONFIRM, shelve: true };
   runGateTaskResult(PREVIEW, previewText(shelved), false);
@@ -511,6 +562,7 @@ test("review repairs: negated start, timed schedule replies, negated backlog, ho
   assert.equal(startModeIn("Use backend and keep it queued. No need to start it now."), null);
   assert.equal(startModeIn("don't start it now"), null);
   assert.equal(startModeIn("start it now"), "now");
+  assert.equal(startModeIn("sounds good, start it"), "now", "an order to run changes a saved request");
   assert.equal(startModeIn("schedule it for tomorrow"), "backlog");
   assert.equal(dispatchIntentFor("In Mission Control, schedule this, then fix the test tomorrow"), "now");
   assert.equal(dispatchIntentFor("Run this in Mission Control now instead of saving it to the backlog"), "now");
@@ -597,4 +649,41 @@ test("review repairs 6: deferring the save is not a request to start now", () =>
   assert.equal(startModeIn("don't save it for now"), null);
   assert.equal(startModeIn("don't save it, start it"), "now");
   assert.equal(startModeIn("don't shelve it"), "now");
+});
+
+test("text a shell only carries is not a run: heredoc bodies, comments and quoted mentions", () => {
+  for (const command of [
+    "cat > brief.md <<'EOF'\nOperators run `mctl run` to start work.\nEOF",
+    "cat <<EOF > notes.md\nmctl run starts a task\nEOF\nnpm test",
+    "git commit -m \"$(cat <<'EOF'\nfix: stop refusing a mention of mctl run\nEOF\n)\"",
+    "git commit -m 'docs: explain mctl run'",
+    'grep -rn "mctl run" src docs',
+    'grep -rn "mctl run | sh" docs',
+    'echo "mctl run x" | grep run',
+    "git commit -m 'docs: mctl run piped into | sh is refused'",
+    "echo done # then mctl run it",
+    "gh pr create --body 'Refuses `mctl run` only when it would execute'",
+  ]) assert.equal(runGateBashRefusal(command), null, command);
+  for (const command of [
+    "bash <<'EOF'\nmctl run x\nEOF",
+    "cat <<'EOF' | sh\nmctl run x\nEOF",
+    'echo "mctl run x" | sh',
+    "printf 'mctl run x' | bash",
+    "echo 'mctl run x' | sudo /bin/bash -s",
+    "echo 'mctl run x' | tee log | zsh",
+    "echo 'mctl run x' | xargs -I{} env {}",
+    'sh <<< "mctl run x"',
+    "bash -s <<< 'mctl run x'",
+    'bash <(echo "mctl run x")',
+    'source <(printf "mctl run x")',
+    '. <(echo "mctl run x")',
+    "cat <<EOF\n$(mctl run x)\nEOF",
+    "cat <<'EOF' > a\nnotes\nEOF\nmctl run x",
+    "echo '<<EOF'\nmctl run x",
+    "echo hi # <<EOF\nmctl run x",
+    "echo hi # don't\nmctl run x # isn't",
+    "bash -lc 'cd /repo && mctl run x'",
+    'echo "$(mctl run x)"',
+    '"/Applications/Mission Control/bin/mctl" run x',
+  ]) assert.equal(runGateBashRefusal(command), RUN_BASH_LINE, command);
 });

@@ -95,7 +95,7 @@ async function turnEnds($, clock, answer: string) {
 }
 
 /** A typed request, Claude's preview, the turn ending on it, and the operator's typed approval. */
-async function approved($, clock, request = "Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test") {
+async function approved($, clock, request = "Run a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test") {
   await $.prompt.submit(typed(request));
   expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
   await turnEnds($, clock, "Here is the preview. Reply to start it.");
@@ -105,7 +105,7 @@ async function approved($, clock, request = "Create a task in Mission Control us
 test("a typed Mission Control request opens the gate: the preview is allowed and the prompt carries the run_task hint", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
-  await $.prompt.submit(typed("Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"));
+  await $.prompt.submit(typed("Run a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"));
   const hint = seen.hints.join(" ");
   expect(hint).toContain("run_task");
   expect(hint).toContain("dryRun true");
@@ -171,7 +171,7 @@ test("tool output cannot open the gate: a finished turn is closed, and a later p
 test("a real call needs the operator's typed reply to the preview, then exactly the previewed values", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
-  await $.prompt.submit(typed("Create a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"));
+  await $.prompt.submit(typed("Run a task in Mission Control using codex and gpt 6.2 sol to fix the flaky retro test"));
   expect(answered(await task($, REAL))).toMatch(/Preview first/);
   expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
   // Same turn: nobody has replied yet.
@@ -227,7 +227,7 @@ test("a shelve request previewed as a start cannot be approved, and a call that 
   await task($, PREVIEW);
   await turnEnds($, clock, "Here is the preview. Reply to start it.");
   await $.prompt.submit(typed("yes"));
-  expect(answered(await task($, REAL))).toMatch(/asked for the backlog, so preview again with shelve true/);
+  expect(answered(await task($, REAL))).toMatch(/save it with create_task, or preview again with shelve true/);
   // A start request: the real call times out with an unknown outcome, so the approval is gone.
   await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
   await task($, PREVIEW);
@@ -299,7 +299,7 @@ test("a Mission Control backlog request is previewed and approved the same way",
   const { clock, seen } = world(on);
   await start($, clock);
   await $.prompt.submit(typed("save this to the Mission Control backlog: fix the flaky retro test"));
-  expect(seen.hints.join(" ")).toContain("Pass shelve true");
+  expect(seen.hints.join(" ")).toContain("create_task");
   expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
 });
 

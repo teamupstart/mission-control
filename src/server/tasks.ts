@@ -1450,7 +1450,7 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
-  private submitWorkTextFor: (task: Pick<Task, "workflowId">) => string | null = () => null;
+  private submitWorkTextFor: (task: Pick<Task, "workflowId" | "kind" | "planPolicy">) => string | null = () => null;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -2115,7 +2115,7 @@ export class TaskManager {
   }
 
   /** Install what a workflow tells the session that hands in its own work with `submit_work`. */
-  registerSubmitWorkText(resolve: (task: Pick<Task, "workflowId">) => string | null): void {
+  registerSubmitWorkText(resolve: (task: Pick<Task, "workflowId" | "kind" | "planPolicy">) => string | null): void {
     this.submitWorkTextFor = resolve;
   }
 

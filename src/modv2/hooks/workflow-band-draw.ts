@@ -147,11 +147,12 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   });
 
   const repo = plain(tab.repoRoot?.split("/").filter(Boolean).at(-1) ?? "");
-  const status = plain(tab.run?.status ?? "").replaceAll("_", " ");
+  // V2 says where a run stands in its own words, such as "Reviewing round 2".
+  const status = plain(tab.run?.label ?? tab.run?.status.replaceAll("_", " ") ?? "");
   const about = [
     repo,
     tab.session ? plain(tab.session.state) : null,
-    status && (tab.session ? `run ${status}` : status),
+    status && (tab.session && !tab.run?.label ? `run ${status}` : status),
     tab.group === "gone" ? "session gone" : null,
     tab.group === "history" ? "finished" : null,
     problem ? "stale" : null,

@@ -44,6 +44,8 @@ export interface DecideFacts {
   copiesAfter: ReadonlyArray<string | null>;
   /** The **Judge passes** setting. */
   skipPassedJudges: boolean;
+  /** The first round with the saved plan as judges get it now. A pass from before it was for another text. */
+  samePlanSince?: number;
   /** The task's last open pull request was merged. */
   merged: boolean;
   /** You let the run go on although no judge could look at this round. */
@@ -172,7 +174,7 @@ function passedEarlier(facts: DecideFacts, nodeId: string): number | null {
   const latest = facts.results
     .filter((row) => row.nodeId === nodeId && row.round < facts.round && row.state === "done")
     .sort((a, b) => b.round - a.round)[0];
-  return latest?.outcome === "passed" ? latest.round : null;
+  return latest?.outcome === "passed" && latest.round >= (facts.samePlanSince ?? 1) ? latest.round : null;
 }
 
 /** The step this round finished last, which is what its next judges need a new copy after. */

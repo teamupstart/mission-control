@@ -2379,6 +2379,15 @@ export function sessionActionContinuationReachesOnlyEnd(
   return true;
 }
 
+/**
+ * Whether a workflow only reviews, so work that stays out of Git can finish it. A V2 step that ends
+ * with its turn is fine. V1 can't tell its steps apart, so there every session action rules it out.
+ */
+export function workflowReviewsOnly(version: Pick<WorkflowVersion, "completionPolicy" | "graph">, engine: WorkflowEngine): boolean {
+  return version.completionPolicy.kind === "none" && !version.graph.nodes.some((node) => node.kind === "session_action"
+    && (engine === "v1" || node.action.completion.kind !== "session_turn"));
+}
+
 /** Only successful forward routes count; a repair edge cannot promise future publication. */
 export function workflowHasPendingPullRequestAction(
   graph: PublishedWorkflowGraph,

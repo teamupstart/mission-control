@@ -16,6 +16,7 @@ import { effortPickerLevels } from "@shared/harness-capabilities.ts";
 import { HARNESS_MODEL_CATALOG, modelLabel } from "@shared/model.ts";
 import { BUILTIN_RESIDENT_PROFILE_ID_PREFIX } from "@shared/residents.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
+import type { WorkflowEngine } from "@shared/workflow.ts";
 import { AGENT_TYPES, DEFAULT_TASK_KIND, type AgentType, type TaskKind } from "@shared/types.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
@@ -52,7 +53,7 @@ export function kindsCatalog(): CatalogByName["kinds"] {
 
 /** What the workflows catalog reads: the published workflows and the operator's After work rows. */
 export interface WorkflowsFacts {
-  workflows: ReadonlyArray<{ id: string; name: string }>;
+  workflows: ReadonlyArray<{ id: string; name: string; engine?: WorkflowEngine }>;
   configured: ReturnType<typeof getWorkflowPolicy>["kindWorkflowDefaults"];
   planStorage: "repository" | "local";
 }
@@ -60,7 +61,11 @@ export interface WorkflowsFacts {
 export function workflowsCatalog(facts: WorkflowsFacts, ledger: Record<string, string> = {}): CatalogByName["workflows"] {
   const slugs = assignSlugs(
     facts.workflows,
-    (workflow) => ({ stated: statedSlug(workflow.id, BUILTIN_WORKFLOW_ID_PREFIX), name: workflow.name, identity: workflow.id }),
+    // V2's name is "Name (V2)", so its slug ends in `-v2` like that, also when it needs a tag.
+    (workflow) => ({
+      stated: statedSlug(workflow.id, BUILTIN_WORKFLOW_ID_PREFIX), name: workflow.name, identity: workflow.id,
+      ...(workflow.engine === "v2" ? { suffix: "-v2" } : {}),
+    }),
     AFTER_WORK_RESERVED,
     ledger,
   );
@@ -74,7 +79,7 @@ export function workflowsCatalog(facts: WorkflowsFacts, ledger: Record<string, s
       slug: slugs[index]!,
       name: workflow.name,
       id: workflow.id,
-      builtin: workflow.id.startsWith(BUILTIN_WORKFLOW_ID_PREFIX),
+      builtin: workflow.id.startsWith(BUILTIN_WORKFLOW_ID_PREFIX) || workflow.id.startsWith("builtin-workflow-v2:"),
       defaultForKinds: defaults.get(workflow.id) ?? [],
     })),
   };

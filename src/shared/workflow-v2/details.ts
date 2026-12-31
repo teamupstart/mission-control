@@ -51,6 +51,8 @@ export interface V2ResultView {
   tries: number;
   nextAt: number | null;
   error: string | null;
+  /** Skipped because it couldn't run at all. Its note says why. */
+  unavailable: boolean;
   runner: string | null;
   model: string | null;
   exitCode: number | null;
@@ -71,6 +73,8 @@ export interface V2MemberView {
   atLimit: "skip" | "pause" | null;
   off: boolean;
   feedback: string | null;
+  /** What a step waits for. Null for the others. */
+  completion: SessionActionCompletionKind | null;
   /** The newest round's result, or null when this round hasn't reached it. */
   result: V2ResultView | null;
 }

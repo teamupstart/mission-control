@@ -4,6 +4,7 @@ import { EVENT_STREAM_HEARTBEAT_MS } from "@shared/daemon-protocol.ts";
 import { RunWatchEventSchema, TimelineGate, type RunWatchEvent } from "@shared/home-dispatch-run-watch.ts";
 import type { Task } from "@shared/types.ts";
 import { workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowNameOf } from "@shared/workflow-v2/label.ts";
 import { endedOnShutdown } from "../http-shutdown.ts";
 import { unref } from "../util/timers.ts";
 import { reviewBelongsTo } from "./approval.ts";
@@ -21,7 +22,7 @@ export interface RunWatchFacts {
   /** The session's state, or null when the task has none (yet). */
   session: { state: string; prUrl: string | null; prNumber: number | null } | null;
   reports: ReadonlyArray<{ id: string; title: string; body: string; createdAt: number }>;
-  runs: ReadonlyArray<Pick<WorkflowRunSummary, "id" | "workflowId" | "workflowName" | "status" | "phase" | "round" | "maxRepairRounds" | "updatedAt" | "actionWait" | "resumptionPolicy" | "deliveryMode">>;
+  runs: ReadonlyArray<Pick<WorkflowRunSummary, "id" | "workflowId" | "workflowName" | "status" | "phase" | "round" | "maxRepairRounds" | "updatedAt" | "actionWait" | "resumptionPolicy" | "deliveryMode"> & Partial<Pick<WorkflowRunSummary, "label" | "attention">>>;
   /** Questions and reviews the task's session has open, which only the operator can answer. */
   pending: ReadonlyArray<{ id: string; title: string; createdAt: number }>;
 }
@@ -60,14 +61,15 @@ export function projectRunWatch(facts: RunWatchFacts): RunWatchEvent[] {
       at: run.updatedAt,
       kind: "workflow",
       run: run.id,
-      workflow: run.workflowName,
+      workflow: workflowNameOf(run),
       status: run.status,
       phase: run.phase || null,
+      ...(run.label ? { label: run.label } : {}),
       ...(run.round > 0 ? { step: run.round } : {}),
       ...(run.round > 0 && run.maxRepairRounds > 0 ? { of: run.maxRepairRounds } : {}),
     });
     if (workflowRunWaitsOnOperator(run)) {
-      events.push({ key: `attention:run:${run.id}:${run.updatedAt}`, at: run.updatedAt, kind: "attention", run: run.id, title: `${run.workflowName} is waiting on you` });
+      events.push({ key: `attention:run:${run.id}:${run.updatedAt}`, at: run.updatedAt, kind: "attention", run: run.id, title: `${workflowNameOf(run)} is waiting on you` });
     }
   }
   const prUrl = session?.prUrl ?? (task.outcomeUrl && prNumberOf(task.outcomeUrl) ? task.outcomeUrl : null);
@@ -96,8 +98,8 @@ function afterWorkEnding(
   end: (outcome: "failed" | "cancelled", reason: string) => RunWatchEvent,
 ): RunWatchEvent | null {
   const last = [...runs].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  if (last?.status === "failed") return end("failed", `${last.workflowName} failed${last.phase ? ` (${last.phase})` : ""}`);
-  if (last?.status === "cancelled") return end("cancelled", `${last.workflowName} was cancelled`);
+  if (last?.status === "failed") return end("failed", `${workflowNameOf(last)} failed${last.phase ? ` (${last.phase})` : ""}`);
+  if (last?.status === "cancelled") return end("cancelled", `${workflowNameOf(last)} was ${last.label ? last.label.toLowerCase() : "cancelled"}`);
   return null;
 }
 

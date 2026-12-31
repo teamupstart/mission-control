@@ -17,6 +17,8 @@ agent or directory alone never establishes ownership.
 
 `list_workflow_runs` accepts optional `status`, `workflowId`, `session`, `limit`
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
+It lists V1 and [V2](workflows-v2.md) runs together, newest first. `trigger_workflow_action` is for V1:
+for a V2 run it answers 409 with the code `not_for_v2` and names what to do instead.
 `get_workflow_run({runId})` returns the dashboard's run detail, including the binding,
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
 For [compact status and queue controls](#workflow-check-controls-preview), use

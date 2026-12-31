@@ -51,12 +51,14 @@ export type SlugLedger = z.infer<typeof SlugLedgerSchema>;
  *   not another new item with the same name. Otherwise it takes that form with a tag of its own
  *   identity (`nightly-audit-3k9x2a`).
  *
+ * A `suffix` the plain slug ends in stays at the end of a tagged one (`nightly-audit-3k9x2a-v2`).
+ *
  * `ledger` maps identity to slug and is updated in place with every slug given out; the caller
  * stores it. `reserved` holds slugs a catalog keeps for itself, such as `none` and `default`.
  */
 export function assignSlugs<T>(
   items: readonly T[],
-  pick: (item: T) => { stated?: string | null; name: string; identity: string },
+  pick: (item: T) => { stated?: string | null; name: string; identity: string; suffix?: string },
   reserved: readonly string[] = [],
   ledger: Record<string, string> = {},
 ): string[] {
@@ -70,7 +72,7 @@ export function assignSlugs<T>(
   // earlier in the same pass can land on it.
   const plain = new Set([...counts].filter(([base, n]) => n === 1 && !used.has(base)).map(([base]) => base));
   for (const base of plain) used.add(base);
-  return picks.map(({ stated, name, identity }) => {
+  return picks.map(({ stated, name, identity, suffix = "" }) => {
     if (stated) return stated;
     const known = ledger[identity];
     if (known !== undefined) return known;
@@ -78,8 +80,9 @@ export function assignSlugs<T>(
     let slug = base;
     if (!plain.has(base)) {
       const tag = identityTag(identity);
-      slug = `${base}-${tag}`;
-      for (let n = 2; used.has(slug); n++) slug = `${base}-${tag}-${n}`;
+      const stem = suffix && base.endsWith(suffix) ? base.slice(0, -suffix.length) : base;
+      slug = `${stem}-${tag}${suffix}`;
+      for (let n = 2; used.has(slug); n++) slug = `${stem}-${tag}-${n}${suffix}`;
     }
     used.add(slug);
     ledger[identity] = slug;

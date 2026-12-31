@@ -11,13 +11,14 @@
 // whose members ran one (`notTourDemoEnsembleSql`).
 
 import type { DatabaseSync } from "node:sqlite";
-import { BUILTIN_WORKFLOW_ID_PREFIX } from "@shared/builtin-workflow.ts";
 import type { ReportReadBy } from "@shared/reports.ts";
 import { BUILTIN_RESIDENT_PROFILE_ID_PREFIX } from "@shared/residents.ts";
 import { isShippingTaskKind } from "@shared/task.ts";
 import { TASK_KINDS, type ReviewActor, type ReviewKind, type ReviewStatus, type TaskKind } from "@shared/types.ts";
 import { isApprovingActor } from "@shared/review-item.ts";
 import { pullRequestKey, pullRequestRepoKey } from "../../db.ts";
+import { authoredV1RunCompleted } from "../../workflows/authored-run.ts";
+import { authoredV2RunCompleted } from "../../workflows-v2/store.ts";
 import { isAchievementOperator } from "../actors.ts";
 import { notTourDemoEnsembleSql, notTourDemoTaskSql, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
 import { approvesFinalBundle, spokenDeliverySql } from "./outcomes.ts";
@@ -143,18 +144,12 @@ export function allStationsAnswered(db: DatabaseSync): boolean {
 }
 
 /**
- * Workflow author: a workflow the operator made (not a built-in, whose ids all carry
- * `BUILTIN_WORKFLOW_ID_PREFIX`) has a published version, and a run of that version completed.
+ * Workflow author: a workflow the operator made (not a built-in, whose ids carry a prefix of their
+ * own) has a published version, and a run of that version completed. Each engine answers for its runs.
  * Completed runs are pruned after 30 days, so only a recent run can backfill.
  */
 export function authoredWorkflowRan(db: DatabaseSync): boolean {
-  return exists(db, `SELECT 1 FROM workflow_definitions w
-    JOIN workflow_versions v ON v.workflow_id = w.id
-    JOIN workflow_runs r ON r.workflow_version_id = v.id
-    LEFT JOIN workflow_bindings b ON b.id = r.binding_id
-    WHERE substr(w.id, 1, ?) != ? AND r.status = 'completed'
-      AND (b.session_id IS NULL OR ${NOT_TOUR_SESSION("b.session_id")})
-    LIMIT 1`, BUILTIN_WORKFLOW_ID_PREFIX.length, BUILTIN_WORKFLOW_ID_PREFIX);
+  return authoredV1RunCompleted(db, TOUR_DEMO_SESSIONS_SQL) || authoredV2RunCompleted(db, TOUR_DEMO_SESSIONS_SQL);
 }
 
 /** Ensemble conductor: an ensemble run completed, outside a tour. */

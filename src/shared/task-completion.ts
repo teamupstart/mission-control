@@ -123,6 +123,8 @@ const PLAN_CONTRACT: TaskCompletionContract = {
   ],
 };
 
+const LOCAL_PLAN_EVIDENCE_REGISTRATION = "applicable focused validation and final plan text evidence are registered for the selected workflow";
+
 const LOCAL_PLAN_CONTRACT: TaskCompletionContract = {
   ...PLAN_CONTRACT,
   boundary: "the local plan publication handoff",
@@ -131,7 +133,7 @@ const LOCAL_PLAN_CONTRACT: TaskCompletionContract = {
     "the complete final Markdown and HTML bundle is saved as an immutable local revision",
     "the human explicitly approved that exact final bundle through a managed plan review; dismissal is not approval",
     "requested phases carry exact structured Markdown inputs, local artifact prerequisites, and direct implementation merge dependencies",
-    "applicable focused validation and final plan text evidence are registered for the selected workflow",
+    LOCAL_PLAN_EVIDENCE_REGISTRATION,
     "the task contains only local plan artifacts; code and mixed tasks keep their normal shipping workflow",
     "when no workflow is selected, publish_plan has verified and published the approved local revision",
   ],
@@ -203,11 +205,12 @@ export function taskCompletionContract(
  * instead of being registered before, and commits are its own business.
  */
 export function submitWorkContract(contract: TaskCompletionContract): TaskCompletionContract {
-  const registration = [EVIDENCE_REGISTRATION, PLAN_EVIDENCE_REGISTRATION, DOCUMENT_EVIDENCE_REGISTRATION];
+  const registration = [EVIDENCE_REGISTRATION, PLAN_EVIDENCE_REGISTRATION, DOCUMENT_EVIDENCE_REGISTRATION, LOCAL_PLAN_EVIDENCE_REGISTRATION];
   return {
     ...contract,
     complete: contract.complete.filter((requirement) => !registration.includes(requirement)),
-    deferred: contract.deferred.filter((action) => action.id !== "commit"),
+    // A local plan is published only when nothing in its checkout changed.
+    deferred: contract === LOCAL_PLAN_CONTRACT ? contract.deferred : contract.deferred.filter((action) => action.id !== "commit"),
   };
 }
 

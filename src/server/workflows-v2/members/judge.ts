@@ -16,7 +16,8 @@ import { splitPatch, type FilePatch } from "../diff-text.ts";
 import type { V2Evidence } from "../evidence.ts";
 import type { V2Files } from "../files.ts";
 import { resolveWorkflowNodeExecution } from "../library.ts";
-import { judgePrompt, type PromptInput, type PromptRepo } from "../prompt.ts";
+import { planOfItem } from "../plans.ts";
+import { judgePrompt, type PromptEvidence, type PromptInput, type PromptRepo } from "../prompt.ts";
 import type { CopyRepo, ResultRow } from "../store.ts";
 import { askModel, opensFiles, readGrant, tryLater, type AskDeps, type Question } from "./ask-model.ts";
 import type { MemberOutcome, RoundContext, StageMember } from "./member.ts";
@@ -103,19 +104,25 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
     const node = round.version.graph.nodes.find((item) => item.id === row.nodeId);
     if (node?.kind !== "persona") return { is: "skipped", note: "This judge isn't in the workflow any more." };
     const execution = (deps.resolve ?? resolveWorkflowNodeExecution)(node);
+    // Of the prompt it answers, which is the last one that was made.
+    let planCut = false;
     const asked = await askModel(deps, {
       row, round, signal, name: node.persona.name, judgeKey: node.persona.sourcePersonaId,
       execution: { runner: execution.runner, model: execution.model, effort: execution.effort?.level ?? null },
-      gather: (runner, halved) => gather(row, round, node, runner, halved),
+      gather: async (runner, halved) => {
+        const question = await gather(row, round, node, runner, halved);
+        ({ planCut } = question);
+        return question;
+      },
       read: readVerdict, verdict: (answer) => answer.verdict,
     });
     if (!asked || "outcome" in asked) return asked?.outcome ?? null;
     const { answer, notes } = asked;
-    if (answer.verdict === "fail") return { is: "failed", summary: answer.summary, findings: answer.findings };
-    return { is: "passed", summary: answer.summary, ...(notes.length > 0 ? { note: notes.join(" ") } : {}) };
+    if (answer.verdict === "fail") return { is: "failed", summary: answer.summary, findings: answer.findings, ...(planCut ? { planCut } : {}) };
+    return { is: "passed", summary: answer.summary, ...(notes.length > 0 ? { note: notes.join(" ") } : {}), ...(planCut ? { planCut } : {}) };
   }
 
-  async function gather(row: ResultRow, round: RoundContext, node: JudgeNode, runner: LlmRunner, halved: number): Promise<Question> {
+  async function gather(row: ResultRow, round: RoundContext, node: JudgeNode, runner: LlmRunner, halved: number): Promise<Question & { planCut: boolean }> {
     const copy = round.round.copies.at(-1);
     const wantsFiles = node.persona.repositoryAccess === "read"
       && (deps.canOpenFiles ?? (() => featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)))();
@@ -128,12 +135,15 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
 
     const evidence = deps.evidence.latest(round.run, round.round.round);
     const images: LlmImageInput[] = [];
-    const items: PromptInput["evidence"][number][] = [];
+    const items: PromptEvidence[] = [];
     const gone: string[] = [];
+    const planItems = new Set<PromptEvidence>();
+    let planCut = false;
     for (const item of evidence) {
       const data = item.droppedReason ? null : deps.files.read(item.sha256);
       if (!data) {
         gone.push(`${item.path}: ${item.droppedReason ?? "its content isn't kept any more."}`);
+        planCut ||= planOfItem(item.itemKey) !== null;
         continue;
       }
       if (item.kind === "image") {
@@ -147,6 +157,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
         round: item.runId === round.run.id ? item.round : null,
         text: item.kind === "image" ? null : data.toString("utf8"),
       });
+      if (planOfItem(item.itemKey)) planItems.add(items.at(-1)!);
     }
 
     // Images take room in the prompt too. The newest ones show the work as it is now.
@@ -157,7 +168,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
 
     const results = deps.store.resultsOf(round.run.id);
     const member = round.run.members[row.nodeId];
-    const { text: prompt } = judgePrompt({
+    const { text: prompt, evidenceLeftOut } = judgePrompt({
       persona: node.persona,
       feedback: member?.feedback ?? null,
       round: round.round.round,
@@ -179,6 +190,7 @@ export function createJudge(deps: JudgeDeps): StageMember & { settled(): Promise
     const roots = repos.flatMap((repo) => (repo.folder ? [repo.folder] : []));
     return {
       prompt,
+      planCut: planCut || evidenceLeftOut.some((item) => planItems.has(item)),
       images,
       grant: readGrant(roots),
       note: wantsFiles && !opens ? `${node.persona.name} can only open files when it runs on Claude, so it reviewed the diff and the evidence alone.` : null,

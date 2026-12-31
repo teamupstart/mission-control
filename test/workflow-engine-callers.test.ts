@@ -53,14 +53,6 @@ const ALLOWED_DIRECT_V1_FILES = new Map<string, string>([
     "telemetry/workflow-actions.ts",
     "V1 workflow action telemetry middleware",
   ],
-  [
-    "home-dispatch/reviewers.ts",
-    "V1 run reviewer/check detail reader (deferred to Phase 6)",
-  ],
-  [
-    "achievements/sources/record-queries.ts",
-    "Achievement workflow query over V1 tables (deferred to Phase 6)",
-  ],
 ]);
 
 const FORBIDDEN_V1_IMPORT =

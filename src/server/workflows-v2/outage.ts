@@ -1,5 +1,5 @@
 import type { LlmRunnerId } from "@shared/llm.ts";
-import type { RunRow, V2Store } from "./store.ts";
+import type { ResultRow, RunRow, V2Store } from "./store.ts";
 import { V2_TIMES } from "./times.ts";
 
 // What a run remembers about things outside it that fail (`outage_json`). Failures are counted, not
@@ -51,3 +51,6 @@ export function providerAnswered(store: V2Store, runId: string, provider: LlmRun
   const { [provider]: _over, ...providers } = outage.providers;
   store.runs.update(runId, { outage: { ...outage, providers } });
 }
+
+/** A judge that never got to look at the work, whatever stopped it. */
+export const wasUnavailable = (row: ResultRow): boolean => row.state === "done" && row.outcome === "skipped" && row.firstFailedAt !== null;

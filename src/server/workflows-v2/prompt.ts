@@ -68,13 +68,14 @@ const REPLY_FORMAT = [
 ].join("\n");
 
 /** `halved` is how often the model has already said that the prompt was too long for it. */
-export function judgePrompt(input: PromptInput, halved = 0): { text: string; leftOut: string[] } {
+export function judgePrompt(input: PromptInput, halved = 0): { text: string; leftOut: string[]; evidenceLeftOut: PromptEvidence[] } {
   const share = (chars: number): number => Math.floor(chars / 2 ** halved);
   const limits = {
     prompt: share(V2_PROMPT_LIMITS.prompt), section: share(V2_PROMPT_LIMITS.section), evidence: share(V2_PROMPT_LIMITS.evidence),
     messages: share(V2_PROMPT_LIMITS.messages), standards: share(V2_PROMPT_LIMITS.standards),
   };
   const leftOut: string[] = [];
+  const evidenceLeftOut: PromptEvidence[] = [];
   const opens = input.repos.some((repo) => repo.folder !== null);
 
   const head = [
@@ -135,7 +136,12 @@ export function judgePrompt(input: PromptInput, halved = 0): { text: string; lef
     ).join("\n\n") || "(none)", Infinity),
   ));
 
-  const evidence = take(evidenceSection(input, Math.min(room, limits.evidence), leftOut));
+  // Work without a diff, such as a plan that stays out of Git, has all its text here.
+  const noDiff = input.repos.length > 0 && input.repos.every((repo) => repo.patches.length === 0);
+  const most = noDiff ? Math.max(limits.evidence, room - limits.standards - share(60_000)) : limits.evidence;
+  const evidence = take(evidenceSection(input, Math.min(room, most), evidenceLeftOut));
+
+  leftOut.push(...evidenceLeftOut.map((item) => `the evidence ${item.label}`));
 
   const commands = take(section("# This round's Commands", input.commands.length === 0 ? ["(none)"] : untrustedBlock(
     "commands", input.commands.map((item) =>
@@ -183,7 +189,7 @@ export function judgePrompt(input: PromptInput, halved = 0): { text: string; lef
     boundedSection(leftOut.map((item) => `- ${item}`).join("\n"), 1_500),
   ];
   const text = [head, messages, evidence, commands, ...changes, ...texts, standards, earlier, ...left].join("\n\n");
-  return { text, leftOut };
+  return { text, leftOut, evidenceLeftOut };
 }
 
 const section = (title: string, lines: readonly string[]): string => [title, ...(lines.length ? lines : ["(none)"])].join("\n");
@@ -219,7 +225,7 @@ function newestThatFit(texts: readonly string[], room: number, leftOut: string[]
   return texts.slice(start);
 }
 
-function evidenceSection(input: PromptInput, room: number, leftOut: string[]): string {
+function evidenceSection(input: PromptInput, room: number, leftOut: PromptEvidence[]): string {
   const title = "# Evidence the session attached";
   if (input.evidence.length === 0) return section(title, ["(none)", ...input.evidenceNotes]);
   let image = 0;
@@ -231,13 +237,13 @@ function evidenceSection(input: PromptInput, room: number, leftOut: string[]): s
       `Caption: ${item.caption || "(none)"}`,
       ...(item.text === null ? ["Attached to this message, in this order."] : [item.text]),
     ];
-    return { label: item.label, text: untrustedBlock("evidence", lines.join("\n"), Infinity).join("\n") };
+    return { item, text: untrustedBlock("evidence", lines.join("\n"), Infinity).join("\n") };
   });
   // Newest first, so what a repair added is what stays. Shown in the order it was attached.
   // Kept by the block itself: two repositories can each attach a file of the same name.
   const kept = new Set<(typeof blocks)[number]>();
   for (const block of [...blocks].reverse()) {
-    if (block.text.length + 40 > room) leftOut.push(`the evidence ${block.label}`);
+    if (block.text.length + 40 > room) leftOut.push(block.item);
     else {
       room -= block.text.length + 40;
       kept.add(block);

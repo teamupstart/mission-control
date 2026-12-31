@@ -40,6 +40,7 @@ test("copy a V1 workflow to V2, see what was left out, and find the copy publish
     },
   }) as { workflow: { id: string } };
   await api(daemon, `/api/workflows/${workflow.id}/publish`, { expectedDraftRevision: 1 });
+  await api(daemon, `/api/personas/${persona.id}`, { expectedRevision: 1, guidanceMarkdown: "# Careful judge\n\nRead it twice." }, "PATCH");
 
   // Without the preview there is no V2 to copy to.
   await openWorkflow(page, daemon, workflow.id);
@@ -53,10 +54,13 @@ test("copy a V1 workflow to V2, see what was left out, and find the copy publish
   await expect(copied.getByRole("listitem")).toHaveText([
     /^Final gate/, /^Evidence preflight/, /^Repair resumption was Manual/, /^Optional after execution error \(Careful judge\)/,
   ]);
+  await expect(copied).toContainText("Edited since the V1 workflow was published, and in the copy as now: Careful judge.");
   await expectContentClearsBorder(copied);
   await capture(page, copied, "copied");
   await copied.getByRole("button", { name: "Open the copy" }).click();
   await expect(copied).toBeHidden();
+  // The button that opened it is gone, so the keyboard goes on from one that is there.
+  await expect(page.getByRole("button", { name: "Export", exact: true })).toBeFocused();
 
   // The builder is on the copy: the same name, V2, and nothing to copy again.
   await expect(page.getByText(/^V2 · Draft revision/)).toBeVisible();

@@ -87,10 +87,25 @@ function v1Workflow(name: string, graph: WorkflowDraftGraph, over: Partial<Creat
   return store.getWorkflow(made.workflow.id)!;
 }
 
+persona("Ann");
+persona("Ben");
+
+test("a Persona edited since the original was published is in the copy as it is now, and named", async () => {
+  const id = persona("Rewritten");
+  const source = v1Workflow("Older words", draft(judge("Ann"), judge(id)));
+  const { revision } = store.getPersona(id)!;
+  assert.ok(store.updatePersonaCas(id, revision, { guidanceMarkdown: "Judge anew." }, 3).ok);
+  const { summary, changed } = await copied(source.id);
+  assert.deepEqual(changed, ["Rewritten"]);
+  const words = (workflowId: string) => store.getWorkflowVersionById(store.getWorkflow(workflowId)!.currentVersionId!)!.graph.nodes
+    .flatMap((node) => node.kind === "persona" ? [node.persona.guidanceMarkdown] : []);
+  assert.deepEqual([words(source.id), words(summary.id)], [["Judge as Ann.", "Judge as Rewritten."], ["Judge as Ann.", "Judge anew."]]);
+});
+
 test("a published workflow gets a published V2 copy under the same name, and stays as it is", async () => {
-  const source = v1Workflow("Parser review", draft(judge(persona("Ann"), { recheckAfterRepair: true })));
-  const { summary, leftOut, builtin, unpublished } = await copied(source.id);
-  assert.deepEqual({ leftOut, builtin, unpublished }, { leftOut: [], builtin: false, unpublished: null });
+  const source = v1Workflow("Parser review", draft(judge("Ann", { recheckAfterRepair: true })));
+  const { summary, leftOut, changed, builtin, unpublished } = await copied(source.id);
+  assert.deepEqual({ leftOut, changed, builtin, unpublished }, { leftOut: [], changed: [], builtin: false, unpublished: null });
   assert.deepEqual([summary.name, summary.engine], ["Parser review", "v2"]);
   const workflow = store.getWorkflow(summary.id)!;
   assert.equal(workflow.copiedFrom, source.id);
@@ -152,7 +167,6 @@ test("a workflow you never published is copied as a draft", async () => {
 });
 
 test("the copy publishes what sessions get today, and keeps the edits you haven't published as its draft", async () => {
-  persona("Ben");
   const source = v1Workflow("Being edited", draft(judge("Ann")));
   assert.ok(manager.update(source.id, { expectedDraftRevision: source.draftRevision, draft: draft(judge("Ann"), judge("Ben")) }).ok);
   const workflow = store.getWorkflow((await copied(source.id)).summary.id)!;

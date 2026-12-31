@@ -167,6 +167,13 @@ test("Ship it starts the V2 review once V2 is the default", async ({ dashboard: 
   await expect(page.getByText("Couldn't read which review this session gets. Try again.")).toBeVisible();
   await expect(confirm).toBeHidden();
   await page.unroute("**/api/workflows/config");
+  // The dialog named V1's review, and then the default changed. That starts neither.
+  await api(daemon, "/api/workflows/config", { useV2ByDefault: false }, "PATCH");
+  await review.click();
+  await expect(confirm).toContainText("start the built-in review workflow");
+  await api(daemon, "/api/workflows/config", { useV2ByDefault: true }, "PATCH");
+  await confirm.getByRole("button", { name: "Run review" }).click();
+  await expect(page.getByText("Nothing was started. Run it again to see the current one.", { exact: false })).toBeVisible();
   await review.click();
   await expect(confirm).toContainText("Start No-Mistakes Review (V2)");
   // V2 reviews what the session hands in, so there is nothing to attach here.

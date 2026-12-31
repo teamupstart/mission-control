@@ -1483,7 +1483,13 @@ export function WorkflowLibrary({
       {confirm && (
         <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />
       )}
-      {copied && <CopiedToV2Modal copied={copied} onClose={() => setCopied(null)} />}
+      {copied && (
+        <CopiedToV2Modal copied={copied} onClose={() => {
+          setCopied(null);
+          // The button that opened it is gone, because the editor is on the copy now.
+          exportButton.current?.focus({ preventScroll: true });
+        }} />
+      )}
       {exporting && workflow && (
         <ExportDialog workflow={workflow} versions={draft.versions} onClose={() => {
           setExporting(false);

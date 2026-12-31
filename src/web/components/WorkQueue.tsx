@@ -1014,12 +1014,12 @@ function Wrapup({
     setReviewOpen(review && v1TwinOf(review) ? "v2" : "v1");
   }
 
-  async function runReview(evidence: WorkflowUploadEvidenceLocator[] = []): Promise<void> {
+  async function runReview(engine: WorkflowEngine, evidence: WorkflowUploadEvidenceLocator[] = []): Promise<void> {
     if (busy) return;
     setBusy(true);
     setErr(null);
     requestId.current ??= crypto.randomUUID();
-    const result = await api.startBuiltinReview(sessionId, requestId.current, evidence);
+    const result = await api.startBuiltinReview(sessionId, requestId.current, engine, evidence);
     setBusy(false);
     if (!result.ok) {
       setErr(result.error ?? "could not start No-Mistakes Review");
@@ -1149,7 +1149,7 @@ function Wrapup({
               captureEvidence: true,
             }),
             confirmLabel: "Run review",
-            onConfirm: (evidence) => void runReview(evidence),
+            onConfirm: (evidence) => void runReview(reviewOpen, evidence),
           }}
           evidence={{ controller: evidenceDraft, scopes: evidenceScopeSet.options }}
           onClose={() => setReviewOpen(null)}

@@ -2,7 +2,7 @@ import { v2TwinOf } from "@shared/builtin-workflow.ts";
 import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { CopyToV2Result } from "@shared/workflow-v2/copy.ts";
 import {
-  WORKFLOW_LIMITS, workflowCommandName, workflowEngineOf, type Persona, type PublishedWorkflowGraph, type WorkflowDefinition,
+  personaSnapshotIsOutdated, sessionActionSnapshotIsOutdated, WORKFLOW_LIMITS, workflowCommandName, workflowEngineOf, type Persona, type PublishedWorkflowGraph, type WorkflowDefinition,
   type WorkflowDraftGraph, type WorkflowDraftNode, type WorkflowVersion,
 } from "@shared/workflow.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -30,7 +30,7 @@ export function copyToV2(manager: WorkflowManager, id: string): CopyToV2 {
   if (source.builtin) {
     const twin = store.getWorkflow(v2TwinOf(id) ?? "");
     return twin
-      ? { ok: true, value: { summary: store.summary(twin), builtin: true, leftOut: [], unpublished: null } }
+      ? { ok: true, value: { summary: store.summary(twin), builtin: true, leftOut: [], changed: [], unpublished: null } }
       : refuse(404, "workflow_not_found", "This built-in workflow has no V2 version.");
   }
 
@@ -65,7 +65,7 @@ export function copyToV2(manager: WorkflowManager, id: string): CopyToV2 {
   return {
     ok: true,
     value: {
-      summary: store.summary(store.getWorkflow(workflow.id)!), builtin: false, unpublished,
+      summary: store.summary(store.getWorkflow(workflow.id)!), builtin: false, unpublished, changed: version ? changedSince(version.graph, store) : [],
       leftOut: [
         ...(editsKept ? [] : ["Your unpublished edits: they couldn't be saved to the copy. The V1 workflow still has them."]),
         ...leftOut(version ? [version, source] : [source], nodes, store.personaCatalog()),
@@ -85,6 +85,19 @@ function create(manager: WorkflowManager, source: WorkflowDefinition, from: Pick
     });
     if (made.ok || made.reason !== "name_conflict" || number === 1_000) return made;
   }
+}
+
+/**
+ * Whose text the copy has differently from the published V1 version. Publishing takes every Persona and
+ * action as it is now, in V1 as in V2, so the copy does too, and says so.
+ */
+function changedSince(graph: PublishedWorkflowGraph, store: WorkflowManager["store"]): string[] {
+  const names = graph.nodes.flatMap((node) => {
+    if (node.kind === "persona") return personaSnapshotIsOutdated(node.persona, store.getPersona(node.persona.sourcePersonaId)) ? [node.persona.name] : [];
+    if (node.kind !== "session_action") return [];
+    return sessionActionSnapshotIsOutdated(node.action, store.getSessionAction(node.action.sourceSessionActionId)) ? [node.action.name] : [];
+  });
+  return [...new Set(names)];
 }
 
 /** A version's graph as a draft again: Personas and actions by id, so publishing takes them as they are now. */

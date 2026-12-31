@@ -43,7 +43,7 @@ the preview is on, or while a kind of task is set to one. They differ from V1's 
 - They have no final gate and no evidence preflight, which V2 doesn't have. Local Inspector and the
   pull request are ordinary steps of the workflow.
 - Their published version has the repair limits you see. A limit you set on a V1 built-in counts for the
-  V2 one too, until you set one there. Resetting that follows V1 again.
+  V2 one too, until you save a different one there. Resetting that follows V1 again.
 - Their steps use the instructions that ship with this version of Mission Control. V1's published
   versions keep the ones they were published with.
 
@@ -59,6 +59,8 @@ error**, and **Repository access** for a Persona that doesn't run on Claude.
 
 - If the original was published, the copy publishes the same version, with the Personas and steps as
   they are now. Edits you haven't published yet become the copy's draft.
+- The dialog names the Personas and steps that were edited since the original was published, because the
+  copy judges with their new text.
 - A copy that can't be published, for example because one of its Personas is archived, stays a draft and
   the dialog says why.
 - A built-in isn't copied. It has **Open V2 version** instead.
@@ -85,7 +87,7 @@ and the kinds that use one. Restoring a backup from before you chose brings V1 b
 
 **Ship it** starts V2's No-Mistakes Review by the same rule, on the session's work as it is. It takes no
 images, because V2 reviews what the session hands in. A session that has a workflow already stays on
-that workflow's engine.
+that workflow's engine. If the default changes while its dialog is open, it starts nothing and says so.
 
 ## Compare V2 with V1
 

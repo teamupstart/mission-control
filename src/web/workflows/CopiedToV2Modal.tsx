@@ -6,7 +6,7 @@ import { Tooltip } from "../components/Tooltip.tsx";
 
 /** Says what became of a copy: its name, whether sessions can use it yet, and what it goes without. */
 export function CopiedToV2Modal({ copied, onClose }: { copied: CopyToV2Result; onClose: () => void }): React.JSX.Element {
-  const { summary, leftOut, unpublished } = copied;
+  const { summary, leftOut, changed, unpublished } = copied;
   return (
     <Overlay
       id={OVERLAY_IDS.workflowCopied}
@@ -30,6 +30,7 @@ export function CopiedToV2Modal({ copied, onClose }: { copied: CopyToV2Result; o
         The V1 workflow stays as it is.
       </p>
       {unpublished && <p className="settings-warn">It couldn't be published yet: {unpublished}</p>}
+      {changed.length > 0 && <p>Edited since the V1 workflow was published, and in the copy as now: {changed.join(", ")}.</p>}
       {leftOut.length === 0 ? <p>Nothing was left out.</p> : (
         <>
           <p>Left out, because V2 doesn't have it:</p>

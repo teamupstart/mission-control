@@ -291,6 +291,7 @@ import type {
   WorkflowConfig,
   WorkflowLaunchFix,
   WorkflowUploadEvidenceLocator,
+  WorkflowEngine,
 } from "@shared/workflow.ts";
 import {
   REPO_INDEX_IDENTITY_HEADER,
@@ -4182,11 +4183,12 @@ export const api = {
   startBuiltinReview: (
     id: string,
     requestId: string,
+    engine: WorkflowEngine,
     evidence: WorkflowUploadEvidenceLocator[] = [],
   ) =>
     post<{ run?: { id: string } } & ActionResult>(
       `/api/sessions/${encodeURIComponent(id)}/workflow-review`,
-      { requestId, evidence },
+      { requestId, engine, evidence },
     ),
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),

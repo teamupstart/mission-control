@@ -8994,6 +8994,9 @@ export const SubmitWorkflowSchema = z.object({
 export type SubmitWorkflow = z.input<typeof SubmitWorkflowSchema>;
 export const ManualWorkflowSubmitSchema = SubmitWorkflowSchema;
 
+/** **Ship it**. `engine` is the one the dialog named, so another one is refused and not started. */
+export const ShipReviewSchema = SubmitWorkflowSchema.extend({ engine: z.enum(WORKFLOW_ENGINES).optional() });
+
 export const ResubmitWorkflowSchema = z.object({
   requestId: z.string().min(1).max(200),
   captureSubmissionId: WorkflowIdSchema.optional(),

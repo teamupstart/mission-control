@@ -217,7 +217,23 @@ test("Ship it runs the V2 review once V2 is the default, and starts it once", as
     assert.deepEqual([again.run.id, again.idempotent], [run.id, true]);
   }
   await f.settled();
+  // Nor does either of them once that review is over.
+  f.v2.run.stopRun(run.id, "You stopped it.");
+  for (const id of ["ship-1", "ship-2"]) assert.equal((await (await press(id)).json() as typeof started).run.id, run.id);
   assert.equal(f.store.allRuns().length, 1);
+});
+
+test("Ship it starts nothing when the default is no longer the one its dialog showed", async () => {
+  const f = await createV2Fixture();
+  preview(true);
+  const { send } = await dashboard(f);
+  for (const [useV2ByDefault, engine] of [[true, "v1"], [false, "v2"]] as const) {
+    patchWorkflowPolicy({ useV2ByDefault });
+    const refused = await send(`/api/sessions/${f.session().id}/workflow-review`, "POST", { requestId: `shown-${engine}`, engine });
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json() as { error: string }).error, /Nothing was started/);
+  }
+  assert.deepEqual([f.v2.bindings().length, f.store.allRuns().length], [0, 0]);
 });
 
 test("Ship it leaves a conversation with a V2 workflow of its own alone", async () => {

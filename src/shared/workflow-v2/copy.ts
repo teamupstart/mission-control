@@ -8,6 +8,8 @@ export interface CopyToV2Result {
   builtin: boolean;
   /** What V2 doesn't have, one sentence for each thing the copy goes without. */
   leftOut: string[];
+  /** Personas and actions edited since the original was published. The copy has them as they are now. */
+  changed: string[];
   /** Why the copy is only a draft although its original is published, or null. */
   unpublished: string | null;
 }

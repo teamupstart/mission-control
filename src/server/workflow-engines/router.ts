@@ -548,12 +548,15 @@ export class WorkflowEngineRouter {
 
   /**
    * **Ship it**: the engine this conversation already has a workflow on, else the default one. Null
-   * is V1, whose review its own route starts.
+   * is V1, whose review its own route starts. `shown` is the engine the operator was told about.
    */
-  shipReview(sessionId: string, requestId: string): WorkflowRuntimeMutation<{ run: { id: string } }> | null {
+  shipReview(sessionId: string, requestId: string, shown?: WorkflowEngine): WorkflowRuntimeMutation<{ run: { id: string } }> | null {
     const session = this.registry.getSession(sessionId);
     if (!session || session.state === "exited") return null;
     const engine = this.ownership(noteKeyFor(session))?.engine ?? (v2ByDefault() ? "v2" : "v1");
+    if (shown && shown !== engine) {
+      return { ok: false, reason: "conflict", message: "Which review this session gets has changed. Nothing was started. Run it again to see the current one." };
+    }
     return this.engineFor(engine)?.shipReview?.(session, requestId) ?? null;
   }
 

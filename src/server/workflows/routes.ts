@@ -31,6 +31,7 @@ import {
   SetWorkflowNodesDisabledSchema,
   SetWorkflowPersonaDirectiveSchema,
   SkipWorkflowStageSchema,
+  ShipReviewSchema,
   SubmitWorkflowSchema,
   UnarchiveWorkflowSchema,
   UpdateBuiltinWorkflowRoundLimitSchema,
@@ -484,11 +485,11 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
   app.post("/api/sessions/:id/workflow-review", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, SubmitWorkflowSchema);
+    const parsed = await parseBody(c, ShipReviewSchema);
     if (!parsed.ok) return parsed.res;
     const sessionId = c.req.param("id");
     // V2 reviews what the session submits, so it has no use for images attached here.
-    const onV2 = workflowRouter()?.shipReview(sessionId, parsed.data.requestId);
+    const onV2 = workflowRouter()?.shipReview(sessionId, parsed.data.requestId, parsed.data.engine);
     const started = onV2 ? null : await manager.startBuiltinReview(sessionId, parsed.data);
     const result = onV2 ?? (started!.ok ? { ...started!, value: manager.presentRunResult(started!.value) } : started!);
     if (!result.ok) return workflowRuntimeFailure(c, result);

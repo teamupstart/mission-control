@@ -38,7 +38,11 @@ export function shipReview(
   // Asked twice, or a review is already going: there is nothing more to start.
   const going = store.requested(bindingId, requestId) || (open !== null && open.state !== "working");
   const last = going ? open ?? store.latestRunOf(bindingId) : null;
-  if (last) return { ok: true, value: { run: { id: last.id } }, idempotent: true };
+  if (last) {
+    // Remembered, so sending this request again after the review ended starts no second one.
+    if (!store.requested(bindingId, requestId)) store.request(bindingId, last.id, requestId, engine.now());
+    return { ok: true, value: { run: { id: last.id } }, idempotent: true };
+  }
   const run = engine.startRound(binding, "operator", binding.pendingSubmission?.summary ?? SUMMARY);
   store.request(bindingId, run.id, requestId, engine.now());
   return { ok: true, value: { run: { id: run.id } } };

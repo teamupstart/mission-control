@@ -10,7 +10,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Session, SessionBlocker } from "../src/shared/types.ts";
 import { BLOCKED_PLACEMENTS } from "../src/shared/protocol.ts";
-import { boardColumnCounts } from "../src/shared/inbox/index.ts";
+import { boardColumnCounts, foldAttention, inboxFigures } from "../src/shared/inbox/index.ts";
 import { InboxMark } from "../src/web/components/InboxMark.tsx";
 import { Topbar } from "../src/web/components/Topbar.tsx";
 import { settingsControls } from "../src/shared/settings-controls.ts";
@@ -21,10 +21,12 @@ import {
   inboxMarkName,
   inboxMarkTooltip,
   inboxRingArcs,
+  needYouGaps,
   titleBarBubbles,
   type InboxMarkFigures,
 } from "../src/web/lib/inbox-title-bar.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 import { DEFAULT_TOPBAR_LAYOUT } from "../src/web/lib/topbar-items.ts";
 
 function figures(over: Partial<InboxMarkFigures> = {}): InboxMarkFigures {
@@ -269,4 +271,32 @@ test("the Inbox key's settings entry is offered unless the flag is switched off"
   assert.equal(on.includes("keyboard-inbox"), true);
   const off = keyboard(ids({ enableAll: false, overrides: { "inbox-title-bar": false } }));
   assert.deepEqual(on.filter((id) => id !== "keyboard-inbox"), off);
+});
+
+test("needYouGaps attributes a session with both a session control request and a workflow run to sessionControl first", () => {
+  const session = mkSession({
+    id: "s-both",
+    name: "Shepherd",
+    state: "awaiting_input",
+    sessionControlRequest: { id: "ctrl-1", reason: "Steer another session", requestedAt: 500 },
+  });
+  const run = {
+    ...ladderDetail("changes").summary,
+    id: "wf-1",
+    sessionId: session.id,
+    attention: { need: "hard" as const, since: 100, cause: "out of rounds", stopKey: "wf-1:hard" },
+  };
+  const hidden = foldAttention({
+    sessions: [session],
+    reviews: [],
+    ensembles: [],
+    workflowRuns: [run],
+    categories: { sessionControl: false, workflowRuns: false },
+  });
+  const gaps = needYouGaps(
+    [session.id],
+    inboxFigures(hidden).bySession,
+    () => foldAttention({ sessions: [session], reviews: [], ensembles: [], workflowRuns: [run] }),
+  );
+  assert.deepEqual([...gaps.categories.entries()], [["sessionControl", 1]]);
 });

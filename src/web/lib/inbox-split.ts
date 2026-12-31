@@ -58,12 +58,12 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
 ]);
 
 export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedReminder" | "pinned", string> = {
-  ensemble_decision: "Decision",
   session_reviews: "Question",
+  session_control_request: "Permission",
   authoring_card: "Approval",
   workflow_run: "Workflow run",
-  session_control_request: "Permission",
   session_dialog: "Parked on a menu",
+  ensemble_decision: "Decision",
   pipeline_commission: "Pipeline",
   pipeline_halt: "Pipeline halt",
   session_blocked: "Waiting on you",
@@ -595,8 +595,8 @@ export interface InitialSplitOptions {
 /** The kinds of row that hold an action for one session (`item.session`). */
 const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "session_reviews",
-  "workflow_run",
   "session_control_request",
+  "workflow_run",
   "session_dialog",
   "session_blocked",
   "session_stuck",

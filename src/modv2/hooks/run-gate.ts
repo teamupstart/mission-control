@@ -181,10 +181,13 @@ export function runGateTaskResult(call: Record<string, unknown>, text: string | 
   if (text === null) return;
   if (isError) {
     if (call.dryRun === true) return;
-    // A real call that timed out or lost its answer may still have filed a task, and the approval must not file it twice.
-    if (/may already exist/i.test(text)) g = { ...g, confirm: null, approved: false, retryable: false, unknownOutcome: true };
-    // One that created nothing keeps its values: the turn waits for the operator, who may just say to try again.
-    else g = { ...g, previewedThisTurn: true, retryable: true };
+    // Declined at the permission prompt: the call never ran, so the gate stays as it was.
+    if (text.startsWith("The user doesn't want to proceed with this tool use")) return;
+    // Only the tool saying it created nothing keeps the values: the turn then waits for the operator, who may
+    // just say to try again. Any other error (a timeout, a dropped MCP connection, the harness's own wording)
+    // may have filed a task, and the approval must not file it twice.
+    if (/nothing was created/i.test(text) && !/may already exist/i.test(text)) g = { ...g, previewedThisTurn: true, retryable: true };
+    else g = { ...g, confirm: null, approved: false, retryable: false, unknownOutcome: true };
     return;
   }
   if (call.dryRun === true) {

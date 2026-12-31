@@ -148,6 +148,12 @@ export function workerRefusal(
   return null;
 }
 
+/** What the caller's signed session credential proves, or null when it sends none that verifies. */
+export function verifiedCaller(c: Context): ReturnType<typeof verifyScoutSubmissionCredential> | null {
+  const credential = missionMcpCredential(c);
+  return credential ? verifyScoutSubmissionCredential(credential) : null;
+}
+
 /**
  * `workerRefusal` for a route an unregistered session calls, where the caller says who it is. A
  * managed MCP caller also carries a signed credential. One that is present but does not verify is
@@ -160,9 +166,8 @@ export function callerWorkerRefusal(
   c: Context,
   claimed: { sessionId: string; cwd: string | undefined },
 ): HomeSessionRefusal | null {
-  const credential = missionMcpCredential(c);
-  if (credential) {
-    const authority = verifyScoutSubmissionCredential(credential);
+  if (missionMcpCredential(c)) {
+    const authority = verifiedCaller(c);
     if (!authority) return deny("the caller's session credential did not verify");
     if (authority.taskId) return workerDeny("this session's credential is bound to a Mission Control task");
     const refused = authority.sessionId ? workerRefusal(deps, authority.sessionId, authority.cwd) : null;

@@ -32,6 +32,10 @@ export const RunTaskRequestSchema = RunRequestSchema.omit({ repo: true, sessionI
    * that leaves it out (a managed session, an older MCP server) always needs the card.
    */
   env: EnvSchema.unwrap().optional(),
+  /** How the preview said this start is approved. A real call whose approval would now differ is refused. */
+  approval: z.enum(["card", "chat"]).optional(),
+  /** Names one previewed start of an untracked session, so only its own retries are deduplicated. */
+  startId: z.string().min(1).optional(),
 });
 export type RunTaskRequest = z.infer<typeof RunTaskRequestSchema>;
 
@@ -65,6 +69,8 @@ export const RunTaskConfirmSchema = z.strictObject({
   personaId: z.string().min(1).optional(),
   workStream: z.string().min(1).nullable().optional(),
   trustRepo: z.literal(true).optional(),
+  approval: z.enum(["card", "chat"]).optional(),
+  startId: z.string().min(1).optional(),
 });
 export type RunTaskConfirm = z.infer<typeof RunTaskConfirmSchema>;
 
@@ -77,6 +83,8 @@ export const RunTaskApprovalAskSchema = z.object({
   approvalRequired: z.literal(true),
   question: z.string().min(1),
   context: z.string().min(1),
+  /** The session the daemon verified from the caller's signed credential: the card is filed on it. */
+  sessionId: z.string().min(1).optional(),
 });
 export type RunTaskApprovalAsk = z.infer<typeof RunTaskApprovalAskSchema>;
 

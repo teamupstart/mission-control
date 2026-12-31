@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, basename } from "node:path";
 import type { Context, Handler } from "hono";
 import { repoAllowlisted } from "@shared/allowlist.ts";
@@ -31,7 +31,7 @@ import { stampTaskOrigin } from "./drafts.ts";
 import { repoNameOf } from "./inbox.ts";
 import { nearbyRepos } from "./launcher-facts.ts";
 import { dispatchFromPlan, liveRunFacts, planRun, taskSummary, waitingOnOf, type PlannedRun, type RunFacts, type RunSeams } from "./run.ts";
-import { callerWorkerRefusal } from "./sessions.ts";
+import { callerWorkerRefusal, verifiedCaller } from "./sessions.ts";
 import { changeRepositoryTrust } from "./trust.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
@@ -147,7 +147,7 @@ const REQUIRED_EXPLICIT = ["kind", "agent", "model", "effort", "workflowId", "sh
 
 /** The same request `planRun` reads: null model and effort are the harness default, confirmed. */
 function planRequest(request: RunTaskRequest, repo: string): RunRequest {
-  const { cwd: _cwd, trustRepo: _trust, approvalId: _approval, sessionId: _session, env: _env, model, effort, repo: _repo, ...rest } = request;
+  const { cwd: _cwd, trustRepo: _trust, approvalId: _approval, sessionId: _session, env: _env, approval: _mode, startId: _start, model, effort, repo: _repo, ...rest } = request;
   return { ...rest, repo, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
@@ -184,8 +184,12 @@ function previewOf(args: {
   waitingOn: readonly string[];
   /** Finished prerequisites that may still hold the start until their pull requests merge. */
   unmerged: readonly string[];
+  /** An untracked session's start is approved in chat; a tracked one on an inbox card. */
+  approval: "card" | "chat";
 }): RunTaskPreview {
-  const { request, planned, root, repoDefault, trusted, guard, nearby, waitingOn, unmerged } = args;
+  const { request, planned, root, repoDefault, trusted, guard, nearby, waitingOn, unmerged, approval } = args;
+  // Minted by the preview, then echoed back, so a card's text and approval code stay the same across its two real calls.
+  const startId = request.dryRun && approval === "chat" ? randomUUID() : request.startId;
   const { repo: _repo, ...plan } = planned.plan;
   const blockers: string[] = [];
   if (root === null) blockers.push("Repo is not set. Name a repository, or run this from inside one.");
@@ -218,6 +222,8 @@ function previewOf(args: {
     ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
     ...(plan.workStream ? { workStream: plan.workStream.value } : {}),
     ...(root !== null && !trusted ? { trustRepo: true } : {}),
+    approval,
+    ...(startId === undefined ? {} : { startId }),
   };
   if (blockers.length === 0) RunTaskConfirmSchema.parse(confirm);
   return {
@@ -235,6 +241,7 @@ function previewOf(args: {
     trust,
     adds: [...RUN_TASK_ADDED_AT_LAUNCH],
     ...(nearby ? { nearby } : {}),
+    approval,
     confirm,
   };
 }
@@ -245,23 +252,28 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   const request = parsed.data;
   const worker = callerWorkerRefusal(deps, c, { sessionId: request.sessionId ?? "", cwd: request.cwd });
   if (worker) return c.json(refuse(`${worker.reason}. Nothing was created.`).refusal, worker.status);
-  // The same resolution the card route (`/mcp/reviews`) makes, so a card is asked for exactly when one can be filed.
-  const untracked = request.env !== undefined && deps.registry.findSessionByEnv(request.env, request.sessionId, request.cwd) === undefined;
+  // A verified credential names a tracked session whatever the request's terminal details say. Without
+  // one, the same resolution the card route (`/mcp/reviews`) makes, so a card is asked for when one can be filed.
+  const verifiedSession = verifiedCaller(c)?.sessionId;
+  const untracked = verifiedSession === undefined && request.env !== undefined &&
+    deps.registry.findSessionByEnv(request.env, request.sessionId, request.cwd) === undefined;
 
   const run = async (): Promise<Response> => {
     const progress = { creating: false };
     try {
-      return await runTask(c, deps, seams, request, untracked, progress);
+      return await runTask(c, deps, seams, request, { untracked, verifiedSession }, progress);
     } catch (error) {
       // Once creation has begun the outcome is unknown, and the 500 says so.
       if (progress.creating) throw error;
       return c.json(refuse(`Mission Control could not start this: ${error instanceof Error ? error.message : String(error)}. Nothing was created.`).refusal, 409);
     }
   };
-  if (!untracked || request.dryRun) return run();
-  // Keyed on the whole call as sent; the terminal env only says where it came from.
+  // Keyed on the whole call as sent, the preview's `startId` included; the terminal env only says where it came from.
   const { env: _env, approvalId: _approval, ...call } = request;
-  const outcome = await startOnce(deps, approvalDigest(call), async () => {
+  const key = approvalDigest(call);
+  // A retry of a start already filed finds it even if the daemon has since come to track the session.
+  if (request.dryRun || (!untracked && !recentStarts.has(key))) return run();
+  const outcome = await startOnce(deps, key, async () => {
     const res = await run();
     return { status: res.status, body: await res.json() as Record<string, unknown> };
   });
@@ -273,10 +285,12 @@ async function runTask(
   deps: HomeDispatchDeps,
   seams: RunSeams,
   request: RunTaskRequest,
-  untracked: boolean,
+  caller: { untracked: boolean; verifiedSession: string | undefined },
   progress: { creating: boolean },
 ): Promise<Response> {
   const fail = (failure: Failure) => c.json(failure.refusal, failure.status);
+  const { untracked, verifiedSession } = caller;
+  const approval = untracked ? "chat" : "card";
 
   // Repo: the one named, else the repository holding the session's directory, else unset.
   let root: string | null;
@@ -308,10 +322,9 @@ async function runTask(
   const unfinished = prerequisites.filter((dep) => isUnfinished(dep.id)).map((dep) => dep.name);
   // A finished prerequisite still holds the task until its pull request merges, which only creation can read.
   const unmerged = prerequisites.filter((dep) => !isUnfinished(dep.id)).map((dep) => dep.name);
-  const preview = previewOf({ request, planned, root, repoDefault, trusted, guard, nearby, waitingOn: unfinished, unmerged });
+  const preview = previewOf({ request, planned, root, repoDefault, trusted, guard, nearby, waitingOn: unfinished, unmerged, approval });
 
   if (request.dryRun) {
-    preview.approval = untracked ? "chat" : "card";
     if (root !== null) {
       const data = dispatchFromPlan(planRequest(request, root), planned);
       if (!data.success) return fail(refuse(data.error.issues.map((issue) => issue.message).join("; "), 400, "invalid"));
@@ -327,6 +340,12 @@ async function runTask(
   }
 
   // A real call. Everything below refuses; nothing substitutes.
+  // The operator saw how this start is approved, so it is never approved another way. Without a card to
+  // answer, only a call carrying a chat preview's values may start: a restarted daemon that has not yet
+  // rediscovered a tracked session must not turn its promised card into an immediate start.
+  if ((request.approval !== undefined && request.approval !== approval) || (untracked && (request.approval === undefined || request.startId === undefined))) {
+    return fail(refuse("how this start is approved has changed, or the call did not come from a preview. Preview again."));
+  }
   if (root === null) return fail(refuse("Repo is not set, so nothing was started. Name a repository.", 400, "invalid"));
   const drift = driftOf(request, planned.plan);
   if (drift) return fail(refuse(drift, 400, "invalid"));
@@ -358,7 +377,7 @@ async function runTask(
   if (!untracked) {
     const expected = approvalContext(preview, approvalDigest(preview.confirm));
     if (request.approvalId === undefined) {
-      return c.json({ approvalRequired: true, question: APPROVAL_QUESTION, context: expected } satisfies RunTaskApprovalAsk, 202);
+      return c.json({ approvalRequired: true, question: APPROVAL_QUESTION, context: expected, ...(verifiedSession ? { sessionId: verifiedSession } : {}) } satisfies RunTaskApprovalAsk, 202);
     }
     const unapproved = approvalProblem(deps, request.approvalId, expected);
     if (unapproved) return fail(refuse(unapproved));

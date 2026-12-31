@@ -1460,8 +1460,9 @@ server.registerTool(
           context: ask.data.context,
           options: [{ label: RUN_TASK_APPROVE_LABEL, recommended: true }, { label: RUN_TASK_DECLINE_LABEL }],
         });
-        const created = await postReview({ kind: card.kind, title: card.title, ...(card.question ? { question: card.question } : {}), ...(card.bodyIsContext ? { bodyIsContext: true } : {}), body: card.body, decisions: card.decisions, sessionId: RUN_TASK_SESSION_ID });
-        const review = await waitForResolution(created.id, extra, false, RUN_TASK_SESSION_ID);
+        const cardSession = ask.data.sessionId ?? RUN_TASK_SESSION_ID;
+        const created = await postReview({ kind: card.kind, title: card.title, ...(card.question ? { question: card.question } : {}), ...(card.bodyIsContext ? { bodyIsContext: true } : {}), body: card.body, decisions: card.decisions, sessionId: cardSession });
+        const review = await waitForResolution(created.id, extra, false, cardSession);
         const choice = review.selections?.[0];
         const approved = review.status === "answered" && choice?.other === null && choice.selected.length === 1 && choice.selected[0] === "o0";
         if (!approved) return textResult("The operator did not approve the start in Mission Control. Nothing was created and nothing was trusted.", true);
@@ -1470,7 +1471,8 @@ server.registerTool(
       if (!res.ok) {
         const reason = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : text;
         const trusted = body && typeof body === "object" && "trustedRepo" in body && body.trustedRepo === true;
-        const outcome = trusted ? "The repository was trusted before the failure."
+        // The mod keeps the operator's approval only on "Nothing was created".
+        const outcome = trusted ? "The repository was trusted before the failure. Nothing was created."
           : unanswered ? "The task may already exist: check the backlog before running this again."
           : /Nothing was created/.test(reason) ? "" : "Nothing was created.";
         return textResult(`Mission Control refused: ${reason}${res.status === 404 && /disabled/i.test(text) ? " Turn on Headless mode in Settings > Feature flags." : ""} ${outcome}`.trimEnd(), true);

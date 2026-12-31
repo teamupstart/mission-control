@@ -614,3 +614,13 @@ test("a real call that created nothing keeps the approval, within the turn and f
   runGatePrompt(typed("try again with opus"));
   assert.notEqual(runGateTaskRefusal(REAL), null, "a change is not an approval");
 });
+
+test("an error that does not confirm nothing was created drops the approval", () => {
+  for (const error of ["MCP error -32000: Connection closed", "harness timeout", "Mission Control refused: boom. The task may already exist."]) {
+    approvedPreview();
+    runGateTaskResult(REAL, error, true);
+    runGateTurnComplete("It failed.", undefined);
+    runGatePrompt(typed("try again"));
+    assert.notEqual(runGateTaskRefusal(REAL), null, error);
+  }
+});

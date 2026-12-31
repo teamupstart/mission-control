@@ -126,9 +126,29 @@ test("an untracked session starts with no card instead of a 404, and a repeat of
   assert.match(again.text, /no second task was created/);
   assert.equal(filed().length, 1);
 
-  const other = await call({ ...previewed.confirm, prompt: "fix a different test" });
+  // The same values from a second preview are a second start, not the first one's retry.
+  const second = await preview();
+  assert.notEqual(second.confirm.startId, previewed.confirm.startId);
+  const other = await call(second.confirm);
   assert.equal(other.isError, false, other.text);
-  assert.equal(filed().length, 2, "a changed call is a new task");
+  assert.doesNotMatch(other.text, /no second task/);
+  assert.equal(filed().length, 2);
+});
+
+test("a preview that promised an inbox card never starts without one", async (t) => {
+  const before = filed().length;
+  const { call, preview } = await connect(t, repo, "untracked-4");
+  const previewed = await preview();
+  // What a tracked session's preview carried, sent after the daemon no longer finds the session.
+  const { startId: _start, ...card } = previewed.confirm;
+  const bare = { ...card } as Record<string, unknown>;
+  delete bare.approval;
+  for (const values of [{ ...card, approval: "card" }, bare]) {
+    const refused = await call(values);
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /Preview again\. Nothing was created/);
+  }
+  assert.equal(filed().length, before);
 });
 
 test("an untrusted repository still needs trustRepo, the refusal writes nothing, and the retry with it works", async (t) => {
@@ -185,8 +205,15 @@ test("a tracked session found by CLAUDE_CODE_SESSION_ID still gets the inbox car
   const previewed = await preview();
   assert.match(previewed.text, /files an approval card/);
   const pending = call(previewed.confirm);
+  let settled: string | null = null;
+  void pending.then((result) => { settled = result.text; });
+  const deadline = Date.now() + 10_000;
   let card;
-  while (!(card = registry.outstandingReviews("tracked-1")[0])) await new Promise((resolve) => setTimeout(resolve, 20));
+  while (!(card = registry.outstandingReviews("tracked-1")[0])) {
+    assert.equal(settled, null, `the call finished before the card appeared: ${settled}`);
+    assert.ok(Date.now() < deadline, "no approval card appeared on the tracked session");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   assert.equal(filed().length, before, "nothing is created before the card is answered");
   reviews.resolve(card.id, "answer", "Decline", "human", [{ decisionId: "q", selected: ["o1"], other: null }]);
   const declined = await pending;

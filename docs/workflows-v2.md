@@ -57,13 +57,14 @@ way as a V1 one, by its id.
 
 A plan that is kept in Mission Control instead of Git changes no file, so there is no diff to review.
 Mission Control attaches every Markdown file of the plan's current revision to the round itself, and a
-long file comes in parts. The session doesn't attach the plan. A workflow with steps can't be
-used, because a local plan has nothing to commit.
+long file comes in parts. The session doesn't attach the plan. A workflow with a step that commits or
+opens a pull request can't be used, because a local plan has nothing to commit.
 
 You approve the revision as always, before or after its review. Once a finished run reviewed exactly
 that revision and you approved it, the plan is published and the task completes. A revision saved after
-that needs another round: the session submits again, or you press **Review again**. If the text is
-larger than what judges can get, or a run went on without a review, the plan isn't published and says why.
+that needs another round: the session submits again, or you press **Review again**. Every judge reads a
+new revision, also one that passed an earlier one. If a judge couldn't be given the whole text, or a run
+went on without a review, the plan isn't published and says why.
 
 ### An ensemble's winner
 

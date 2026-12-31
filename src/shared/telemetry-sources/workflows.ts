@@ -30,7 +30,7 @@ const unscopedRefs = [WORK_UNIT_SPAN_ATTRIBUTE];
 function event<S extends z.ZodRawShape>(name: string, group: TelemetryEventDefinition["group"],
   question: string, shape: S, duration: string | null = null): TelemetryEventDefinition<z.ZodObject<S & typeof common, z.core.$strict>> {
   const facts = z.object({ ...common, ...shape }).strict();
-  return { name: `mission.workflow.${name}`, version: 1, group, priority: "core", question,
+  return { name: `mission.workflow.${name}`, version: 2, group, priority: "core", question,
     owner: "src/server/telemetry/workflows.ts", audience: AUDIENCE_ALL, facts, refKeys: [...refs, ...unscopedRefs],
     ingress: null, span: { name: `mission.workflow.${name}`, kind: "internal", durationFactKey: duration,
       attributes: Object.keys(facts.shape), refAttributes: refs, unscopedRefAttributes: unscopedRefs, errorWhen: null } };

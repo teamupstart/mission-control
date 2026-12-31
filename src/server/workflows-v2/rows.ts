@@ -15,8 +15,10 @@ export function shown(details: WorkflowV2RunDetails, member: V2MemberView, round
   const result = at?.results.find((row) => row.nodeId === member.nodeId) ?? null;
   const said = (tone: PipelineStatusTone, status: string): Shown => ({ name: member.name, member, result, tone, status });
   const open = v2RunIsOpen(details.state);
+  // It was switched off for what the run does now. An earlier round keeps the result it had.
+  const off = member.off && round === details.summary.round;
   if (!result) {
-    if (member.off) return said("skipped", "off");
+    if (off) return said("skipped", "off");
     // An earlier round went back to the session before it got here.
     if (open || at !== details.rounds[0]) return said("waiting", "not started");
     return details.state === "stopped" ? said("stopped", "stopped") : said("skipped", "not asked");
@@ -29,21 +31,23 @@ export function shown(details: WorkflowV2RunDetails, member: V2MemberView, round
       // Only the end of the run closes a result without a time of its own.
       if (result.outcome === "skipped" && result.finishedAt === null) return said("stopped", "stopped");
       if (result.reusedRound !== null) return said("skipped", `passed in round ${result.reusedRound}`);
-      if (result.outcome === "failed" && member.off) return said("skipped", "off");
+      if (result.outcome === "failed" && off) return said("skipped", "off");
       return said(result.outcome ?? "skipped", result.outcome ?? "skipped");
   }
 }
 
-/** Its judges and Commands, in the workflow's order. */
+/** Its judges and Commands, in the workflow's order. One that was left out of the round isn't listed: it neither passed nor failed. */
 export function v2Rows(details: WorkflowV2RunDetails): WorkflowRunRows {
   const now = details.stages.flat().map((member) => shown(details, member, details.summary.round));
+  // A judge that passed earlier still stands, and one that couldn't run has failed.
+  const listed = ({ member, result, tone }: Shown): boolean =>
+    member.kind === "judge" && (tone !== "skipped" || (result !== null && (result.reusedRound !== null || (result.unavailable && !member.off))));
   return {
-    reviewers: now.filter(({ member }) => member.kind === "judge").map(({ name, result, tone, status }): HomeDispatchReviewer => {
+    reviewers: now.filter(listed).map(({ name, result, tone, status }): HomeDispatchReviewer => {
       // A judge that said no has done its job, as in V1. Failed is one that never got to answer.
-      const unavailable = result?.state === "done" && result.outcome === "skipped" && result.error !== null;
       const runner = result?.runner ?? "unknown";
-      const failed = unavailable || tone === "stopped";
-      const klass = result && failed ? reviewerFailureClass(result.error) : null;
+      const failed = result?.unavailable || tone === "stopped";
+      const klass = result && failed ? reviewerFailureClass(result.unavailable ? result.note : result.error) : null;
       return {
         name, runner, model: result?.model ?? null,
         state: !result ? "queued" : failed ? "failed" : result.state === "done" ? "passed" : status === "trying again" ? "retrying" : "running",
@@ -51,7 +55,7 @@ export function v2Rows(details: WorkflowV2RunDetails): WorkflowRunRows {
         failure: klass && { class: klass, fix: reviewerFailureFix(klass, runner) },
       };
     }),
-    checks: now.filter(({ member }) => member.kind === "command").map(({ name, tone }): HomeDispatchWorkflowCheck => ({
+    checks: now.filter(({ member, tone }) => member.kind === "command" && tone !== "skipped").map(({ name, tone }): HomeDispatchWorkflowCheck => ({
       name, state: tone === "waiting" ? "pending" : tone === "running" ? "running" : tone === "failed" || tone === "stopped" ? "failed" : "passed",
     })),
   };

@@ -51,6 +51,8 @@ export interface V2ResultView {
   tries: number;
   nextAt: number | null;
   error: string | null;
+  /** Skipped because it couldn't run at all. Its note says why. */
+  unavailable: boolean;
   runner: string | null;
   model: string | null;
   exitCode: number | null;

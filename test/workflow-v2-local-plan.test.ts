@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
+import type { LlmRunner } from "../src/shared/llm.ts";
 import type { PlanIdentity } from "../src/shared/managed-plans.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { routed } from "./helpers/workflow-v2-router.ts";
+import type { GraphMember } from "./helpers/workflow-v2-graph.ts";
 import { step, stepsV2 } from "./helpers/workflow-v2-steps.ts";
-import { createV2Fixture, type V2FixtureOptions } from "./helpers/workflow-v2.ts";
+import { createV2Fixture, type V2Fixture, type V2FixtureOptions } from "./helpers/workflow-v2.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // A plan that stays out of Git: V2 shows its judges the saved revision, and only a run whose last
@@ -203,6 +206,81 @@ test("a long plan comes whole, in parts, and one judges can't be given is never 
   await f.settled();
   assert.equal(await published(tooLong), null);
   assert.match(service.readiness(tooLong).reason, /Judges get at most 384 KB of text/);
+});
+
+const TEST: GraphMember = { id: "test", kind: "check", slot: "test" };
+/** A Command that passes once `fix` was called, so a round can fail after its judge has passed. The checkout stays clean. */
+function fixable(f: V2Fixture): () => void {
+  const marker = join(home, `fixed-${f.id}`);
+  f.setCommand("test", ["/bin/sh", "-c", `test -f '${marker}'`], { maxRuns: 9 });
+  return () => writeFileSync(marker, "");
+}
+
+test("a judge that passed reads the plan again when a newer revision joins a later round, and only then", async () => {
+  const { f, save, approve, published } = await planning({ stages: [["Ann"], [TEST]] });
+  const fix = fixable(f);
+  await save("# The plan\n\nOne.\n", 1);
+  await f.submit();
+  f.judges.pass("Ann");
+  await f.commandsDone();
+  await f.pass(11_000);
+  assert.equal(f.run().state, "working", "the Command failed");
+
+  await f.submit("The same plan.");
+  await f.commandsDone();
+  await f.pass(11_000);
+  assert.deepEqual([f.run().round, f.judges.asked.length], [2, 1], "its pass still stands");
+
+  const second = await save("# The plan\n\nTwo.\n", 2);
+  approve(second);
+  fix();
+  await f.submit("A new revision.");
+  assert.deepEqual(f.judges.open, ["Ann"], "nobody has read this revision");
+  assert.equal(await published(second), null);
+  f.judges.pass("Ann");
+  await f.commandsDone();
+  await f.settled();
+  assert.equal((await published(second))?.revision, 2);
+});
+
+test("a revision that didn't fit a judge's prompt isn't published, also when its pass is used again", async () => {
+  const { createJudge } = await import("../src/server/workflows-v2/members/judge.ts");
+  const { V2Evidence } = await import("../src/server/workflows-v2/evidence.ts");
+  const { createReviewScheduler } = await import("../src/server/llm/review-scheduler.ts");
+  const prompts: string[] = [];
+  const runner = {
+    id: "claude", sandbox: null,
+    run: async (prompt: string) => {
+      prompts.push(prompt);
+      if (prompt.length > 250_000) throw new Error("prompt is too long: 210000 tokens > 200000 maximum");
+      return JSON.stringify({ verdict: "pass", summary: "Fine." });
+    },
+  } as unknown as LlmRunner;
+  let judge!: ReturnType<typeof createJudge>;
+  const { f, service, save, approve, published } = await planning({
+    stages: [["Ann"], [TEST]],
+    realJudge: ({ store, files }) => judge = createJudge({ store, files, evidence: new V2Evidence(store, files), schedule: createReviewScheduler(), runner: () => runner }),
+  });
+  const fix = fixable(f);
+  const done = async () => { await judge.settled(); await f.commandsDone(); await f.pass(11_000); };
+  const long = await save("a line of the plan\n".repeat(15_000), 1);
+  approve(long);
+  await f.submit();
+  await done();
+  assert.equal(prompts.length, 2, "asked again with less in it");
+  fix();
+  await f.submit("Fixed.");
+  await done();
+  assert.deepEqual([f.run().round, f.run().state, prompts.length], [2, "finished", 2]);
+  assert.equal(await published(long), null);
+  assert.match(service.readiness(long).reason, /Ann couldn't be given all of this revision\. Save a shorter one/);
+
+  const short = await save("# The plan\n", 2);
+  approve(short);
+  f.v2.run.startRound(f.store.activeBindings()[0]!, "operator", "Again.");
+  await f.settled();
+  await done();
+  assert.equal((await published(short))?.revision, 2);
 });
 
 test("the author may leave while judges read an approved plan", async () => {

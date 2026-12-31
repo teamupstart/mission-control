@@ -10,7 +10,7 @@ import { workflowStages } from "@shared/workflow-v2/walk.ts";
 import type { WorkflowBinding, WorkflowBindingSummary, WorkflowRunSummary, WorkflowVersion } from "@shared/workflow.ts";
 import { partsOf } from "./command-rows.ts";
 import type { V2Evidence } from "./evidence.ts";
-import { outageOf } from "./outage.ts";
+import { outageOf, wasUnavailable } from "./outage.ts";
 import type { BindingRow, EvidenceRow, ResultRow, RunRow, V2Store } from "./store.ts";
 import type { Waiting } from "./tend.ts";
 
@@ -124,7 +124,7 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
   const viewOf = (row: ResultRow): V2ResultView => ({
     id: row.id, nodeId: row.nodeId, kind: row.kind, name: nameOf(row.nodeId), state: row.state, outcome: row.outcome,
     note: row.note, summary: row.summary, findings: row.findings, reusedRound: row.reusedRound, tries: row.tries,
-    nextAt: row.nextAt, error: row.error, runner: row.runner, model: row.model, exitCode: row.exitCode,
+    nextAt: row.nextAt, error: row.error, unavailable: wasUnavailable(row), runner: row.runner, model: row.model, exitCode: row.exitCode,
     outputKey: row.outputRef, parts: partsOf(row).repos ?? [], startedAt: row.createdAt, finishedAt: row.finishedAt,
   });
   const now = rows.filter((row) => row.round === run.round);

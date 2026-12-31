@@ -7,6 +7,7 @@ import { localPlansOf, readPlanFile, readPlanRevision } from "../plans/store.ts"
 import type { Registry } from "../registry.ts";
 import type { LocalPlanReview, LocalPlanValidationStore } from "../workflow-engines/port.ts";
 import type { V2Engine } from "./engine.ts";
+import type { JudgeParts } from "./members/member.ts";
 
 // A plan kept in Mission Control's own store is in no diff, so V2 gives judges its saved text
 // itself. That also says which revision a round had, so nothing is recorded beside the evidence.
@@ -95,6 +96,9 @@ function reviewOf({ store, deps }: V2Engine, bindingId: string, plan: PlanIdenti
   if (texts.some((text) => had.get(text.itemKey)!.droppedReason !== null)) {
     return { waiting: `Judges get at most ${WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes / 1_024} KB of text, and this revision didn't fit. Save a shorter one and submit it again.` };
   }
+  const cut = store.resultsOf(run.id).find((row) => row.round === run.round && row.kind === "judge" && row.outcome === "passed"
+    && (row.parts as JudgeParts | null)?.planCut);
+  if (cut) return { waiting: `${run.members[cut.nodeId]?.name ?? "A judge"} couldn't be given all of this revision. Save a shorter one and submit it again.` };
   if (run.state === "working") return { waiting: `Round ${run.round} wants changes, so it needs another round.` };
   if (run.result === "not_reviewed") return { waiting: `The run went on without a review, so nobody has checked this revision. ${AGAIN}` };
   return { submissionId: round.id, passed: !open };

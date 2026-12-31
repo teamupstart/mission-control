@@ -48,10 +48,12 @@ export function createEnsembleHandoff({ engine, bound, workflows }: {
 
     skipExternalHandoff(_bindingId, sourceKey) {
       const binding = claimOf(sourceKey);
-      if (!binding || binding.state === "archived") return { ok: true, value: null };
+      if (!binding) return { ok: true, value: null };
+      // Also after you unbound it: the review did start, and the ensemble has to hear that.
       if (handedOver(binding)) {
         return refuse("conflict", "The review of this result has started already. Retry finalization to go on with it.");
       }
+      if (binding.state === "archived") return { ok: true, value: null };
       const removed = bound.remove(binding.id);
       return removed.ok ? { ok: true, value: null } : removed;
     },

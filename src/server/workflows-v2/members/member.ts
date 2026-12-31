@@ -18,7 +18,8 @@ export interface RoundContext {
 }
 
 export type MemberOutcome =
-  | { is: "passed"; note?: string; summary?: string }
+  /** `planCut` says that a judge passed the work without getting all of its saved plan. */
+  | { is: "passed"; note?: string; summary?: string; planCut?: true }
   | { is: "failed"; summary: string; findings: Finding[] }
   /**
    * `tell` also files that card. The run doesn't wait for its answer. `unavailable` says that it
@@ -27,6 +28,9 @@ export type MemberOutcome =
   | { is: "skipped"; note: string; tell?: "no_pull_request"; unavailable?: true }
   | { is: "retry"; at: number; error: string }
   | { is: "ask"; card: "command_cant_run"; reason: string };
+
+/** What a judge's row remembers in its `parts_json`. */
+export interface JudgeParts { planCut?: true }
 
 /** A judge, a Command or a step. `decide` starts whatever is due and reads what comes back. */
 export interface StageMember {

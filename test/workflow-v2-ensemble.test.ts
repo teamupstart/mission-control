@@ -220,6 +220,9 @@ test("a review that has started can't be skipped as if it hadn't, and one you un
   assert.equal(f.run().state, "judging");
 
   f.v2.unbind(f.run().bindingId);
+  const unbound = await e.engine.resolveFinalization(e.run().id, true);
+  assert.equal(unbound.ok, false, "unbinding it doesn't undo that it started");
+  assert.match(unbound.detail!, /has started already/);
   e.finalize.workflow = e.real;
   await e.engine.resolveFinalization(e.run().id, false);
   assert.equal(e.run().status, "completed", "its first round was the hand-over, whatever became of the run");

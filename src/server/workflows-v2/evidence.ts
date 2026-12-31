@@ -115,6 +115,16 @@ export class V2Evidence {
     return [...newest.values()];
   }
 
+  /** The first round of the run whose saved plan is the one this round has. Every round, when there is none. */
+  samePlanSince(run: Pick<RunRow, "id" | "bindingId" | "createdAt">, round: number): number {
+    const planIn = (at: number): string => this.latest(run, at).map((row) => row.itemKey).filter((key) => planOfItem(key)).sort().join("\n");
+    const plan = planIn(round);
+    if (!plan) return 1;
+    let since = round;
+    while (since > 1 && planIn(since - 1) === plan) since -= 1;
+    return since;
+  }
+
   private upTo(run: Pick<RunRow, "id" | "bindingId" | "createdAt">, round: number): EvidenceRow[] {
     const runs = new Map(this.store.runs.all("binding_id = ?", run.bindingId).map((row) => [row.id, row]));
     return this.store.evidenceOf(run.bindingId).filter((row) => {

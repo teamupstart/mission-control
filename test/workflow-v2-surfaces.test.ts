@@ -151,6 +151,42 @@ test("the router reads a run's judges and Commands from either engine, and a sto
   assert.deepEqual(router.runRows("r-rows"), router.v1.runRows!("r-rows"));
 });
 
+test("a member that didn't run isn't listed as passed, and an earlier round keeps the result it had", async () => {
+  const f = await createV2Fixture({ stages: [["Ann", "Ben"], [{ id: "test", kind: "check", slot: "test" }]] });
+  const { router } = await surfaces(f);
+  f.setCommand("test", ["/bin/sh", "-c", "exit 0"]);
+  f.bind();
+  await f.submit();
+  f.judges.fail("Ann");
+  f.judges.pass("Ben");
+  await f.pass();
+  assert.deepEqual(router.runRows(f.run().id).checks, [{ name: "Test Command", state: "pending" }]);
+  await again(f);
+  for (const name of ["Test Command", "Ann"]) {
+    f.v2.run.setMember(f.run(), Object.entries(f.run().members).find(([, member]) => member.name === name)![0], false);
+  }
+  await f.settled();
+  assert.equal(f.run().state, "finished");
+
+  assert.deepEqual(router.runRows(f.run().id).reviewers.map(({ name, state }) => [name, state]), [["Ben", "passed"]], "Ben's pass still stood");
+  assert.deepEqual(router.runRows(f.run().id).checks, []);
+  const said = (round: number) => v2BandView(router.runDetails(f.run().id)!, round, Date.now()).stages!.flatMap((stage) => stage.rows.map((row) => [row.tone, row.meta.split(" · ")[0]]));
+  assert.deepEqual(said(1), [["failed", "failed"], ["passed", "passed"], ["waiting", "not started"]]);
+  assert.deepEqual(said(2).map(([tone]) => tone), ["skipped", "skipped", "skipped"]);
+});
+
+test("a judge that couldn't run has failed in the inbox, and says why", async () => {
+  const f = await createV2Fixture({ stages: [["Ann", "Ben"]] });
+  const { router } = await surfaces(f);
+  f.bind();
+  await f.submit();
+  f.judges.answer("Ann", { is: "skipped", note: "It couldn't run: timed out", unavailable: true });
+  f.judges.pass("Ben");
+  await f.settled();
+  assert.deepEqual(router.runRows(f.run().id).reviewers.map(({ name, state, failure }) => [name, state, failure?.class ?? null]),
+    [["Ann", "failed", "timeout"], ["Ben", "passed", null]]);
+});
+
 // ---- the tools agents use ----
 
 async function tools(f: V2Fixture) {

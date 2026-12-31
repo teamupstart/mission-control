@@ -17,6 +17,8 @@ process.env.MISSION_HOME = home;
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 await managedResumeFixture(home);
 const { closeDb } = await import("../src/server/db.ts");
+const { WORKFLOWS_V2_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { handOffToTerminal } = await import("../src/server/sdk/handoff.ts");
 const { HibernationManager } = await import("../src/server/hibernation/manager.ts");
@@ -142,6 +144,19 @@ test("a step that was under way is asked for again in the terminal, and isn't ta
   assert.equal(f.news().length, 1, "asked once more");
   await f.turn();
   assert.deepEqual([f.run().state, f.run().result], ["finished", "passed"]);
+});
+
+test("a session that has ended goes on in a terminal with submit_work, with the preview off too", async (t) => {
+  const f = await boundV2();
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOWS_V2_FLAG_ID, enabled: false });
+  const { resumeContext } = await import("../src/server/resume-context.ts");
+  const source = f.session();
+  assert.notEqual(source.runtime, "sdk");
+  const context = resumeContext(source, null, false, false);
+  assert.deepEqual([context.managed, context.requiredTools], [true, ["submit_work"]]);
+  const stranger = resumeContext({ ...source, id: "stranger", agentSessionId: "native-stranger" }, null, false, false);
+  assert.deepEqual([stranger.managed, stranger.requiredTools], [false, []], "one that never had a V2 workflow starts as before");
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: WORKFLOWS_V2_FLAG_ID, enabled: true }));
 });
 
 test("a session with a finished run moves too, and later work starts a new run there", async (t) => {

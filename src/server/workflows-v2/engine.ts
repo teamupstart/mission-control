@@ -16,11 +16,11 @@ import { decide, objections, type Action, type DecideFacts } from "./decide.ts";
 import type { V2Evidence } from "./evidence.ts";
 import type { V2Files } from "./files.ts";
 import { afterCommit, getWorkflowPolicy, type WorkflowLibrary } from "./library.ts";
-import type { MemberOutcome, RoundContext, StageMember } from "./members/member.ts";
+import type { JudgeParts, MemberOutcome, RoundContext, StageMember } from "./members/member.ts";
 import { progressOf, type V2Step } from "./members/step.ts";
 import { askedAgain } from "./instructions.ts";
 import { V2Messages, findingsMessage, fullFindings, type FindingsInput, type Inject } from "./messages.ts";
-import { outageForNextRound, outageOf } from "./outage.ts";
+import { outageForNextRound, outageOf, wasUnavailable } from "./outage.ts";
 import type { PlanText } from "./plans.ts";
 import type { ReadRequest, RoundRequest } from "./request.ts";
 import type { BindingRow, CopyRepo, MemberState, ResultRow, RoundRow, RunPullRequest, RunRow, V2Store } from "./store.ts";
@@ -388,6 +388,7 @@ export class V2Engine {
       members: run.members,
       results: this.store.resultsOf(run.id).map((row) => ({ ...row, unavailable: wasUnavailable(row), reused: row.reusedRound !== null })),
       copiesAfter: this.store.roundOf(run.id, run.round)?.copies.map((copy) => copy.after) ?? [],
+      samePlanSince: this.deps.evidence.samePlanSince(run, run.round),
       skipPassedJudges: (this.deps.skipPassedJudges ?? (() => getWorkflowPolicy().skipPassedJudges))(),
       unreviewed: run.result === "not_reviewed",
       merged: run.prs.length > 0 && run.prs.every((pr) => pr.state !== "open") && run.prs.some((pr) => pr.state === "merged"),
@@ -418,7 +419,7 @@ export class V2Engine {
         const source = this.store.resultOf(run.id, action.fromRound, action.nodeId);
         this.addResult(run, action.nodeId, {
           state: "done", outcome: "passed", summary: source?.summary ?? null, note: source?.note ?? null,
-          reusedRound: source?.reusedRound ?? action.fromRound, finishedAt: at,
+          reusedRound: source?.reusedRound ?? action.fromRound, parts: source?.parts ?? null, finishedAt: at,
         });
         return true;
       }
@@ -523,7 +524,10 @@ export class V2Engine {
       const say = (text: string): void => this.store.event(run.bindingId, run.id, "result", text, at, { nodeId: row.nodeId, round: row.round });
       switch (outcome.is) {
         case "passed":
-          this.store.results.update(row.id, { ...done, outcome: "passed", summary: outcome.summary ?? null, note: outcome.note ?? null });
+          this.store.results.update(row.id, {
+            ...done, outcome: "passed", summary: outcome.summary ?? null, note: outcome.note ?? null,
+            ...(outcome.planCut ? { parts: { planCut: true } satisfies JudgeParts } : {}),
+          });
           return say(row.kind === "step" ? `${name} is done.` : `${name} passed round ${row.round}.`);
         case "failed":
           this.store.results.update(row.id, { ...done, outcome: "failed", summary: outcome.summary, findings: outcome.findings });
@@ -897,9 +901,6 @@ export class V2Engine {
 
 /** At least this often a copy is tried before the round goes on with less. */
 const COPY_TRIES = 3;
-
-/** A judge that never got to look at the work, whatever stopped it. */
-const wasUnavailable = (row: ResultRow): boolean => row.state === "done" && row.outcome === "skipped" && row.firstFailedAt !== null;
 
 const minutes = (ms: number): string => {
   const count = Math.max(1, Math.round(ms / 60_000));

@@ -350,18 +350,29 @@ for (const [action, status] of [["Mark done", "done"], ["Cancel task", "cancelle
       const card = status === "cancelled"
         ? page.getByRole("region", { name: "Backlog drawer" }).getByRole("listitem", { name: `Hibernated task: ${session.name}` })
         : row;
-      await card.getByRole("button", { name: action }).click();
+      const closeAction = card.getByRole("button", { name: action });
+      await expect(closeAction).toHaveAccessibleDescription(`${action} without resuming the agent`);
+      await closeAction.click();
       const dialog = page.getByRole("dialog", { name: /without resuming/i });
       await expectContentClearsBorder(dialog);
       await expect(dialog).toContainText("keep");
       await expect(dialog).toContainText("Git-ignored");
       await expect(dialog).toContainText(/uncommitted/i);
+      await expect(dialog.getByRole("button", { name: "Keep hibernated" })).toHaveAccessibleDescription(/leave the task hibernated/);
+      const confirm = dialog.getByRole("button", { name: action, exact: true });
+      await expect(confirm).toHaveAccessibleDescription(/keep all checkouts/);
       await shoot(page, dialog, `confirm-${status}`);
+      await confirm.hover();
+      await expect(page.locator(".tooltip").filter({ hasText: "keep all checkouts" })).toBeVisible();
+      if (process.env.MC_E2E_EVIDENCE === "1") {
+        // The tooltip is portaled outside the dialog and can extend past its edge.
+        await page.screenshot({ path: join(EVIDENCE, `tooltip-${status}.png`) });
+      }
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
       await expect(card).toBeVisible();
-      await card.getByRole("button", { name: action }).click();
-      await dialog.getByRole("button", { name: action, exact: true }).click();
+      await closeAction.click();
+      await confirm.click();
       await expect(row).toHaveCount(0);
       await expect(page.getByRole("region", { name: "Hibernated tasks" })).toHaveCount(0);
     } finally {
@@ -431,6 +442,7 @@ test("a hibernated scout without a report stays parked on 409 until Mark done an
   });
   await expect(dialog.getByRole("alert")).toContainText(body.error);
   await expect(dialog.getByRole("button", { name: "Mark done anyway" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Mark done anyway" })).toHaveAccessibleDescription(/incomplete scout archive/);
   await shoot(page, dialog, "scout-incomplete");
   const confirmed = await close("Mark done anyway");
   expect(confirmed.request().postDataJSON()).toMatchObject({ confirmIncompleteScout: true });

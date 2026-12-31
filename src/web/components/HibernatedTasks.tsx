@@ -147,10 +147,12 @@ function HibernatedCard({
       </span>
       <div className="bl-hib-actions">
         {(["done", "cancelled"] as const).map((status) => (
-          <button key={status} type="button" className="btn btn-ghost" disabled={busy}
-            onClick={() => setClosing({ status, hibernatedAt: record?.hibernatedAt ?? null })}>
-            {CLOSE_LABELS[status]}
-          </button>
+          <Tooltip key={status} label={`${CLOSE_LABELS[status]} without resuming the agent`}>
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              onClick={() => setClosing({ status, hibernatedAt: record?.hibernatedAt ?? null })}>
+              {CLOSE_LABELS[status]}
+            </button>
+          </Tooltip>
         ))}
       </div>
       {closing && <CloseHibernatedDialog task={task} input={closing} onClose={() => setClosing(null)} />}
@@ -206,11 +208,15 @@ function CloseHibernatedDialog({ task, input, onClose }: {
       </div>
       <footer className="modal-foot">
         <span className="actions-spacer" />
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>Keep hibernated</button>
-        <button type="button" className={input.status === "done" ? "btn btn-send" : "btn btn-danger"}
-          disabled={busy} onClick={() => void confirm()}>
-          {busy ? "Closing…" : archiveWarning ? "Mark done anyway" : label}
-        </button>
+        <Tooltip label="Dismiss this dialog and leave the task hibernated">
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>Keep hibernated</button>
+        </Tooltip>
+        <Tooltip label={archiveWarning ? "Mark done with an incomplete scout archive" : `${label} and keep all checkouts`}>
+          <button type="button" className={input.status === "done" ? "btn btn-send" : "btn btn-danger"}
+            disabled={busy} onClick={() => void confirm()}>
+            {busy ? "Closing…" : archiveWarning ? "Mark done anyway" : label}
+          </button>
+        </Tooltip>
       </footer>
     </Overlay>,
     document.body,

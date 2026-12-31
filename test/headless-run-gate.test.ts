@@ -698,3 +698,42 @@ test("text a shell only carries is not a run: heredoc bodies, comments and quote
     '"/Applications/Mission Control/bin/mctl" run x',
   ]) assert.equal(runGateBashRefusal(command), RUN_BASH_LINE, command);
 });
+
+test("inspector: filing wording is one rule, and a task's description is not an order", () => {
+  for (const words of [
+    "Add the flaky retro fix and the docs cleanup as two tasks in Mission Control",
+    "Create a task in Mission Control to rebuild the cache and run it against staging",
+    "Create a task in MC to add a button and run it",
+    "Add this bug to Mission Control",
+    "Put these two in MC",
+  ]) assert.equal(startTimingFor(words), "backlog", words);
+  for (const words of [
+    "Create a task in MC to fix the retro test and start it now",
+    "Create a task in MC to fix the retro test, then start it",
+    "Create a task to fix the retro test in MC and run it",
+    "Run a new task in MC to add a button",
+  ]) assert.equal(startTimingFor(words), "now", words);
+  assert.equal(startTimingFor("In Mission Control, file the docs task and run the retro fix"), "each");
+  assert.equal(startTimingFor("Add this button to Mission Control"), null);
+});
+
+test("inspector: heredoc delimiters, prefixed shells, escaped backticks and comments", () => {
+  for (const command of [
+    "cat <<END-OF-FILE\nnotes\nEND-OF-FILE\nmctl run x",
+    "cat <<'a.b'\nnotes\na.b\nmctl run x",
+    "cat <<-EOF\n\tnotes\n\tEOF\nmctl run x",
+    "cat <<EOF\nnever closed\nmctl run x",
+    "env A=1 bash <<'EOF'\nmctl run x\nEOF",
+    "sudo -u root bash <<'EOF'\nmctl run x\nEOF",
+    "cat <<EOF\n$(\nmctl run x\n)\nEOF",
+    'git commit -m "note $(mctl run x)"',
+    "watch 'mctl run x' # note",
+  ]) assert.equal(runGateBashRefusal(command), RUN_BASH_LINE, command);
+  for (const command of [
+    'git commit -m "docs: \\`mctl run --help\\` is refused"',
+    'git commit -m "docs: mctl run at $(date)"',
+    "cat <<EOF\nUse \\`mctl run\\` here\nEOF",
+    "watch -n 5 ls # not mctl run",
+    "cat <<END-OF-FILE\nmctl run x\nEND-OF-FILE",
+  ]) assert.equal(runGateBashRefusal(command), null, command);
+});

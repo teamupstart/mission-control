@@ -35,8 +35,11 @@ export const RUN_BASH_LINE = "Start Mission Control tasks with the run_task tool
 /** What the tool's preview says just before the values to send back; the mod reads them after it. */
 export const RUN_TASK_CONFIRM_MARKER = "their answer there is the approval:\n";
 
+/** What may stand before the command a line really runs: `sudo -u root`, `env -i A=1`, `nohup`. */
+const COMMAND_PREFIX = String.raw`(?:(?:sudo|env|nohup|time|command|exec|nice)(?:\s+(?:-[ugnC]\s+[^\s-]\S*|-\S+))*\s+|[A-Za-z_]\w*=\S*\s+)*`;
 /** A command word that runs its input or a string argument as shell. */
-const SHELL_WORD = /(?:^|[;&|(]|\b(?:then|do|else)\b)\s*(?:\S*\/)?(?:(?:ba|z|da|k)?sh|eval|source|xargs)(?=$|[\s;&|)<])/;
+const SHELL_NAME = String.raw`(?:\S*\/)?(?:(?:ba|z|da|k)?sh|eval|source|xargs)(?=$|[\s;&|)<])`;
+const SHELL_WORD = new RegExp(String.raw`(?:^|[;&|(]|\b(?:then|do|else)\b)\s*${COMMAND_PREFIX}${SHELL_NAME}`);
 /** What precedes a quoted string that a shell goes on to run: `bash -c`, `sh -lc`, `eval`. */
 const RUNS_NEXT_STRING = /(?:\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c|\beval)\s*$/;
 
@@ -44,7 +47,10 @@ const RUNS_NEXT_STRING = /(?:\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c|\beval)\s*$/;
  * A shell that reads what the command builds: a pipe target (`| sh`, `| sudo bash`, `| xargs`), a here-string
  * (`sh <<< "..."`) or a process substitution (`bash <(...)`, `source <(...)`).
  */
-const SHELL_READS_TEXT = /(?:\|&?\s*(?:(?:sudo|env|nohup|time|command|exec)(?:\s+-\S+)*\s+)*(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|xargs)(?=$|[\s;&|)<])|(?:\b(?:(?:ba|z|da|k)?sh|source)|(?:^|[;&|]\s*)\.)(?=[\s<])[^;&|\n]*<(?:<<|\())/m;
+const SHELL_READS_TEXT = new RegExp(
+  String.raw`\|&?\s*${COMMAND_PREFIX}${SHELL_NAME}|(?:\b(?:(?:ba|z|da|k)?sh|source)|(?:^|[;&|]\s*)\.)(?=[\s<])[^;&|\n]*<(?:<<|\()`,
+  "m",
+);
 
 /**
  * A command that runs text held elsewhere in it: a variable in command position (`c='...'; $c`), `eval` or
@@ -52,34 +58,65 @@ const SHELL_READS_TEXT = /(?:\|&?\s*(?:(?:sudo|env|nohup|time|command|exec)(?:\s
  */
 const RUNS_HELD_TEXT = /(?:^|[;&|({]|\b(?:then|do|else|exec|sudo|nohup|time|command|env)\b)\s*(?:"?\$\{?[A-Za-z_@*]|(?:watch|tmux\s+send(?:-keys)?)(?=\s))|(?:\beval|\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c)\s+"?\$\{?[A-Za-z_@*]/m;
 
+/** The `$(...)` and backtick substitutions a shell runs inside double quotes or an unquoted heredoc. An escaped one is text. */
+function substitutionsIn(text: string): string[] {
+  const found: string[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "\\") i += 1;
+    else if (text[i] === "`" || text.startsWith("$(", i)) {
+      const tick = text[i] === "`";
+      let end = i + (tick ? 1 : 2);
+      for (let depth = 1; end < text.length; end += 1) {
+        if (text[end] === "\\") end += 1;
+        else if (tick ? text[end] === "`" : text[end] === ")" && (depth -= 1) === 0) break;
+        else if (!tick && text[end] === "(") depth += 1;
+      }
+      found.push(text.slice(i, end + 1));
+      i = end;
+    }
+  }
+  return found;
+}
+
+/** A heredoc opener and its whole delimiter word, quoted or escaped in part or not at all. `<<<` is a here-string. */
+const HEREDOC = /(?<!<)<<(-?)[ \t]*((?=[A-Za-z_'"\\])(?:'[^']*'|"[^"]*"|\\.|[^\s;&|<>()'"\\])+)/g;
+
 /**
  * Drops heredoc bodies, which are data unless the line that opens one hands it to a shell. An unquoted
- * delimiter still expands substitutions, so a body line holding one is kept.
+ * delimiter still expands substitutions, so those stay. A heredoc that never closes drops nothing.
  */
 function withoutHeredocBodies(command: string): string {
-  const open: Array<{ end: string; runs: boolean; expands: boolean }> = [];
-  return command.split("\n").filter((line) => {
-    const body = open[0];
-    if (body) {
-      if (line.trim() === body.end) {
+  const open: Array<{ end: string; tabs: boolean; runs: boolean; expands: boolean; body: string[] }> = [];
+  const kept: string[] = [];
+  for (const line of command.split("\n")) {
+    const heredoc = open[0];
+    if (heredoc) {
+      // Bash closes on the delimiter alone (`<<-` allows leading tabs), or before the `)` of a substitution.
+      const bare = heredoc.tabs ? line.replace(/^\t+/, "") : line;
+      if (bare === heredoc.end || bare.startsWith(`${heredoc.end})`)) {
+        if (!heredoc.runs && heredoc.expands) kept.push(...substitutionsIn(heredoc.body.join("\n")));
         open.shift();
-        return false;
-      }
-      return body.runs || (body.expands && /\$\(|`/.test(line));
+        kept.push(bare.slice(heredoc.end.length));
+      } else if (heredoc.runs) kept.push(line);
+      else heredoc.body.push(line);
+      continue;
     }
-    for (const match of line.matchAll(/(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/g)) {
+    kept.push(line);
+    for (const match of line.matchAll(HEREDOC)) {
       // A `<<` inside quotes or a comment opens nothing. Inside `"$( ... )"` quoting starts afresh.
       const before = line.slice(0, match.index).split("$(").at(-1)!.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, "_");
-      if (!/['"]|(?:^|\s)#/.test(before)) open.push({ end: match[2]!, runs: SHELL_WORD.test(line), expands: match[1] === "" });
+      if (/['"]|(?:^|\s)#/.test(before)) continue;
+      const word = match[2]!;
+      open.push({ end: word.replace(/\\(.)|['"]/g, "$1"), tabs: match[1] === "-", runs: SHELL_WORD.test(line), expands: !/['"\\]/.test(word), body: [] });
     }
-    return true;
-  }).join("\n");
+  }
+  return open.length > 0 ? command : kept.join("\n");
 }
 
 /**
  * The command without the text a shell only carries: comments, heredoc bodies and quoted strings of more
  * than one word. A quoted single word stays, since the shell joins it (`r"u"n`), as do a string handed to
- * `bash -c` or `eval`, a double-quoted string with a substitution and a quoted path to `mctl`. When a shell
+ * `bash -c` or `eval`, the substitutions inside double quotes and a quoted path to `mctl`. When a shell
  * reads the command's own output or input, or the command runs text it holds, every quoted string stays.
  */
 function executableText(command: string): string {
@@ -90,12 +127,15 @@ function executableText(command: string): string {
     if (found.startsWith("\\")) return found;
     if (found.startsWith("#")) return "";
     const inner = found.slice(1, -1);
-    if (!/\s/.test(inner) || (found.startsWith('"') && /\$\(|`/.test(inner))) return found;
-    if (RUNS_NEXT_STRING.test(whole.slice(0, at))) return found;
+    if (!/\s/.test(inner) || RUNS_NEXT_STRING.test(whole.slice(0, at))) return found;
+    const substitutions = found.startsWith('"') ? substitutionsIn(inner) : [];
+    if (substitutions.length > 0) return substitutions.join(" ");
     return /\/mctl(?:\.mjs)?$/.test(inner) ? "mctl" : " ";
   });
   // Looked for with the quoted text gone, so a `| sh` or `$cmd` that is only mentioned does not count.
-  return SHELL_READS_TEXT.test(stripped) || RUNS_HELD_TEXT.test(stripped) ? source : stripped;
+  if (!SHELL_READS_TEXT.test(stripped) && !RUNS_HELD_TEXT.test(stripped)) return stripped;
+  // Every quoted string stays, and comments still go: a shell never runs them.
+  return source.replace(carried, (found: string) => (found.startsWith("#") ? "" : found));
 }
 
 /**

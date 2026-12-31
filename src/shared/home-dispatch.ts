@@ -156,15 +156,17 @@ const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
  * asks for a task. `schedule` is one of them: it is a backlog request only with a time word after it.
  */
 const WORK_VERB = /\b(?:run|start|kick\s+off|spin\s+up|launch|fire\s+off|send|dispatch|hand|delegate|schedule|assign|submit|offload)\b/i;
-/** Verbs that only ask for a task when the sentence names one: "create a task", "file a ticket", never "add a button". */
-const CREATE_VERB = /\b(?:create|add|file|open|make|raise|log|set\s+up)\b/i;
 /** The task noun a creation verb needs, unless it is the start of a screen ("a task view") and not a task. */
 const TASK_NOUN = /\b(?:tasks?|tickets?|jobs?|to-?dos?|sub-?agents?)\b(?!\s+(?:view|list|page|tab|column|card|panel|filter|detail|row|menu|field|button|table|board|sidebar|drawer|modal))/i;
 /** `ship` and `scout` also ask for a task, but only said as an order: "Ship this in Mission Control", never a question about shipping. */
 const ORDER_VERB = /\b(?:ship|scout)\b/i;
-/** A request to file work: "add this", "put them", "create a task", "file two new bug tickets". "add a button" is not one. */
+/**
+ * A request to file work: a filing verb followed by a task noun ("create a task", "add the retro fix and the
+ * docs cleanup as two tasks"), or by a pronoun standing on its own ("add this", "put these two"). "add a
+ * button" and "add this button" are not one.
+ */
 const FILES_WORK = new RegExp(
-  String.raw`\b(?:create|add|file|open|make|raise|log|set\s+up|put|save)\s+(?:(?:this|that|these|those|it|them)\b|(?:[\w-]+\s+){0,6}?${TASK_NOUN.source})`,
+  String.raw`\b(?:create|add|file|open|make|raise|log|set\s+up|put|save)\s+(?:(?:this|that|these|those|it|them)(?:\s+(?:two|three|all|one|ones|work|fix|bug|idea|item|issue|follow-?up))?(?=\s*(?:$|[.,;:!?)])|\s+(?:to|in|into|on|onto|as|and|then|for|but|so|now|please|too|with|later|tomorrow)\b)|(?:[\w'.-]+,?\s+){0,20}?${TASK_NOUN.source})`,
   "i",
 );
 /**
@@ -186,6 +188,12 @@ const ONLY_A_RUN_ORDER = /^\W*(?:(?:and|then|please|also|now)\s+)*(?:run|start|l
 const NOT_STARTED = /\b(?:don'?t|do not)\s+(?:start|run|launch|send)\s+(?:it|this|that|these|those|them|anything)\b/i;
 /** Where one sentence gives way to a second action that names Mission Control itself, so each is read on its own. */
 const NEXT_DESTINATION = /(?<=\b(?:mission[ -]control|mc)\b[^.!?]*?)(?:,\s*)?\b(?:and\s+then|and|then)\s+(?=(?:(?:also|please)\s+)?(?:create|add|file|put|save|queue|run|start|launch|send|dispatch)\b[^.!?,;:]*\b(?:mission[ -]control|mc)\b)/i;
+/** An order to run other work, named, beside what was filed: "file the docs task and run the retro fix". */
+const RUNS_NAMED = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:the|a|an|my|our)\s+\w+`, "i");
+/** Where a filed task's own description opens: "to rebuild the cache", never "to Mission Control" or "I want you to". */
+const OPENS_BRIEF = /(?<!\byou\s)\bto\s+(?!(?:mission|mc|the|my|our|a|an)\b)[a-z]+/i;
+/** An order that ends the sentence on "now": clear even after a description. */
+const ENDS_NOW = /^\W*(?:[\w-]+\s+){0,4}?(?:now|immediately|right\s+away)(?:\s+please)?\W*$/i;
 /** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
 const ASKS = /\?\s*$|^\W*(?:what|when|where|why|how|which|who|does|do|did|is|are|was|were|can|could|will|would|should|if|whether|explain|tell me|describe)\b|\b(?:when|if|whether|what happens)\b/i;
 const WORD = /[\p{L}\p{N}_'-]+/gu;
@@ -288,6 +296,28 @@ function clauseOf(sentence: string, start: number, end: number): string {
 export type StartTiming = DispatchIntent | "each";
 
 /**
+ * What a filing sentence orders run: `now` for the filed work itself, `each` for only some of it or for
+ * other work. A "to ..." after the filing verb describes the task, up to the destination if that follows it;
+ * an order inside the description counts only when a comma sets it off or it ends on "now".
+ */
+function orderBeside(instruction: string, nameStart: number, nameEnd: number): "now" | "each" | null {
+  const filed = FILES_WORK.exec(instruction);
+  if (filed === null) return null;
+  const after = filed.index + filed[0].length;
+  const opens = OPENS_BRIEF.exec(instruction.slice(after));
+  const from = opens === null ? Infinity : after + opens.index;
+  const to = from < nameStart ? nameEnd : Infinity;
+  const ordered = (pattern: RegExp): boolean =>
+    [...instruction.matchAll(new RegExp(pattern.source, "gi"))].some((order) => {
+      if (order.index < filed.index) return false;
+      if (order.index < from || order.index >= to) return true;
+      return /^\s*[,;]/.test(order[0]) || ENDS_NOW.test(instruction.slice(order.index));
+    });
+  if (ordered(RUN_ORDER)) return "now";
+  return ordered(RUNS_SOME) || ordered(RUNS_NAMED) ? "each" : null;
+}
+
+/**
  * Whether a sentence asks to run or to save: the first name that is a destination decides, whatever its
  * distance from the verb. `ordersARun` says a later sentence orders what this one files to be run.
  */
@@ -304,7 +334,7 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
     const instruction = brief < 0 ? sentence : sentence.slice(0, end + brief);
     if (asksBacklog(clause)) return "backlog";
     const files = FILES_WORK.test(clause);
-    const asks = files || WORK_VERB.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
+    const asks = files || WORK_VERB.test(clause) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
     if (NOT_STARTED.test(instruction)) return "backlog";
     // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
@@ -312,8 +342,8 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
     // ("fix the error shown when the client reconnects later") cannot change when it starts.
     if (scheduledForLater(clause) || /\blater\W*$/i.test(clause.trimEnd())) return "backlog";
     // Filing work saves it. Only an order to run it starts it.
-    if (!files || ordersARun || RUN_ORDER.test(instruction)) return "now";
-    return RUNS_SOME.test(instruction) ? "each" : "backlog";
+    if (!files || ordersARun) return "now";
+    return orderBeside(instruction, start, end) ?? "backlog";
   }
   return null;
 }

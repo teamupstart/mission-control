@@ -21,6 +21,16 @@ const WORKFLOW_LOG_FIELDS = [
   "duration_ms",
   "state",
   "effort",
+  "role",
+  "check",
+  "expected",
+  "received",
+  "findings",
+  "resolutions",
+  "gaps",
+  "interactions",
+  "reused",
+  "retried",
 ] as const;
 type WorkflowLogField = (typeof WORKFLOW_LOG_FIELDS)[number];
 export type WorkflowLogFields = Partial<

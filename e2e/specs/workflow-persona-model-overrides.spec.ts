@@ -337,7 +337,7 @@ test("publishing freezes the override beside the Persona snapshot, and a later e
       .filter((node) => node.executionOverride).length, { timeout: 15_000 })
     .toBe(1);
 
-  const publish = dashboard.getByRole("button", { name: "Publish" });
+  const publish = dashboard.getByRole("button", { name: "Publish", exact: true });
   await expect(publish).toBeEnabled({ timeout: 15_000 });
   await publish.click();
   await expect
@@ -390,7 +390,7 @@ test("publishing freezes the override beside the Persona snapshot, and a later e
 
   // And the shipped workflow is still read-only, with its routing still readable.
   await dashboard.getByRole("button", { name: BUILTIN_BUTTON }).click();
-  await expect(dashboard.getByRole("button", { name: "Publish" })).toBeDisabled();
+  await expect(dashboard.getByRole("button", { name: "Publish", exact: true })).toBeDisabled();
   const builtinRow = reviewerRow(dashboard, intent);
   await expect(builtinRow).toContainText("Persona default");
   await builtinRow.getByRole("button", { name: new RegExp(`^Model routing for ${intent}`) })

@@ -109,8 +109,8 @@ export function repository(baseFiles: Record<string, string> = {}) {
 
 /** Omit policy for original captures. Older provider fixtures use true for automatic-v1 and false for no policy. */
 export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true, policy?: boolean | WorkflowContextSnapshot["evidence"]["localInspectorPolicy"],
-  submitted?: WorkflowContextSnapshot["evidence"]["artifacts"]) {
-  const evidence = { ...context.evidence, ...(submitted && { artifacts: submitted }), headSha: source.head, reviewCommit: source.head,
+  submitted?: Pick<WorkflowContextSnapshot["evidence"], "artifacts" | "images">) {
+  const evidence = { ...context.evidence, ...submitted, headSha: source.head, reviewCommit: source.head,
     localInspectorEnabled, ...(policy && { localInspectorPolicy: policy === true ? "automatic-v1" : policy }), contentTreeOid: source.tree };
   const artifacts = WorkflowRepositoryArtifactService.forRoot(store);
   store.setSubmissionState(submissionId, "capturing");

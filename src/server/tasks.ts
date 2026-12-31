@@ -1448,6 +1448,7 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
+  private submitWorkTextFor: (task: Pick<Task, "workflowId">) => string | null = () => null;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -1518,6 +1519,7 @@ export class TaskManager {
     this.dispatcher = new Dispatcher(registry, undefined, {
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
+      submitWorkText: (task) => this.submitWorkTextFor(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
       worktrees: this.worktrees,
       legacy: this.legacyWorktrees,
@@ -2108,6 +2110,11 @@ export class TaskManager {
     resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
   ): void {
     this.workflowEvidenceEnabledForTask = resolve;
+  }
+
+  /** Install what a workflow tells the session that hands in its own work with `submit_work`. */
+  registerSubmitWorkText(resolve: (task: Pick<Task, "workflowId">) => string | null): void {
+    this.submitWorkTextFor = resolve;
   }
 
   /**
@@ -5579,11 +5586,11 @@ export class TaskManager {
     if (
       (patch.agent !== undefined || patch.kind !== undefined || patch.workflowId !== undefined
         || patch.grillFirst !== undefined) &&
-      kindMissionMcpRequirement(
+      (kindMissionMcpRequirement(
         missionToolsTask,
         null,
         this.workflowEvidenceEnabledForTask(missionToolsTask),
-      )
+      ) || (this.submitWorkTextFor(missionToolsTask) !== null && capabilitiesFor(agent).missionTools !== null))
     ) {
       const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(agent);
       if (!tools.available) return { ok: false, error: tools.reason! };
@@ -6351,9 +6358,12 @@ export class TaskManager {
     // agent's own submission failure is the backstop for the remaining case, and it happens
     // with the checkout intact rather than after it was reset.
     const workflowEvidence = this.workflowEvidenceEnabledForTask(t);
+    const submitWork = this.submitWorkTextFor(t);
+    // A harness without Mission tools can still run the task: its work is submitted when it stops.
+    const submits = submitWork !== null && capabilitiesFor(s.agent).missionTools !== null;
     const grillsFirst = taskGrillsFirst(t);
     const kindTools = assignmentKindMissionMcpTools(t.kind);
-    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
+    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || submits || !!t.planInputs?.length || grillsFirst;
     const usesInstalledExtension = capabilitiesFor(s.agent).missionTools?.mechanism === "installed-extension";
     if (requiresSubmissionTool && usesInstalledExtension) {
       const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(s.agent);
@@ -6382,6 +6392,7 @@ export class TaskManager {
             ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
               + "and Mission Control's MCP server is not built on this machine, so the agent could not "
               + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
+          : submits ? "this task's workflow takes the work through submit_work, but Mission Control's MCP server is not built on this machine"
           : "this workflow accepts image evidence, but Mission Control's MCP server is not built on this machine",
         scope: "task",
       };
@@ -6415,6 +6426,7 @@ export class TaskManager {
             ...kindTools,
             ...(t.planInputs?.length ? ["read_plan" as const] : []),
             ...(workflowEvidence ? [SUBMIT_WORKFLOW_EVIDENCE_TOOL] : []),
+            ...(submits ? ["submit_work" as const] : []),
             ...grillFirstMissionMcpTools(t),
           ],
           s.startedAt,
@@ -6437,6 +6449,7 @@ export class TaskManager {
               ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
                 + `and ${published.reason}, so the agent could not `
                 + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
+              : submits ? `this task's workflow takes the work through submit_work, and ${published.reason}`
               : `this workflow accepts image evidence, and ${published.reason}`,
           scope: published.cause === "stale-session" ? "session" : "task",
         };
@@ -6676,6 +6689,7 @@ export class TaskManager {
       planSkills: planSkills?.ok ? planSkills.commands : null,
       grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
       workflowEvidence,
+      submitWork,
     });
     // Task shaping on the handover, the second call site beside `Dispatcher.dispatch`: the same
     // input builder and section helper, awaited before the turn is typed. The repository is the

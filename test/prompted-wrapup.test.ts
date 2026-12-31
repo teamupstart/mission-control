@@ -747,6 +747,11 @@ test("THE COMPLETED-WORKFLOW PR LATCH: skips verification once a workflow alread
   assert.equal(eligible.kind, "check");
 });
 
+test("a V2 workflow's session is left alone, before any model is asked", () => {
+  assert.equal(decide().kind, "check");
+  assert.deepEqual(decide({ workflowSubmits: true }), { kind: "skip", why: "its V2 workflow has the work reviewed" });
+});
+
 test("the prompted consume wire contract constrains the handoff it can authorize", () => {
   const base = {
     logicalKey: "agent-1",

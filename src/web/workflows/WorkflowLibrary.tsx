@@ -367,10 +367,11 @@ export function WorkflowLibrary({
     selectedWorkflowRemoved,
   );
   const workflow = draft.workflow;
-  // The graph memos below key on these two fields, not on the workflow object, so a rename
+  // The graph memos below key on these fields, not on the workflow object, so a rename
   // or description edit does not re-walk the graph.
   const workflowGraph = workflow?.draft;
   const workflowCompletionPolicy = workflow?.completionPolicy;
+  const workflowEngine = workflow ? workflowEngineOf(workflow) : undefined;
   const currentVersion = draft.versions.find(version => version.id === workflow?.currentVersionId);
   const visibleCommandSlots = useWorkflowCommandSlots();
   // The three non-blocking warnings are a preview (C8): their inputs are passed only while the
@@ -398,9 +399,10 @@ export function WorkflowLibrary({
       personas,
       sessionActions,
       completionPolicy: workflowCompletionPolicy,
+      engine: workflowEngine,
       ...warningInputs,
     }),
-    [personas, sessionActions, warningInputs, workflowCompletionPolicy, workflowGraph],
+    [personas, sessionActions, warningInputs, workflowCompletionPolicy, workflowEngine, workflowGraph],
   );
   const frozenReadIds = new Set(currentVersion?.readPersonaIds);
   const accessChanged = workflow?.draft.nodes.some(node => node.kind === "persona"

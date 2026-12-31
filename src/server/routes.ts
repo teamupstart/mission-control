@@ -715,6 +715,7 @@ import {
 } from "@shared/repo-index.ts";
 import { defaultSetupDeps, setupChecksView } from "./setup/index.ts";
 import { registerHeadlessSetupRoutes } from "./headless-setup.ts";
+import { registerHeadlessKeybindingRoutes } from "./headless-keybindings.ts";
 import { registerBackgroundServiceRoutes } from "./background-service-routes.ts";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
 import type { SetupDeps } from "./setup/types.ts";
@@ -903,6 +904,8 @@ import { PersonaImportError } from "./workflows/persona-import.ts";
 import type { SessionActionManager, SessionActionMutation } from "./workflows/session-actions.ts";
 import { sessionActionCapabilities } from "./workflows/session-action-adapters.ts";
 import type { WorkflowManager } from "./workflows/manager.ts";
+import type { WorkflowsV2 } from "./workflows-v2/port.ts";
+import { registerWorkflowV2Routes } from "./workflows-v2/routes.ts";
 import { IntentProposalOpenError } from "./workflow-engines/index.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
@@ -1532,6 +1535,8 @@ export interface RouteDeps {
   away?: AwayWatcher;
   personas?: PersonaManager;
   workflowRouter?: WorkflowEngineRouter;
+  /** V2's own surface: its run pages, `submit_work` and its cards. */
+  workflowsV2?: WorkflowsV2;
   workflows?: WorkflowManager;
   localPlanPublication?: LocalPlanPublication;
   sessionTransfers?: SessionTransferCoordinator;
@@ -1706,6 +1711,7 @@ export const ROUTE_DEP_NAMES = [
   "away",
   "personas",
   "workflowRouter",
+  "workflowsV2",
   "workflows",
   "localPlanPublication",
   "sessionTransfers",
@@ -2070,6 +2076,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     away,
     personas,
     workflowRouter: suppliedWorkflowRouter,
+    workflowsV2,
     workflows: suppliedWorkflows,
     localPlanPublication,
     schedules,
@@ -2219,6 +2226,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
   registerHeadlessSetupRoutes(app);
+  registerHeadlessKeybindingRoutes(app);
   registerBackgroundServiceRoutes(app);
 
   app.use("/api/*", primaryActionTelemetry());
@@ -2973,7 +2981,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const personaManager = (): PersonaManager | null => personas ?? null;
   const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
-  registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews);
+  registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
+    () => workflowsV2 ?? null);
+  registerWorkflowV2Routes(app, {
+    registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
+    authed: (c) => checkToken(c.req.header("x-harness-token")),
+  });
   registerWorkflowLibraryMcpRoute(app, {
     registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
     proposals: () => authoringProposals,
@@ -6521,7 +6534,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   const resolveReview = createReviewResolver(registry, reviews, residentInstructions,
-    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals);
+    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true), authoringProposals,
+    (...answer) => workflowsV2?.run.resolveCard(...answer) ?? null);
   app.post("/api/reviews/:id/resolve", async (c) => {
     const parsed = await parseBody(c, ResolveReviewSchema);
     if (!parsed.ok) return parsed.res;
@@ -7616,7 +7630,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ error: "no such session" }, 404);
     const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
     if (unsupported) return c.json({ error: unsupported }, 400);
-    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
     observeSessionOperation({
       session,
       operation: "interrupt",
@@ -10470,7 +10484,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (command === "stop") {
         const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
         if (unsupported) return { outcome: "failed", detail: unsupported };
-        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
         return result.ok ? "sent" : { outcome: "failed", detail: result.error || "Interrupt refused." };
       }
       if (!pendingTurns) return { outcome: "failed", detail: "Pending turns are unavailable." };
@@ -11018,9 +11032,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
     const operatorRequest = sessionControlCallerRefusal(c) === null;
-    if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
-    }
     if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
       return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
     }
@@ -11035,7 +11046,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
     }
     if (parsed.data.workStreamId !== undefined && !operatorRequest) {
-      return c.json({ error: "Only the operator can assign a work stream during dispatch." }, 403);
+      return c.json({ error: "Only the operator can assign tasks to a work stream." }, 403);
     }
     const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.

@@ -62,7 +62,7 @@ export const STORAGE_CATEGORIES = [
   {
     id: "evidence",
     label: "Workflow evidence and output",
-    roots: ["workflow-evidence", "workflow-command-output"],
+    roots: ["workflow-v2-evidence", "workflow-evidence", "workflow-command-output"],
     description: "Kept with the runs that produced it",
     policy: "Follows its run",
     cleanup: null,
@@ -70,7 +70,7 @@ export const STORAGE_CATEGORIES = [
   {
     id: "worktrees",
     label: "Disposable and check worktrees",
-    roots: ["worktrees", "check-worktrees"],
+    roots: ["worktrees", "check-worktrees", "workflow-v2-checkouts"],
     description: "Each removed with the task or check that made it",
     policy: "Removed with its owner",
     cleanup: null,

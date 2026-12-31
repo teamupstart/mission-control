@@ -139,7 +139,8 @@ test("preview flag gates the confirmation dialog, live toggle applies without re
   await sweepSource(dashboard, daemon, "src-gh");
   await useBoardLayout(dashboard, daemon);
 
-  // 1. Flag OFF (shipped default): Delete removes locally immediately with no confirmation modal.
+  // 1. Flag explicitly OFF: Delete removes locally immediately with no confirmation modal.
+  await setDeleteCloseFlag(daemon, false);
   const editorOff = await openEditor(dashboard, "Flag-off issue");
   await editorOff.getByRole("button", { name: "Delete" }).click();
   await expect(editorOff).toBeHidden();

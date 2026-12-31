@@ -23,6 +23,7 @@ import type { ThinkingLevel } from "./types.ts";
 import type { IntentActor, IntentSurface } from "./intent.ts";
 import { repoAllowlisted } from "./allowlist.ts";
 import { parseBuiltinWorkflowVersionId } from "./builtin-workflow.ts";
+import type { V2Wait } from "./workflow-v2/lists.ts";
 
 // Browser-safe workflow contracts. This module is intentionally data and pure helpers only:
 // the daemon persists and executes these records, while the dashboard renders the same wire
@@ -1479,6 +1480,8 @@ export interface SessionAction {
    * may change the instruction, not where it may run.
    */
   workflowStage?: false;
+  /** The one engine whose workflows may run this action. Absent when every engine's may. */
+  workflowEngine?: WorkflowEngine;
   /** An editable built-in whose instruction is the operator's rather than the shipped text. */
   customized?: boolean;
 }
@@ -1527,16 +1530,22 @@ export function sessionActionsForDisplay<
  * honest "nothing is addable yet" rather than a silent fallback to everything.
  */
 export function addableSessionActions<
-  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName" | "workflowStage">,
->(actions: readonly T[], available: ReadonlySet<SessionActionCompletionKind>): T[] {
+  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName" | "workflowEngine" | "workflowStage">,
+>(actions: readonly T[], available: ReadonlySet<SessionActionCompletionKind>, engine: WorkflowEngine = "v1"): T[] {
   return sessionActionsForDisplay(actions)
     .filter((action) =>
-      action.archivedAt === null && available.has(action.completion.kind) && sessionActionIsStage(action));
+      action.archivedAt === null && available.has(action.completion.kind)
+        && sessionActionIsStage(action) && sessionActionFitsEngine(action, engine));
 }
 
 /** Whether a Workflow stage may run this action. See `SessionAction.workflowStage`. */
 export function sessionActionIsStage(action: Pick<SessionAction, "workflowStage">): boolean {
   return action.workflowStage !== false;
+}
+
+/** Whether a workflow of `engine` may run this action. See `SessionAction.workflowEngine`. */
+export function sessionActionFitsEngine(action: Pick<SessionAction, "workflowEngine">, engine: WorkflowEngine): boolean {
+  return action.workflowEngine === undefined || action.workflowEngine === engine;
 }
 
 /**
@@ -2437,6 +2446,7 @@ export const WORKFLOW_DIAGNOSTIC_CODES = [
   "check_command_unconfigured",
   "check_slot_not_offered",
   "published_snapshot_outdated",
+  "engine_unsupported_node",
   // APPEND-ONLY: a code reaches stored summaries, MCP results and bug reports. Add new codes
   // here, at the end, and never rename or reorder one.
 ] as const;
@@ -2933,6 +2943,7 @@ export const WORKFLOW_GATE_WAIT_REASONS = [
   "pr_closed",
   "clean_review_pending",
   "reviewed_tree_changed",
+  "review_too_large",
 ] as const;
 export type WorkflowGateWaitReason = (typeof WORKFLOW_GATE_WAIT_REASONS)[number];
 
@@ -2962,6 +2973,7 @@ export type WorkflowLocalReviewMatch = {
 };
 
 export interface WorkflowInspectorGateState {
+  waivedHeadSha?: string;
   /** Ignore the saved observation when selecting the first head after a grant. */
   grantObservation?: { minimumObservedAt: number; requestedAt: number; verifiedHeadSha?: string };
   /**
@@ -3013,6 +3025,7 @@ export const WORKFLOW_GATE_SUMMARIES = [
   "findings",
   "clean",
   "blocked",
+  "waived",
 ] as const;
 export type WorkflowGateSummary = (typeof WORKFLOW_GATE_SUMMARIES)[number];
 
@@ -4413,6 +4426,8 @@ export interface WorkflowDuplicateBody {
   resumptionPolicy: WorkflowResumptionPolicy;
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
   bindingDefaults: WorkflowBindingDefaults;
+  /** Sent only for a copy that doesn't run on V1, so a V1 copy's body is what it always was. */
+  engine?: WorkflowEngine;
 }
 
 /**
@@ -4427,7 +4442,7 @@ export function workflowDuplicateInput(
   source: Pick<
     WorkflowDefinition,
     "description" | "draft" | "completionPolicy" | "resumptionPolicy" | "evidenceReadinessPolicy" | "bindingDefaults"
-  >,
+  > & { engine?: WorkflowEngine },
   name: string,
 ): { input: WorkflowDuplicateBody; evidenceReadinessReset: boolean } {
   return {
@@ -4443,6 +4458,7 @@ export function workflowDuplicateInput(
       // Copies start advisory. Their owners can opt in on the new draft.
       evidenceReadinessPolicy: "off",
       bindingDefaults: source.bindingDefaults,
+      ...(workflowEngineOf(source) === "v1" ? {} : { engine: workflowEngineOf(source) }),
     },
     evidenceReadinessReset: source.evidenceReadinessPolicy !== "off",
   };
@@ -4696,6 +4712,8 @@ export interface WorkflowBindingSummary {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   updatedAt: number;
+  /** What a bound session waits for, in one sentence. Only V2 sets it. Null when there is nothing to say. */
+  waiting?: { for: V2Wait; until: number | null; text: string } | null;
 }
 
 /**
@@ -5614,6 +5632,10 @@ export interface WorkflowRunRepeatOffender extends WorkflowRepeatOffender {
 
 export interface WorkflowRunSummary {
   id: WorkflowRunId;
+  /** Which engine runs it. Optional on the wire; missing means `v1`. */
+  engine?: WorkflowEngine;
+  /** V2's own words for where the run stands. The session chip prints them. V1 never sets it. */
+  label?: string;
   bindingId: WorkflowBindingId;
   workflowId: WorkflowId;
   workflowName: string;

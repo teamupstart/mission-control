@@ -29,8 +29,11 @@ import type { Task } from "@shared/types.ts";
  * Repos with no worktree are omitted rather than listed as unavailable: this text is
  * delivered after provisioning, so an entry without one is a bug being reported to the
  * wrong audience.
+ *
+ * `publishesWhenAsked` is a task whose workflow asks for the pull requests after its review. Telling
+ * such a session here to push had it publish before anybody reviewed the work.
  */
-export function taskRepoManifest(task: Task): string {
+export function taskRepoManifest(task: Task, publishesWhenAsked = false): string {
   const attached = task.extraRepos.filter((entry) => entry.worktreePath !== null);
   if (attached.length === 0) return "";
   const branchOf = (branch: string | null): string => (branch ? `, on branch ${branch}` : "");
@@ -63,7 +66,14 @@ export function taskRepoManifest(task: Task): string {
     "Before you touch a repository, read its own AGENTS.md / CLAUDE.md - only the primary's",
     "loads automatically, so the others' conventions are invisible until you read them.",
     "",
-    "Commit and push in each repository you change, and open ONE pull request per repository",
-    "you actually changed. A repository you did not change needs no commit and no pull request.",
+    ...(publishesWhenAsked
+      ? [
+          "Each repository you change gets ONE pull request of its own, once Mission Control asks you for",
+          "it. A repository you did not change needs no commit and no pull request.",
+        ]
+      : [
+          "Commit and push in each repository you change, and open ONE pull request per repository",
+          "you actually changed. A repository you did not change needs no commit and no pull request.",
+        ]),
   ].join("\n");
 }

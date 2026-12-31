@@ -98,6 +98,48 @@ test("Enterprise package recommendations stay a preview: off on an untouched ins
   assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: false } }), false);
 });
 
+// Promoted to default-on together: an untouched install gets each without Enable all, and an
+// explicit off stays off (including across Enable all / Alpha updates and reloads).
+const PROMOTED_ELEVEN_FLAGS = [
+  registry.CODE_BLOCK_COPY_FLAG_ID,
+  registry.WORKTREES_SPLIT_VIEW_FLAG_ID,
+  registry.INBOX_SETTINGS_HUB_FLAG_ID,
+  registry.REPORT_BRIEFS_FLAG_ID,
+  registry.REPLY_BRIEFS_FLAG_ID,
+  registry.WORK_STREAMS_FLAG_ID,
+  registry.TASK_SOURCE_SYNC_REVIEW_FLAG_ID,
+  registry.GITHUB_KIND_MAPPING_EDITOR_FLAG_ID,
+  registry.BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,
+  registry.RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
+  registry.WORKFLOW_MCP_AUTHORING_FLAG_ID,
+] as const;
+
+for (const id of PROMOTED_ELEVEN_FLAGS) {
+  test(`${id} defaults on without Enable all and preserves an explicit off`, () => {
+    const flag = (registry.FEATURE_FLAGS as readonly FeatureFlagDefinition[]).find((entry) => entry.id === id);
+    assert.equal(flag?.stage, "default-on");
+    assert.equal(flag?.optIn, undefined, "a default-on flag carries no opt-in marker");
+    assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true, "no stored choice resolves on without Enable all");
+    for (const enableAll of [false, true]) {
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, "an explicit off wins");
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: {} }), true, "Enable all does not decide it");
+    }
+    const alpha = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true });
+    assert.ok(alpha.ok);
+    assert.equal(resolveFeatureFlag(id, alpha.config), false, "an explicit off survives Alpha updates / Enable all");
+    assert.deepEqual(
+      explicitlyDisabledFeatureFlags({ enableAll: false, overrides: { [id]: false } }).map((entry) => entry.id),
+      [id],
+    );
+    const cleared = applyFeatureFlagIntent(
+      { enableAll: false, overrides: { [id]: false } },
+      { kind: "master", enabled: true, enableDisabled: true },
+    );
+    assert.ok(cleared.ok);
+    assert.equal(resolveFeatureFlag(id, cleared.config), true);
+  });
+}
+
 // Promoted to default-on: an untouched install gets each, an explicit off stays off, and none
 // carries an opt-in marker.
 for (const id of [
@@ -306,7 +348,7 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "ACHIEVEMENTS_FLAG_ID", "AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID", "BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "CODE_BLOCK_COPY_FLAG_ID", "COPILOT_FLAG_ID", "COST_DASHBOARD_FLAG_ID", "DISPLAY_SETTINGS_HUB_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "FOCUSED_INBOX_FLAG_ID", "GEMINI_INTEGRATION_FLAG_ID", "GITHUB_KIND_MAPPING_EDITOR_FLAG_ID", "GUIDANCE_MATCHING_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "HERDR_DESKTOP_FLAG_ID", "INBOX_DIRECT_ANSWERS_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_SCOUT_REPORTS_FLAG_ID", "INBOX_SETTINGS_HUB_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_RECOVERY_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "REMOTE_CONTROL_FLAG_ID", "REPLY_BRIEFS_FLAG_ID", "REPORT_BRIEFS_FLAG_ID", "REPOSITORY_CLONE_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SCOUT_READER_LAYOUT_FLAG_ID", "SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "SYSTEM_NOTIFICATIONS_FLAG_ID", "TASK_SHAPING_FLAG_ID", "TASK_SOURCE_SYNC_REVIEW_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOW_AUTO_SUBMIT_FLAG_ID", "WORKFLOW_CHECK_CONTROLS_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_INBOX_CARDS_FLAG_ID", "WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID", "WORKFLOW_MCP_AUTHORING_FLAG_ID", "WORKFLOW_SESSION_RECOVERY_FLAG_ID", "WORKFLOW_STAGE_LEDGER_FLAG_ID", "WORKTREES_SPLIT_VIEW_FLAG_ID", "WORKTREE_CLEANUP_RECOVERY_FLAG_ID", "WORKTREE_EVIDENCE_CLEANUP_FLAG_ID", "WORK_STREAMS_FLAG_ID",
+    "ACHIEVEMENTS_FLAG_ID", "AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID", "BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "CODE_BLOCK_COPY_FLAG_ID", "COPILOT_FLAG_ID", "COST_DASHBOARD_FLAG_ID", "DISPLAY_SETTINGS_HUB_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "FOCUSED_INBOX_FLAG_ID", "GEMINI_INTEGRATION_FLAG_ID", "GITHUB_KIND_MAPPING_EDITOR_FLAG_ID", "GUIDANCE_MATCHING_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "HERDR_DESKTOP_FLAG_ID", "INBOX_DIRECT_ANSWERS_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_SCOUT_REPORTS_FLAG_ID", "INBOX_SETTINGS_HUB_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_RECOVERY_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "ONE_PRESS_SHORTCUTS_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "REMOTE_CONTROL_FLAG_ID", "REPLY_BRIEFS_FLAG_ID", "REPORT_BRIEFS_FLAG_ID", "REPOSITORY_CLONE_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SCOUT_READER_LAYOUT_FLAG_ID", "SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "SYSTEM_NOTIFICATIONS_FLAG_ID", "TASK_SHAPING_FLAG_ID", "TASK_SOURCE_SYNC_REVIEW_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOWS_V2_FLAG_ID", "WORKFLOW_AUTO_SUBMIT_FLAG_ID", "WORKFLOW_CHECK_CONTROLS_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_INBOX_CARDS_FLAG_ID", "WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID", "WORKFLOW_MCP_AUTHORING_FLAG_ID", "WORKFLOW_SESSION_RECOVERY_FLAG_ID", "WORKFLOW_STAGE_LEDGER_FLAG_ID", "WORKTREES_SPLIT_VIEW_FLAG_ID", "WORKTREE_CLEANUP_RECOVERY_FLAG_ID", "WORKTREE_EVIDENCE_CLEANUP_FLAG_ID", "WORK_STREAMS_FLAG_ID",
   ]);
   assert.equal(registry.SYSTEM_NOTIFICATIONS_FLAG_ID, "system-notifications");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.SYSTEM_NOTIFICATIONS_FLAG_ID)?.stage, "preview");
@@ -315,13 +357,13 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   assert.equal(registry.WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, "worktree-evidence-cleanup");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORKTREE_EVIDENCE_CLEANUP_FLAG_ID)?.stage, "preview");
   assert.equal(resolveFeatureFlag(registry.WORKTREE_EVIDENCE_CLEANUP_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORKTREES_SPLIT_VIEW_FLAG_ID)?.stage, "preview");
-  assert.equal(resolveFeatureFlag(registry.WORKTREES_SPLIT_VIEW_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORKTREES_SPLIT_VIEW_FLAG_ID)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(registry.WORKTREES_SPLIT_VIEW_FLAG_ID, FEATURE_FLAGS_DEFAULTS), true);
   assert.equal(registry.COST_DASHBOARD_FLAG_ID, "cost-dashboard");
   assert.equal(resolveFeatureFlag(registry.COST_DASHBOARD_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
   assert.equal(registry.WORK_STREAMS_FLAG_ID, "work-streams");
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORK_STREAMS_FLAG_ID)?.stage, "preview");
-  assert.equal(resolveFeatureFlag(registry.WORK_STREAMS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORK_STREAMS_FLAG_ID)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(registry.WORK_STREAMS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), true);
   assert.equal(registry.WORKFLOW_INBOX_CARDS_FLAG_ID, "workflow-inbox-cards");
   assert.equal(resolveFeatureFlag(registry.WORKFLOW_CHECK_CONTROLS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
   assert.equal(registry.WORKFLOW_STAGE_LEDGER_FLAG_ID, "workflow-inbox-stage-ledger");
@@ -331,22 +373,22 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   assert.equal(registry.BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, "backlog-delete-close-source");
   assert.equal(
     registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)?.stage,
-    "preview",
+    "default-on",
   );
   assert.equal(
     resolveFeatureFlag(registry.BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, FEATURE_FLAGS_DEFAULTS),
-    false,
+    true,
   );
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.DISPLAY_SETTINGS_HUB_FLAG_ID)?.stage, "default-on");
   assert.equal(registry.INBOX_SETTINGS_HUB_FLAG_ID, "inbox-settings-hub");
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.INBOX_SETTINGS_HUB_FLAG_ID)?.stage, "preview");
-  assert.equal(resolveFeatureFlag(registry.INBOX_SETTINGS_HUB_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.INBOX_SETTINGS_HUB_FLAG_ID)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(registry.INBOX_SETTINGS_HUB_FLAG_ID, FEATURE_FLAGS_DEFAULTS), true);
   assert.equal(registry.REPORT_BRIEFS_FLAG_ID, "report-briefs");
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.REPORT_BRIEFS_FLAG_ID)?.stage, "preview");
-  assert.equal(resolveFeatureFlag(registry.REPORT_BRIEFS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.REPORT_BRIEFS_FLAG_ID)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(registry.REPORT_BRIEFS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), true);
   assert.equal(registry.REPLY_BRIEFS_FLAG_ID, "reply-briefs");
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.REPLY_BRIEFS_FLAG_ID)?.stage, "preview");
-  assert.equal(resolveFeatureFlag(registry.REPLY_BRIEFS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.REPLY_BRIEFS_FLAG_ID)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(registry.REPLY_BRIEFS_FLAG_ID, FEATURE_FLAGS_DEFAULTS), true);
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.LOCAL_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal((registry.FEATURE_FLAGS.find(flag => flag.id === registry.PULL_REQUEST_WRITING_FLAG_ID) as FeatureFlagDefinition | undefined)?.optIn, undefined);

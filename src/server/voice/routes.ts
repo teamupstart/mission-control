@@ -6,12 +6,13 @@ import { verifySupervisorReport, VOICE_SUPERVISOR_PROOF_HEADER } from "./supervi
 import { askAloudPossible, askSentence, focusLinePossible, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
 import { SPEAKER_OVERLAY_FLAGS } from "@shared/voice-announcements.ts";
 import { spokenNameLabel } from "@shared/voice-names.ts";
+import { matchWakeWord, nothingAfterWakeWord, VOICE_WAKE_WORD_FLAG } from "@shared/voice-wake-word.ts";
 import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { speechCaptureKey } from "./conversation-capture.ts";
-import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
+import { VoiceRouter, type VoiceDeliverer, type WakeOutcome } from "./router.ts";
 import { settingsLookup } from "@shared/voice-form-navigation.ts";
 import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
 import { VoiceFormOwner } from "./form-owner.ts";
@@ -66,6 +67,7 @@ import {
   VOICE_SPEECH_START_HEADER,
   VoiceUiConfigPatchSchema,
   VoiceSurfacePlacementsPatchSchema,
+  TRANSCRIPT_WORD_LIMIT,
   TranscriptSampleSchema,
   VoiceConfigPatchSchema,
   callRepliesConflict,
@@ -89,7 +91,7 @@ import { parseBody } from "../http-body.ts";
 import { VoicePracticeUtteranceSchema } from "@shared/voice-practice.ts";
 import { randomUUID } from "node:crypto";
 import { publicVoiceUi, setVoiceConfirmation, setVoiceIndicator, setVoicePlacements, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
-import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
+import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig, wakeWordConfigProblem } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
 import { voiceStateStore as defaultVoiceStateStore, type VoiceStateStore } from "./state.ts";
 import { correctHeardText, correctHeardTranscript } from "./custom-words.ts";
@@ -393,6 +395,12 @@ export function registerVoiceRoutes(
     // Playing during a call and keeping lines for after it exclude each other: say so rather than drop the hold.
     const conflict = callRepliesConflict(getVoiceConfig().spokenReplies, replies);
     if (conflict) return c.json({ error: "hold_needs_mute", reason: conflict }, 409);
+    if (parsed.data.wakeWord !== undefined || parsed.data.wakeWordRequired !== undefined) {
+      const disabled = disabledFeatureResponse(c, VOICE_WAKE_WORD_FLAG);
+      if (disabled) return disabled;
+    }
+    const wakeWordProblem = wakeWordConfigProblem(parsed.data, store.state().roster);
+    if (wakeWordProblem) return c.json({ error: wakeWordProblem }, 409);
     if (replies?.speakerOverlay !== undefined || replies?.liveCaptions !== undefined) {
       for (const id of SPEAKER_OVERLAY_FLAGS) {
         const disabled = disabledFeatureResponse(c, id);
@@ -763,8 +771,11 @@ export function registerVoiceRoutes(
     const revision = c.req.query("revision");
     const sample = parsed.data;
     if (sample.phase === "closed") return c.json({ accepted: store.closeDirectPreview(owner, revision) });
+    if (sample.phase !== "words") return c.json({ accepted: store.reportTranscript(owner, revision, sample) });
+    // The listener reports a long phrase by its last words alone, counted before custom words change them.
+    const cut = sample.text.split(/\s+/u).length >= TRANSCRIPT_WORD_LIMIT;
     // The live transcript shows custom words as routing will write them.
-    return c.json({ accepted: store.reportTranscript(owner, revision, sample.phase === "words" ? { ...sample, text: correctHeardText(sample.text, store) } : sample) });
+    return c.json({ accepted: store.reportTranscript(owner, revision, { ...sample, text: correctHeardText(sample.text, store) }, { cut }) });
   });
   app.post("/voice/listener/hello", gate, limitBody, async (c) => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
@@ -903,7 +914,7 @@ export function registerVoiceUtteranceRoutes(
       lookups: new Map([[settingsForm.id, settingsLookup(() => settingsControls(getFeatureFlagsConfig()))]]),
       review: id => router.inboxReview(id),
       reserveReview: id => router.reserveReview(id),
-      protected: (text, openingForm) => router.formSpeechProtected(text, openingForm),
+      protected: (text, openingForm, wake) => router.formSpeechProtected(text, openingForm, wake),
       editorClaimed: () => finalHasEditor || router.formEditorClaimed(),
       async confirm(windowId) {
         const [field, focused] = await Promise.all([
@@ -1090,16 +1101,27 @@ export function registerVoiceUtteranceRoutes(
     }
     const epoch = call?.epoch;
     const authorized = () => capture() !== undefined && epoch === call?.epoch;
+    // Only automatic speech needs the wake word. Until it is heard the phrase claims and types nothing.
+    const wakeWord = capture() === "current" ? voiceStateStore.wakeWordGate() : undefined;
+    const woken = (text?: string) => wakeWord === undefined ? undefined
+      : voiceStateStore.hearWakeWord(wakeWord, owner, revision, speechStartUs, text);
     if (phase === "capture-limit") {
       const accepted = authorized();
-      if (accepted) router.captureLimit(key);
+      if (accepted) router.captureLimit(key, wakeWord !== undefined && woken() === undefined);
+      voiceStateStore.finishWakePhrase(owner, revision, speechStartUs);
       voiceStateStore.invalidateFormCapture(revision, speechStartUs);
       router.speechFinished(key);
       return c.json({ accepted });
     }
     if (phase === "preview" || phase === "focus") {
       // Command recognition and dictation must see the same custom-word corrections.
-      const preview = parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined;
+      let preview = parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined;
+      if (wakeWord !== undefined) {
+        const words = woken(preview);
+        // Claiming the field lets a countdown go that this phrase may still cancel.
+        if (words === undefined || router.awaitingCancel(key, words)) return c.json({ accepted: false });
+        if (preview !== undefined) preview = words || undefined;
+      }
       if (previewEnabled && preview !== undefined && call.input.commandPreview(key, preview)) {
         return c.json({ accepted: authorized() });
       }
@@ -1108,6 +1130,7 @@ export function registerVoiceUtteranceRoutes(
       return c.json({ accepted: claimed });
     }
     if (phase === "finish") {
+      voiceStateStore.finishWakePhrase(owner, revision, speechStartUs);
       voiceStateStore.invalidateFormCapture(revision, speechStartUs);
       router.speechFinished(key);
     } else {
@@ -1121,6 +1144,7 @@ export function registerVoiceUtteranceRoutes(
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });
       }
+      if (wakeWord !== undefined) return c.json({ accepted: true });
       const claimed = await router.probeDictationCapture(key, authorized, undefined, activityKey);
       if (!authorized()) return c.json({ accepted: false });
       if (claimed) c.header("x-voice-dictation", "1");
@@ -1226,6 +1250,25 @@ export function registerVoiceUtteranceRoutes(
     const classify = (revision: string | undefined) =>
       voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end,
         cutOff: c.req.header(VOICE_CUT_OFF_HEADER) === "1" }, receivedUtterance.id);
+    // What a finished automatic phrase did with the wake word, or undefined when it needs none. A phrase
+    // that waited here for a spoken reply or a call still needs the word, whatever the mode is now.
+    const wakeOutcome = (text: string, words: VoiceUtterance["words"]): (WakeOutcome & { words: VoiceUtterance["words"]; text: string }) | undefined => {
+      const word = voiceStateStore.wakeWordGate("finished");
+      if (word === undefined) return;
+      const opened = onsetUs !== undefined && voiceStateStore.hearWakeWord(word, owner, submitted, onsetUs) !== undefined;
+      const match = matchWakeWord(text, words, word);
+      if (match.kind === "heard") return { word, match: "heard", opened, text: match.text, words: match.words };
+      return { word, match: match.kind, opened, text, words, ...(match.kind === "near" && { after: match.text }) };
+    };
+    // The words a row for speech nobody received may keep: all of them from a held key, which never needs
+    // the wake word, and otherwise none without it.
+    const kept = (text: string): string | undefined => {
+      if (voiceStateStore.fromHeldKey(submitted)) return text;
+      const wake = wakeOutcome(text, []);
+      if (!wake) return text;
+      if (wake.match === "none" && !wake.opened) return;
+      return nothingAfterWakeWord(wake.text, wake.word) ? undefined : wake.text;
+    };
     let disposition = classify(submitted);
     if (disposition.kind === "held") {
       await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
@@ -1247,8 +1290,11 @@ export function registerVoiceUtteranceRoutes(
         console.warn(`[voice] declined a push-to-talk utterance stage=while-speaking local=${releaseUs !== undefined} revision=${logToken(submitted)}`);
         router.notSent(NOT_SENT_WHILE_SPEAKING, { id, time: capturedAt, text });
       } else {
-        router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
-          pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
+        const words = kept(text);
+        if (words !== undefined) {
+          router.heard.record({ id, time: capturedAt, text: words, outcome: "ignored", matchedName: null,
+            pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
+        }
       }
     }
     // An Always-on phrase the reply cut short, or one that ran past the handoff. Its words may be half a
@@ -1256,9 +1302,10 @@ export function registerVoiceUtteranceRoutes(
     if (disposition.kind === "cut-off") {
       voiceStateStore.invalidateFormCapture(submitted, Number(c.req.header(VOICE_FORM_ONSET_HEADER) ?? NaN) || onsetUs);
       const { id, capturedAt, text } = corrected();
-      if (!voiceStateStore.spokenBeforeListeningStopped(capturedAt) && !router.heard.has(id)) {
+      const words = kept(text);
+      if (words !== undefined && !voiceStateStore.spokenBeforeListeningStopped(capturedAt) && !router.heard.has(id)) {
         console.warn(`[voice] kept an Always-on phrase a spoken reply cut off revision=${logToken(submitted)}`);
-        router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
+        router.heard.record({ id, time: capturedAt, text: words, outcome: "ignored", matchedName: null,
           pauseMs: null, rule: "cut-off", detail: NOT_SENT_CUT_OFF });
       }
     }
@@ -1329,8 +1376,11 @@ export function registerVoiceUtteranceRoutes(
       if (call && physicalStart !== undefined && (release || voiceStateStore.state().mode === "listening")) {
         if (call.input.retired(physicalStart)) return c.json({ accepted: false });
         if (featureEnabled(VOICE_CONVERSATION_FLAG)) {
-          const utterance = corrected();
-          const command = call.input.command(captureKey, utterance.text, voiceStateStore.state().roster, call.identity);
+          const whole = corrected();
+          const wake = release ? undefined : wakeOutcome(whole.text, whole.words);
+          const utterance = wake ? { ...whole, text: wake.text, words: wake.words } : whole;
+          const command = wake && wake.match !== "heard" ? null
+            : call.input.command(captureKey, utterance.text, voiceStateStore.state().roster, call.identity);
           if (command || call.current) {
             const listener = voiceStateStore.conversationListener();
             if (router.heard.has(utterance.id)) return c.json({ accepted: false });
@@ -1383,12 +1433,15 @@ export function registerVoiceUtteranceRoutes(
       }
       // Final correction and command classification use the same roster, after the focus wait.
       const state = voiceStateStore.routingState();
-      const utterance = corrected(state);
+      const whole = corrected(state);
+      const wake = release ? undefined : wakeOutcome(whole.text, whole.words);
+      const utterance = wake ? { ...whole, text: wake.text, words: wake.words } : whole;
       const formOnset = c.req.header(VOICE_FORM_ONSET_HEADER);
       finalHasEditor = !!dictation;
       try {
         if (state.backend === utterance.backend &&
-            voiceStateStore.finishFormCapture(owner, submitted, onsetUs, utterance.id, utterance.text, release, formOnset)) {
+            voiceStateStore.finishFormCapture(owner, submitted, onsetUs, utterance.id, utterance.text, release, formOnset,
+              wake && (wake.match === "heard" ? "heard" : "none"))) {
           return c.json({ accepted: true });
         }
       } finally { finalHasEditor = false; }
@@ -1398,14 +1451,16 @@ export function registerVoiceUtteranceRoutes(
           (formOnset && router.formOwner.claimed(voiceStateStore.formCaptureId(owner, submitted, Number(formOnset)))))) {
         return c.json({ accepted: true });
       }
-      if (!heldBeforeRelease && onsetUs !== undefined) {
-        voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text: utterance.text, final: true });
+      if (!heldBeforeRelease && onsetUs !== undefined && (!wake || (wake.match === "heard" && utterance.text))) {
+        voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text: utterance.text, final: true }, { woken: true });
       }
       // A local hold is speech captured under a verified direct push-to-talk grant and released by its key.
       const localHold = heldBeforeRelease && releaseUs !== undefined;
       return c.json({ accepted: await router.accept(utterance, { heldBeforeRelease, localHold, startHostUs: startUs, speechStartHostUs: onsetUs,
-        captureKey, dictation: dictation ?? null, onCapacity: retryRelease }, state) });
+        captureKey, dictation: dictation ?? null, onCapacity: retryRelease,
+        ...(wake && { wake: { word: wake.word, match: wake.match, opened: wake.opened, after: wake.after } }) }, state) });
     } finally {
+      if (!release && onsetUs !== undefined) voiceStateStore.finishWakePhrase(owner, submitted, onsetUs);
       if (captureKey) router.speechFinished(captureKey);
       if (!retryingRelease) voiceStateStore.settlePendingRelease(release?.revision ?? submitted, hadPendingRelease);
       if (voiceStateStore.conversation?.current?.mode === "always-on") voiceStateStore.publish();

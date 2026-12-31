@@ -265,7 +265,7 @@ owned daemon stopped.
 
 ### Closing a source item on backlog delete
 
-`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` preview flag
+`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` flag
 with fake `gh` and `acli` fixtures (no real tracker traffic and no model tokens): flag-off
 immediate delete, live toggle on, local-only deletion with deduplication preserved, GitHub close
 with and without a reason across the Backlog editor and Sitrep, Jira live and unlisted
@@ -2495,6 +2495,12 @@ Use [`launchTestElectron`](../test/helpers/electron-playwright.ts) when passing 
 skips its usual mock Keychain setup for a supplied executable. The helper passes the mock
 switch at launch so tests can exercise Electron's `safeStorage` without opening the login
 Keychain. Use a disposable app profile and state home for each launch.
+
+Also launch through `launchTestElectron` when the fixture holds a socket open, such as the voice
+shell. Its `close()` quits from the event loop. Playwright's own `close()` quits through the
+inspector, which V8 can run in the middle of a socket read. The teardown then destroys that socket
+and Node throws `ERR_OUT_OF_RANGE` with a positive "err" value. Give a direct `evaluate` that tears
+down sockets the same `setImmediate` turn.
 
 ## What this layer still cannot see
 

@@ -49,11 +49,13 @@ import {
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   newPipelineCallerCredential,
+  submitWorkTools,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
 } from "../mission-mcp.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { EDITABLE_INTENT_FLAG_ID, REMOTE_CONTROL_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { sessionSubmitsWork } from "../workflow-engines/submits-work.ts";
 import { remoteControlNameForSession, remoteControlSessionName, REMOTE_CONTROL_SDK_MISSING, REMOTE_CONTROL_TIMEOUT_MESSAGE } from "@shared/remote-control.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
@@ -2452,9 +2454,13 @@ export class SdkSupervisor {
     const task = row.taskId ? this.registry.getTask(row.taskId) : null;
     // The owning task decides, like the work unit: launch provenance does not track reassignment.
     const owner = this.restoreOwnerTask(row, ownerTaskId) ?? task;
-    const preapprovedMissionTools = owner
-      ? [...intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)), ...guidanceSetupLaunchTools(owner.id)]
-      : [];
+    // For a system resident these are replaced by its own tools below (`preapprovedMissionToolsFor`).
+    const preapprovedMissionTools = [
+      ...(owner
+        ? [...intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)), ...guidanceSetupLaunchTools(owner.id)]
+        : []),
+      ...(row.agent ? submitWorkTools(row.agent, sessionSubmitsWork(owner?.workflowId)) : []),
+    ];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);

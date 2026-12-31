@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   FOCUSED_INBOX_FLAG_ID,
+  INBOX_SETTINGS_HUB_FLAG_ID,
   REPLY_BRIEFS_FLAG_ID,
   GEMINI_INTEGRATION_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
@@ -477,7 +478,7 @@ test("harness replyProvider verifies original provider/account provenance, rejec
 });
 
 test("durable activation epoch increments on re-enable so pre-opt-out rows never join a later epoch", (t) => {
-  withFlags(t, { [FOCUSED_INBOX_FLAG_ID]: true });
+  withFlags(t, { [FOCUSED_INBOX_FLAG_ID]: true, [REPLY_BRIEFS_FLAG_ID]: false });
   openDb().exec("DELETE FROM inbox_summary_state;");
 
   const s1 = syncSummaryActivationState(T0);
@@ -1375,6 +1376,8 @@ test("ReplyGroupCard, InboxSettingsPanel, and LlmSettingsPanel render AI summary
     overrides: {
       [FOCUSED_INBOX_FLAG_ID]: true,
       [INBOX_TITLE_BAR_FLAG_ID]: true,
+      [INBOX_SETTINGS_HUB_FLAG_ID]: false,
+      [REPLY_BRIEFS_FLAG_ID]: false,
       [GEMINI_INTEGRATION_FLAG_ID]: false,
     },
   };

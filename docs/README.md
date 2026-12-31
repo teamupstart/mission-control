@@ -15,7 +15,7 @@ Mission Control's product reference is organized by feature below.
 - [Task shaping](task-shaping.md): shapers that supply context for a task, registered and dry-run through the API, behind the `task-shaping` preview.
 - [Voice addressing](voice.md) covers spoken names, preview settings, routing a text capture to the operator queue, cancelling a pending message, and the in-memory Recently heard list.
 - [Work units](work-units.md): one id shared by a plan task and its phase tasks.
-- [Work streams](work-streams.md): named, colour-coded cross-repository groups of tasks and sessions, behind the `work-streams` preview.
+- [Work streams](work-streams.md): named, colour-coded cross-repository groups of tasks and sessions, on by default behind the `work-streams` flag.
 - [Recurring missions](recurring-missions.md)
 - [Multi-agent ensembles](ensembles.md)
 - [Residents](residents.md): long-running agents launched from resident profiles.
@@ -27,6 +27,7 @@ Mission Control's product reference is organized by feature below.
 - [Outcome ledger](outcome-ledger.md): one recorded learning outcome per finished task, its read-only routes and the contract headless mode reads, behind the `outcome-ledger` preview.
 - [The Library and the Line](library-and-line.md)
 - [Workflows, Personas, and session actions](workflows.md)
+- [Workflows V2](workflows-v2.md): the new, simpler workflow engine, behind the opt-in `workflows-v2` preview.
 - [Models, and per task kind dispatch defaults](models.md)
 - [Foreman](foreman.md)
 - [Work queues and backlog autopilot](work-queues.md)

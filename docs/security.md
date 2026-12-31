@@ -656,7 +656,7 @@ delegated sessions from approving a change, not arbitrary shell code running as 
 
 ## Workflow library authoring approvals
 
-A session that edits the workflow library through the `workflow_library` MCP tool (preview
+A session that edits the workflow library through the `workflow_library` MCP tool (default-on
 flag **Workflow authoring through MCP**) writes a draft, a new Persona or a custom Session
 Action directly. Four writes reach live consumers, so the tool only asks for them:
 
@@ -978,8 +978,8 @@ query parameter, alone or as a flag's value (for curl also attached to `-x`). Ar
 `env` instead.
 Any argument, a positional one included, that holds a well-known credential's shape is refused as
 well: a GitHub, AWS, Slack, Google, GitLab, npm, Anthropic or OpenAI token, a JWT, or a private
-key header. The shapes live in `src/shared/secret-shapes.ts`, which the Inspector's outbound
-scrubber reads too. A bare value that matches no known shape cannot be told apart from
+key header. The shapes live in `src/shared/secret-shapes.ts`, which the shared
+[credential redaction](#credential-redaction) module reads too. A bare value that matches no known shape cannot be told apart from
 configuration, such as a repository name, so it stays the operator's to name in `env`.
 Arguments that only say where a credential lives, such as `--token-file`, are allowed. A
 definition that breaks these rules is
@@ -1235,3 +1235,99 @@ The worker can inspect eligible committed, staged, unstaged and nonignored untra
 New captures keep HEAD and the comparison base and omit historical file payloads. The daemon retains the query outcome, sizes and approved citation ranges.
 File bodies and provider-selected excerpts are excluded from the audit.
 [Repository review workloads](repository-review-workloads.md)
+
+## Credential redaction
+
+Outbound text, provider errors, auth diagnostics, and streamed assistant transcripts share one
+server redaction module (`src/server/util/scrub-secrets.ts`) backed by `@secretlint/core`
+(`src/server/util/secretlint-engine.ts`) and the browser-safe token shapes in
+`src/shared/secret-shapes.ts`.
+
+### Ownership boundaries
+
+- **`src/shared/secret-shapes.ts` (`SECRET_TOKEN_SHAPES`)** owns the browser-safe core token
+  families that must run in `src/shared/` (task shaping and client-safe checks) and match
+  synthetic or truncated forms without production-only checksum or allowlist rejections: GitHub
+  (`ghp_`, `github_pat_`, etc.), Anthropic (`sk-ant-`), OpenAI (`sk-`, `sk-proj-`), AWS IAM IDs
+  (`AKIA`, `ASIA`, `AROA`, `AIDA`, etc.), Google (`AIza`, `ya29.`), Slack (`xox[abposr]-`),
+  GitLab (`glpat-`), npm (`npm_`), and linear-time JWTs.
+- **`src/server/util/secretlint-engine.ts` (`@secretlint/core`)** owns the 29 active third-party
+  vendor scanners outside `SECRET_TOKEN_SHAPES` (including Stripe, Shopify, SendGrid, Linear,
+  Groq, Grafana, Supabase, Databricks, Amazon Bedrock `ABSK`/`bedrock-api-key-`, Slack webhooks
+  and `xapp-`/`xoxe-`, Docker, Figma, Tailscale, Doppler, Sentry, Telegram, and Vercel). It
+  runs synchronously in-process through `@secretlint/core`'s `getKeywordScanPlan()` and
+  `createKeywordScanner()`, and `test/shared-credential-redaction.test.ts` pins its output
+  against `@secretlint/core`'s `lintSource()` for the exact same `SECRETLINT_CONFIG`.
+- **`src/server/util/scrub-secrets.ts`** owns one shared credential-key vocabulary, linear-time
+  rules for HTTP `Basic <base64>` (RFC 7617 UTF-8 decode check), `Bearer <token>`,
+  `Authorization` and `X-Amz-*` headers, generic quoted and unquoted credential assignments,
+  URL userinfo credentials (`scheme://user:pass@host`, `redis://:pass@host`,
+  `https://token@host`, stripping credentials while preserving the host), PEM private-key blocks,
+  and the shared line-split streaming redactor (`createStreamingRedactor`).
+
+### Policy selection per call site
+
+- **`scrubSecrets(text)` (safe default, `DIAGNOSTIC_REDACTION_POLICY`)** redacts every
+  non-literal credential assignment and `Authorization` header value. All runtime diagnostic,
+  auth, provider-error, and default-deny export call sites use this default: Pi
+  (`src/server/harness/pi/sdk-errors.ts`), Gemini (`src/server/harness/gemini/auth-diagnosis.ts`,
+  which also strips Gemini `[?&]key=` query parameters), Claude auth
+  (`src/server/harness/claude/auth-diagnosis.ts`), LLM provider failures
+  (`src/server/llm/provider-failure.ts`), workflow context/stage diagnostics, task-source
+  diagnostics, Git stderr warnings, Inspector failure reasons, and guidance evidence collection.
+- **`scrubCodeSecrets(text)` (explicit opt-in, `CODE_REDACTION_POLICY`)** is reserved for
+  code-review prose, patches, and repository source snippets where discussing auth code must
+  remain readable (GitHub Inspector `src/server/inspector/verdict.ts` and PR thread replies,
+  Local Inspector diffs/evidence/prompts, and persona repository text scrubbing). It preserves
+  TypeScript primitive types, short symbolic identifiers, function calls, and pure-alpha property
+  chains on spaced assignments (`apiKey: string`, `password: userInput,`,
+  `const authToken = readToken();`, `const apiKey = process.env.API_KEY;`) while still redacting
+  known token prefixes, quoted values, `=`-tight assignments, URL credentials, headers, and PEM
+  blocks.
+
+### Streaming redaction and Factory-retained behavior
+
+`createStreamingRedactor(streamPolicy)` buffers incoming deltas by `\n`, scans each finalized
+line once and caches it, holds back the trailing incomplete word of the active line
+(`holdLastWord`) while `final` is false, and owns the single streaming PEM state machine
+(`"collapse"` or `{ suppressWith }`).
+
+Factory (`src/server/factory-droid/evidence.ts`) injects its own `StreamRedactionPolicy` into
+`createStreamingRedactor` and keeps Factory-specific handling in Factory:
+
+- Stripping control and bidirectional formatting bytes (`stripControlChars`) before buffering.
+- Dropping any line that echoes the live Factory key or its 8-character prefix
+  (`echoesFactoryKey`).
+- Whole-line redaction on `CREDENTIAL_ASSIGNMENT_PREFIX` (shared key vocabulary) and trailing
+  mid-stream `Bearer ` / `Basic ` schemes (`PARTIAL_SCHEME_TAIL`) so a line masked while partial
+  is never revealed once final.
+- Whole-turn suppression (`[Factory output redacted]`) when a PEM header appears and
+  `MAX_BLOCK_CHARS` block clipping.
+
+### Secretlint spike findings (`@secretlint/core@15.5.0`, measured 2026-12-29)
+
+Evaluated for GitHub issue #2450 against `@secretlint/core@15.5.0`:
+
+- **In-process streaming:** `lintSource()` is asynchronous (`Promise`), while every Mission
+  Control redaction boundary (`scrubSecrets`, `PiSdkError`, `ProviderFailure`,
+  `FactoryEvidence.project`) is synchronous. `getKeywordScanPlan()` and `createKeywordScanner()`
+  are synchronous with `scansInParts: true`, letting `createStreamingRedactor` pre-filter each
+  line in-process without rescanning earlier finalized lines.
+- **Dependency and bundle weight:** `@secretlint/core@15.5.0` bundles the official built-in
+  rules with 6 direct dependencies (`@textlint/regexp-string-matcher`, `debug`, `picomatch`,
+  `structured-source`, `@secretlint/profiler`, `@secretlint/types`), occupying 1.71 MB on disk
+  in `node_modules/@secretlint/core`. Bundling `src/server/util/scrub-secrets.ts` with `esbuild`
+  produces 310.4 KB unminified / 142.2 KB minified ESM.
+- **Observed behavior differences vs raw `recommendedRules`:**
+  - Raw `recommendedRules` reported 0 matches on HTTP `Basic <base64>` headers, `Bearer <token>`,
+    generic quoted `"token"`/`"authToken"`, `password=`, empty-user URLs (`redis://:pass@host`),
+    synthetic GitHub PATs, AWS example keys (`AKIAIOSFODNN7EXAMPLE`), Google `AIza`, JWTs, and
+    short or unclosed PEM blocks. The shared rules in `scrub-secrets.ts` and `secret-shapes.ts`
+    cover all of those families consistently across harnesses.
+  - Nine of 38 built-in rules are intentionally excluded from `SECRETLINT_CONFIG`:
+    `filter-comments` (untrusted output must not suppress redaction via `secretlint-disable`),
+    `gcp` (filesystem `create()` rule for `.p12`/`.json` files), `basicauth` and
+    `database-connection-string` (mask entire URLs including hostnames and skip `.test` and
+    `.internal`), `privatekey` (requires at least 100 base64 characters with ASN.1/OpenSSH magic
+    bytes and a closing `END` line), and `github`, `anthropic`, `openai`, `npm` (wholly owned by
+    `SECRET_TOKEN_SHAPES` so prefixes have a single owner and are not scanned twice).

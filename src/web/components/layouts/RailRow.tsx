@@ -12,6 +12,7 @@ import { AwaitingRailMark } from "../SessionAwaiting.tsx";
 import {
   AgentDot,
   WorkflowActionWait,
+  WorkflowBoundWait,
   InspectorRailMark,
   PrRailMark,
   ScheduleOriginRailMark,
@@ -21,7 +22,7 @@ import {
   TaskPipelineRunRailMark,
   PipelineCommissionRailMark,
 } from "../session-bits.tsx";
-import type { WorkflowRunSummary } from "@shared/workflow.ts";
+import type { WorkflowBindingSummary, WorkflowRunSummary } from "@shared/workflow.ts";
 import { ShapingRailMark } from "../ShapingChip.tsx";
 import type { EnsembleSummary } from "@shared/ensemble.ts";
 import type { PipelineCommission, PipelineRun, PipelineRunLink } from "@shared/pipeline.ts";
@@ -52,6 +53,7 @@ export function RailRow({
   registerEl,
   workflowRun = null,
   workflowRuns = null,
+  workflowBinding = null,
   onOpenWorkflowRun,
   onOpenSchedule,
   scheduleNameById,
@@ -91,6 +93,8 @@ export function RailRow({
   workflowRun?: WorkflowRunSummary | null;
   /** Every review this conversation carries; the rail's one glyph still marks the newest. */
   workflowRuns?: readonly WorkflowRunSummary[] | null;
+  /** The workflow this session is armed with, for what it waits for. */
+  workflowBinding?: WorkflowBindingSummary | null;
   onOpenWorkflowRun?: (runId: string) => void;
   /** Open Recurring Missions from a scheduled task's rail glyph. */
   onOpenSchedule?: (scheduleId: string, occurrenceId?: string, scheduledFor?: number) => void;
@@ -187,6 +191,7 @@ export function RailRow({
   const firstFact = stall && stalledFactRows(session, stall)[0];
   const descriptionId = useId();
   const actionWaitId = useId();
+  const boundWaitId = useId();
   const actionWaitRuns = (workflowRuns ?? (workflowRun ? [workflowRun] : []))
     .filter(run => run.status === "waiting_for_action" && run.actionWait);
 
@@ -201,7 +206,7 @@ export function RailRow({
         style={residentMark ? residentAccentStyle(residentMark.colorId) : undefined}
         aria-current={selected}
         aria-label={cardName}
-        aria-describedby={[descriptionId, ...actionWaitRuns.map(run => `${actionWaitId}-${run.id}`)].join(" ")}
+        aria-describedby={[descriptionId, ...actionWaitRuns.map(run => `${actionWaitId}-${run.id}`), ...(workflowBinding?.waiting ? [boundWaitId] : [])].join(" ")}
         /* The keycap this row prints is `aria-hidden`, as every keycap in this app is, so
            the chord is announced here instead - on the control it actually drives, which for
            the rail is the row itself rather than a button stretched over a card. */
@@ -302,6 +307,7 @@ export function RailRow({
           </span>
         </span>
         <WorkflowActionWait runs={actionWaitRuns} idPrefix={actionWaitId} />
+        <WorkflowBoundWait binding={workflowBinding} id={boundWaitId} />
       </button>
       <span id={descriptionId} className="tt-desc">{description}</span>
     </>

@@ -68,6 +68,8 @@ import { realpathSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { stateDir } from "@shared/harness-runtime.mjs";
 import { canRenameTerminal } from "./terminal/registry.ts";
+import { isWorkflowRunCard } from "@shared/workflow-v2/cards.ts";
+import { workflowListed } from "@shared/workflow-v2/doors.ts";
 import { WORKFLOW_STEERING_LIMITS, type WorkflowEngine, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { PERMISSION_MODES, SESSION_AWAITING_LIMITS } from "@shared/types.ts";
 import { currentShaping, type TaskShaping } from "@shared/shaping.ts";
@@ -475,6 +477,7 @@ import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
 import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
 import { bindSessionBundleSighting } from "./skills/session-bundle.ts";
 import { takeTerminalLaunchWorkUnit, type TerminalLaunchWorkUnit } from "./terminal-launch-work-units.ts";
+import { typedByWorkflowV2 } from "./workflows-v2/store.ts";
 import { claimReviewDeliveryEcho, expireReviewDeliveryEchoes, pruneReviewDeliveries } from "./review-deliveries.ts";
 
 /**
@@ -898,6 +901,11 @@ const OVERLAY_TTL_MS = 30 * 60 * 1000;
  * allowed to take over so an idle card doesn't freeze on a stale exact figure.
  */
 const STATUSLINE_TTL_MS = 3 * 60 * 1000;
+
+/** The workflows the dashboard lists, by id. */
+function listedWorkflows(workflows: readonly WorkflowSummary[]): Map<string, WorkflowSummary> {
+  return new Map(workflows.filter(workflowListed).map((workflow) => [workflow.id, workflow]));
+}
 
 /**
  * Passive effort revisions are source-specific. Codex supplies ISO timestamps, which
@@ -3371,6 +3379,17 @@ export class Registry extends EventEmitter {
     return () => this.off("driver_turn_done", fn);
   }
 
+  /** The operator stopped a session's running turn. Whatever it ends with is no failure of its own. */
+  noteTurnStopped(sessionId: string): void {
+    this.emit("turn_stopped", sessionId);
+  }
+
+  /** Listeners must not throw. */
+  onTurnStopped(fn: (sessionId: string) => void): () => void {
+    this.on("turn_stopped", fn);
+    return () => this.off("turn_stopped", fn);
+  }
+
   /** Internal Inspector-to-workflow wakeup. This is deliberately not browser SSE. */
   onInspectionUpdated(fn: (e: InspectionUpdated) => void): () => void {
     this.on("inspection_updated", fn);
@@ -3539,7 +3558,7 @@ export class Registry extends EventEmitter {
     const personas = new Map(catalogs.personas.map((row) => [row.id, row]));
     const sessionActions = new Map(catalogs.sessionActions.map((row) => [row.id, row]));
     const workflowCommands = new Map(catalogs.workflowCommands.map((row) => [row.slot, row]));
-    const workflows = new Map(catalogs.workflows.map((row) => [row.id, row]));
+    const workflows = listedWorkflows(catalogs.workflows);
     this.personas = personas;
     this.sessionActions = sessionActions;
     this.workflowCommands = workflowCommands;
@@ -3609,10 +3628,11 @@ export class Registry extends EventEmitter {
   // ---- workflow definition catalog ----
 
   initializeWorkflows(workflows: WorkflowSummary[]): void {
-    this.workflowSummaries = new Map(workflows.map((workflow) => [workflow.id, workflow]));
+    this.workflowSummaries = listedWorkflows(workflows);
   }
 
   upsertWorkflow(workflow: WorkflowSummary): void {
+    if (!workflowListed(workflow)) return this.removeWorkflow(workflow.id);
     this.workflowSummaries.set(workflow.id, workflow);
     this.emitEvent({ type: "workflow_upsert", workflow });
   }
@@ -9809,7 +9829,7 @@ export class Registry extends EventEmitter {
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is
     // left to its own deadline.
-    if (review.kind === "input" && review.sessionId) {
+    if (review.kind === "input" && review.sessionId && !isWorkflowRunCard(review)) {
       try {
         this.clearAwaiting(review.sessionId, "input");
       } catch (err) {
@@ -12481,7 +12501,7 @@ export class Registry extends EventEmitter {
         error: `This session's task is already ${task.status}, so there is nothing left to wait for.`,
       };
     }
-    if (this.pendingReviews(s.id).some((r) => r.kind === "input")) {
+    if (this.pendingReviews(s.id).some((r) => r.kind === "input" && !isWorkflowRunCard(r))) {
       return {
         ok: false,
         status: 409,
@@ -12970,7 +12990,9 @@ export class Registry extends EventEmitter {
     const reviewEcho = claimReviewDeliveryEcho(noteKey, submittedText === null ? [prompt] : [submittedText, prompt], now,
       () => { this.captureAcceptedPrompt(s.id, prompt, noteKey); });
     const daemonEcho = this.isDaemonAuthoredPrompt(s, spec, evt, prompt);
-    if (reviewEcho || daemonEcho) return;
+    const workflowV2Echo = typedByWorkflowV2(noteKey,
+      (submittedText === null ? [prompt] : [submittedText, prompt]).map(injectionFingerprint));
+    if (reviewEcho || daemonEcho || workflowV2Echo) return;
     const claim = this.claimHumanFollowUpEcho(s, spec, evt, prompt, now);
     if (claim.kind === "skip") return;
     // A prompt the operator typed through Remote Control reaches this hook too. Its Remote Control

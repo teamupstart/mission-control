@@ -151,7 +151,7 @@ import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type L
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { EDITABLE_INTENT_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, HEADLESS_MODE_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -377,6 +377,8 @@ export class Dispatcher {
       repoSetupRecheck?: typeof repoSetupLaunchRecheck;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
+      /** What the task's workflow tells its session about `submit_work`, or null when it isn't used. */
+      submitWorkText?: (task: Pick<Task, "workflowId">) => string | null;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *
@@ -689,6 +691,7 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
+      const submitWork = this.deps.submitWorkText?.(task) ?? null;
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
@@ -697,6 +700,7 @@ export class Dispatcher {
         withOperatorInputTools(
           withGuidanceSetupTools(kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent), task.id),
           capabilitiesFor(task.agent).missionTools?.mechanism,
+          submitWork !== null || featureEnabled(WORKFLOWS_V2_FLAG_ID),
         ),
         task.kind === "resident" && isSystemResidentTask(task.id),
       );
@@ -989,11 +993,12 @@ export class Dispatcher {
         : null;
       const contractTurnOne = (standingBlock: string) =>
         claimNote +
-        withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
+        withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock, submitWork !== null), {
           planSkills: planSkills?.ok ? planSkills.commands : null,
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           repoSetupFirstStep: repoSetup?.firstStepBlock ?? null,
           workflowEvidence,
+          submitWork,
           planDiscovery,
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
@@ -2604,10 +2609,11 @@ export class Dispatcher {
       // The intent tools a judged task's launch pre-approves while the preview is on, as the
       // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
       // Decided with the requirement this launch already carries, so they cannot disagree.
-      // A setup task also pre-approves its guidance setup tools, decided with the same requirement.
+      // A setup task also pre-approves its guidance setup tools, decided with the same requirement,
+      // and so is `submit_work`: a session that hands in its work must not wait for a permission.
       preapprovedMissionTools: [
         ...intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
-        ...(missionMcp?.tools ?? []).filter((tool) => guidanceSetupLaunchTools(task.id).includes(tool)),
+        ...(missionMcp?.tools ?? []).filter((tool) => tool === "submit_work" || guidanceSetupLaunchTools(task.id).includes(tool)),
       ],
       residentMcp,
       extraDirs,
@@ -4141,8 +4147,8 @@ async function teardownOneWorktree(
  * The repo manifest (`taskRepoManifest`) prepended to a multi-repo task's intent, or the
  * intent unchanged.
  */
-export function intentWithRepoManifest(task: Task, standingBlock = ""): string {
-  const manifest = taskRepoManifest(task);
+export function intentWithRepoManifest(task: Task, standingBlock = "", publishesWhenAsked = false): string {
+  const manifest = taskRepoManifest(task, publishesWhenAsked);
   // Manifest, then standing instructions, then the intent - all three, in that order. The
   // manifest names the checkouts these rules are ABOUT, so putting the instructions above it
   // would invert the reason they are next to each other; putting them below the intent would

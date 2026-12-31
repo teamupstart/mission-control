@@ -183,6 +183,7 @@ import { WorkflowCommandManager } from "./workflows/commands.ts";
 import { WorkflowManager } from "./workflows/manager.ts";
 import { LocalPlanPublication } from "./plans/publication.ts";
 import { V1WorkflowEngineAdapter, WorkflowEngineRouter } from "./workflow-engines/index.ts";
+import { WorkflowsV2 } from "./workflows-v2/port.ts";
 import { connectCatalogEffects } from "./workflows/catalog-effects.ts";
 import { EnsembleManager } from "./ensembles/manager.ts";
 import { TaskManagerGateway } from "./ensembles/member-launch.ts";
@@ -810,6 +811,7 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
 // and Ensemble asks Workflow to bind/submit the finalized winner, without either importing the
 // other's store. The guard hands back only a reason string or null.
 let ensembles: EnsembleManager;
+const injectWorkflowPrompt = runtimePromptInjector(sdkSessions, (sessionId, boundaryAt) => pendingTurns.retainTerminalSubmission(sessionId, boundaryAt));
 const workflows = new WorkflowManager(registry, personas.store, {
   // The hidden recovery note rides the composer's outbox; the question it prompts is withdrawn
   // through the review manager once the run moves on (`workflow-session-recovery`).
@@ -832,7 +834,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
     checkRuntime.unresolvedLeaseForNode(submissionId, nodeId),
   checkCleanupAttention: (submissionId, nodeId) =>
     checkRuntime.cleanupAttentionForNode(submissionId, nodeId),
-  inject: runtimePromptInjector(sdkSessions, (sessionId, boundaryAt) => pendingTurns.retainTerminalSubmission(sessionId, boundaryAt)),
+  inject: injectWorkflowPrompt,
   // A recheck of a closed-PR block asks GitHub again, because the Inspector sweep never reads
   // a row it retired as closed.
   reobservePullRequest: (prKey) => reobserveInspectorPr(registry, prKey),
@@ -849,11 +851,16 @@ const workflows = new WorkflowManager(registry, personas.store, {
   canBindSessionToWorkflow: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
   externalBindingEligibility: ({ sessionId }) => ensembles.canBindSessionToWorkflow(sessionId),
 });
-const workflowRouter = new WorkflowEngineRouter(
-  new V1WorkflowEngineAdapter(workflows),
-  null,
-  registry,
-);
+const workflowsV1 = new V1WorkflowEngineAdapter(workflows);
+const workflowsV2 = new WorkflowsV2({
+  registry, reviews, workflows: personas.store, schedule: reviewScheduler, inject: injectWorkflowPrompt,
+  // The same limit V1's Commands follow, so the two engines together run no more than you allow.
+  scheduleCommand: checkScheduler, commands: workflowCommands,
+  canBindSession: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
+  afterWorkSkills,
+  followCi: () => getForemanConfig().trackCiFailures,
+});
+const workflowRouter = new WorkflowEngineRouter(workflowsV1, workflowsV2, registry);
 // Every Persona and Session Action write, through any surface, refreshes workflow summaries.
 connectCatalogEffects(workflows, personas, sessionActions);
 // The selected workflow's own graph decides this, and the task's KIND does not. Any kind can
@@ -865,6 +872,7 @@ connectCatalogEffects(workflows, personas, sessionActions);
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflowRouter.facts(task.workflowId)?.acceptsEvidence)
 );
+tasks.registerSubmitWorkText((task) => task.workflowId ? workflowRouter.launchInstructions(task.workflowId) : null);
 tasks.registerWorkflowNames((workflowId) => workflowRouter.facts(workflowId)?.name ?? null);
 tasks.registerWorkflowPromptOwnership((prompt) => workflowRouter.ownsLastPrompt(prompt));
 tasks.registerLocalPlanStore((target) => workflowRouter.localPlanStore(target));
@@ -1444,6 +1452,7 @@ const app = buildApp({
   away,
   personas,
   workflowRouter,
+  workflowsV2,
   workflows,
   localPlanPublication,
   schedules,

@@ -201,7 +201,12 @@ export const claudeRunner: LlmRunner = {
       images: opts.images,
       ...(opts.isolated ? { isolated: true } : {}),
       ...(grant
-        ? { tools: grant.tools.join(","), cwd: grant.cwd, settings: claudeGrantSettings(grant) }
+        ? {
+          tools: grant.tools.join(","),
+          cwd: grant.cwd,
+          ...(grant.additionalDirs?.length ? { additionalDirs: grant.additionalDirs } : {}),
+          settings: claudeGrantSettings(grant),
+        }
         : {}),
     });
     // Read for accounting BEFORE the envelope is discarded below - the usage lives in the

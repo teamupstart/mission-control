@@ -162,7 +162,7 @@ import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
 import { draftProposedIntent, intentDraftFallback } from "./intent-draft.ts";
-import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { unstartedAdmitsChat, type WorkflowUnstartedView } from "@shared/workflow-unstarted.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { IntentMismatchTrigger } from "@shared/intent.ts";
@@ -582,6 +582,7 @@ async function main(): Promise<void> {
     const previews: PassPreviews = {
       editableIntent: flags !== null && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, flags),
       workflowAutoSubmit: flags !== null && resolveFeatureFlag(WORKFLOW_AUTO_SUBMIT_FLAG_ID, flags),
+      workflowsV2: flags !== null && resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, flags),
     };
 
     let targets: Session[] = [];
@@ -1424,6 +1425,8 @@ export interface PassPreviews {
    * due-time submit. Absent is off.
    */
   workflowAutoSubmit?: boolean;
+  /** The `workflows-v2` preview: a session can have a workflow that it submits its own work to. */
+  workflowsV2?: boolean;
 }
 
 /** Every preview off: today's behaviour, for a caller that read no flags. */
@@ -2250,6 +2253,21 @@ export async function automaticBindingFor(
 }
 
 /**
+ * Whether a V2 workflow owns this session. Its session submits the work itself, so Foreman neither
+ * judges nor ships it. With the preview off, or after a failed read, the answer is no: the daemon
+ * still answers a claim on that session with `already_claimed`, which ships nothing.
+ */
+export async function workflowSubmitsFor(
+  client: Pick<ForemanClient, "planPublicationContext">,
+  session: Pick<Session, "id">,
+  previews: Pick<PassPreviews, "workflowsV2">,
+): Promise<boolean> {
+  if (!previews.workflowsV2) return false;
+  const context = await client.planPublicationContext(session.id).catch(() => null);
+  return context?.owner === "workflow" && context.engine === "v2";
+}
+
+/**
  * Whether this session's active binding is a Foreman Complete one that a review-artifact retire
  * would leave waiting (`PromptedCompletionDecision.bindingPending`), for any task kind. Null when
  * the ownership read failed. A paused or orphaned binding answers false: it starts nothing either
@@ -2426,10 +2444,10 @@ async function processTarget(
   const intent = goalRead?.goal ?? null;
   const actions = queueActions(client, cfg, resolvedSessionIntent(intent));
   // Only the drained-queue wrap-up reads the binding, so only a drained queue pays for it.
-  const bindingAnswer: AutomaticBindingAnswer = queueDrained(queue.items) && queue.wrapupAskedAt === null
-    ? await automaticBindingFor(client, fresh)
-    : { bound: false };
+  const wrapsUp = queueDrained(queue.items) && queue.wrapupAskedAt === null;
+  const bindingAnswer: AutomaticBindingAnswer = wrapsUp ? await automaticBindingFor(client, fresh) : { bound: false };
   const automaticBinding = boundAnswer(bindingAnswer);
+  const workflowSubmits = wrapsUp && await workflowSubmitsFor(client, fresh, previews);
 
   const action = decideQueueTick({
     session: fresh,
@@ -2440,6 +2458,7 @@ async function processTarget(
     mayActLive: foremanMayActLive(cfg, fresh.cwd, fresh.repoRoot),
     now: Date.now(),
     automaticBinding,
+    workflowSubmits,
   });
 
   if (action.kind === "triage") {
@@ -2692,6 +2711,9 @@ export async function completedWorkflowPrFor(
   if (typeof client.workflowRuns !== "function") return false;
   const runs = await client.workflowRuns(noteKeyOf(session)).catch(() => null);
   if (!runs || activeWorkflowOwnsSession(runs)) return false;
+  // A V2 run covers every repository of its task, and one that has finished leaves later work alone.
+  // The pull requests above are the ones it asked for.
+  if (runs.some((run) => run.engine === "v2" && run.status === "completed" && run.bindingState !== "archived")) return true;
   const completed = runs.filter((run) => run.status === "completed" && run.bindingState === "active" && Boolean(run.publishedPrKey));
   if (completed.length === 0) return false;
   const matchesPr = (run: (typeof completed)[number], prUrl: string | null | undefined): boolean => {
@@ -2802,6 +2824,7 @@ export async function processPromptedWrapup(
   if (bindingHold !== null) return false;
   const automaticBinding = boundAnswer(bindingAnswer);
   const completedWorkflowPr = await completedWorkflowPrFor(client, session);
+  const workflowSubmits = await workflowSubmitsFor(client, session, previews);
 
   const candidate = decidePromptedWrapup({
     session,
@@ -2812,6 +2835,7 @@ export async function processPromptedWrapup(
     now: Date.now(),
     automaticBinding,
     completedWorkflowPr,
+    workflowSubmits,
   });
   notePromptedHold(session, live, candidate);
   if (candidate.kind === "skip") return false;

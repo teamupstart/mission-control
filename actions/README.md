@@ -28,7 +28,8 @@ must observe before the stages below it run. Those two are contracts the daemon 
 rather than prose, so they live in a table keyed by slug in
 `src/server/workflows/builtin-session-actions.ts`, not in this Markdown. A typo in
 frontmatter would otherwise ship an action that never sends or completes under the wrong
-proof.
+proof. The same table marks an action only one workflow engine can run, as `gather-evidence.md` is
+for [Workflows V2](../docs/workflows-v2.md).
 
 ## Editable built-ins
 

@@ -65,7 +65,7 @@ test("the shipped Inbox card shows for an upgraded operator, follows the inbox-t
   // Its shortcut opens Settings > Inbox and retires the card.
   await shortcut.click();
   await expect(dashboard).toHaveURL(/#\/settings\/inbox$/);
-  await expect(dashboard.getByRole("region", { name: "Inbox", exact: true })).toBeVisible();
+  await expect(dashboard.getByRole("region", { name: "Inbox sections" })).toBeVisible();
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   await dashboard.reload();
   await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();

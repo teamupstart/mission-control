@@ -5,6 +5,7 @@ import type {
   WorkflowBinding,
   WorkflowCommandView,
   WorkflowRun,
+  WorkflowVersion,
 } from "@shared/workflow.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
@@ -16,12 +17,21 @@ import { workflowLog } from "./log.ts";
 
 export type WorkflowCommandMutation = WorkflowCommandStoreWrite;
 
+/** What configuring a Command reads and writes about the run that asks. Both engines have one. */
+export interface CommandRunLedger {
+  getWorkflowVersionById(versionId: string): Pick<WorkflowVersion, "graph"> | null;
+  listAttemptsForRun(runId: string): ReadonlyArray<{ nodeId: string; state: string }>;
+  listEvents(runId: string): ReadonlyArray<{ kind: string; payload: unknown }>;
+  appendEvent(runId: string, kind: string, payload: unknown, now: number): unknown;
+  forgiveCheckRuns(runId: string, slot: string, command: readonly string[]): { forgiven: number; restored: number };
+}
+
 /** What a session asked to configure, after the route established it owns `run`. */
 export interface ConfigureRepositoryCommandInput {
   /** The store that holds `run`: its attempts, budget reservations and event ledger. */
-  runs: WorkflowStore;
-  run: WorkflowRun;
-  binding: WorkflowBinding;
+  runs: CommandRunLedger;
+  run: Pick<WorkflowRun, "id" | "status" | "workflowVersionId" | "startedAt">;
+  binding: Pick<WorkflowBinding, "sessionRepoRoot">;
   slot: string;
   command: readonly string[];
   sessionId: string;

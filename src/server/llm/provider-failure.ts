@@ -138,7 +138,7 @@ export class ProviderFailure extends Error {
     resetAt?: number | null,
     telemetry?: ProviderFailureTelemetry,
   ) {
-    const normalized = scrubSecrets(message.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim();
+    const normalized = scrubSecrets(message).replace(/\s+/g, " ").trim();
     const bounded = normalized.slice(0, 300) || "Provider returned an error";
     super(bounded);
     this.name = "ProviderFailure";

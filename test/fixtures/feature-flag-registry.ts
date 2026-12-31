@@ -1,5 +1,6 @@
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const WORKFLOW_INBOX_CARDS_FLAG_ID = "workflow-inbox-cards" as const;
@@ -25,6 +26,7 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
+export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
 export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;

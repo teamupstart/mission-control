@@ -270,6 +270,27 @@ export default {
         };
       },
     },
+    "workflow-engine-boundary": {
+      create(context) {
+        const file = context.filename.replaceAll("\\", "/");
+        const inV2 = file.includes("/src/server/workflows-v2/");
+        const other = inV2 ? "workflows" : "workflows-v2";
+        const message = inV2
+          ? "Workflows V2 uses V1's folder only through src/server/workflows-v2/library.ts."
+          : "V1's workflow code doesn't import Workflows V2. Both engines meet in src/server/workflow-engines/.";
+        const check = (node) => {
+          const source = name(node.source ?? node.argument?.literal ?? node.argument, true);
+          if (typeof source === "string" && source.split("/").slice(0, -1).includes(other)) context.report({ node, message });
+        };
+        return {
+          ImportDeclaration: check,
+          ExportNamedDeclaration: check,
+          ExportAllDeclaration: check,
+          ImportExpression: check,
+          TSImportType: check,
+        };
+      },
+    },
     "registry-eviction": {
       create(context) {
         function report(node) {

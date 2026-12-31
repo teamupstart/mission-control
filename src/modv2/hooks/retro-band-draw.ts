@@ -67,6 +67,8 @@ export interface RetroBandFrame {
   /** The memory open in the reader pane, as `<retroId>:<memoryId>`, marked on its row. */
   reading: string | null;
   now: number;
+  /** The band's one-press combination as a keycap, shown in its title; absent while the preview is off. */
+  chord?: string;
 }
 
 /** What one drawing shows: the retros, what the person chose, and how the last poll went. */
@@ -121,6 +123,7 @@ export function drawRetroBand(ui: RetroBandElements, frame: RetroBandFrame, draw
     flexDirection: "column",
     children: [
       t("rule", "─".repeat(Math.max(1, frame.columns)), { color: "suggestion" }),
+      ...(frame.chord ? [t("title", ` Retro ${frame.chord}`, { bold: true })] : []),
       ui.Box({
         key: `${KEY}:body`,
         flexDirection: "column",

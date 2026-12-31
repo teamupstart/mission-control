@@ -76,7 +76,7 @@ export const WORKFLOW_LIBRARY_TOOL_DESCRIPTION =
   + "and Commands. Call operation describe with no input to list operations, then describe with input "
   + "{\"operation\": name} for its input schema, example and result before first using it. Put the "
   + "operation's fields in input. Follow nextCursor to page lists. Failures return {ok:false, code, message}, "
-  + "with issues for invalid input. Needs the operator's Workflow authoring through MCP preview flag.";
+  + "with issues for invalid input. Needs the operator's Workflow authoring through MCP flag.";
 
 /** Whether an operation reads, writes directly, or writes only on a human's approval. */
 export const WORKFLOW_LIBRARY_GATES = ["read", "direct", "carded", "direct_or_carded"] as const;
@@ -343,7 +343,7 @@ export const LibraryGetProposalInputSchema = z.strictObject({
 
 const WORKFLOW_WRITE_RESULT = "{workflow: {id, name, builtin, archived, draftRevision, publishedVersion, policies, bindingDefaults, ...}, draftRevision, stages | null, pipelineView: {available, blockers}, validation: {valid, errors, warnings}}";
 const PERSONA_WRITE_RESULT = "{persona: {id, name, description, revision, builtin, archived, runner, model, effort, repositoryAccess, repositoryAccessRevision}}";
-const SESSION_ACTION_WRITE_RESULT = "{sessionAction: {id, name, description, revision, builtin, archived, completion, requiredSkillId, addableAsStage, editable}}";
+const SESSION_ACTION_WRITE_RESULT = "{sessionAction: {id, name, description, revision, builtin, archived, completion, requiredSkillId, addableAsStage, workflowEngine?, editable}}";
 /** What a carded request returns. The outcome arrives later as a message, or from get_proposal. */
 const PENDING_RESULT = "{status: \"pending_approval\", reviewId, superseded: reviewId | null, message}";
 
@@ -432,7 +432,7 @@ export const WORKFLOW_LIBRARY_OPERATIONS = [
     summary: "List Session Actions with their completion, required skill and whether a stage may run them.",
     input: LibraryListSessionActionsInputSchema,
     example: { limit: 50 },
-    result: "{sessionActions: [{id, name, description, revision, builtin, archived, completion, requiredSkillId, addableAsStage, editable}], nextCursor}",
+    result: "{sessionActions: [{id, name, description, revision, builtin, archived, completion, requiredSkillId, addableAsStage, workflowEngine?, editable}], nextCursor}",
   }),
   operation({
     name: "get_session_action",

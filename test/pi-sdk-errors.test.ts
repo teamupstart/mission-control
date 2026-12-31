@@ -60,7 +60,7 @@ test("Authorization: Bearer <token> loses the TOKEN, not just the word Bearer", 
   const token = "sk-ant-api03-0123456789abcdefghijklmnop";
   const redacted = redact(`Authorization: Bearer ${token}`);
   assert.doesNotMatch(redacted, /sk-ant-api03/, redacted);
-  assert.equal(redacted, REDACTED);
+  assert.equal(redacted, `Authorization: Bearer ${REDACTED}`);
 
   // The prose around it survives, so a diagnostic is still readable.
   const inSentence = redact(`request failed with Authorization: Bearer ${token}, retry later`);

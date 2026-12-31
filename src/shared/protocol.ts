@@ -170,6 +170,7 @@ import { HARNESS_MODEL_INPUT_MODES } from "./model.ts";
 import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } from "./inspector.ts";
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+  WORKFLOW_ENGINES,
   DEFAULT_WORKFLOW_POLICY,
   WORKFLOW_CHECK_CONCURRENCY_LIMITS,
   DEFAULT_WORKFLOW_CONFIG,
@@ -3656,6 +3657,8 @@ export const InspectorInspectionSchema = z.object({
   lastError: z.string().nullable(),
   failCount: z.number().int(),
   lastFailKind: z.enum(INSPECTOR_FAIL_KINDS).nullable(),
+  emptyReviewBytes: z.number().int().nonnegative().nullable().optional(),
+  emptyReviewCount: z.number().int().nonnegative().optional(),
   nextAttemptAt: z.number().nullable(),
   lastAttemptSha: z.string().nullable(),
   mergedAt: z.number().nullable(),
@@ -8893,6 +8896,8 @@ export const CreateWorkflowSchema = z.object({
   evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicySchema
     .prefault(DEFAULT_WORKFLOW_EVIDENCE_READINESS_POLICY),
   bindingDefaults: WorkflowBindingDefaultsSchema.prefault(DEFAULT_WORKFLOW_BINDING_DEFAULTS),
+  /** Which engine runs it, for good. Missing means V1. `v2` needs the `workflows-v2` flag. */
+  engine: z.enum(WORKFLOW_ENGINES).optional(),
 });
 export type CreateWorkflow = z.infer<typeof CreateWorkflowSchema>;
 
@@ -9064,6 +9069,12 @@ export const RecoverStaleInspectorGrantSchema = z.object({
   currentHeadSha: z.string().min(1).max(100),
 }).strict();
 export type RecoverStaleInspectorGrant = z.infer<typeof RecoverStaleInspectorGrantSchema>;
+export const WaiveWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
+  prKey: z.string().min(1).max(1000),
+  head: z.string().regex(/^[0-9a-f]{40,64}$/),
+  confirmed: z.literal(true),
+}).strict();
+
 export const RecheckWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
   recoverStaleGrant: RecoverStaleInspectorGrantSchema.optional(),
   retryHead: z.string().min(1).max(100).optional(),
@@ -9155,6 +9166,7 @@ export const WorkflowInspectorGateStateSchema = z.object({
     verifiedAt: z.number().int().nonnegative(),
     ciChecks: z.enum(["passing", "failing", "pending", "none"]),
   }).optional(),
+  waivedHeadSha: z.string().min(1).max(100).optional(),
 });
 
 /**

@@ -101,23 +101,25 @@ const LONG_BODY = [
   "[The last finding's source](https://example.com/audit)",
 ].join("\n\n");
 
-test("a report opens on its agent's brief, one without a brief is shown as written, and the preview turns off live", async ({ dashboard: page, daemon }) => {
+test("a report opens on its agent's brief, one without a brief is shown as written, and the flag turns off live", async ({ dashboard: page, daemon }) => {
   test.setTimeout(90_000);
   page.setDefaultTimeout(20_000);
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", true);
-  expect((await guidance(daemon)).brief).toBeUndefined();
+  // On by default without toggling anything.
+  expect((await guidance(daemon)).brief).toBe(true);
   const session = await startSession(daemon, "Import Repair");
 
-  // Turned on where the operator turns it on.
+  // Listed under Advanced, already on.
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await page.getByRole("button", { name: "Report briefs: off" }).click();
+  await page.getByRole("button", { name: /Advanced/ }).click();
   await expect(page.getByRole("button", { name: "Report briefs: on" })).toBeVisible();
-  expect((await guidance(daemon)).brief).toBe(true);
 
   await page.goto(`${daemon.baseURL}/#/settings/reports`);
   await expect(page.getByText(/Also added while Report briefs is on: Every report carries a brief/)).toBeVisible();
-  await page.goto(`${daemon.baseURL}/#/settings/inbox`);
+  // With Reply briefs off, Settings > Inbox shows the Report-briefs-only wording.
+  await setFlag(daemon, "reply-briefs", false);
+  await page.goto(`${daemon.baseURL}/#/settings/inbox?anchor=inbox/written-detail`);
   await expect(page.getByText(/Reports open on the agent's brief, and replies and older reports show as written/)).toBeVisible();
   await expect(page.getByRole("radio", { name: "Concise" })).toHaveAccessibleDescription(/^Shorter list rows and conversation summaries\./);
 
@@ -231,6 +233,8 @@ voiceRepliesTest("a single reply is shown as its agent wrote it", async ({ dashb
   await enable(daemon);
   await setFlag(daemon, "inbox-title-bar", true);
   await setFlag(daemon, "focused-inbox", true);
+  await setFlag(daemon, "report-briefs", false);
+  await setFlag(daemon, "reply-briefs", false);
   await api(daemon, "/api/voice/config", { spokenReplies: { replyFiling: "always", replyScope: "all" } }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {

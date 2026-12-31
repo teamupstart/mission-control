@@ -441,9 +441,11 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect(dashboard.locator(".voice-card")).toHaveCount(0);
     await expect(history.locator("header")).toContainText("Listening");
     await expect(history.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
-    for (const property of ["width", "border-radius"]) {
-      await expect(history).toHaveCSS(property, await design.evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), property));
-    }
+    await expect(history).toHaveCSS("width", await design.evaluate(el => getComputedStyle(el).width));
+    // The mockup predates the shared radius scale, so its corner size is not the reference.
+    const radius = await history.evaluate(el => getComputedStyle(el).getPropertyValue("--radius-lg").trim());
+    expect(radius).toMatch(/^\d+px$/);
+    await expect(history).toHaveCSS("border-radius", radius);
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
       .some(win => win.webContents.getURL().endsWith("#/voice/popover") && win.isVisible()))).toBe(true);
     await capturePopover(nativePopover, "tray-history-at-150-percent");

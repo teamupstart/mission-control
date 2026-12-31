@@ -19,10 +19,12 @@ function render(element: ReactElement, config: FeatureFlagsConfig = ON): string 
 const DOC = "Run this:\n\n```bash\nnpm test\n```\n\nand `inline` code stays inline.\n\n```\nplain fence\n```";
 const BUTTON = /<button type="button" class="md-code-copy" aria-label="Copy"/g;
 
-test("the code block copy flag ships as an off-by-default preview", () => {
+test("the code block copy flag ships on by default", () => {
   const flag = FEATURE_FLAGS.find((candidate) => candidate.id === CODE_BLOCK_COPY_FLAG_ID);
-  assert.equal(flag?.stage, "preview");
+  assert.equal(flag?.stage, "default-on");
   assert.equal(FEATURE_FLAGS_DEFAULTS.enableAll, false);
+  const html = render(createElement(Markdown, props({ copyButton: true }), DOC), FEATURE_FLAGS_DEFAULTS);
+  assert.equal(html.match(BUTTON)?.length, 2, "drawn on an untouched install without Enable all");
 });
 
 test("opted in with the flag on, every fenced block carries a Copy button and inline code does not", () => {
@@ -40,7 +42,10 @@ test("without the opt-in the markup is exactly what it was", () => {
 });
 
 test("opted in but with the flag off, no button is drawn", () => {
-  const html = render(createElement(Markdown, props({ copyButton: true }), DOC), FEATURE_FLAGS_DEFAULTS);
+  const html = render(createElement(Markdown, props({ copyButton: true }), DOC), {
+    enableAll: false,
+    overrides: { [CODE_BLOCK_COPY_FLAG_ID]: false },
+  });
   assert.doesNotMatch(html, /md-code-/);
 });
 

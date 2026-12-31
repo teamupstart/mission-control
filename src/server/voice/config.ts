@@ -10,7 +10,10 @@ import {
   type VoiceConfigPatch,
   type VoiceProviderIntent,
 } from "@shared/voice.ts";
+import type { SpokenName } from "@shared/voice-names.ts";
+import { VOICE_WAKE_WORD_FLAG, wakeWordChangeProblem } from "@shared/voice-wake-word.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 
 // The daemon's one owner of `app_config.voice`: a schema-checked blob, read with defaults applied
 // so a key an older build never wrote needs no migration, and written through one function that
@@ -164,6 +167,16 @@ export function setVoiceConfig(patch: VoiceConfigPatch, ticket?: string): VoiceC
   const config = effectiveConfig(next);
   notify(config);
   return config;
+}
+
+/**
+ * Why `patch` cannot be saved beside the current settings and the agents voice knows, or null. A clash
+ * that arrives another way, such as a restored backup, leaves the wake word working: it is matched
+ * before any name.
+ */
+export function wakeWordConfigProblem(patch: VoiceConfigPatch, roster: readonly Pick<SpokenName, "name">[]): string | null {
+  return featureEnabled(VOICE_WAKE_WORD_FLAG)
+    ? wakeWordChangeProblem(getVoiceConfig(), patch, roster.map(({ name }) => name)) : null;
 }
 
 /** A settings restore rewrote the row: tell the listeners what it holds now. */

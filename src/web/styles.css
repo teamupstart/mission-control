@@ -2602,6 +2602,24 @@ button.wf-run-version:focus-visible {
   border-color: var(--border-strong);
 }
 
+/* The V2 run page. It uses the run pieces above, and adds only what they don't have. */
+.wf-v2-list { margin: 0; padding: 0; list-style: none; }
+.wf-v2-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.5; }
+.wf-v2-notes { display: grid; gap: 6px; margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.wf-v2-stages .wf-pipeline-stage { width: 300px; margin-right: 10px; }
+.wf-v2-said { color: var(--muted); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-v2-message :is(p, pre) { margin: 0; }
+.wf-v2-prs { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.wf-v2-prs li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.wf-v2-command { display: grid; gap: 4px; }
+.wf-v2-command code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.wf-v2-command small { color: var(--muted); font-size: 11.5px; }
+.wf-run-card .wf-v2-output { margin: 0; overflow-wrap: anywhere; }
+.wf-v2-output:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.wf-v2-events { display: grid; gap: 6px; font-size: 12.5px; line-height: 1.5; }
+.wf-v2-events li { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+.wf-v2-events time { flex: none; color: var(--muted); font-size: 11.5px; }
+
 /* This stylesheet has no global `:focus-visible`; every control declares its own. */
 .wf-run-disclose-go:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -6477,6 +6495,28 @@ body.is-pane-resizing-rows iframe { pointer-events: none; }
     width: 24px;
     height: 24px;
     min-width: 24px;
+  }
+}
+@container file-main (max-width: 460px) {
+  .file-main > .file-toolbar {
+    gap: 2px;
+    padding-inline: 4px;
+  }
+  .file-main > .file-toolbar .file-mode button,
+  .file-main > .file-toolbar .file-comment-toggle,
+  .file-main > .file-toolbar .file-publish,
+  .file-main > .file-toolbar .open-in-btn {
+    padding-inline: 3px;
+    gap: 2px;
+    font-size: 10.5px;
+  }
+  .file-main > .file-toolbar .file-comment-controls {
+    gap: 2px;
+  }
+  .file-main > .file-toolbar .file-extract {
+    width: 22px;
+    height: 22px;
+    min-width: 22px;
   }
 }
 .open-in { position: relative; flex: none; }
@@ -26179,6 +26219,20 @@ button.wf-carried.is-link:focus-visible {
   font-weight: 560;
   color: var(--attention);
 }
+.kb-row-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.kb-row-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--attention);
+}
 .kb-row-controls {
   display: flex;
   align-items: center;
@@ -26252,7 +26306,8 @@ button.wf-carried.is-link:focus-visible {
 .voice-separator-input {
   width: 12ch;
 }
-.voice-separator-error {
+.voice-separator-error,
+.voice-wake-word-warning {
   display: block;
 }
 /* A spoken-name field's heard-as preview (call sign, reference name): the sentence the operator
@@ -26545,6 +26600,10 @@ button.wf-carried.is-link:focus-visible {
   background: transparent;
   padding: 0;
   min-width: 0;
+}
+.kb-capture:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .kb-capture.is-recording {
   border-color: var(--working);
@@ -35011,12 +35070,18 @@ span.line-run-prov {
   padding: 4px 7px;
 }
 /* Rung 5: tighten the row and tab insets so all seven labels, including Intent, fit with
-   the speaker menu at 1160px even with Linux's wider fonts. */
+   the speaker menu and the 44px work-stream rail at 1160px even with Linux's wider fonts,
+   while preserving the 4px minimum band gap between toolbar controls. */
 .detail-tabs[data-rung~="5"] {
-  padding-inline: 10px;
+  padding-inline: 6px;
 }
 .detail-tabs[data-rung~="5"] .detail-tab {
-  padding-inline: 6px;
+  padding-inline: 4px;
+  gap: 4px;
+  font-size: 11.5px;
+}
+.detail-tabs[data-rung~="5"] .session-toolbar-btn {
+  padding-inline: 4px;
 }
 
 .detail-body {
@@ -48347,6 +48412,10 @@ body.foreman-sidecar-open .modal-backdrop {
 .residents-pop-spacer {
   flex: 1 0 0;
 }
+.residents-pop-card-foot > .resident-control,
+.residents-pop-card-foot > .resident-control-state {
+  margin-left: auto;
+}
 /* Open ends the card's top line, after the state, and never gives way to the name. */
 .residents-pop-card-head > .residents-pop-action {
   flex: none;
@@ -49702,7 +49771,7 @@ button.vi { cursor: pointer; }
 .rh-table td { padding: 7px 10px; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.4; }
 .rh-table tr:last-child td { border-bottom: none; }
 .rh-table td.rh-mono { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
-/* Decided by wraps inside its fixed column: "push-to-talk without a clear recipient · operator selection" never runs into Outcome. */
+/* Decided by wraps inside its fixed column: "no clear recipient · operator selection" never runs into Outcome. */
 .rh-table td.rh-mono.rh-rule { white-space: normal; overflow-wrap: anywhere; }
 .rh-table mark { background: color-mix(in oklab, var(--working) 20%, transparent); color: var(--fg); border-radius: 3px; padding: 0 3px; }
 .rh-table mark.is-miss { background: color-mix(in oklab, var(--attention) 20%, transparent); }
@@ -52983,6 +53052,13 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
    and of its flyout. While it shows, both end above it, so New and Manage stay clear of it. */
 .app:has(> .copilot-tab) .lc-rail { padding-bottom: calc(8px + var(--copilot-tab-height)); }
 .app:has(> .copilot-tab) .lc-flyout { padding-bottom: var(--copilot-tab-height); }
+/* Keep the bottom-left floating voice button above the 44px rail (matching copilot-dock-bottom's
+   z-index: 36) and pad the rail foot so New and Manage stay clear of it. */
+.app:has(.lc-rail-shell) > .vi-floating { z-index: 36; }
+.app:has(> .vi-floating) .lc-rail { padding-bottom: calc(8px + 48px); }
+.app:has(> .vi-floating) .lc-flyout { padding-bottom: 48px; }
+.app:has(> .vi-status-line):has(> .vi-floating) .lc-rail { padding-bottom: calc(8px + 74px); }
+.app:has(> .vi-status-line):has(> .vi-floating) .lc-flyout { padding-bottom: 74px; }
 
 .lc-rail-head {
   align-items: center;

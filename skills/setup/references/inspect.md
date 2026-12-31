@@ -27,23 +27,23 @@ not agent files, but they are what `AGENTS.md` links to instead of copying.
 
 ## Code packages
 
-Step 2 of the skill builds the package inventory from this section. Work from `git ls-files`
-and from manifests and workspace declarations alone: open no package source to find a
-package.
+Step 2 builds the inventory from tracked paths (`git ls-files`), manifests and workspace
+declarations. Match source filenames without opening package source.
 
 ### What counts as a code package
 
-A **code package** is a directory that meets all three conditions:
+Build one inventory from the union of these directories, subject to the exclusions below:
 
-- it is a declared member of a workspace or build, or it carries its own manifest;
-- it holds first-party source files that git tracks;
-- no exclusion below applies to it.
+- declared workspace or build members and directories with their own manifest;
+- directories directly holding tracked first-party source in a containing package's language;
+- directories with their own `AGENTS.md`, even without source or a manifest.
 
-The repository root is a package when it holds tracked source of its own outside every
-member package. In a repository with one package, the root is that package. Each tracked
-file belongs to exactly one package: the deepest package directory that contains it. A
-**source file** is a file in one of the package's programming languages: not documentation,
-data, images, lockfiles or the manifest itself.
+Each selected directory is a **code package** for discovery and writing. Include the
+root when it meets any of the same criteria. Each tracked file belongs to exactly one
+package: the deepest package directory that contains it. Determine ownership before
+selection. Skipping a package never
+gives its files to an ancestor. A **source file** is a file in one of the package's
+programming languages. Omit documentation, data, images, lockfiles and the manifest itself.
 
 ### Detection order
 
@@ -66,24 +66,60 @@ git ls-files | grep -E '(^|/)(package\.json|pnpm-workspace\.yaml|lerna\.json|nx\
    | `go.work` `use` | Go: each listed module |
    | `Cargo.toml` `[workspace]` `members` | Rust: each listed crate |
    | a Python workspace table, such as `[tool.uv.workspace]` in `pyproject.toml` | Python: each listed member |
-   | `Package.swift` | Swift: one package per manifest |
+   | `Package.swift` | Swift: each manifest defines a project |
    | a `.sln` solution file | .NET: each project it lists, by its `.csproj` or `.fsproj` |
    | `binding.gyp`, or the top `CMakeLists.txt` or `meson.build` of a tree | native code: the directory that holds it |
 
-2. **Undeclared packages.** Any other tracked manifest, from the table above or from
-   [Language and framework](#language-and-framework), whose directory holds tracked source
-   of its own: for example a web client inside a service repository, or a tool in its own
-   directory.
-3. **Record** each candidate: its path; its ecosystem; its manifest; how it was found (the
-   declaration that names it, or its own manifest); its tracked source file count, leaving
-   out the files that belong to a deeper package and the files excluded below; and whether
-   it has an `AGENTS.md`.
+2. **Undeclared packages.** Use every other tracked manifest from the table above or
+   [Language and framework](#language-and-framework) as a boundary, even when all its
+   source is in subdirectories. This catches a web client inside a service repository
+   or a tool in its own directory.
+3. **Source folders.** Within each boundary found above, group tracked source paths by
+   their immediate directory at any depth. Match filenames in that boundary's languages,
+   such as `.go` for Go or `.js`, `.jsx`, `.ts` and `.tsx` for a JavaScript and TypeScript
+   project. Stop at nested manifests and declared members. Scan each of those separately
+   using its own languages. Respect workspace exclusions and apply E1 to E10 to the full
+   paths before counting. A firm exclusion or previously confirmed import rules out the
+   whole subtree. Carry borderline evidence such as an ancestor's vendoring metadata
+   down to each affected candidate for the user's decision.
+4. **Record** one row per path, even for one direct source file. Merge the source folders
+   with all declared members, manifest directories and directories with an `AGENTS.md`
+   from step 1 of the skill. Keep these rows with a direct count of zero, including when
+   all source is in child packages. Apply the same exclusions to every row. Use the nearest
+   declaration or manifest for the ecosystem and manifest path, or `none` if absent.
+   Record how the package was found, its tracked source file count, leaving out the files that belong to a deeper
+   package and the files excluded below, and whether it has its own `AGENTS.md`.
+   For E8, check for source anywhere within the manifest's boundary before splitting
+   source folders. A package with only `src/*.ts` still has source for E8.
 
-Two shapes stay one package, as they are:
+Two build layouts add no extra manifest boundaries. Still scan their source folders.
 
-- `turbo.json` alone, with no workspaces: one package with a build cache.
+- `turbo.json` alone, with no workspaces: a build cache.
 - `workspace.toml` with `bases/`, `components/` and `projects/` (Polylith): the projects
   reassemble shared bricks and hold no code of their own.
+
+### Counting direct source files
+
+For example, in a single Go module with no exclusions, this lists the directory, direct
+count and local guidance status. Adapt the manifest name and globs to the package's
+languages and scope. Merge in any declared members without manifests.
+Exclude other boundaries and excluded paths from the input. For Git-quoted paths use
+`git ls-files -z` and group the NUL-separated names instead. Check for guidance in the
+working tree too when continuing unfinished changes.
+
+```sh
+manifest=go.mod
+git ls-files -- '*.go' "$manifest" "*/$manifest" 'AGENTS.md' '*/AGENTS.md' | awk -F/ -v manifest="$manifest" '
+  {
+    dir = NF == 1 ? "." : substr($0, 1, length($0) - length($NF) - 1)
+    if ($NF == "AGENTS.md") guidance[dir] = 1
+    count[dir] += ($NF != "AGENTS.md" && $NF != manifest)
+  }
+  END {
+    for (dir in count)
+      print dir "\t" count[dir] "\t" (guidance[dir] ? "AGENTS.md present" : "AGENTS.md absent")
+  }' | LC_ALL=C sort
+```
 
 ### What is excluded
 
@@ -99,8 +135,8 @@ the user sees every exclusion with its reason.
 | E4 | Tool-managed dependency directories that are tracked | a path segment `node_modules`, `bower_components`, `Pods`, `Carthage`, `.yarn` or `site-packages`, or a `vendor` directory with its tool's record, such as `vendor/modules.txt` beside `go.mod` or `vendor/autoload.php` beside `composer.json` | firm |
 | E5 | Other vendoring directories | a path segment `vendor`, `vendored`, `third_party`, `third-party`, `external` or `extern` | borderline |
 | E6 | A local copy of someone else's library | a vendoring metadata file in the directory (such as `vendor.json`, `README.vendor` or an `UPSTREAM` file naming another repository), a manifest whose origin is another repository, or a dependency override that points a published library's name at the directory | borderline |
-| E7 | Generated-only packages | every source file carries a generated marker, or the directory is a generator's output | firm |
-| E8 | Directories with a manifest and no source of their own | wrappers, documentation sites with content only, configuration-only packages | borderline |
+| E7 | Generated-only packages | at least one source file and every source file carries a generated marker, or the directory is a generator's output | firm |
+| E8 | Manifests with no source anywhere in their scope | wrappers, documentation sites with content only, configuration-only packages | borderline |
 | E9 | Fixture packages | under `fixtures`, `__fixtures__`, `testdata` or `test-data` | firm |
 | E10 | Sample packages | under `examples`, `samples` or `templates` | borderline |
 

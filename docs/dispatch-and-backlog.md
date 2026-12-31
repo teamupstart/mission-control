@@ -345,7 +345,8 @@ One dispatch then produces **one** session, not one per repo:
 - The task's intent is **prefixed with a manifest**: where each repo's worktree is, which
   one is primary, the branch each is on, and two standing instructions - read each repo's
   own `AGENTS.md`/`CLAUDE.md` before touching it (only the primary's loads automatically),
-  and open one pull request per repository actually changed.
+  and open one pull request per repository actually changed. With a Workflows V2
+  workflow the second one says the pull requests wait until the workflow asks for them.
 
 Provisioning is all-or-nothing. If any repo's worktree cannot be created, the ones already
 taken are handed back - pooled trees returned to their pools, plain worktrees removed - and
@@ -399,7 +400,8 @@ than skipped, because shipping unreviewed work is the worse mistake.
 
 The card and the console header then show **one workflow chip per review**, each naming its
 repository, so two reviews of one session are never mistaken for one. A single-repo task's
-chip is unchanged and carries no repository name.
+chip is unchanged and carries no repository name. A [Workflows V2](workflows-v2.md) run is one run
+for all of the task's repositories instead, with one pull request in each it changed.
 
 The one thing the reviews share is the agent's turn. They deliver into one pane, so at most
 one of them types into the session at a time and the others queue explicitly until the turn
@@ -426,7 +428,9 @@ when it launches.
 **After work** can arm any active published Workflow for the task. You can make that
 selection and add the task to the backlog while Foreman is off. When the task is dispatched,
 Foreman must be enabled and the selected harness must support its completion boundary; the
-Workflow is then bound to the session and starts when Foreman reports **Complete**.
+Workflow is then bound to the session and starts when Foreman reports **Complete**. A
+[Workflows V2](workflows-v2.md#a-task-with-a-v2-workflow) workflow doesn't need Foreman: the session
+hands in its own work, and Mission Control does it when the session forgets.
 
 **Settings → Tasks** has an **After work** card with one row per task kind Mission Control
 launches: ship, bugfix, document, plan, scout and chat. Each row picks that kind's Workflow.
@@ -1872,11 +1876,12 @@ Classification reads the issue's GitHub labels even with **Copy labels** off. Th
 **Kind** supplies the fallback for issues with no matching rule. A label added locally or set
 as a source default has no effect on classification.
 
-Enable the **GitHub task kind mapping editor** preview to use **Advanced** on a GitHub Issues
+**GitHub task kind mapping editor** (`github-kind-mapping-editor`) is on by default (switch it off
+under **Settings > Feature flags > Advanced**) and enables **Advanced** on a GitHub Issues
 source. Add, edit, reorder, or remove rules, or reset the list to the starter rules. Each label
 can appear once regardless of case. Turning mapping off gives new imports the source kind
 and pauses kind refresh for existing tasks. The source keeps using its saved mapping when
-the preview editor is hidden.
+the editor is hidden.
 
 New imports use the selected kind's [After work workflow](workflows.md#built-in-workflows) and the kind's
 agent unless the source names an agent. [Model and effort defaults](models.md#task-kinds)
@@ -2419,9 +2424,10 @@ doesn't leave it permanently silent.
 
 ### Close a source item when deleting a backlog task
 
-Turn on the **Close source item when deleting backlog tasks** preview flag (`backlog-delete-close-source`)
-in **Settings > Feature flags** to offer an optional upstream close/resolve step whenever you
-delete a single source-linked backlog task from the Backlog editor or Sitrep.
+**Close source item when deleting backlog tasks** (`backlog-delete-close-source`) is on by default
+(switch it off under **Settings > Feature flags > Advanced**) and offers an optional upstream
+close/resolve step whenever you delete a single source-linked backlog task from the Backlog editor
+or Sitrep.
 
 - **Local-only by default.** The confirmation dialog identifies the local task, its configured
   task source, the upstream destination, and the consequence. The option to close the upstream
@@ -2499,8 +2505,9 @@ acknowledges that source revision. Another remote edit to those fields can requi
 Independent, nonconflicting fields can still update. A review that changed while it was open is
 refused so an old click cannot overwrite newer work.
 
-Enable **Task source sync review** in **Settings → Feature flags** to use the **Sync review** tab
-for a selected source. The tab shows the linked backlog count and the items needing attention.
+**Task source sync review** (`task-source-sync-review`) is on by default (switch it off under
+**Settings > Feature flags > Advanced**) and adds the **Sync review** tab for a selected source.
+The tab shows the linked backlog count and the items needing attention.
 Expand a row to compare the local and source values. Check individual rows or use **Select all**
 to select every resolvable review, then choose **Use source** or **Keep local** for the selection.
 Refresh errors stay visible and cannot be selected. Each result is checked against the revision
@@ -2509,7 +2516,7 @@ counts only confirmed resolutions and identifies any refusals. If Mission Contro
 a batch's outcome, it refreshes the review queue and stops sending further batches. Check the
 refreshed queue before retrying. The unconfirmed batch may already have applied some changes.
 
-With the preview off, reviews and individual actions appear in the source editor.
+With the flag off, reviews and individual actions appear in the source editor.
 
 For GitHub Issues, the task kind is also eligible for refresh when mapping is on. A label or
 rule change can move the task to another kind. If the winning label is removed, the next

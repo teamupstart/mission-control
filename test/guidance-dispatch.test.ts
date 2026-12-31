@@ -1994,3 +1994,57 @@ test("a launch the engine ends itself, cancelled or out of budget during prepara
     assert.equal(records(next)[0]!.calls, 1);
   }
 });
+
+test("over the real MCP transport, each launch on a warm snapshot gets its own task check: a failing task leaves the conditional rule out, a passing one brings it back, and no verdict is kept", async () => {
+  const { startGuidanceHttp } = await import("./fixtures/fake-guidance-mcp.mjs");
+  const { SHAPING_TRANSPORT_CALLS } = await import("../src/server/shaping/transports/index.ts");
+  const clock = { now: Date.now() };
+  const selector = createFakeSelector({
+    now: () => clock.now,
+    releases: { "v1.0.0": [
+      { id: "global", kind: "global", body: "Global rules.\n" },
+      { id: "technology/service/rest/go", body: "Go REST rules.\n" },
+      { id: "technology/http-validation", body: "Validate HTTP input.\n", task_criteria: "The task changes HTTP validation.", task_threshold: 0.7 },
+    ] },
+    judge: () => true,
+    taskJudge: (_node: unknown, args: { task: string }) => args.task.includes("validation"),
+  });
+  const server = await startGuidanceHttp({ mode: "selector", selector });
+  try {
+    const shaper = ShaperSchema.parse({
+      id: "shared-context", label: "Shared context", stage: "select", guidanceMatching: SETTING,
+      transport: { type: "mcp", tool: "get_guidance", server: { type: "http", url: server.url, headers: { "x-caller-id": "{caller.user}" } } },
+    });
+    const storeDir = join(realpathSync(tempDir("guidance-fresh-task-integration-")), "cache", "guidance");
+    const store = guidanceCacheStore(storeDir);
+    const repo = repository();
+    const launch = (task: string) => shapeTask(taskInput([repo], task, []), {
+      config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true, transports: SHAPING_TRANSPORT_CALLS,
+      guidance: { store, now: () => clock.now, random: () => 1 },
+    });
+    const sent = () => server.calls.filter((call) => call.name === "get_guidance").map((call) => call.arguments as Record<string, unknown>);
+
+    const first = await launch("Tighten the HTTP validation of refund requests");
+    assert.deepEqual(ids(first), ["global", "technology/service/rest/go", "technology/http-validation"], "cold: the passing task gets the conditional rule");
+    assert.equal(sent()[0]!.continuation, undefined, "the first call is cold");
+
+    const second = await launch("Rename a variable in the refund handler");
+    assert.deepEqual(ids(second), ["global", "technology/service/rest/go"], "warm: the failing task leaves the conditional rule out");
+    assert.ok(sent()[1]!.continuation, "the second call resumes the cached snapshot");
+
+    const third = await launch("Add validation for the refund amount");
+    assert.deepEqual(ids(third), ["global", "technology/service/rest/go", "technology/http-validation"], "warm: a passing task brings it back");
+    assert.ok(sent()[2]!.continuation, "the third call resumes the same snapshot");
+
+    assert.equal(sent().length, 3, "one call per launch: each needs its own task check");
+    assert.equal(selector.stats.task, 3, "the task check ran on every launch");
+    assert.equal(selector.stats.repository, 2, "the repository questions were asked once, on the cold launch");
+    const files = readdirSync(storeDir);
+    assert.equal(files.filter((name) => /^[0-9a-f]{64}\.json$/.test(name)).length, 1, "one snapshot for the repository");
+    for (const name of files) {
+      assert.doesNotMatch(readFileSync(join(storeDir, name), "utf8"), /Tighten|Rename a variable|refund amount|"selected"|"task_outstanding"/, `${name} holds no task text or verdict`);
+    }
+  } finally {
+    await server.close();
+  }
+});

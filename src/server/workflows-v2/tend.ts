@@ -7,6 +7,7 @@ import { sessionMessages, transcriptFor } from "../harness/index.ts";
 import type { SdkTurnFailure, TurnEnd } from "../harness/types.ts";
 import { harnessUsageBlockedUntil } from "../harness/usage-windows.ts";
 import { noteKeyFor } from "../registry.ts";
+import { transferForNote } from "../session-transfers/store.ts";
 import { continueAt } from "./continue.ts";
 import type { V2Engine } from "./engine.ts";
 import { NO_SUMMARY, continueMessage, reminderMessage } from "./instructions.ts";
@@ -230,6 +231,7 @@ export class V2Tend {
         ? "The session has submitted its work. The review starts when you start it."
         : "The review starts when you start it.");
     }
+    if (transferForNote(binding.noteKey)) return wait("no_session", "The session is moving to a terminal. This goes on there.");
     const session = this.engine.sessionOf(binding);
     const own = this.engine.messages.open(binding);
     const onlyShows = deliveryBlocked(binding, session);

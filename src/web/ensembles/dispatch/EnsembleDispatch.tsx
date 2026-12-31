@@ -10,6 +10,7 @@ import { withAttachments } from "@shared/attachments.ts";
 import type { EnsembleLaunchEstimate } from "@shared/ensemble.ts";
 import type {
   PersonaView,
+  WorkflowEngine,
   WorkflowSummary,
   WorkflowVersionMetadata,
 } from "@shared/workflow.ts";
@@ -17,6 +18,7 @@ import {
   externalWorkflowModeIssue,
   personaChoiceLabel,
   personaChoicesForDisplay,
+  workflowEngineOf,
 } from "@shared/workflow.ts";
 import {
   ENSEMBLE_STRATEGY_INFO,
@@ -317,6 +319,7 @@ export function EnsembleDispatch({
     workflowId: workflow.id,
     workflowVersion: workflow.publishedVersion!,
     name: workflowDisplayName(workflow),
+    engine: workflowEngineOf(workflow),
   }));
   if (ensemble.workflow && selectedKey && !choices.some((choice) => choice.key === selectedKey)) {
     const pinned = workflowSummaries.find((workflow) => workflow.id === ensemble.workflow?.workflowId);
@@ -325,13 +328,16 @@ export function EnsembleDispatch({
       workflowId: ensemble.workflow.workflowId,
       workflowVersion: ensemble.workflow.workflowVersion,
       name: pinned ? workflowDisplayName(pinned) : ensemble.workflow.workflowId,
+      engine: workflowEngineOf(pinned),
     });
   }
   const liveReview = useFeatureFlag(ENSEMBLE_LIVE_REVIEW_FLAG_ID);
   // Cache the pinned metadata, never the verdict of a switch that can change in another window.
   const [versionsByKey, setVersionsByKey] = useState<Record<string, WorkflowVersionMetadata | WorkflowCompatibility>>({});
   const compatibility = Object.fromEntries(Object.entries(versionsByKey).map(([key, value]) => [
-    key, "bindingDefaults" in value ? compatibilityForWorkflowVersion(value, liveReview) : value,
+    key, "bindingDefaults" in value
+      ? compatibilityForWorkflowVersion(value, liveReview, choices.find((choice) => choice.key === key)?.engine)
+      : value,
   ]));
   const [loadingCompatibilityKey, setLoadingCompatibilityKey] = useState<string | null>(null);
   const selectedCompatibility = selectedKey ? compatibility[selectedKey] : undefined;
@@ -1140,6 +1146,7 @@ type WorkflowChoice = {
   workflowId: string;
   workflowVersion: number;
   name: string;
+  engine: WorkflowEngine;
 };
 
 export function workflowVersionCompatibilityKey(
@@ -1152,8 +1159,10 @@ export function workflowVersionCompatibilityKey(
 export function compatibilityForWorkflowVersion(
   version: WorkflowVersionMetadata,
   liveReview = false,
+  engine: WorkflowEngine = "v1",
 ): WorkflowCompatibility {
-  const reason = externalWorkflowModeIssue(version.bindingDefaults, liveReview);
+  // V2 reviews a winner in every mode. Whether this repository allows Live is the daemon's to say.
+  const reason = engine === "v2" ? null : externalWorkflowModeIssue(version.bindingDefaults, liveReview);
   return { supported: reason === null, reason };
 }
 

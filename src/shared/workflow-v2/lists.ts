@@ -51,6 +51,7 @@ export type V2Wait = (typeof V2_WAITS)[number];
 /** Who started a round. */
 export const V2_ROUND_STARTERS = ["session", "operator", "mission_control"] as const;
 export type V2RoundStarter = (typeof V2_ROUND_STARTERS)[number];
+export const isRoundStarter = (by: string): by is V2RoundStarter => (V2_ROUND_STARTERS as readonly string[]).includes(by);
 
 /** The kinds of member a stage holds, and what a member's row can say. */
 export const V2_MEMBER_KINDS = ["judge", "command", "step"] as const;

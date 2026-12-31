@@ -28,6 +28,7 @@ import { newWrapupAsk, wrapupAskCopy } from "./queue.ts";
 import { workflowOwnsNextMove, type Stall } from "./stall.ts";
 import { workflowEngineOf, type WorkflowRunRepeatOffender, type WorkflowRunSummary } from "./workflow.ts";
 import { liveWorkflowAttention, type WorkflowAttention } from "./workflow-attention.ts";
+import { workflowNameOf } from "./workflow-v2/label.ts";
 import type { WorkflowAlerts } from "./protocol.ts";
 import { systemAlertItemId, type SystemNotification } from "./system-notifications.ts";
 import { blockedPhaseClause } from "./workflow-lifecycle.ts";
@@ -260,7 +261,7 @@ function liveWorkflowAlerts(prev: AlertScope, next: AlertScope): Alert[] {
       kind: "workflow-attention",
       workflowNeed: attention.need,
       workflowStopKey: attention.stopKey,
-      title: `${run.workflowName} ${WORKFLOW_STOP_TITLES[attention.need]}`,
+      title: `${workflowNameOf(run)} ${WORKFLOW_STOP_TITLES[attention.need]}`,
       body: attention.cause,
       sessionId: run.sessionId,
       workflowRunId: id,
@@ -859,8 +860,8 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
     } else if (run.status === "completed" && beforeRun?.status !== "completed") {
       transition = {
         className: "completed",
-        title: `${run.workflowName} completed`,
-        body: `Run ${run.id}`,
+        title: `${workflowNameOf(run)} ${run.label ? "finished" : "completed"}`,
+        body: run.label ?? `Run ${run.id}`,
         severity: "info",
       };
     } else if (
@@ -870,7 +871,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
     ) {
       transition = {
         className: "resumed",
-        title: `${run.workflowName} resumed`,
+        title: `${workflowNameOf(run)} resumed`,
         /*
          * The same lookup on the way OUT of a block, and it is not merely symmetry.
          *
@@ -880,7 +881,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
          * `blocked`: a run that leaves the block still parked on that phase said "inspector
          * head mismatch" here while every other surface said "head moved".
          */
-        body: blockedPhaseClause(run.phase),
+        body: run.label ?? blockedPhaseClause(run.phase),
         severity: "info",
       };
     }
@@ -913,7 +914,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
       id: `workflow-repeat:${o.runId}:${o.nodeId}`,
       kind: "workflow-repeat",
       title: `${o.personaName} has failed ${o.rounds} rounds running`,
-      body: `${o.workflowName} is on round ${o.round} of ${o.maxRepairRounds}`,
+      body: `${workflowNameOf({ id: o.runId, workflowName: o.workflowName })} is on round ${o.round} of ${o.maxRepairRounds}`,
       sessionId: o.sessionId,
       workflowRunId: o.runId,
       severity: "attention",

@@ -35,11 +35,6 @@ export interface WorkflowEnginePortFixture {
   cleanup(): Promise<void> | void;
 }
 
-/** What an engine can't do yet. It has to say so in a sentence. */
-export interface NotYet {
-  moving?: boolean;
-}
-
 /**
  * Shared contract test suite for any `WorkflowEnginePort` implementation.
  *
@@ -49,7 +44,6 @@ export interface NotYet {
 export function defineWorkflowEnginePortTests(
   label: string,
   createFixture: () => Promise<WorkflowEnginePortFixture> | WorkflowEnginePortFixture,
-  notYet: NotYet = {},
 ): void {
   test(`${label}: facts and launchBlock report workflow metadata and reject unknown ids`, async () => {
     const f = await createFixture();
@@ -196,7 +190,7 @@ export function defineWorkflowEnginePortTests(
     }
   });
 
-  if (!notYet.moving) test(`${label}: move port pins, validates, transfers, wakes and abandons bindings`, async () => {
+  test(`${label}: move port pins, validates, transfers, wakes and abandons bindings`, async () => {
     const f = await createFixture();
     try {
       const created = f.port.bind(f.bindingInput());

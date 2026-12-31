@@ -6,7 +6,7 @@ import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
 import { RepoSetupRegistrationBlockSchema } from "./repo-setup.ts";
 import { ShapingShaperSummarySchema, ShapingSkillSummarySchema, TaskSkillPromptSchema } from "./shaping.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
-import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
+import { WORKFLOW_ENGINES, WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
 import type { PipelineStatusTone } from "./workflow-stage-status.ts";
 
@@ -1264,6 +1264,7 @@ const HomeDispatchIntentChangeSchema = z.looseObject({
  */
 export const HomeDispatchIntentRunSchema = z.object({
   runId: z.string(),
+  engine: z.enum(WORKFLOW_ENGINES).optional(),
   workflowName: z.string(),
   status: z.enum(WORKFLOW_RUN_STATUSES),
   repoRoot: z.string().nullable(),

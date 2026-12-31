@@ -17,6 +17,7 @@ const home = tempDir("mission-workflow-v2-coderabbit-");
 process.env.MISSION_HOME = home;
 const { closeDb } = await import("../src/server/db.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { runSupervisedCheck } = await import("../src/server/workflows/check-supervisor.ts");
 const { ReviewCheckouts, V2_CHECKOUTS_DIR } = await import("../src/server/workflows-v2/review-checkouts.ts");
 
 after(async () => {
@@ -76,6 +77,38 @@ test("nothing found: it passes, on a checkout of the round's copy that is gone a
   const copy = f.store.roundOf(f.run().id, 1)!.copies.at(-1)!.repos[0]!;
   assert.deepEqual(review!.args, ["review", "--agent", "--gate", "major", "--committed", "--base-commit", copy.base]);
   assert.deepEqual(left(f), []);
+});
+
+test("the run counts it as a Command at work while its process is up, and not before or after", async () => {
+  writeFileSync(join(home, "script.json"), "{}");
+  const [held, up, go] = ["held-rabbit.sh", "rabbit-up", "rabbit-go"].map((name) => join(home, name)) as [string, string, string];
+  writeFileSync(held, `#!/bin/sh\ntouch '${up}'\nwhile [ ! -e '${go}' ]; do sleep 0.02; done\nexec '${tool}' "$@"\n`, { mode: 0o755 });
+  let signedIn = (): void => {};
+  const asked = new Promise<void>((resolve) => { signedIn = resolve; });
+  const f = await createV2Fixture({ stages: [[{ id: "rabbit", kind: "check", slot: "coderabbit" }]], parts: { codeRabbit: {
+    probe: async (...args) => {
+      await asked;
+      return { ...await probe(...args), command: held };
+    },
+  } } });
+  f.setCommand("coderabbit", ["coderabbit", "review"]);
+  writeFileSync(join(f.repo, "README.md"), "one\ntwo\n");
+  writeFileSync(join(f.repo, ".coderabbit.yaml"), "");
+  f.bind();
+  /** What the dashboard was last sent about the run, which is what the top bar adds up. */
+  const sent = () => f.registry.snapshot().workflowRunSummaries.find((run) => run.id === f.run().id)?.activity;
+  await f.submit();
+  assert.deepEqual(sent(), { reviewers: 0, commands: 0, waiting: 1, preparing: false }, "it is due, and its tool isn't up yet");
+  signedIn();
+  for (let tries = 0; !existsSync(up); tries += 1) {
+    assert.ok(tries < 1_000, "timed out: CodeRabbit's process is up");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(sent(), { reviewers: 0, commands: 1, waiting: 0, preparing: false });
+  writeFileSync(go, "");
+  await f.commandsDone();
+  assert.deepEqual([f.row("rabbit").outcome, f.run().state], ["passed", "finished"]);
+  assert.equal(sent(), undefined);
 });
 
 test("findings go back with their file and line, smaller ones are only counted, and the repair is reviewed again", async () => {
@@ -221,3 +254,47 @@ test("stopping the run ends the review and removes its checkout", async () => {
   assert.deepEqual(left(f), []);
   assert.deepEqual([f.run().state, f.row("rabbit").process], ["stopped", null]);
 });
+
+/** The rows the engine holds as at work, which the count in the top bar is made from. */
+const atWork = (f: V2Fixture): Set<string> => (f.v2.run as unknown as { working: Set<string> }).working;
+
+const ENDINGS: Array<{ name: string; outcome: string; run?: CodeRabbitDeps["run"] } & Pick<Case, "script" | "over">> = [
+  { name: "it passes", outcome: "passed" },
+  { name: "it finds a problem", script: { mode: "findings" }, outcome: "failed" },
+  { name: "it reports a limit", script: { mode: "incomplete" }, outcome: "skipped" },
+  { name: "it says something nobody understands", script: { reviewFailure: "malformed" }, outcome: "skipped" },
+  { name: "it takes too long", script: { holdMs: 60_000 }, over: { timeoutMs: 1_000 }, outcome: "skipped" },
+  { name: "running it throws", run: async () => { throw new Error("no such process"); }, outcome: "skipped" },
+];
+for (const { name, script, over, run = runSupervisedCheck, outcome } of ENDINGS) {
+  test(`${name}: it is at work while it runs, and never after`, async () => {
+    let at: V2Fixture | null = null;
+    const during: boolean[] = [];
+    const f = await reviewed({ script, over, deps: {
+      run: async (...args) => {
+        during.push(atWork(at!).has(at!.row("rabbit").id));
+        return run!(...args);
+      },
+    } }, (made) => { at = made; });
+    assert.deepEqual([during, f.row("rabbit").outcome, [...atWork(f)]], [[true], outcome, []]);
+  });
+}
+
+for (const [name, end] of [
+  ["stopping the run", async (f: V2Fixture) => { f.v2.cancel(f.run().id); await f.commandsDone(); }],
+  ["stopping the daemon", async (f: V2Fixture) => { await f.v2.stop(); }],
+] as const) {
+  test(`${name}: a review that was running is no longer at work`, async () => {
+    rmSync(join(records, "coderabbit.jsonl"), { force: true });
+    writeFileSync(join(home, "script.json"), JSON.stringify({ holdMs: 60_000 }));
+    const f = await createV2Fixture({ stages: [[{ id: "rabbit", kind: "check", slot: "coderabbit" }]], parts: { codeRabbit: { probe } } });
+    writeFileSync(join(f.repo, "README.md"), "one\ntwo\n");
+    writeFileSync(join(f.repo, ".coderabbit.yaml"), "");
+    f.bind();
+    await f.submit();
+    for (let tries = 0; tries < 400 && calls().length === 0; tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.deepEqual([...atWork(f)], [f.row("rabbit").id]);
+    await end(f);
+    assert.deepEqual([...atWork(f)], []);
+  });
+}

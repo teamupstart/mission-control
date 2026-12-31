@@ -150,7 +150,7 @@ const KIND_CONTRACT: Record<TaskKind, (task: Task, inputs: TaskContractInputs) =
   plan: (task, inputs) => [
     planContractAppendix(requirePlanSkills(task, inputs), task.workflowId !== null, task.planPolicy?.storage, submits(inputs)),
     ...(inputs.workflowEvidence ? [planWorkflowEvidenceAppendix()] : []),
-    ...(submits(inputs) ? [planSubmitWorkAppendix()] : []),
+    ...(submits(inputs) && task.planPolicy?.storage !== "local" ? [planSubmitWorkAppendix()] : []),
   ].join("\n\n"),
   pipeline: () => null,
   chat: () => null,

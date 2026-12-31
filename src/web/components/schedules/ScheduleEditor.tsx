@@ -786,6 +786,7 @@ export function ScheduleEditor({
           <Field
             label="After work"
             hint="optional - runs after each generated task"
+            error={fieldErrors.workflowId}
           >
             <Tooltip label="Which Workflow runs after each generated task finishes.">
               <select

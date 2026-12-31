@@ -21,11 +21,11 @@ import { withOverlayHost } from "./helpers/overlay-host.ts";
 
 const result = (nodeId: string, over: Partial<V2ResultView> = {}): V2ResultView => ({
   id: `${nodeId}-1`, nodeId, kind: "judge", name: nodeId, state: "done", outcome: "passed", note: null, summary: `${nodeId} is happy.`, findings: [],
-  reusedRound: null, tries: 1, nextAt: null, error: null, runner: "claude", model: "opus", exitCode: null, outputKey: null, parts: [],
+  reusedRound: null, tries: 1, nextAt: null, error: null, unavailable: false, runner: "claude", model: "opus", exitCode: null, outputKey: null, parts: [],
   startedAt: 1, finishedAt: 2, ...over,
 });
 const member = (nodeId: string, over: Partial<V2MemberView> = {}): V2MemberView => ({
-  nodeId, kind: "judge", name: nodeId, limit: null, atLimit: null, off: false, feedback: null, result: null, ...over,
+  nodeId, kind: "judge", name: nodeId, limit: null, atLimit: null, off: false, feedback: null, completion: null, result: null, ...over,
 });
 
 /** A run as the daemon describes it. `over` says what the test is about. */

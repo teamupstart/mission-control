@@ -528,6 +528,7 @@ export const SCHEDULE_VALIDATION_FIELDS = [
   "title",
   "intent",
   "workStreamId",
+  "workflowId",
 ] as const;
 export type ScheduleValidationField = (typeof SCHEDULE_VALIDATION_FIELDS)[number];
 

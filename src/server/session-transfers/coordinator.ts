@@ -19,7 +19,6 @@ import { listProcesses, listProcessesSnapshot } from "../discovery/processes.ts"
 import { homeRecord, type SpawnedHome } from "../terminal/home.ts";
 import { TerminalLaunchError } from "../terminal/launch-error.ts";
 import { sessionLabel } from "../dispatcher.ts";
-import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { noteSessionHandoff } from "../telemetry/sessions.ts";
 import type { ReviewManager } from "../reviews.ts";
 import type { HandoffDeps, HandoffResult } from "../sdk/handoff.ts";
@@ -191,8 +190,6 @@ export class SessionTransferCoordinator {
     if (pinnedBindings.some((b) => b.sessionId !== undefined && b.sessionId !== source.id)) {
       return { ok: false, error: "The pinned workflow belongs to another session; resolve its ownership first" };
     }
-    const cannotMove = v2DoorClosed("move");
-    if (cannotMove && pinnedBindings.some((binding) => binding.engine === "v2")) return { ok: false, error: cannotMove };
     const expectedTask = task ? transferTaskIdentity(task) : null;
     const sourceEpisodeId = this.registry.workEpisodeForSession(source.id)?.episodeId ?? null;
     const inventory = await (this.options.processes ?? listProcesses)();
@@ -201,7 +198,7 @@ export class SessionTransferCoordinator {
         : source.startedAt !== null && source.startedAt > 0 ? { pid: source.pid, startMs: source.startedAt } : null;
     let prepared: PreparedResume;
     try {
-      prepared = await (deps.prepare ?? ((session) => prepareTerminalResume(session, resumeContext(session, task, pinnedBindings.length > 0, false))))(source);
+      prepared = await (deps.prepare ?? ((session) => prepareTerminalResume(session, resumeContext(session, task, pinnedBindings.some((pin) => pin.engine === "v1"), false))))(source);
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : "Could not prepare terminal" }; }
     let transfer: SessionTransfer;
     try {

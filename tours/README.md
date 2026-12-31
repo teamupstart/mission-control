@@ -34,10 +34,13 @@ file is build output and must not be edited by hand.
 A page that draws its list itself can mark an entry with a `kind` comment (`speech` for words to
 say aloud, `action` for something to do) and a `mode` comment naming the only mode of the page
 that shows it. Voice practice uses `mode: always-on` and `mode: push-to-talk` for the listening
-modes. An entry may end with several comments.
+modes. A line that names an agent carries `wake: required`: the page puts the wake word in front of it
+while Always-on requires one. `wake: spoken` is for words the operator says into a message box but
+types there without it. An entry may end with several comments.
 
 ```md
 - **Press {hotkey} again and say:** cancel <!-- kind: speech --> <!-- mode: push-to-talk -->
+- **Say:** {agent}, hello <!-- kind: speech --> <!-- wake: required -->
 ```
 
 `voice-practice.md` is the copy for voice practice, a page tour rather than a guided one: each H2

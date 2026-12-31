@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { WakeWordHintContext } from "../lib/agent-names.ts";
 import { hintExample } from "./AgentName.tsx";
 import type { HintName } from "@shared/inbox.ts";
 import { optionLetter, spokenOrdinal } from "@shared/voice-answers.ts";
@@ -13,11 +15,13 @@ export function CardVoiceFoot({ children }: { children: React.ReactNode }) {
 }
 
 /** A call sign starts a message in unnamed mode. */
-function spokenExample(address: HintName, command: string, unnamed: boolean) {
-  return unnamed ? hintExample("", command) : hintExample(address, "{name}, " + command);
+function spokenExample(address: HintName, command: string, unnamed: boolean, wakeWord: string | undefined) {
+  return unnamed ? hintExample("", command) : hintExample(address, "{name}, " + command, wakeWord);
 }
 
-const CALL_SIGN_NOTE = " A call sign starts a message.";
+function CallSignNote({ wakeWord }: { wakeWord: string | undefined }) {
+  return wakeWord === undefined ? <> A call sign starts a message.</> : <> <q>{wakeWord}</q> and a call sign start a message.</>;
+}
 
 /** Badge lists have no choice verb. A radio (or a single checkbox) can only take one letter. */
 function supportsMultiple(decision: PlanDecision) {
@@ -36,13 +40,14 @@ function checkboxExample(decision: PlanDecision) {
 export function QuestionVoiceHint({ name, decision, mode, directAnswers = false }: {
   name?: HintName; decision?: PlanDecision; mode: "named" | "unnamed" | "practice"; directAnswers?: boolean;
 }) {
+  const wakeWord = useContext(WakeWordHintContext);
   const unnamed = mode !== "named";
   const address = name ?? "reply";
   const prefix = unnamed || name ? "Say " : "No spoken name. With this card open, say ";
-  const say = (command: string) => spokenExample(address, command, unnamed);
+  const say = (command: string) => spokenExample(address, command, unnamed, wakeWord);
   if (!decision) {
     // Free-text questions have no option matcher or letter badges.
-    if (unnamed) return <CardVoiceFoot>Say your answer in your own words.{CALL_SIGN_NOTE}</CardVoiceFoot>;
+    if (unnamed) return <CardVoiceFoot>Say your answer in your own words.<CallSignNote wakeWord={wakeWord} /></CardVoiceFoot>;
     return <CardVoiceFoot>{prefix}{say(name ? "my answer is …" : "…")} to answer in your own words.</CardVoiceFoot>;
   }
   if (!decision.options.length) return null;
@@ -56,13 +61,14 @@ export function QuestionVoiceHint({ name, decision, mode, directAnswers = false 
   const choice = multi
     ? <>{say(name && !unnamed ? "my answer is " + multi.letters : multi.letters)} to choose {multi.choices}</>
     : <>{say("pick A")} or {say("select A")}</>;
-  return <CardVoiceFoot>{prefix}{choice}.{unnamed && CALL_SIGN_NOTE}{other}</CardVoiceFoot>;
+  return <CardVoiceFoot>{prefix}{choice}.{unnamed && <CallSignNote wakeWord={wakeWord} />}{other}</CardVoiceFoot>;
 }
 
 export function PlanVoiceHint({ address, decisions, answered, missing, refused, unnamed = false }: {
   address: HintName; decisions: PlanDecision[]; answered: number; missing: number; refused: boolean; unnamed?: boolean;
 }) {
-  const say = (command: string) => spokenExample(address, command, unnamed);
+  const wakeWord = useContext(WakeWordHintContext);
+  const say = (command: string) => spokenExample(address, command, unnamed, wakeWord);
   const submit = say("submit");
   const phrase = (index: number, letters: string) => spokenOrdinal(index + 1) + " " + letters;
   if (!decisions.length || decisions.some(d => !d.options.length)) return null;
@@ -86,7 +92,7 @@ export function PlanVoiceHint({ address, decisions, answered, missing, refused, 
   return <CardVoiceFoot>
     Say {say(example)}.
     {multi && <><br />For {multi.choices}, say {say(phrase(index, multi.letters))}.</>}
-    {unnamed && CALL_SIGN_NOTE}
+    {unnamed && <CallSignNote wakeWord={wakeWord} />}
   </CardVoiceFoot>;
 }
 

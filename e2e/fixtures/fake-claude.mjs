@@ -513,6 +513,14 @@ if (process.env.MC_E2E_RESUME_TOOLS === "1" && RESUME_ID && !process.argv.includ
     sdkIdentity: process.env.MISSION_SESSION_ID ?? null,
     tools: listed.result.tools.map((tool) => tool.name), result: result.result, evidenceResult: evidenceResult?.result ?? null, scopeRefusal: scopeRefusal?.result ?? null,
   }));
+  // A session with a V2 workflow makes its repair in the terminal, once the spec has seen the
+  // findings typed there, and hands it in with the tool this resume brought along.
+  if (process.env.MC_E2E_RESUME_SUBMITS === "1") {
+    while (!existsSync(join(recordDir, "resume-submit"))) await new Promise((resolve) => setTimeout(resolve, 50));
+    writeFileSync(join(process.cwd(), "work.txt"), `${REPAIRED_TEXT} in the terminal\n`);
+    const submitted = await request("tools/call", { name: "submit_work", arguments: { summary: "I made the changes in the terminal." } });
+    writeFileSync(join(recordDir, "resume-submitted.json"), JSON.stringify(submitted.result ?? submitted.error));
+  }
   child.stdin.end();
   await new Promise((resolve) => child.once("exit", resolve));
   await new Promise((resolve) => {
@@ -1088,7 +1096,14 @@ function headlessAnswer(prompt) {
       approvalDetails: { reason: "The file says it was repaired", evidence: [] }, confidence: 0.9,
     });
   }
-  if (prompt.includes("E2E_FAIL_VERDICT") || prompt.includes("E2E_PASS_WHEN_REPAIRED")) {
+  // The same, for the repair that a session makes after it moved to a terminal.
+  if (prompt.includes("E2E_PASS_ONCE_IN_TERMINAL") && prompt.includes(`${REPAIRED_TEXT} in the terminal`)) {
+    return JSON.stringify({
+      verdict: "pass", summary: "The terminal's repair is in the work",
+      approvalDetails: { reason: "The file says where it was repaired", evidence: [] }, confidence: 0.9,
+    });
+  }
+  if (["E2E_FAIL_VERDICT", "E2E_PASS_WHEN_REPAIRED", "E2E_PASS_ONCE_IN_TERMINAL"].some((marker) => prompt.includes(marker))) {
     return JSON.stringify({
       verdict: "fail",
       summary: "Deterministic e2e objection",
@@ -2491,6 +2506,9 @@ const CHANGE_EVERY_REPOSITORY = "E2E_CHANGE_EVERY_REPOSITORY";
 const WITHOUT_PULL_REQUEST_TURN = "E2E_WITHOUT_PULL_REQUEST";
 /** The step's turn never ends. */
 const HOLD_STEP_TURN = "E2E_HOLDS_ITS_STEP";
+/** The session saves a local plan and submits it, and saves a new revision for the findings. It changes no file. */
+const SUBMIT_PLAN_TURN = "E2E_SUBMIT_PLAN";
+let savedPlan = null;
 let atStep = null;
 let failsOnFindings = false;
 let failedFindings = null;
@@ -2698,6 +2716,23 @@ async function runSubmitWork(prompt) {
     } });
     const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
     return `submit_work answered: ${text}`;
+  });
+}
+
+/** Save the next revision of this session's plan with the real `save_plan`, and submit without attaching it. */
+async function runSubmitPlan() {
+  const text = savedPlan ? `# Documentation plan\n\n${REPAIRED_TEXT}\n` : "# Documentation plan\n\nA first try.\n";
+  return withMissionMcp(async (request) => {
+    const said = (called) => called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    const saved = await request("tools/call", { name: "save_plan", arguments: {
+      repoSlot: "repo-01", requestId: randomUUID(), slug: "documentation", expectedRevision: savedPlan?.revision ?? 0,
+      ...(savedPlan ? { planId: savedPlan.planId } : {}),
+      files: [{ name: "plan.md", content: text }, { name: "plan.html", content: "<h1>Documentation plan</h1>" }],
+    } });
+    if (saved.error || saved.result?.isError) return `save_plan failed: ${said(saved)}`;
+    savedPlan = JSON.parse(said(saved)).manifest;
+    const called = await request("tools/call", { name: "submit_work", arguments: { summary: `I saved revision ${savedPlan.revision} of the plan.` } });
+    return `submit_work answered: ${said(called)}`;
   });
 }
 
@@ -3448,6 +3483,10 @@ rl.on("line", (line) => {
       }
     }
     if (prompt.includes(FORGET_TO_SUBMIT_TURN)) writeFileSync(join(process.cwd(), "work.txt"), "never handed in\n");
+    if (prompt.includes(SUBMIT_PLAN_TURN) || (savedPlan && V2_FINDINGS.test(prompt))) {
+      beginHeldTurn(runSubmitPlan());
+      return;
+    }
     if (prompt.includes(SUBMIT_WORK_TURN) || V2_FINDINGS.test(prompt)) {
       beginHeldTurn(runSubmitWork(prompt));
       return;

@@ -1097,6 +1097,11 @@ function IntentProposalCard({
           </Tooltip>
           {fullIntent}
         </details>
+        {details.appliesNextRound && (
+          <p className="intent-meta">
+            The session's workflow reads the intent when a round starts, so a change applies from its next round.
+          </p>
+        )}
         {liftsHold && (
           <p className="intent-warning" role="status">
             This change removes &quot;Automatic handoff: operator only&quot;. Approving it lifts

@@ -872,7 +872,7 @@ connectCatalogEffects(workflows, personas, sessionActions);
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflowRouter.facts(task.workflowId)?.acceptsEvidence)
 );
-tasks.registerSubmitWorkText((task) => task.workflowId ? workflowRouter.launchInstructions(task.workflowId) : null);
+tasks.registerSubmitWorkText((task) => task.workflowId ? workflowRouter.launchInstructions(task.workflowId, task.kind === "plan" && task.planPolicy?.storage === "local") : null);
 tasks.registerWorkflowNames((workflowId) => workflowRouter.facts(workflowId)?.name ?? null);
 tasks.registerWorkflowPromptOwnership((prompt) => workflowRouter.ownsLastPrompt(prompt));
 tasks.registerLocalPlanStore((target) => workflowRouter.localPlanStore(target));
@@ -1364,6 +1364,7 @@ const stopPipelines = startPipelineWatcher(registry);
 // they sit beside `upsertEnsemble` / `upsertWorkflow`), but it IS the Registry.
 const schedules = new ScheduleManager({
   tasks,
+  workflowExists: (workflowId) => workflowRouter.facts(workflowId) !== null,
   notifier: {
     upsert: (schedule) => registry.upsertSchedule(schedule),
     remove: (id) => registry.removeSchedule(id),

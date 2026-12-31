@@ -41,7 +41,7 @@ const COMMAND_PREFIX = String.raw`(?:(?:sudo|env|nohup|time|command|exec|nice)(?
 const SHELL_NAME = String.raw`(?:\S*\/)?(?:(?:ba|z|da|k)?sh|eval|source|xargs)(?=$|[\s;&|)<])`;
 const SHELL_WORD = new RegExp(String.raw`(?:^|[;&|(]|\b(?:then|do|else)\b)\s*${COMMAND_PREFIX}${SHELL_NAME}`);
 /** What precedes a quoted string that a shell goes on to run: `bash -c`, `sh -lc`, `eval`. */
-const RUNS_NEXT_STRING = /(?:\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c|\beval)\s*$/;
+const RUNS_NEXT_STRING = /(?:\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s['"]?-\w*c['"]?|\beval['"]?)\s*$/;
 
 /**
  * A shell that reads what the command builds: a pipe target (`| sh`, `| sudo bash`, `| xargs`), a here-string
@@ -56,7 +56,7 @@ const SHELL_READS_TEXT = new RegExp(
  * A command that runs text held elsewhere in it: a variable in command position (`c='...'; $c`), `eval` or
  * `-c` given a variable, `watch` and `tmux send-keys`.
  */
-const RUNS_HELD_TEXT = /(?:^|[;&|({]|\b(?:then|do|else|exec|sudo|nohup|time|command|env)\b)\s*(?:"?\$[({A-Za-z_@*]|(?:watch|tmux\s+send(?:-keys)?)(?=\s))|(?:\beval|\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c)\s+"?(?:\$[({A-Za-z_@*]|`)/m;
+const RUNS_HELD_TEXT = /(?:^|[;&|({]|\b(?:then|do|else|exec|sudo|nohup|time|command|env)\b)\s*(?:"?\$[({A-Za-z_@*]|(?:watch|tmux\s+send(?:-keys)?)(?=\s))|(?:\beval['"]?|\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s['"]?-\w*c['"]?)\s+"?(?:\$[({A-Za-z_@*]|`)/m;
 
 /** The `$(...)` and backtick substitutions a shell runs inside double quotes or an unquoted heredoc. An escaped one is text. */
 function substitutionsIn(text: string): string[] {

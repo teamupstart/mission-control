@@ -805,3 +805,13 @@ test("inspector round 5: a later time keeps a saved task disabled, and a no-star
     "In Mission Control, file the docs task and do not start it",
   ]) assert.equal(startTimingFor(words), "backlog", words);
 });
+
+test("a quoted -c or eval still hands the next string to a shell", () => {
+  for (const command of [
+    "bash '-c' 'mctl run x'",
+    'bash "-c" "mctl run x"',
+    "bash '-lc' \"mctl run x\"",
+    "x='mctl run x'; bash '-c' \"$x\"",
+    "'eval' 'mctl run x'",
+  ]) assert.equal(runGateBashRefusal(command), RUN_BASH_LINE, command);
+});

@@ -12,7 +12,7 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { tempDir } from "./temp-root.mjs";
-import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { WORKFLOW_MCP_AUTHORING_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import { WORKFLOW_LIBRARY_WRITE_EVENT } from "../src/shared/workflow-library-mcp.ts";
 import { WORKFLOW_AUTHORING_APPLY, WORKFLOW_AUTHORING_DECISION, WORKFLOW_AUTHORING_DECLINE } from "../src/shared/workflow-authoring-cards.ts";
@@ -419,4 +419,55 @@ test("a version's attribution survives a settings backup round trip, and an expo
     }));
   }
   assert.deepEqual(f.workflows.store.getWorkflowVersion(id, 1)!.publishedBy, { source: "library" });
+});
+
+test("a V2 workflow's publish card says it is V2, and approving it publishes it", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  overrideFeatureFlag(t, WORKFLOWS_V2_FLAG_ID, true);
+  const f = await fixture(t);
+  const persona = seedPersona(f);
+  const name = `Second ${randomUUID().slice(0, 6)}`;
+  const created = await f.library("create_workflow", { name, engine: "v2", stages: [{ members: [{ persona: persona.id }] }] });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  const at = { workflowId: created.workflow.id as string, expectedDraftRevision: created.draftRevision as number };
+  const requested = await f.library("request_publish", at);
+  assert.equal(requested.status, "pending_approval", JSON.stringify(requested));
+  assert.equal(f.registry.getReview(requested.reviewId)!.title, `Publish version 1 of ${name} (V2)?`);
+  const approved = await f.answer(requested.reviewId, "apply");
+  assert.equal(approved.status, 200, approved.text);
+  assert.ok(f.workflows.store.getWorkflowVersion(at.workflowId, 1));
+});
+
+test("a V2 session's publish card says it is bound, and moving its binding is refused in V2's words", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  overrideFeatureFlag(t, WORKFLOWS_V2_FLAG_ID, true);
+  const f = await fixture(t);
+  const persona = seedPersona(f);
+  const name = `Bound ${randomUUID().slice(0, 6)}`;
+  const created = await f.library("create_workflow", { name, engine: "v2", stages: [{ members: [{ persona: persona.id }] }] });
+  const workflowId = created.workflow.id as string;
+  const published = f.workflows.publish(workflowId, created.draftRevision as number);
+  assert.ok(published.ok);
+  const edited = await f.library("update_workflow", { workflowId, expectedDraftRevision: created.draftRevision, bindingDefaults: { ...published.workflow.bindingDefaults, maxRepairRounds: 7 } });
+  assert.equal(edited.ok, true, JSON.stringify(edited));
+  const at = { workflowId, expectedDraftRevision: edited.draftRevision as number };
+  const said = async (): Promise<string> => {
+    const requested = await f.library("request_publish", at);
+    assert.equal(requested.status, "pending_approval", JSON.stringify(requested));
+    return JSON.stringify(f.registry.getReview(requested.reviewId));
+  };
+  assert.match(await said(), /is not bound to this workflow/);
+
+  // A V2 binding is known to the registry, not to V1's store. Paused is a V2 binding whose run is over.
+  for (const state of ["active", "paused"] as const) {
+    f.registry.upsertWorkflowBinding({ id: "v2-binding", workflowVersionId: published.version.id, workflowId, workflowName: name,
+      workflowVersion: 1, noteKey: noteKeyFor(f.registry.getSession(f.caller.id)!), sessionId: f.caller.id, repoRoot: null,
+      triggerMode: "manual", deliveryMode: "preview", state, updatedAt: 1 }, "v2");
+    const card = await said();
+    assert.match(card, /is bound to this workflow/, state);
+    assert.match(card, /1 active binding stays on older versions/, state);
+  }
+  const moved = await f.library("request_publish", { ...at, rebindMyBinding: true });
+  assert.deepEqual([moved.code, moved.message, moved.issues![0]!.path],
+    ["invalid_input", "A V2 binding can't be moved to the new version from here yet.", "input.rebindMyBinding"]);
 });

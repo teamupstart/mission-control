@@ -23,6 +23,7 @@ import type { ThinkingLevel } from "./types.ts";
 import type { IntentActor, IntentSurface } from "./intent.ts";
 import { repoAllowlisted } from "./allowlist.ts";
 import { parseBuiltinWorkflowVersionId } from "./builtin-workflow.ts";
+import { workflowDisplayName } from "./workflow-v2/label.ts";
 import type { V2Wait } from "./workflow-v2/lists.ts";
 
 // Browser-safe workflow contracts. This module is intentionally data and pure helpers only:
@@ -1561,13 +1562,14 @@ export function sessionActionFitsEngine(action: Pick<SessionAction, "workflowEng
  * to edit.
  */
 export function sessionActionChoicesForDisplay<
-  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "id" | "normalizedName">,
+  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "id" | "normalizedName" | "workflowEngine">,
 >(
   actions: readonly T[],
   retainedIds: readonly string[],
   available: ReadonlySet<SessionActionCompletionKind>,
+  engine: WorkflowEngine = "v1",
 ): Array<{ action: T; retained: boolean }> {
-  const addable = addableSessionActions(actions, available);
+  const addable = addableSessionActions(actions, available, engine);
   const addableIds = new Set(addable.map((action) => action.id));
   const retained = new Set(retainedIds);
   return [
@@ -4566,7 +4568,7 @@ export interface WorkflowSummary {
 
 /** The catalog facts naming a version id needs. A `WorkflowSummary` satisfies it as-is. */
 export type WorkflowNamingSource =
-  Pick<WorkflowSummary, "id" | "name" | "currentVersionId" | "publishedVersion">;
+  Pick<WorkflowSummary, "id" | "name" | "engine" | "currentVersionId" | "publishedVersion">;
 
 /**
  * What to call an immutable version id, for a surface that holds one and must say what it is.
@@ -4588,11 +4590,11 @@ export function workflowVersionLabel(
   workflows: readonly WorkflowNamingSource[],
 ): string {
   const current = workflows.find((workflow) => workflow.currentVersionId === versionId);
-  if (current) return `${current.name} · v${current.publishedVersion}`;
+  if (current) return `${workflowDisplayName(current)} · v${current.publishedVersion}`;
   const builtin = parseBuiltinWorkflowVersionId(versionId);
   if (builtin) {
     const named = workflows.find((workflow) => workflow.id === builtin.workflowId);
-    if (named) return `${named.name} · v${builtin.version}`;
+    if (named) return `${workflowDisplayName(named)} · v${builtin.version}`;
   }
   return versionId;
 }

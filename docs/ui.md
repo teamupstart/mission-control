@@ -1212,6 +1212,9 @@ available:
   fresh profile: the stored list of hidden items is your own answer and is never merged with
   a newer default, so this item is added to it once, on the first read after upgrading -
   after which checking the box sticks. Your other choices in this panel are untouched.
+  A [Workflows V2](workflows-v2.md) run draws the same panel with "(V2)" after its name. Its
+  sentence says what each judge said or what the run waits for, and its only control inside the
+  tile is **Open run**.
   **Workflow** and **Workflow progress bar** are separate items and are unaffected - the
   first removes the panel entirely, the second trades the whole stage track for the single
   consequential rung.

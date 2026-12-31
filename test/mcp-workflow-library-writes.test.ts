@@ -12,7 +12,7 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { tempDir } from "./temp-root.mjs";
-import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import { WORKFLOW_LIBRARY_ACTIONS, WORKFLOW_LIBRARY_WRITE_EVENT } from "../src/shared/workflow-library-mcp.ts";
 
@@ -619,4 +619,45 @@ test("a write whose audit row cannot be written is rolled back whole: no change,
     "no event announced a change the database did not keep");
   assert.equal(actionResults().length, actionsBefore, "no telemetry action was recorded");
   assert.deepEqual(f.audits(), []);
+});
+
+test("a workflow is made for one engine, and a V2 one takes no setting V2 doesn't have", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  overrideFeatureFlag(t, WORKFLOWS_V2_FLAG_ID, false);
+  const f = await fixture(t);
+  const persona = seedPersona(f);
+  const name = `Engine ${randomUUID().slice(0, 6)}`;
+  const input = { name, engine: "v2", stages: [{ members: [{ persona: persona.id }] }] };
+  const off = await f.library("create_workflow", input);
+  assert.deepEqual([off.code, off.message], ["flag_disabled", "Workflows V2 is turned off."]);
+
+  overrideFeatureFlag(t, WORKFLOWS_V2_FLAG_ID, true);
+  const created = await f.library("create_workflow", input);
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.equal(created.workflow.engine, "v2");
+  assert.equal((await f.library("create_workflow", { name })).workflow.engine, "v1", "V1 stays the default, and may have the same name");
+
+  const refused = [
+    ["completionPolicy", { kind: "none" }, "A V2 workflow doesn't have a final gate, so leave out completionPolicy."],
+    ["resumptionPolicy", "auto", "A V2 workflow doesn't have repair resumption, so leave out resumptionPolicy."],
+    ["evidenceReadinessPolicy", "off", "A V2 workflow doesn't have an evidence preflight, so leave out evidenceReadinessPolicy."],
+  ] as const;
+  const at = { workflowId: created.workflow.id, expectedDraftRevision: created.draftRevision };
+  for (const [field, value, message] of refused) {
+    const edit = await f.library("update_workflow", { ...at, [field]: value });
+    assert.deepEqual([edit.code, edit.message, edit.issues![0]!.path], ["invalid_input", message, `input.${field}`]);
+    assert.equal((await f.library("create_workflow", { ...input, name: `${name} 2`, [field]: value })).message, message);
+  }
+  const { graph } = (await f.library("get_workflow", { workflowId: created.workflow.id, detail: "full" })).draft;
+  const skipping = { ...graph, nodes: graph.nodes.map((node: { kind: string }) => node.kind === "persona" ? { ...node, optionalForRecovery: true } : node) };
+  assert.match((await f.library("update_workflow", { ...at, graph: skipping })).message!, /optionalForRecovery/);
+
+  const moved = await f.library("update_workflow", { ...at, engine: "v1", description: "Now V1?" });
+  assert.equal(moved.message, "This is a V2 workflow for good. Make a new one with create_workflow and engine \"v1\".");
+  const edited = await f.library("update_workflow", { ...at, engine: "v2", description: "Still V2." });
+  assert.deepEqual([edited.workflow.engine, edited.workflow.description], ["v2", "Still V2."]);
+  assert.equal((await f.library("update_workflow", { ...at, expectedDraftRevision: edited.draftRevision, engine: "v2" })).code, "invalid_input",
+    "the engine alone is nothing to edit");
+  const copy = await f.library("duplicate_workflow", { sourceWorkflowId: created.workflow.id, name: `${name} copy` });
+  assert.equal(copy.workflow.engine, "v2", "a copy keeps the engine");
 });

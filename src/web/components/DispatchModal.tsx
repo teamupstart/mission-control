@@ -63,6 +63,7 @@ import {
   GEMINI_INTEGRATION_FLAG_ID,
   REPOSITORY_CLONE_FLAG_ID,
   TRUSTED_FOLDERS_FLAG_ID,
+  WORKFLOWS_V2_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
@@ -211,6 +212,8 @@ import type {
   WorkflowLaunchFix,
   WorkflowSummary,
 } from "@shared/workflow.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { pickableWorkflows, workflowNeedsForeman, workflowOptionLabel } from "../workflows/pickable.ts";
 import { workflowRequest } from "../workflows/workflowApi.ts";
 import {
   EnsembleDispatch,
@@ -700,6 +703,7 @@ const KIND_FIELD_TIP =
   "What this task is asked to produce - a kind with no diff also clears the after-work Workflow";
 const AFTER_WORK_FIELD_TIP =
   "Run a published Workflow when Foreman confirms this agent's work is complete";
+const V2_AFTER_WORK_TIP = "Have this Workflow review the work when the agent submits it";
 
 /**
  * What a harness would launch with, as one line - the model and effort the pass deliberately
@@ -2048,13 +2052,6 @@ function DispatchModal({
     // the checkout.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSubmit, draft.repoRoot]);
-  const publishedWorkflows = useMemo(
-    () =>
-      workflowSummaries.filter(
-        (workflow) => workflow.archivedAt === null && workflow.currentVersionId !== null,
-      ),
-    [workflowSummaries],
-  );
   // Null while the config is out, as it always was: the rows are not known yet, and arming a
   // built-in the operator may have replaced would gate the launch on Foreman for nothing.
   const defaultWorkflowId = workflowConfig
@@ -2065,6 +2062,15 @@ function DispatchModal({
     )
     : null;
   const selectedWorkflowId = draft.workflowId === undefined ? defaultWorkflowId : draft.workflowId;
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
+  const publishedWorkflows = useMemo(
+    () => pickableWorkflows(workflowSummaries, {
+      pick: draft.kind === "plan" && (draft.planStorage ?? planStorage) === "local" ? "local_plan" : "task",
+      v2On: workflowsV2On,
+      chosenId: draft.workflowId,
+    }),
+    [draft.kind, draft.planStorage, draft.workflowId, planStorage, workflowSummaries, workflowsV2On],
+  );
   const defaultWorkflow = workflowSummaries.find((workflow) => workflow.id === defaultWorkflowId) ?? null;
   const kindBehavior = TASK_KIND_BEHAVIOR[draft.kind];
   const usesHarness = kindBehavior.launch === "harness";
@@ -2102,8 +2108,9 @@ function DispatchModal({
       kind === draft.kind ||
       (availableTaskKinds.includes(kind) && kindAvailable(kind)),
   );
+  const needsForeman = workflowNeedsForeman(workflowSummaries, selectedWorkflowId);
   const selectedWorkflowBlocked = usesHarness && Boolean(
-    selectedWorkflowId
+    needsForeman
     && (!foremanEnabled || !capabilitiesFor(draft.agent).workQueue),
   );
   // Whether this harness can hold write access outside its cwd. Read through
@@ -2465,7 +2472,7 @@ function DispatchModal({
       update({ workflowId });
     };
     const defaultName = defaultWorkflow
-      ? `${defaultWorkflow.name} · v${defaultWorkflow.publishedVersion}`
+      ? workflowOptionLabel(defaultWorkflow)
       : workflowConfig === null
         ? "loading…"
         : defaultWorkflowId
@@ -2488,11 +2495,11 @@ function DispatchModal({
       commit: () => chosen(null),
     });
     for (const workflow of publishedWorkflows) {
-      const label = `${workflow.name} · v${workflow.publishedVersion}`;
+      const label = workflowOptionLabel(workflow);
       push({
         value: workflow.id,
         label,
-        short: workflow.name,
+        short: workflowDisplayName(workflow),
         hotkey: guidedMnemonic(workflow.name, taken),
         commit: () => chosen(workflow.id),
       });
@@ -4606,7 +4613,7 @@ function DispatchModal({
           </span>
           <label className="dispatch-workflow-control">
             <span className="field-label">After work</span>
-            <Tooltip label={AFTER_WORK_FIELD_TIP}>
+            <Tooltip label={selectedWorkflowId && !needsForeman ? V2_AFTER_WORK_TIP : AFTER_WORK_FIELD_TIP}>
               <select
                 className="field-input"
                 disabled={!usesHarness || afterWorkLocked}
@@ -4640,7 +4647,7 @@ function DispatchModal({
                       ? "Dispatch default — loading…"
                       : defaultWorkflowId
                       ? defaultWorkflow
-                        ? `Dispatch default — ${defaultWorkflow.name} · v${defaultWorkflow.publishedVersion}`
+                        ? `Dispatch default — ${workflowOptionLabel(defaultWorkflow)}`
                         : "Dispatch default — unavailable workflow"
                       : "Dispatch default — none"}
                   </option>
@@ -4648,7 +4655,7 @@ function DispatchModal({
                 <option value="__none">None — finish without a Workflow</option>
                 {publishedWorkflows.map((workflow) => (
                   <option key={workflow.id} value={workflow.id}>
-                    {workflow.name} · v{workflow.publishedVersion}
+                    {workflowOptionLabel(workflow)}
                   </option>
                 ))}
                 {draft.workflowId
@@ -4663,7 +4670,7 @@ function DispatchModal({
           </label>
           <span className="dispatch-workflow-state">
             <Icon icon={ArrowRight} size="sm" />
-            {selectedWorkflowId ? "Foreman complete" : "No handoff"}
+            {needsForeman ? "Foreman complete" : selectedWorkflowId ? "Submits its work" : "No handoff"}
           </span>
           {/* The one question that says something the others do not have to: the row it
               opens on was moved by the answer before it, and a preselection nobody

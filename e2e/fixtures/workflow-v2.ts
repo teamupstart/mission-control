@@ -115,7 +115,7 @@ export async function tell(daemon: DaemonHandle, session: Session, text: string)
 /** Open the newest run of a workflow the way a person does, from the list in Runs. */
 export async function openRun(page: Page, daemon: DaemonHandle, workflowName: string): Promise<Locator> {
   await page.goto(`${daemon.baseURL}/#/runs`);
-  await page.getByRole("button", { name: new RegExp(`${workflowName} \\(V2\\)`) }).first().click();
+  await page.getByRole("button", { name: new RegExp(`V2.*${workflowName}`) }).first().click();
   const run = page.getByRole("article", { name: `${workflowName} run` });
   await expect(run).toBeVisible();
   return run;

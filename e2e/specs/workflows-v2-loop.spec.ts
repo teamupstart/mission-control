@@ -72,7 +72,7 @@ test("a preview run shows the message to pass on, and Submit now, Stop and Revie
   const message = run.getByRole("region", { name: "Message for the session" });
   await expect(message).toContainText("E2E requested change", { timeout: 60_000 });
   await expect(message).toContainText("Nothing is typed into this session.");
-  await expect(run.getByRole("status")).toContainText("The findings are ready below.");
+  await expect(run.getByRole("status")).toContainText("The findings are ready.");
   await expect(run.getByRole("region", { name: "Open findings" })).toContainText("Never satisfied, round 1");
   await capture(page, page, "preview");
   expect((await detailsOf(page, daemon)).messages.map((item) => item.state)).toEqual(["preview"]);
@@ -117,13 +117,4 @@ test("with the preview off nothing of V2 can be started, and its flag brings it 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await page.getByRole("button", { name: "Workflows V2: off" }).click();
   await expect.poll(async () => (await bind()).status).toBe(201);
-});
-
-test("the dashboard doesn't offer V2 workflows yet", async ({ dashboard: page, daemon }) => {
-  await allowV2(daemon);
-  await publishV2(daemon, { name: "Judges only", stages: [[{ name: "Easy judge", marker: "E2E_PASS_VERDICT" }]] });
-  await api(daemon, "/api/workflows", { name: "An ordinary one" });
-  await page.goto(`${daemon.baseURL}/#/library/workflows`);
-  await expect(page.getByText("An ordinary one").first()).toBeVisible();
-  await expect(page.getByText("Judges only")).toHaveCount(0);
 });

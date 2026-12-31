@@ -12,7 +12,7 @@ import type { WorkflowBinding, WorkflowBindingSummary, WorkflowRunSummary, Workf
 import { partsOf, slotOfNode } from "./command-rows.ts";
 import type { V2Evidence } from "./evidence.ts";
 import { outageOf, wasUnavailable } from "./outage.ts";
-import type { BindingRow, EvidenceRow, ResultRow, RunRow, V2Store } from "./store.ts";
+import type { BindingRow, EventRow, EvidenceRow, ResultRow, RunRow, V2Store } from "./store.ts";
 import type { Waiting } from "./tend.ts";
 
 // What the rest of Mission Control and the run page read. Everything here is worked out from the
@@ -191,7 +191,7 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
     })),
     notes: run.state === "finished" ? run.notes : notesOf(run, rows, rounds.at(-1)?.copies.at(-1)?.repos ?? []),
     pullRequests: run.prs,
-    events: store.eventsOf(run.id).map((event) => ({ id: event.id, at: event.createdAt, kind: event.kind, text: event.text })),
+    events: store.eventsOf(run.id).map((event) => ({ id: event.id, at: event.createdAt, kind: event.kind, text: eventText(event) })),
     card: run.cardReviewId && run.cardKind
       ? { reviewId: run.cardReviewId, kind: run.cardKind, title: V2_CARD_TITLES[run.cardKind], nodeId: run.cardNodeId }
       : null,
@@ -202,6 +202,12 @@ export function runDetails(input: DetailsInput): WorkflowV2RunDetails {
     },
     limits: { maxRepairRounds: binding.maxRepairRounds, extraRounds: run.extraRounds },
   };
+}
+
+/** What happened, with the note you wrote when you answered a card or gave more rounds. */
+function eventText({ text, data }: EventRow): string {
+  const note = (data as { note?: unknown } | null)?.note;
+  return typeof note === "string" && note ? `${text} You wrote: ${note}` : text;
 }
 
 function evidenceView(row: EvidenceRow, runId: string): V2EvidenceView {
@@ -245,6 +251,7 @@ export function actionsOf(run: RunRow, binding: BindingRow, store: V2Store): V2R
   if (store.resultsOf(run.id).some((row) => row.round === run.round && row.kind === "step" && row.state !== "done")) actions.push("skip-step");
   if (v2RunIsOpen(run.state)) actions.push("stop", "rounds", "members", "feedback");
   else if (binding.state === "active" && store.latestRunOf(binding.id)?.id === run.id) actions.push("review-again");
+  actions.push("download");
   return actions;
 }
 

@@ -3,8 +3,8 @@ import type { V2CommandPart, V2MemberView, V2ResultView, WorkflowV2RunDetails } 
 import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { duration } from "../lib/format.ts";
+import { memberStatus } from "./ladder.ts";
 import type { V2SectionProps } from "./section.ts";
-import { memberStatus } from "./StagesSection.tsx";
 
 /**
  * The last time this Command said something. A skip says nothing, so what came before it still

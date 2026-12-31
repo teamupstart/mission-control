@@ -238,10 +238,10 @@ export class V2Tend {
     if (run && session && onlyShows) {
       const shown = this.store.messagesOf(run.id).filter((item) => (item.kind === "findings" || item.kind === "step") && item.round === run.round).at(-1);
       if (shown?.state === "preview" && run.state === "step") {
-        return wait("preview_delivery", `${this.stepName(run)} is ready below. Nothing is typed into the session, so copy it there yourself. You can also skip this step.`);
+        return wait("preview_delivery", `${this.stepName(run)} is ready. Nothing is typed into the session, so copy it from the run's page. You can also skip this step.`);
       }
       if (shown?.kind === "findings" && shown.state === "preview") {
-        return wait("preview_delivery", "The findings are ready below. Nothing is typed into the session, so copy them to it yourself.");
+        return wait("preview_delivery", "The findings are ready. Nothing is typed into the session, so copy them from the run's page.");
       }
     }
     const step = run?.state === "step" ? this.store.resultsOf(run.id).find((row) => row.kind === "step" && row.state === "retry" && (row.nextAt ?? 0) > this.engine.now()) : undefined;

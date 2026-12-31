@@ -3,7 +3,7 @@ import { Check, X } from "lucide-react";
 import { Icon } from "./Icon.tsx";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor, pickableAgentTypes } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { TaskDependencyInput } from "@shared/protocol.ts";
 import { dependencyInputKey } from "@shared/task-bulk.ts";
@@ -22,6 +22,8 @@ import {
   type ThinkingLevel,
 } from "@shared/types.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { pickableWorkflows, workflowOptionLabel } from "../workflows/pickable.ts";
 import { api } from "../lib/api.ts";
 import {
   EMPTY_BULK_DRAFT,
@@ -106,12 +108,16 @@ export function BacklogBulkEditModal({
   const selectedIds = useMemo(() => new Set(taskIds), [taskIds]);
   const labels = useMemo(() => labelCounts(tasks), [tasks]);
   const prerequisites = useMemo(() => dependencyCounts(tasks), [tasks]);
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
   const published = useMemo(
-    () => workflowSummaries.filter((w) => w.archivedAt === null && w.currentVersionId !== null),
-    [workflowSummaries],
+    () => pickableWorkflows(workflowSummaries, { pick: "task", v2On: workflowsV2On, chosenId: draft.workflowId }),
+    [draft.workflowId, workflowSummaries, workflowsV2On],
   );
-  const workflowName = (id: string | null): string =>
-    id === null ? "none" : (workflowSummaries.find((w) => w.id === id)?.name ?? "unavailable");
+  const workflowName = (id: string | null): string => {
+    if (id === null) return "none";
+    const workflow = workflowSummaries.find((w) => w.id === id);
+    return workflow ? workflowDisplayName(workflow) : "unavailable";
+  };
 
   /**
    * Prerequisites that can be added: backlog tasks OUTSIDE the selection, and live sessions.
@@ -531,7 +537,7 @@ export function BacklogBulkEditModal({
                 <option value={CLEAR}>None (finish without a Workflow)</option>
                 {published.map((workflow) => (
                   <option key={workflow.id} value={workflow.id}>
-                    {workflow.name} · v{workflow.publishedVersion}
+                    {workflowOptionLabel(workflow)}
                   </option>
                 ))}
               </select>

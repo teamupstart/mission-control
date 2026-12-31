@@ -74,7 +74,7 @@ test("the page's actions: submit, stop, rounds, members, feedback and Review aga
   const binding = f.bind();
   const { act, request } = served(f);
   const started = await act(`/api/workflows-v2/bindings/${binding.id}/start`);
-  assert.deepEqual([started.status, started.body.state, started.body.actions], [200, "judging", ["stop", "rounds", "members", "feedback"]]);
+  assert.deepEqual([started.status, started.body.state, started.body.actions], [200, "judging", ["stop", "rounds", "members", "feedback", "download"]]);
   const run = `/api/workflows-v2/runs/${f.run().id}`;
   const early = await act(`${run}/submit`);
   assert.deepEqual([early.status, early.body.code], [409, "workflow_v2_not_now"]);
@@ -85,6 +85,7 @@ test("the page's actions: submit, stop, rounds, members, feedback and Review aga
   await act(`${run}/rounds`, { requestId, rounds: 7, note: "Keep going." });
   const again = await act(`${run}/rounds`, { requestId, rounds: 7, note: "Keep going." });
   assert.equal(again.body.limits.extraRounds, 7);
+  assert.deepEqual(again.body.events.filter((event) => event.kind === "rounds_added").map((event) => event.text), ["You gave it 7 more rounds. You wrote: Keep going."]);
   assert.equal((await act(`${run}/rounds`, { rounds: 41 })).status, 400);
 
   const { nodeId } = started.body.stages[0]![1]!;
@@ -104,7 +105,7 @@ test("the page's actions: submit, stop, rounds, members, feedback and Review aga
 
   assert.equal((await act(`${run}/submit`)).body.summary.round, 2);
   const stopped = await act(`${run}/stop`);
-  assert.deepEqual([stopped.body.state, stopped.body.actions], ["stopped", ["review-again"]]);
+  assert.deepEqual([stopped.body.state, stopped.body.actions], ["stopped", ["review-again", "download"]]);
   assert.equal((await act(`${run}/stop`)).status, 409);
 
   const next = await act(`/api/workflows-v2/bindings/${binding.id}/start`);

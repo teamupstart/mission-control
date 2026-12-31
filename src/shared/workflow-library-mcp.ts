@@ -198,6 +198,10 @@ export const LibraryGraphSchema = z.strictObject({
   edges: z.array(LibraryGraphEdgeSchema).max(WORKFLOW_LIMITS.graphEdges),
 });
 
+/** Which engine runs a workflow. It is chosen when the workflow is made, and never changes. */
+const EngineSchema = CreateWorkflowSchema.shape.engine
+  .describe("v1 (default) or v2, for good. v2 needs the Workflows V2 preview, and has no completionPolicy, resumptionPolicy, evidenceReadinessPolicy or optionalForRecovery");
+
 /** A draft written as a stage list (linear workflows) or a full graph (anything else) (C3). */
 export const WorkflowDraftInputSchema = z.strictObject({
   stages: z.array(LibraryStageSchema).max(WORKFLOW_LIMITS.graphNodes).optional()
@@ -225,6 +229,7 @@ export const LibraryValidateInputSchema = z.strictObject({
   expectedDraftRevision: z.number().int().positive().optional(),
   candidate: WorkflowDraftInputSchema.extend({
     completionPolicy: WorkflowCompletionPolicySchema.optional(),
+    engine: EngineSchema,
   }).optional().describe("A draft to check without saving it"),
 }).superRefine((value, ctx) => {
   if (value.candidate) return;
@@ -273,9 +278,31 @@ function editsSomething<T extends Record<string, unknown>>(fixed: readonly strin
   };
 }
 
+/** A V1-only setting, as the tool spells it, with what it is. */
+const V1_ONLY_SETTINGS = [
+  ["completionPolicy", "a final gate"],
+  ["resumptionPolicy", "repair resumption"],
+  ["evidenceReadinessPolicy", "an evidence preflight"],
+] as const;
+
+/**
+ * Why a V2 workflow can't take this input, in one sentence that names the setting, or null. A
+ * setting that V2 would ignore is refused, so nobody relies on it.
+ */
+export function v1OnlySetting(input: Record<string, unknown>): { field: string; message: string } | null {
+  for (const [field, what] of V1_ONLY_SETTINGS) {
+    if (input[field] !== undefined) return { field, message: `A V2 workflow doesn't have ${what}, so leave out ${field}.` };
+  }
+  const graph = input.graph as { nodes?: ReadonlyArray<{ optionalForRecovery?: boolean }> } | undefined;
+  return graph?.nodes?.some((node) => node.optionalForRecovery === true)
+    ? { field: "graph", message: "A V2 workflow doesn't let a member be skipped after an error, so leave out optionalForRecovery." }
+    : null;
+}
+
 export const LibraryCreateWorkflowInputSchema = z.strictObject({
   name: CreateWorkflowSchema.shape.name,
   description: UpdateWorkflowSchema.shape.description,
+  engine: EngineSchema,
   ...DraftFields,
   ...WorkflowSettingFields,
 });
@@ -288,10 +315,11 @@ export const LibraryUpdateWorkflowInputSchema = z.strictObject({
   expectedDraftRevision: DraftRevisionSchema,
   name: UpdateWorkflowSchema.shape.name,
   description: UpdateWorkflowSchema.shape.description,
+  engine: EngineSchema.describe("The engine it already has. Another one is refused: make a new workflow for that"),
   ...DraftFields,
   confirmReplaceGraph: WorkflowDraftInputSchema.shape.confirmReplaceGraph,
   ...WorkflowSettingFields,
-}).superRefine(editsSomething(["workflowId", "expectedDraftRevision", "confirmReplaceGraph"], "Workflow"));
+}).superRefine(editsSomething(["workflowId", "expectedDraftRevision", "confirmReplaceGraph", "engine"], "Workflow"));
 /** Delete, archive and restore name the workflow and the draft revision they were decided on. */
 export const LibraryWorkflowLifecycleInputSchema = z.strictObject({
   workflowId: LibraryIdSchema,
@@ -341,7 +369,7 @@ export const LibraryGetProposalInputSchema = z.strictObject({
 
 // --- The registry -------------------------------------------------------------------------
 
-const WORKFLOW_WRITE_RESULT = "{workflow: {id, name, builtin, archived, draftRevision, publishedVersion, policies, bindingDefaults, ...}, draftRevision, stages | null, pipelineView: {available, blockers}, validation: {valid, errors, warnings}}";
+const WORKFLOW_WRITE_RESULT = "{workflow: {id, name, engine, builtin, archived, draftRevision, publishedVersion, policies (v1), bindingDefaults, ...}, draftRevision, stages | null, pipelineView: {available, blockers}, validation: {valid, errors, warnings}}";
 const PERSONA_WRITE_RESULT = "{persona: {id, name, description, revision, builtin, archived, runner, model, effort, repositoryAccess, repositoryAccessRevision}}";
 const SESSION_ACTION_WRITE_RESULT = "{sessionAction: {id, name, description, revision, builtin, archived, completion, requiredSkillId, addableAsStage, workflowEngine?, editable}}";
 /** What a carded request returns. The outcome arrives later as a message, or from get_proposal. */
@@ -384,7 +412,7 @@ export const WORKFLOW_LIBRARY_OPERATIONS = [
     summary: "List workflows, built-ins included, by name.",
     input: LibraryListWorkflowsInputSchema,
     example: { query: "review", limit: 20 },
-    result: "{workflows: [{id, name, description, builtin, archived, draftRevision, publishedVersion, errorCount, warningCount, nodeCount}], nextCursor}",
+    result: "{workflows: [{id, name, engine, description, builtin, archived, draftRevision, publishedVersion, errorCount, warningCount, nodeCount}], nextCursor}",
   }),
   operation({
     name: "get_workflow",
@@ -392,7 +420,7 @@ export const WORKFLOW_LIBRARY_OPERATIONS = [
     summary: "Read one workflow's draft as a stage list, with diagnostics, usage and recent versions.",
     input: LibraryGetWorkflowInputSchema,
     example: { workflowId: "builtin-workflow:no-mistakes-review" },
-    result: "{workflow: {id, name, policies, bindingDefaults, draftRevision, ...}, draft: {stages | null, pipelineView: {available, blockers}, nodeCount, edgeCount, graph?}, validation: {valid, errors, warnings}, usage: {kindDefaults, activeBindings, bindingsByVersion}, versions: [newest 10], versionCount}",
+    result: "{workflow: {id, name, engine, policies (v1), bindingDefaults, draftRevision, ...}, draft: {stages | null, pipelineView: {available, blockers}, nodeCount, edgeCount, graph?}, validation: {valid, errors, warnings}, usage: {kindDefaults, activeBindings, bindingsByVersion}, versions: [newest 10], versionCount}",
   }),
   operation({
     name: "get_version",
@@ -400,7 +428,7 @@ export const WORKFLOW_LIBRARY_OPERATIONS = [
     summary: "Read one published version: stages, frozen Persona and Action snapshots and whether each is outdated.",
     input: LibraryGetVersionInputSchema,
     example: { workflowId: "builtin-workflow:no-mistakes-review", version: 1 },
-    result: "{version: {id, version, current, sourceDraftRevision, publishedAt, policies, bindingDefaults}, stages | null, pipelineView, snapshots: {personas: [...], sessionActions: [...]}, graph?}",
+    result: "{version: {id, version, engine, current, sourceDraftRevision, publishedAt, policies (v1), bindingDefaults}, stages | null, pipelineView, snapshots: {personas: [...], sessionActions: [...]}, graph?}",
   }),
   operation({
     name: "validate",

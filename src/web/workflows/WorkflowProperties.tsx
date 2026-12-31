@@ -1,4 +1,5 @@
-import { workflowCommandName } from "@shared/workflow.ts";
+import { workflowCommandName, workflowEngineOf } from "@shared/workflow.ts";
+import { v2NeverBlocksNote } from "./v2-command-note.ts";
 import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
 import type {
   PersonaView,
@@ -280,6 +281,7 @@ export function WorkflowSettingsFields({
   roundLimit?: WorkflowRoundLimitControl;
 }): React.JSX.Element {
   const authoringPreview = useFeatureFlag(WORKFLOW_MCP_AUTHORING_FLAG_ID);
+  const v2 = workflowEngineOf(workflow) === "v2";
   return (
     <section className="workflow-policy-fields">
       <p className="workflow-eyebrow">Workflow settings</p>
@@ -288,7 +290,7 @@ export function WorkflowSettingsFields({
       <label>Default trigger
         <Tooltip label="What starts a run of this workflow once it is bound to a session">
           <select disabled={readOnly} value={workflow.bindingDefaults.triggerMode} onChange={(event) => onUpdate({ bindingDefaults: { ...workflow.bindingDefaults, triggerMode: event.target.value as "manual" | "foreman_complete" } })}>
-            <option value="manual">Manual</option><option value="foreman_complete">When Foreman calls the work complete</option>
+            <option value="manual">Manual</option><option value="foreman_complete">{v2 ? "When the session submits its work" : "When Foreman calls the work complete"}</option>
           </select>
         </Tooltip>
       </label>
@@ -309,8 +311,9 @@ export function WorkflowSettingsFields({
             <DraftJudgeRepairFields workflow={workflow} readOnly={readOnly} onUpdate={onUpdate} />
           </>
         )}
-      {authoringPreview && <RepairResumptionRow policy={workflow.resumptionPolicy} />}
-      <WorkflowPolicyChoices
+      {/* The rest is V1's alone: V2 has no evidence preflight, no final gate and nothing to resume. */}
+      {!v2 && authoringPreview && <RepairResumptionRow policy={workflow.resumptionPolicy} />}
+      {!v2 && <WorkflowPolicyChoices
         legend="Evidence preflight"
         choices={WORKFLOW_EVIDENCE_READINESS_POLICIES}
         labels={{
@@ -323,15 +326,15 @@ export function WorkflowSettingsFields({
         value={workflow.evidenceReadinessPolicy}
         onChange={evidenceReadinessPolicy => onUpdate({ evidenceReadinessPolicy })}
         disabled={readOnly}
-      />
-      <label>Final gate
+      />}
+      {!v2 && <label>Final gate
         <Tooltip label="An extra approval this workflow must clear before it completes">
           <select disabled={readOnly} value={workflow.completionPolicy.kind} onChange={(event) => onUpdate({ completionPolicy: event.target.value === "none" ? { kind: "none" } : { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" } })}>
             <option value="none">None</option><option value="inspector">GitHub Inspector approval</option>
           </select>
         </Tooltip>
-      </label>
-      {workflow.completionPolicy.kind === "inspector" && (
+      </label>}
+      {!v2 && workflow.completionPolicy.kind === "inspector" && (
         <>
           <p className="settings-hint">{INSPECTOR_COMPLETION_REQUIREMENT}</p>
           <label>After findings
@@ -492,7 +495,9 @@ export function WorkflowProperties({
   const stageLedger = useFeatureFlag(WORKFLOW_STAGE_LEDGER_FLAG_ID);
   const workflowCards = useFeatureFlag(WORKFLOW_INBOX_CARDS_FLAG_ID);
   const visibleCommandSlots = useWorkflowCommandSlots();
+  const v2 = workflowEngineOf(workflow) === "v2";
   const selectedNode = selection?.kind === "node" ? workflow.draft.nodes.find((node) => node.id === selection.id) : null;
+  const neverBlocks = v2 && selectedNode?.kind === "check" ? v2NeverBlocksNote(selectedNode.slot) : null;
   const selectedEdge = selection?.kind === "edge" ? workflow.draft.edges.find((edge) => edge.id === selection.id) : null;
   // With nothing selected, workflow-level errors narrow the list. A workflow-level warning (an
   // outdated published snapshot) does not, so it never hides the node errors and Check warnings.
@@ -575,6 +580,7 @@ export function WorkflowProperties({
     sessionActions,
     selectedActionId === null ? [] : [selectedActionId],
     availableCompletions,
+    workflowEngineOf(workflow),
   );
   const selectedActionListed = selectedActionId === null
     || actionChoices.some(({ action }) => action.id === selectedActionId);
@@ -585,7 +591,7 @@ export function WorkflowProperties({
         <section>
           <p className="workflow-eyebrow">Selected node</p>
           <h3>{nodeLabel(workflow.draft, selectedNode, personas, sessionActions)}</h3>
-          {stageLedger && workflowCards && (selectedNode.kind === "persona" || selectedNode.kind === "check")
+          {!v2 && stageLedger && workflowCards && (selectedNode.kind === "persona" || selectedNode.kind === "check")
             && canAuthorStageException(selectedNode) && (
             <Tooltip label="Let an operator skip this member after an eligible execution error">
               <label>
@@ -672,7 +678,7 @@ export function WorkflowProperties({
                     Library › Commands
                   </a>
                 </Tooltip>{" "}
-                configures for that slot here. {selectedNode.slot === "coderabbit"
+                configures for that slot here. {neverBlocks ? neverBlocks : selectedNode.slot === "coderabbit"
                   ? CODERABBIT_COMMAND_STATUS_NOTE
                   : selectedNode.slot === "inspector" ? "Enabled reviews read the submitted checkout. If access is unavailable, the stage waits for operator action."
                   : "An unconfigured or unauthorized Command, or one this build cannot run, passes with a note saying which."}

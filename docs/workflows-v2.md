@@ -8,6 +8,30 @@ It is off until you turn on **Workflows V2** under **Settings > Feature flags**.
 opt-in, so **Enable all feature flags** leaves it off. Each workflow belongs to one engine for good.
 Everything in [Workflows](workflows.md) keeps describing V1, which V2 doesn't change.
 
+## Make one and use it
+
+**In the Library**, **New workflow** asks whether you want V1 or V2. The builder is the same one,
+without the settings V2 doesn't have: final gate, evidence preflight, repair resumption and
+**Optional after execution error**. The trigger **When the session submits its work** replaces
+**Foreman complete**. **Duplicate** makes a copy on the same engine.
+
+**Bind a workflow** to a running session offers V2 workflows as "Name (V2)". **Bind only** waits for
+the session to submit. **Submit now** has the judges review the work as it is. It starts a run, or
+the next round of the open one. Switching a session between a V1 and a V2 workflow unbinds the old
+one first, so if the second step is refused the session is left without a workflow and the dialog
+says why.
+
+**After work**, in the Dispatch form, the backlog, recurring missions and **Settings > Tasks**, offers
+V2 workflows the same way, and so does **After the winner** for an ensemble. [A task with
+one](#a-task-with-a-v2-workflow) doesn't need Foreman. While the preview is on, or once you have a V2
+workflow or run, the [Library](library-and-line.md#v1-and-v2-workflows) and **Runs** say which engine
+each one uses and can filter by it.
+
+**From a session**, the [`workflow_library` tool](workflows.md#workflow-authoring-through-mcp) takes
+`engine: "v2"` when it creates or validates a workflow, and names the engine of every workflow it
+reads. Its `request_publish` can't move a session's V2 binding to the new version yet, so
+`rebindMyBinding` is refused for one. Bind the session to the new version from the dashboard instead.
+
 ## One run
 
 1. **The session submits.** It calls the MCP tool `submit_work` with a summary and, if it has any,
@@ -100,6 +124,9 @@ that names every repository the work changed. After that Mission Control only wa
 A step whose skill can't be used is sent without it, with a note. **Skip this step** on the run page
 goes on without it. Judges after a step look at a new copy of the work, together with the evidence the
 session attached during the step.
+
+The built-in Session Action **Gather Evidence** asks the session to show the next judges that the work
+does what was asked. Only V2 workflows can use it, because it hands its evidence in with `submit_work`.
 
 **Pull requests** are looked up on GitHub by the branch each checkout is on. An open one counts. A
 merged one counts if it was merged after the run started or holds exactly this work. A closed one
@@ -252,17 +279,33 @@ and the run's notes say so.
 
 ## The run page
 
-**Runs** lists V1 and V2 runs together. A V2 run has "(V2)" after its workflow's name, there and in
-alerts, the away digest, the Claude Code inbox and band, and `mctl`. Its page says in
-one sentence what is going on and when that changes by itself, and shows its pull requests, the open
-findings and what each member said in the newest round. **Commands** shows each Command's line, exit code, time and, with
-**Show output**, what it printed. If a Command wasn't run again, that is its last result. **What happened** lists the newest events: rounds, reminders,
-failed turns and what was done about them. The buttons are the ones that do something right now:
+**Runs** lists V1 and V2 runs together, each marked with its engine. In alerts, the away digest, the
+Claude Code inbox and band, and `mctl`, a V2 run has "(V2)" after its workflow's name. Its page says in one
+sentence what is going on and when that changes by itself. It keeps itself current, and shows:
+
+- its pull requests, the open findings, and what each member said in the newest round;
+- **Commands**: each Command's line, exit code, time and, with **Show output**, what it printed. If a
+  Command wasn't run again, that is its last result;
+- **Rounds**: any round's summary, the changes the judges got, and everything that was said. The page
+  follows the newest round until you pick another;
+- **Evidence**: images, text and what the commands the session ran printed. Something the session
+  attached in an earlier review says so;
+- **Messages to the session**: every message of this run, with its text;
+- **What happened**: rounds, reminders, failed turns and what was done about them.
+
+The buttons are the ones that do something right now:
 
 - **Submit now** has the judges review the work as it is, without waiting for the session.
 - **Review again** starts a new run of the same work after one has ended.
 - **Skip this step** goes on without the step the session is at.
+- **Give more rounds** lets the judges send the work back more often, in this run only.
+- **Critical feedback**, at a judge, tells it what matters most in every later round of this run.
+- **Switch off**, at a judge, goes on without it. The run then ends as **Passed with notes** at best.
+- **Download run** saves everything on the page as a JSON file.
 - **Stop** ends the run. The work and the results are kept.
+
+The session's **Workflows** tab and its Board card show the same stages, and the Line and the inbox
+count V2 runs like V1's.
 
 With Preview delivery nothing is typed into the session. The page shows the message with **Copy
 message**, and you pass it on yourself.
@@ -272,19 +315,11 @@ delivery off or take back the repository's trust.
 An agent finds V1 and V2 runs with `list_workflow_runs` and reads one with `get_workflow_run`. A V2 run
 needs no recovery, so `trigger_workflow_action` refuses it and names `submit_work` instead.
 
-## What isn't there yet
-
-The preview grows in phases. For now, a V2 workflow:
-
-- is created, published and bound through the API. It isn't in the Library or in any picker yet.
-- can be given to a task, a mission or an ensemble through the API and MCP, but isn't in any picker of
-  the dashboard. The lists for dispatching from Claude Code and `mctl` do have it.
-
-The built-in Session Action **Gather Evidence** asks the session to show the next judges that the work
-does what was asked. Only V2 workflows can use it, because it hands its evidence in with `submit_work`.
+## When the preview is off
 
 Turning the preview off stops new V2 workflows and new bindings. Runs that are already open go on to
-their end, and a task that already names a V2 workflow still gets it.
+their end, and a task that already names a V2 workflow still gets it. The V2 workflows and runs you
+have stay listed and marked. Without any, nothing in the dashboard mentions V2.
 
 ## For developers
 
@@ -293,7 +328,8 @@ their end, and a task that already names a V2 workflow still gets it.
 | Lists stored in the database, card choices, labels, what isn't open yet | `src/shared/workflow-v2/` |
 | Engine, store, messages, cards | `src/server/workflows-v2/` |
 | Judges, Commands, CodeRabbit, Local Inspector | `src/server/workflows-v2/members/` |
-| Run page | `src/web/workflows-v2/` |
+| Run page and session view | `src/web/workflows-v2/`. `sections.ts` lists the page's sections in order |
+| Which workflows a picker offers | `src/web/workflows/pickable.ts` |
 | Tables | `workflow2_*` in `src/server/db.ts` |
 | Copies | `refs/mission-control/workflows-v2/` in the repository, evidence, diffs and Command output in `workflow-v2-evidence/` under the state directory. CodeRabbit's temporary checkouts are in `workflow-v2-checkouts/` |
 

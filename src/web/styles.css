@@ -1702,6 +1702,7 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   padding: 10px;
 }
 
+.wf-run-rail > .wf-engine-filter { margin-bottom: 9px; }
 .wf-run-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2607,6 +2608,11 @@ button.wf-run-version:focus-visible {
 .wf-v2-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.5; }
 .wf-v2-notes { display: grid; gap: 6px; margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .wf-v2-stages .wf-pipeline-stage { width: 300px; margin-right: 10px; }
+/* The buttons go under the words. Beside them, a sentence folds into a column of single words. */
+.wf-v2-stages .wf-pipeline-reviewer { grid-template-columns: minmax(0, 1fr); }
+.wf-v2-stages .wf-pipeline-reviewer-actions { grid-column: 1; grid-row: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.wf-v2-run :is(p, h5) { margin: 0; }
+.wf-v2-run summary { font-size: 12.5px; cursor: pointer; }
 .wf-v2-said { color: var(--muted); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wf-v2-message :is(p, pre) { margin: 0; }
 .wf-v2-prs { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -2618,6 +2624,16 @@ button.wf-run-version:focus-visible {
 .wf-v2-output:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .wf-v2-events { display: grid; gap: 6px; font-size: 12.5px; line-height: 1.5; }
 .wf-v2-events li { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+.wf-v2-rounds { flex-wrap: wrap; }
+.wf-v2-end { margin-left: auto; }
+.wf-v2-diff { max-height: 520px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.wf-v2-evidence { grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); align-items: start; }
+.wf-v2-image { display: block; border-radius: var(--radius-sm); }
+.wf-v2-image img { display: block; width: 100%; max-height: 300px; object-fit: contain; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.wf-v2-image:focus-visible,
+.wf-run-section summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.wf-v2-field { display: grid; gap: 5px; margin-bottom: 14px; font-size: 12px; }
+.wf-v2-rounds-dialog > p { margin: 14px 0 12px; font-size: 13px; line-height: 1.5; }
 .wf-v2-events time { flex: none; color: var(--muted); font-size: 11.5px; }
 
 /* This stylesheet has no global `:focus-visible`; every control declares its own. */
@@ -20781,6 +20797,13 @@ select.ensemble-judge-persona {
   gap: 11px;
   margin-top: 12px;
 }
+/* The one control a shelf can have of its own, across from its heading. */
+.lib-shelf .wf-engine-filter {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  justify-self: end;
+  align-self: end;
+}
 /* The longest heading and the longest label together need about 570px of page. Below that
    the pill drops to its own line rather than overhanging the shelf. */
 @media (max-width: 760px) {
@@ -20789,6 +20812,10 @@ select.ensemble-judge-persona {
   }
   .lib-shelf h3 {
     grid-column: 1 / -1;
+  }
+  .lib-shelf .wf-engine-filter {
+    grid-row: 1;
+    grid-column: 1;
   }
   .lib-shelf-live {
     grid-row: 3;
@@ -20878,6 +20905,10 @@ select.ensemble-judge-persona {
   color: var(--muted);
   border-color: var(--border);
   background: var(--panel-2);
+}
+.lib-tag-engine {
+  color: var(--muted);
+  border-color: var(--border-strong);
 }
 .lib-tag-attention {
   color: var(--attention);
@@ -24547,6 +24578,27 @@ td.wf-command-rule-action {
   align-items: center;
 }
 .wf-view-toggle button:disabled { cursor: not-allowed; opacity: 0.45; }
+.workflow-library-sidebar .wf-engine-filter { align-self: start; width: max-content; margin: 10px 12px 2px; }
+/* Asked before a new workflow is made: one press per engine. */
+.wf-engine-choice { width: min(480px, 100%); padding-bottom: 18px; }
+.wf-engine-choice > p { margin: 14px 0 12px; font-size: 13px; color: var(--muted); }
+.wf-engine-choices { display: grid; gap: 10px; }
+.wf-engine-option {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  text-align: left;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.wf-engine-option:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.wf-engine-option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.wf-engine-option strong { font-size: 13.5px; }
+.wf-engine-option span { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 .workflow-toolbar-group { display: flex; align-items: center; gap: 8px; }
 .workflow-toolbar-ship { margin-left: auto; padding-left: 14px; border-left: 1px solid var(--border-soft); }
 .wf-pipeline-blockers {

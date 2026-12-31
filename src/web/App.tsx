@@ -222,6 +222,7 @@ import { workflowInboxRows } from "@shared/inbox/fold.ts";
 import { sessionActionFitsEngine, workflowRunParkedOnSession } from "@shared/workflow.ts";
 import { workflowActivityTotals } from "@shared/workflow-activity.ts";
 import { useStalls } from "./lib/stalls.ts";
+import { enginesShown } from "./workflows/pickable.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
 import { lineChoice, toggleLineDensity, useLineDensity } from "./lib/line-density.ts";
@@ -640,10 +641,10 @@ export function App(): React.JSX.Element {
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
   // An action only V2 workflows can run says nothing to somebody who doesn't have them.
-  const workflowsV2 = resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags);
+  const showsV2 = enginesShown(resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags), workflowSummaries);
   const sessionActions = useMemo(
-    () => workflowsV2 ? streamSessionActions : streamSessionActions.filter((action) => sessionActionFitsEngine(action, "v1")),
-    [streamSessionActions, workflowsV2],
+    () => showsV2 ? streamSessionActions : streamSessionActions.filter((action) => sessionActionFitsEngine(action, "v1")),
+    [streamSessionActions, showsV2],
   );
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
   const worktreesSplitView = resolveFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID, featureFlags);

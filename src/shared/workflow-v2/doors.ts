@@ -17,7 +17,7 @@ export const V2_DOORS = {
   move: null,
   sleep: null,
   claudeCodeDispatch: null,
-  dashboardLists: "V2 workflows aren't listed in the dashboard yet.",
+  dashboardLists: null,
 } as const satisfies Record<string, string | null>;
 
 export type V2Door = keyof typeof V2_DOORS;

@@ -1,4 +1,5 @@
-import { workflowEngineOf, type WorkflowRunDetail, type WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   nodeLabel,
   stageMembers,
@@ -47,6 +48,12 @@ export interface WorkflowLadderPeekView {
   carried: string | null;
 }
 
+/** Every stage, and the one rung worth a tile's height. Both engines draw a tile from this. */
+export interface WorkflowLadderProjection {
+  view: WorkflowLadderPeekView | null;
+  stages: StagePeek[] | null;
+}
+
 export interface StagePeek {
   index: number;
   name: string;
@@ -67,7 +74,7 @@ export interface StagePeek {
  * and would never run again, while the Pull Request below it was the live work. A tile that
  * points at the wrong rung is worse than one that points at nothing.
  */
-function peekPriority(stage: StagePeek): number {
+export function peekPriority(stage: StagePeek): number {
   if (stage.status.tone === "failed") return 0;
   if (stage.status.tone === "running") return 1;
   if (stage.status.degraded) return 2;
@@ -159,7 +166,7 @@ function projectWorkflowLadderStages(
   return { submission, pipeline, attempts, inherited, stages };
 }
 
-function stagePeekView(stage: StagePeek, carried: string | null): WorkflowLadderPeekView {
+export function stagePeekView(stage: StagePeek, carried: string | null): WorkflowLadderPeekView {
   return {
     stageIndex: stage.index,
     name: stage.name,
@@ -181,7 +188,7 @@ function stagePeekView(stage: StagePeek, carried: string | null): WorkflowLadder
 export function workflowLadderPeekProjection(
   summary: WorkflowRunSummary,
   detail: WorkflowRunDetail,
-): { view: WorkflowLadderPeekView | null; stages: StagePeek[] | null } {
+): WorkflowLadderProjection {
   const uncertain = detail.deliveries.find((delivery) => delivery.state === "uncertain");
   if (uncertain) {
     const view = deliveryStateView(uncertain.state);
@@ -357,15 +364,25 @@ function followRunLink(
   onOpenRun();
 }
 
-export function WorkflowLadderPeek({
+export function WorkflowLadderPeek({ detail, ...props }: {
+  summary: WorkflowRunSummary;
+  detail: WorkflowRunDetail;
+  onOpenRun: () => void;
+  progressMeter?: boolean;
+  workflowDetails?: boolean;
+}): React.JSX.Element {
+  return <WorkflowLadderPeekCard {...props} projection={workflowLadderPeekProjection(props.summary, detail)} />;
+}
+
+export function WorkflowLadderPeekCard({
   summary,
-  detail,
+  projection,
   onOpenRun,
   progressMeter = false,
   workflowDetails = true,
 }: {
   summary: WorkflowRunSummary;
-  detail: WorkflowRunDetail;
+  projection: WorkflowLadderProjection;
   onOpenRun: () => void;
   progressMeter?: boolean;
   /**
@@ -378,21 +395,21 @@ export function WorkflowLadderPeek({
    */
   workflowDetails?: boolean;
 }): React.JSX.Element {
-  const projection = workflowLadderPeekProjection(summary, detail);
+  const name = workflowDisplayName({ name: summary.workflowName, engine: summary.engine });
   const view = projection.view;
   const stages = progressMeter ? projection.stages : null;
   const showMeter = view !== null && stages !== null;
   const sentence = workflowDetails && view?.sentence ? splitSentence(view.sentence) : null;
   return (
-    <Tooltip label={`Open ${summary.workflowName} v${summary.workflowVersion} in Runs`}>
+    <Tooltip label={`Open ${name} v${summary.workflowVersion} in Runs`}>
       <a
         href={`#/runs/${encodeURIComponent(summary.id)}`}
         className={`wf-tile-peek workflow-${view?.status.tone ?? workflowRunTone(summary)}`}
-        aria-label={`Open ${summary.workflowName} v${summary.workflowVersion} workflow run: ${workflowRunLabel(summary)}`}
+        aria-label={`Open ${name} v${summary.workflowVersion} workflow run: ${workflowRunLabel(summary)}`}
         onClick={(event) => followRunLink(event, onOpenRun)}
       >
         <header className="wf-tile-peek-head">
-          <span className="wf-tile-peek-name">⌁ {summary.workflowName}</span>
+          <span className="wf-tile-peek-name">⌁ {name}</span>
           <span className="wf-tile-peek-version">v{summary.workflowVersion}</span>
           <span className={`wf-tile-peek-runstate workflow-${workflowRunTone(summary)}`}>
             {workflowRunLabel(summary)}
@@ -463,16 +480,17 @@ export function WorkflowLadderPeekPlaceholder({
   onOpenRun: () => void;
   progressMeter?: boolean;
 }): React.JSX.Element {
+  const name = workflowDisplayName({ name: summary.workflowName, engine: summary.engine });
   return (
-    <Tooltip label={`Open ${summary.workflowName} v${summary.workflowVersion} in Runs`}>
+    <Tooltip label={`Open ${name} v${summary.workflowVersion} in Runs`}>
       <a
         href={`#/runs/${encodeURIComponent(summary.id)}`}
         className={`wf-tile-peek workflow-${workflowRunTone(summary)} is-placeholder`}
-        aria-label={`Open ${summary.workflowName} v${summary.workflowVersion} workflow run: ${workflowRunLabel(summary)}`}
+        aria-label={`Open ${name} v${summary.workflowVersion} workflow run: ${workflowRunLabel(summary)}`}
         onClick={(event) => followRunLink(event, onOpenRun)}
       >
         <header className="wf-tile-peek-head">
-          <span className="wf-tile-peek-name">⌁ {summary.workflowName}</span>
+          <span className="wf-tile-peek-name">⌁ {name}</span>
           <span className="wf-tile-peek-version">v{summary.workflowVersion}</span>
           <span className={`wf-tile-peek-runstate workflow-${workflowRunTone(summary)}`}>
             {workflowRunLabel(summary)}
@@ -483,8 +501,7 @@ export function WorkflowLadderPeekPlaceholder({
         </header>
         {progressMeter && <RepairRoundMeter summary={summary} />}
         <p className="wf-tile-peek-unavailable">
-          {workflowEngineOf(summary) === "v2" ? "Open the run to read what the judges said."
-            : error ? "Stage detail is unavailable." : "Loading the current stage…"}
+          {error ? "Stage detail is unavailable." : "Loading the current stage…"}
         </p>
       </a>
     </Tooltip>

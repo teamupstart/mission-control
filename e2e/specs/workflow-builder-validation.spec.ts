@@ -102,7 +102,7 @@ test("the builder validates a draft once its graph arrives: rail, diagnostics an
   await expect(publish).toBeDisabled();
   // One frame for both claims: a taller viewport fits the header's Publish and the named diagnostic.
   if (process.env.MC_E2E_EVIDENCE) {
-    await dashboard.setViewportSize({ width: 1280, height: 1000 });
+    await dashboard.setViewportSize({ width: 1280, height: 1200 });
     await dashboard.evaluate(() => window.scrollTo(0, 0));
     await expect(dashboard.locator("code.workflow-diagnostic-code", { hasText: "missing_end" })).toBeInViewport();
     await expect(publish).toBeInViewport();

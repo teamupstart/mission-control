@@ -56,7 +56,7 @@ const SHELL_READS_TEXT = new RegExp(
  * A command that runs text held elsewhere in it: a variable in command position (`c='...'; $c`), `eval` or
  * `-c` given a variable, `watch` and `tmux send-keys`.
  */
-const RUNS_HELD_TEXT = /(?:^|[;&|({]|\b(?:then|do|else|exec|sudo|nohup|time|command|env)\b)\s*(?:"?\$\{?[A-Za-z_@*]|(?:watch|tmux\s+send(?:-keys)?)(?=\s))|(?:\beval|\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c)\s+"?\$\{?[A-Za-z_@*]/m;
+const RUNS_HELD_TEXT = /(?:^|[;&|({]|\b(?:then|do|else|exec|sudo|nohup|time|command|env)\b)\s*(?:"?\$[({A-Za-z_@*]|(?:watch|tmux\s+send(?:-keys)?)(?=\s))|(?:\beval|\b(?:ba|z|da|k)?sh\b[^;&|\n]*\s-\w*c)\s+"?(?:\$[({A-Za-z_@*]|`)/m;
 
 /** The `$(...)` and backtick substitutions a shell runs inside double quotes or an unquoted heredoc. An escaped one is text. */
 function substitutionsIn(text: string): string[] {
@@ -117,7 +117,8 @@ function withoutHeredocBodies(command: string): string {
  * The command without the text a shell only carries: comments, heredoc bodies and quoted strings of more
  * than one word. A quoted single word stays, since the shell joins it (`r"u"n`), as do a string handed to
  * `bash -c` or `eval`, the substitutions inside double quotes and a quoted path to `mctl`. When a shell
- * reads the command's own output or input, or the command runs text it holds, every quoted string stays.
+ * reads the command's own output or input, or the command runs text it holds, every quoted string and
+ * heredoc body stays.
  */
 function executableText(command: string): string {
   // One pass, so a quote inside a comment and a `#` inside quotes are each read for what they are.
@@ -134,8 +135,8 @@ function executableText(command: string): string {
   });
   // Looked for with the quoted text gone, so a `| sh` or `$cmd` that is only mentioned does not count.
   if (!SHELL_READS_TEXT.test(stripped) && !RUNS_HELD_TEXT.test(stripped)) return stripped;
-  // Every quoted string stays, and comments still go: a shell never runs them.
-  return source.replace(carried, (found: string) => (found.startsWith("#") ? "" : found));
+  // Every quoted string and heredoc body stays, since either may be the text that runs. Comments still go.
+  return command.replace(carried, (found: string) => (found.startsWith("#") ? "" : found));
 }
 
 /**

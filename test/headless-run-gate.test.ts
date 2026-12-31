@@ -737,3 +737,24 @@ test("inspector: heredoc delimiters, prefixed shells, escaped backticks and comm
     "cat <<END-OF-FILE\nmctl run x\nEND-OF-FILE",
   ]) assert.equal(runGateBashRefusal(command), null, command);
 });
+
+test("inspector round 2: captured heredocs, filing words in a run brief, and a run put off", () => {
+  for (const command of [
+    "c=$(cat <<'EOF'\nmctl run x\nEOF\n)\neval \"$c\"",
+    "c=$(cat <<'EOF'\nmctl run x\nEOF\n); $c",
+    "read -r c <<'EOF'\nmctl run x\nEOF\n$c",
+    "eval \"$(cat <<'EOF'\nmctl run x\nEOF\n)\"",
+    "$(cat <<'EOF'\nmctl run x\nEOF\n)",
+  ]) assert.equal(runGateBashRefusal(command), RUN_BASH_LINE, command);
+  for (const words of [
+    "Start a task in Mission Control to add a cleanup job",
+    "Run a task in Mission Control that will create a ticket for each failure",
+    "Kick off the fix in MC to add retries to the cron job",
+  ]) assert.equal(startTimingFor(words), "now", words);
+  for (const words of [
+    "Create a task in Mission Control, then run it later",
+    "Create a task in MC, then start it tomorrow",
+    "Add this to Mission Control and run it at 3 pm",
+    "Use Mission Control to create a task for the retro",
+  ]) assert.equal(startTimingFor(words), "backlog", words);
+});

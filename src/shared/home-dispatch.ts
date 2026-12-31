@@ -191,7 +191,7 @@ const NEXT_DESTINATION = /(?<=\b(?:mission[ -]control|mc)\b[^.!?]*?)(?:,\s*)?\b(
 /** An order to run other work, named, beside what was filed: "file the docs task and run the retro fix". */
 const RUNS_NAMED = new RegExp(String.raw`${ORDER_AT}${RUN_VERBS}\s+(?:the|a|an|my|our)\s+\w+`, "i");
 /** Where a filed task's own description opens: "to rebuild the cache", never "to Mission Control" or "I want you to". */
-const OPENS_BRIEF = /(?<!\byou\s)\bto\s+(?!(?:mission|mc|the|my|our|a|an)\b)[a-z]+/i;
+const OPENS_BRIEF = /(?<!\byou\s)\bto\s+(?!(?:mission|mc|the|my|our|a|an)\b)[a-z]+|\b(?:that|which)\s+(?:will|should|can)\b/i;
 /** An order that ends the sentence on "now": clear even after a description. */
 const ENDS_NOW = /^\W*(?:[\w-]+\s+){0,4}?(?:now|immediately|right\s+away)(?:\s+please)?\W*$/i;
 /** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
@@ -296,12 +296,26 @@ function clauseOf(sentence: string, start: number, end: number): string {
 export type StartTiming = DispatchIntent | "each";
 
 /**
+ * The request to file work in `text`, or `null`. A filing verb inside the description of work the sentence
+ * already orders run ("start a task to add a cleanup job") is the worker's, not a request to file.
+ */
+function filedWork(text: string): RegExpExecArray | null {
+  const filed = FILES_WORK.exec(text);
+  if (filed === null) return null;
+  const run = WORK_VERB.exec(text.slice(0, filed.index));
+  if (run === null) return filed;
+  const opens = OPENS_BRIEF.exec(text.slice(run.index));
+  return opens !== null && run.index + opens.index < filed.index ? null : filed;
+}
+
+/**
  * What a filing sentence orders run: `now` for the filed work itself, `each` for only some of it or for
  * other work. A "to ..." after the filing verb describes the task, up to the destination if that follows it;
- * an order inside the description counts only when a comma sets it off or it ends on "now".
+ * an order inside the description counts only when a comma sets it off or it ends on "now". An order put off
+ * in its own clause ("then run it later") is not one.
  */
 function orderBeside(instruction: string, nameStart: number, nameEnd: number): "now" | "each" | null {
-  const filed = FILES_WORK.exec(instruction);
+  const filed = filedWork(instruction);
   if (filed === null) return null;
   const after = filed.index + filed[0].length;
   const opens = OPENS_BRIEF.exec(instruction.slice(after));
@@ -310,6 +324,10 @@ function orderBeside(instruction: string, nameStart: number, nameEnd: number): "
   const ordered = (pattern: RegExp): boolean =>
     [...instruction.matchAll(new RegExp(pattern.source, "gi"))].some((order) => {
       if (order.index < filed.index) return false;
+      const rest = instruction.slice(order.index + order[0].length);
+      const stop = rest.search(new RegExp(CLAUSE_BREAK.source, "i"));
+      const own = stop < 0 ? rest : rest.slice(0, stop);
+      if (TIME_WORD.test(own) || CLOCK_TIME.test(own)) return false;
       if (order.index < from || order.index >= to) return true;
       return /^\s*[,;]/.test(order[0]) || ENDS_NOW.test(instruction.slice(order.index));
     });
@@ -333,7 +351,7 @@ function sentenceIntent(sentence: string, ordersARun: boolean): StartTiming | nu
     const brief = after.search(/:(?=\s|$)/);
     const instruction = brief < 0 ? sentence : sentence.slice(0, end + brief);
     if (asksBacklog(clause)) return "backlog";
-    const files = FILES_WORK.test(clause);
+    const files = filedWork(clause) !== null;
     const asks = files || WORK_VERB.test(clause) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
     if (NOT_STARTED.test(instruction)) return "backlog";

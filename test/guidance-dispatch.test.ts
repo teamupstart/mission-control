@@ -343,6 +343,7 @@ test("a reply with no coverage is not used: saved choices stay authoritative, no
   assert.equal(record!.calls, 1);
   assert.ok(record!.warnings.some((warning) => warning.code === "not-applied" && warning.message.includes("None of its guidance was used")));
   assert.equal(run.summary?.state, "degraded");
+  assert.equal(run.summary?.shapers.find((entry) => entry.id === "shared-context")?.outcome, "failed", "the call is recorded as failed, not degraded");
   assert.equal(readdirSync(h.storeDir).length, 0, "nothing cached");
 });
 
@@ -358,6 +359,7 @@ test("a selector that stops reporting coverage leaves the snapshot's answers in 
   const [record] = records(run);
   assert.equal(record!.source, "cache");
   assert.ok(record!.warnings.some((warning) => warning.code === "not-applied"));
+  assert.equal(run.summary?.shapers.find((entry) => entry.id === "shared-context")?.outcome, "failed", "a failed call, though the cached answers are still delivered");
   assert.ok(readdirSync(h.storeDir).some((name) => name.endsWith(".retry.json")), "the call is retried later, with backoff");
 });
 
@@ -1922,4 +1924,37 @@ test("a router's skills chosen with guidance that is withdrawn before the launch
   } finally {
     forgetGuidanceSignInEpochs();
   }
+});
+
+test("guidance that goes stale while the launch's final paste check runs is withdrawn before the section is delivered", async () => {
+  const { shapeLaunch } = await import("../src/server/shaping/launch.ts");
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const h = harness();
+  const repo = repository();
+  await h.launch([repo]);
+  const launch = (expireDuringCheck: boolean) => {
+    h.clock.now = START + 72 * HOUR - 60_000;
+    return shapeLaunch({
+      task: mkTask({ id: `paste-${String(expireDuringCheck)}`, status: "dispatching", repoRoot: repo, title: "Refunds", intent: "Add a refund endpoint", agent: "claude" }),
+      runtime: "terminal", delivery: HARNESSES.claude.turnOne.terminal, launch: null,
+      workflowName: () => null, trace: null, workUnitId: null, turnOnes: ["do it"], stillDispatching: () => true, onShaping: () => {},
+      // The paste check awaits past the engine; the snapshot's window closes while it runs.
+      finalCheck: async () => { if (expireDuringCheck) h.clock.now = START + 72 * HOUR + 1_000; return null; },
+    }, {
+      enabled: true,
+      shapeTask: () => shapeTask(taskInput([repo]), {
+        config: configFor(selectorShaper()), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+        guidance: { store: h.store, now: () => h.clock.now, random: () => 1 },
+      }),
+    });
+  };
+  const kept = await launch(false);
+  assert.match(kept.section, /Shared context/, "without a change the cached guidance is delivered");
+  const stale = await launch(true);
+  assert.equal(h.fake.stats.calls, 1, "both answered from the cache");
+  assert.doesNotMatch(stale.section, /Shared context/, "none of the expired guidance reaches turn one");
+  const [record] = stale.summary?.guidance ?? [];
+  assert.equal(record!.counts.delivered, 0);
+  assert.ok(record!.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")));
 });

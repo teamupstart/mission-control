@@ -247,3 +247,19 @@ test("one rule says which shapers take part in guidance matching, for setup, dis
   assert.equal(optsInToGuidanceMatching({ stage: "select", transport: { type: "http" }, guidanceMatching: on }), false);
   assert.equal(optsInToGuidanceMatching({ stage: "route", transport: { type: "mcp" }, guidanceMatching: on }), false);
 });
+
+test("a conditional snapshot write never undoes a removal queued before it, and replaces only the snapshot it names", async () => {
+  const dir = join(realpathSync(tempDir("guidance-store-conditional-")), "cache", "guidance");
+  const store = guidanceCacheStore(dir);
+  const first = merged();
+  assert.equal(await store.writeSnapshot(first), true);
+  const expected = { release: first.release, startedAt: first.startedAt };
+  assert.equal(await store.writeSnapshot({ ...first, cursor: "next" }, { onlyIf: expected }), true, "the named snapshot is replaced");
+  assert.equal(await store.writeSnapshot(first, { onlyIf: { ...expected, release: "v9.9.9" } }), false, "another release is not replaced");
+  // A confirmed loss removes the snapshot while a late reply's write is already on its way.
+  const removing = store.remove(KEY);
+  const writing = store.writeSnapshot(first, { onlyIf: expected });
+  await removing;
+  assert.equal(await writing, false, "the removal that came first stands");
+  assert.equal(await store.readSnapshot(KEY), null);
+});

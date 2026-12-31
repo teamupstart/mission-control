@@ -205,6 +205,19 @@ function emptyRun(): ShapingRun {
 }
 
 /** Shape one task. Resolves to an empty run when the flag is off or no shaper applies. */
+/** Each delivered run's recheck at the launch's own delivery boundary (`recheckShapingRun`). */
+const rechecks = new WeakMap<ShapingRun, () => ShapingRun | null>();
+
+/**
+ * At the launch's own delivery boundary, after anything it awaited past the engine (a final paste
+ * check): null while every repository's guidance in `run` is still valid, otherwise the run rebuilt
+ * without guidance whose sign-in changed or whose snapshot expired since, and without the router
+ * skills chosen with it. Synchronous. A run with no opted-in guidance is never rebuilt.
+ */
+export function recheckShapingRun(run: ShapingRun): ShapingRun | null {
+  return rechecks.get(run)?.() ?? null;
+}
+
 export async function shapeTask(input: ShapeTaskInput, deps: ShapeTaskDeps = {}): Promise<ShapingRun> {
   try {
     if (!(deps.enabled ?? featureEnabled("task-shaping"))) return emptyRun();
@@ -681,7 +694,8 @@ async function runShaping(
       const titles = new Map((result.guidance ?? []).map((item) => [item.id, item.title ?? null] as const));
       const degraded = out.degraded || result.degraded === true;
       return withGuidance({
-        record: record(degraded ? "degraded" : "ok", [dropped, notes, out.note].filter(Boolean).join(" ") || null, version, redacted),
+        // A reply without a usable coverage record is a failed call, not a degraded answer.
+        record: record(out.failed ? "failed" : degraded ? "degraded" : "ok", [dropped, notes, out.note].filter(Boolean).join(" ") || null, version, redacted),
         entries: [], skills: [], facts: null, truncated: result.truncated === true, summary: null,
       }, out, titles);
     }
@@ -893,72 +907,90 @@ async function runShaping(
   // changed since, or resting on a snapshot whose window closed, while later calls or the route stage
   // still ran, is dropped here, with its warning. Nothing from here to the return awaits, so this one
   // synchronous pass decides for every repository at once.
-  const late = revokeStale();
-  if (late.size > 0) {
-    allocated = null;
-    // A router was told this repository's guidance IDs before they were withdrawn: the skills it
-    // chose with them are withdrawn too, so the launch never gets skills for guidance it did not get.
-    for (const item of results) {
-      if (item.stage !== "route" || !late.has(item.repo.slot) || (guidanceBySlot?.get(item.repo.slot)?.length ?? 0) === 0) continue;
-      if (item.result.skills.length === 0) continue;
-      item.result = {
-        ...item.result, skills: [],
-        record: {
-          ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome,
-          reason: bounded("Its skills were chosen with guidance that was withdrawn before the launch, so none of them was used."),
-        },
-      };
+  /** Withdraws stale guidance, and the router skills chosen with it. The slots it withdrew. */
+  const withdraw = (): Set<string> => {
+    const late = revokeStale();
+    if (late.size > 0) {
+      allocated = null;
+      // A router was told this repository's guidance IDs before they were withdrawn: the skills it
+      // chose with them are withdrawn too, so the launch never gets skills for guidance it did not get.
+      for (const item of results) {
+        if (item.stage !== "route" || !late.has(item.repo.slot) || (guidanceBySlot?.get(item.repo.slot)?.length ?? 0) === 0) continue;
+        if (item.result.skills.length === 0) continue;
+        item.result = {
+          ...item.result, skills: [],
+          record: {
+            ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome,
+            reason: bounded("Its skills were chosen with guidance that was withdrawn before the launch, so none of them was used."),
+          },
+        };
+      }
     }
-  }
-  const allocation = allocated ?? allocateEntries();
-  const entries = allocation.entries.map(({ slot: _slot, slots: _slots, ...entry }) => entry);
-  const contextSection = composeShapingSection(entries.map((entry) => ({
-    label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: entry.repo, body: entry.body,
-  })), multiRepo);
-  const routed = routeSkills();
-  const section = joinShapingSections(contextSection, routed.section);
-  const truncatedShapers = new Set<string>([
-    ...allocation.budget.kept.filter((slot) => slot.truncated || slot.item.sourceTruncated).map((slot) => slot.item.group),
-    ...allocation.budget.dropped.map((drop) => drop.item.group),
-    // A router whose skill was left out for the cap or the budget supplied more than turn one carries.
-    ...routed.skills.filter((skill) => skill.state === "dropped").map((skill) => skill.shaper),
-    // A shaper that says its reply was cut supplied incomplete context, entries or not. So does
-    // one that marked any entry truncated, counted from every validated reply before
-    // de-duplication, so a dropped duplicate's truncation is not lost with it.
-    ...results.filter(({ result }) => result.truncated || result.entries.some((entry) => entry.truncated))
-      .map(({ resolved: shaper }) => shaper.shaper.id),
-    // The guidance integration left whole entries out at its per-repository limit.
-    ...results.filter(({ result }) => (result.guidance?.record.counts.cut ?? 0) > 0).map(({ resolved: shaper }) => shaper.shaper.id),
-  ]);
-  const guidanceRecords = guidanceDelivery();
-  // The comparison once every stage has settled: its record, and the calls it could not count.
-  const comparison = overlapPlan();
-  const announcedNames = routed.skills.filter((skill) => skill.state === "announced").map((skill) => skill.name);
-  const summary = summariseShaping({
-    // A call that answered but could not be counted is degraded, naming why, so the run says so.
-    calls: results.map(({ result }, index) => {
-      const note = comparison?.degraded.get(index);
-      return note && result.record.outcome === "ok" ? { ...result.record, outcome: "degraded" as const, reason: bounded(note) } : result.record;
-    }),
-    kept: allocation.budget.kept.map((slot) => ({ shaperId: slot.item.group, bytes: slot.bytes, truncated: slot.truncated })),
-    truncatedShapers,
-    at: startedAt,
-    durationMs: Math.round(performance.now() - startedMono),
-    multiRepo,
-  });
-  const overlap = comparison ? deliveredOverlap(comparison, allocation.entries, announcedNames) : null;
-  return {
-    summary: summary && {
-      ...summary, bytes: utf8Length(section), ...(routerApplies ? { skills: routed.skills } : {}),
-      ...(overlap ? { overlap } : {}),
-      ...(guidanceRecords.length > 0 ? { guidance: guidanceRecords } : {}),
-    },
-    section,
-    entries,
-    skills: routed.skills,
-    // Before any launch ceiling: what the configuration and the integration allowed.
-    totalBytes: configuredTotal,
+    return late;
   };
+  // What the delivered run was built from: read by the record helpers below.
+  let allocation!: ReturnType<typeof allocateEntries>;
+  let contextSection = "";
+  /** The run as delivered from what the results now hold. Synchronous. */
+  const build = (): ShapingRun => {
+    allocation = allocated ?? allocateEntries();
+    const entries = allocation.entries.map(({ slot: _slot, slots: _slots, ...entry }) => entry);
+    contextSection = composeShapingSection(entries.map((entry) => ({
+      label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: entry.repo, body: entry.body,
+    })), multiRepo);
+    const routed = routeSkills();
+    const section = joinShapingSections(contextSection, routed.section);
+    const truncatedShapers = new Set<string>([
+      ...allocation.budget.kept.filter((slot) => slot.truncated || slot.item.sourceTruncated).map((slot) => slot.item.group),
+      ...allocation.budget.dropped.map((drop) => drop.item.group),
+      // A router whose skill was left out for the cap or the budget supplied more than turn one carries.
+      ...routed.skills.filter((skill) => skill.state === "dropped").map((skill) => skill.shaper),
+      // A shaper that says its reply was cut supplied incomplete context, entries or not. So does
+      // one that marked any entry truncated, counted from every validated reply before
+      // de-duplication, so a dropped duplicate's truncation is not lost with it.
+      ...results.filter(({ result }) => result.truncated || result.entries.some((entry) => entry.truncated))
+        .map(({ resolved: shaper }) => shaper.shaper.id),
+      // The guidance integration left whole entries out at its per-repository limit.
+      ...results.filter(({ result }) => (result.guidance?.record.counts.cut ?? 0) > 0).map(({ resolved: shaper }) => shaper.shaper.id),
+    ]);
+    const guidanceRecords = guidanceDelivery();
+    // The comparison once every stage has settled: its record, and the calls it could not count.
+    const comparison = overlapPlan();
+    const announcedNames = routed.skills.filter((skill) => skill.state === "announced").map((skill) => skill.name);
+    const summary = summariseShaping({
+      // A call that answered but could not be counted is degraded, naming why, so the run says so.
+      calls: results.map(({ result }, index) => {
+        const note = comparison?.degraded.get(index);
+        return note && result.record.outcome === "ok" ? { ...result.record, outcome: "degraded" as const, reason: bounded(note) } : result.record;
+      }),
+      kept: allocation.budget.kept.map((slot) => ({ shaperId: slot.item.group, bytes: slot.bytes, truncated: slot.truncated })),
+      truncatedShapers,
+      at: startedAt,
+      durationMs: Math.round(performance.now() - startedMono),
+      multiRepo,
+    });
+    const overlap = comparison ? deliveredOverlap(comparison, allocation.entries, announcedNames) : null;
+    return {
+      summary: summary && {
+        ...summary, bytes: utf8Length(section), ...(routerApplies ? { skills: routed.skills } : {}),
+        ...(overlap ? { overlap } : {}),
+        ...(guidanceRecords.length > 0 ? { guidance: guidanceRecords } : {}),
+      },
+      section,
+      entries,
+      skills: routed.skills,
+      // Before any launch ceiling: what the configuration and the integration allowed.
+      totalBytes: configuredTotal,
+    };
+  };
+  // Kept for the launch's own delivery boundary, which lies past this function (a final paste check):
+  // the launcher rechecks the run there, and gets it rebuilt without any guidance gone stale meanwhile.
+  const register = (built: ShapingRun): ShapingRun => {
+    rechecks.set(built, () => (withdraw().size === 0 ? null : register(build())));
+    return built;
+  };
+  withdraw();
+  return register(build());
 
   /**
    * Each repository's guidance record once the section is allocated: how many of its entries

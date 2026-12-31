@@ -71,6 +71,11 @@ export interface GuidanceOutcome {
   record: GuidanceDeliveryRecord;
   /** Content was lost or could not be confirmed: the call's record is degraded. */
   degraded: boolean;
+  /**
+   * The selector's reply was not an answer (no coverage record, or one that cannot be read): the
+   * call's record is failed, though what the local cache already answers is still delivered.
+   */
+  failed?: boolean;
   /** The sentence the call's own record carries. */
   note: string;
 }
@@ -377,13 +382,6 @@ export function createGuidanceCall(input: {
     return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The sign-in changed during this launch; nothing was used." }), degraded: true };
   };
 
-  /** Whether the store still holds the snapshot the call resumed (true for a call that resumed none). */
-  const stillHeld = async (): Promise<boolean> => {
-    if (!resumed || !store || !key) return true;
-    const current = await store.readSnapshot(key);
-    return current !== null && current.release === resumed.release && current.startedAt === resumed.startedAt;
-  };
-
   /** The connection's epoch now. A dry run only reads it: it never writes an epoch, nor gives a connection a generation. */
   const epochNow = (): Promise<string | null> =>
     connection && epochStore ? guidanceSignInEpoch(connection, epochStore, { readOnly: !persist }) : Promise.resolve(null);
@@ -569,7 +567,7 @@ export function createGuidanceCall(input: {
             await store.writeRetry(retry);
           }
           const resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
-          return { ...fromCache(resolution, message, "cache", 1), degraded: true };
+          return { ...fromCache(resolution, message, "cache", 1), degraded: true, ...(code === "expired" ? {} : { failed: true }) };
         };
         if (body.coverage === undefined || body.coverage === null) {
           return await unusable("not-applied", `The selector replied without a coverage record, so it cannot show that it applied saved choices. None of its guidance was used${snapshot ? "; what the local cache already answers was delivered" : ""}.`);
@@ -593,10 +591,14 @@ export function createGuidanceCall(input: {
         let cached = false;
         // Checked once more right before the write: a sign-in that changed meanwhile has none of it.
         if (key && !(await keyStillCurrent())) return signInChanged();
-        const writable = store && key && persist && await stillHeld();
-        if (writable && store && key) {
-          cached = await store.writeSnapshot(kept);
-          if (merged.outstanding > 0) {
+        // A resumed snapshot is replaced only while the store still holds it, checked and written in one
+        // step: a confirmed loss (or a newer review) that removed it first is never undone.
+        if (store && key && persist) {
+          cached = await store.writeSnapshot(kept, resumed ? { onlyIf: { release: resumed.release, startedAt: resumed.startedAt } } : {});
+          // A resumed snapshot that was removed meanwhile leaves no retry state behind either.
+          if (resumed && !cached) {
+            if (merged.outstanding > 0) retry = nextRetry(retry, key, now(), random);
+          } else if (merged.outstanding > 0) {
             retry = nextRetry(retry, key, now(), random);
             await store.writeRetry(retry);
           } else {

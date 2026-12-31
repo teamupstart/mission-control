@@ -28,7 +28,12 @@ export interface GuidanceCacheStore {
   readonly dir: string;
   /** The snapshot, even an expired one: the dispatcher decides what an expired one is still good for. */
   readSnapshot(key: string): Promise<GuidanceSnapshot | null>;
-  writeSnapshot(snapshot: GuidanceSnapshot): Promise<boolean>;
+  /**
+   * `onlyIf`: written only while the partition still holds the snapshot with this release and start,
+   * checked and written in one step of the partition's queue, so a removal (a confirmed loss) that
+   * lands first is never undone. False when not written.
+   */
+  writeSnapshot(snapshot: GuidanceSnapshot, options?: { onlyIf?: { release: string; startedAt: string } }): Promise<boolean>;
   readRetry(key: string): Promise<GuidanceRetry | null>;
   writeRetry(retry: GuidanceRetry): Promise<boolean>;
   /** Remove a partition's snapshot and retry file. */
@@ -172,14 +177,21 @@ export function guidanceCacheStore(dir: string = defaultGuidanceCacheDir()): Gui
       await utimes(path.join(dir, SNAPSHOT(key)), now, now).catch(() => {});
       return parsed.data;
     }),
-    writeSnapshot: async (snapshot) => {
+    writeSnapshot: async (snapshot, options = {}) => {
       if (!KEY.test(snapshot.key)) return false;
+      const expected = options.onlyIf;
       let value = snapshot;
       // Bodies are the one optional part: shed from the end until the snapshot fits its own bound.
       while (Buffer.byteLength(JSON.stringify(value), "utf8") + 1 > GUIDANCE_DISPATCH.snapshotBytes && value.bodies.length > 0) {
         value = { ...value, bodies: value.bodies.slice(0, Math.floor(value.bodies.length / 2)) };
       }
-      const written = await serialized(snapshot.key, () => writeJson(SNAPSHOT(snapshot.key), value));
+      const written = await serialized(snapshot.key, async () => {
+        if (expected) {
+          const held = GuidanceSnapshotSchema.safeParse(await readJson(SNAPSHOT(snapshot.key)));
+          if (!held.success || held.data.release !== expected.release || held.data.startedAt !== expected.startedAt) return false;
+        }
+        return writeJson(SNAPSHOT(snapshot.key), value);
+      });
       if (written) await evict(snapshot.key);
       return written;
     },

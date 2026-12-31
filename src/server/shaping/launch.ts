@@ -4,7 +4,7 @@ import { taskHasRepository } from "@shared/task.ts";
 import type { SessionRuntime, Task } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { turnOneAllowance, type LaunchArgumentLaunch, type TurnOneDelivery } from "../turn-one-budget.ts";
-import { shapeTask, type ShapeTaskInput, type ShapingRun } from "./engine.ts";
+import { recheckShapingRun, shapeTask, type ShapeTaskInput, type ShapingRun } from "./engine.ts";
 import { getShapingConfig } from "./index.ts";
 import type { ShapingTraceContext } from "./transports/index.ts";
 
@@ -248,8 +248,12 @@ export async function shapeLaunch(input: LaunchShapingInput, deps: LaunchShaping
           return `the final check of turn one failed (${error instanceof Error ? error.message : String(error)})`;
         })
       : null;
-    if (!unfit || !shaped.summary) return shaped;
-    return { summary: withoutDeliveredSection(shaped.summary, unfit, checkFailed ? "degraded" : shaped.summary.state), section: "" };
+    if (unfit && shaped.summary) return { summary: withoutDeliveredSection(shaped.summary, unfit, checkFailed ? "degraded" : shaped.summary.state), section: "" };
+    // The launch's own delivery boundary: the check above awaited, so guidance whose sign-in changed or
+    // whose snapshot expired meanwhile is withdrawn now, with the router skills chosen with it. The
+    // rebuilt section only loses entries, so it still fits where the checked one did.
+    const rechecked = recheckShapingRun(run);
+    return rechecked ? recordLimit(rechecked, allowance, rechecked.totalBytes ?? config.limits.totalBytes) : shaped;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn("[shaping] the shaping step failed; launching without its context:", message);

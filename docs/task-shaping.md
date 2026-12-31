@@ -1911,7 +1911,9 @@ the least recently used snapshot goes first, whole, with its retry file.
   before routers are told the delivered IDs, and at the launch's own delivery boundary, once every
   other shaper and the route stage have settled. That last check is one synchronous pass over every
   repository, so none can go stale while another is checked, and a router's skills chosen with
-  guidance it withdraws are withdrawn too. Each check also compares the
+  guidance it withdraws are withdrawn too. When the launch then runs its own final check of turn
+  one (the paste check), the same pass runs again once that check has answered, and the section is
+  rebuilt without anything that went stale meanwhile. Each check also compares the
   connection's count of sign-in changes (holds, rotations, releases), so an uncached call made while
   a new sign-in was completing, and answered after it completed, is never delivered either. A held sign-in's refresh keeps the connection uncached until its own record is
   really written, while the write is pending and through any refused writes.
@@ -1934,7 +1936,8 @@ the least recently used snapshot goes first, whole, with its retry file.
   work and still delivers what the snapshot answers. Only a confirmed loss (`unknown_version` or
   `invalid_cursor` on a resume) discards the snapshot, with a warning, so the next launch starts fresh.
   A reply that arrives after its resumed snapshot was removed (a confirmed loss, a newer review) is
-  used for its own launch but never written, so it cannot put back what was ended.
+  used for its own launch but never written, so it cannot put back what was ended: the store checks
+  that it still holds the resumed snapshot and writes in one step of the partition's queue.
 - **Concurrent launches** of one repository wait for the one already asking, then look again, so a
   cold repository is assessed once. A launch that needs only its own task checks calls at once,
   without waiting, and a launch cancelled while it waits takes no claim.
@@ -1968,7 +1971,7 @@ available, so saved choices and evidence were not used.
 
 1. Turn on `guidance-matching` (**Settings > Feature flags**) and set `guidanceMatching.enabled` in
    the selector's manifest. The selector's tool must answer with a `coverage` record. A reply
-   without one is never used and the launch warns (`not-applied`): with no snapshot for the
+   without one is never used, the call is recorded as failed, and the launch warns (`not-applied`): with no snapshot for the
    repository nothing from that selector is delivered, and with a snapshot that is still valid its
    answers are delivered, with the saved choices applied, until it expires.
 2. Check a deployment with a dry run of the selector over a repository: the result names the

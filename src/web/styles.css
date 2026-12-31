@@ -17268,8 +17268,23 @@ select:not([multiple]) option:focus-visible {
 .report-row:last-child {
   border-bottom: none;
 }
+.report-closed-hibernation,
+.report-closed-hibernation .report-row-main,
 .report-row:has(.report-row-cleanup) {
   flex-wrap: wrap;
+}
+.report-closed-hibernation .report-row-main {
+  flex-basis: 100%;
+}
+.report-closed-hibernation .report-row-actions {
+  max-width: 100%;
+}
+.report-closed-hibernation .report-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.report-closed-hibernation .report-cancel .btn {
+  flex: none;
 }
 .report-row-main.report-row-cleanup {
   flex-basis: 100%;
@@ -38356,6 +38371,29 @@ span.line-run-prov {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+}
+.bl-hib-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bl-hib-actions .btn {
+  font-size: 11px;
+  padding: 3px 6px;
+}
+.bl-hib-dialog {
+  width: min(480px, 100%);
+  overflow-wrap: anywhere;
+}
+.bl-hib-dialog .modal-body {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.bl-hib-caution {
+  margin: 0;
+  padding: 10px 12px;
+  background: color-mix(in oklab, var(--hibernated) 10%, var(--panel));
+  border-radius: 6px;
 }
 .bl-hib-resume {
   flex: none;

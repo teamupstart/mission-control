@@ -1,5 +1,5 @@
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { isSystemResident, residentLoops, type ResidentRun } from "@shared/residents.ts";
+import { isSystemResident, residentLoops, residentSessionMenuScope, type ResidentRun } from "@shared/residents.ts";
 import { COPILOT_DIGEST } from "../copilot/knowledge.generated.ts";
 import { COPILOT_BUILTIN_TOOLS } from "@shared/copilot.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -146,6 +146,32 @@ export const activeHoursContributor: ResidentLaunchContributor = {
  */
 export const RESIDENT_LOOP_OFF_SECTION = `### Loop off\n\nYour profile turns the loop off, and this overrides anything above that describes recurring check-ins or iterations. Mission Control never wakes you on a cadence and sends no loop prompt. You act only when the operator messages you, answers one of your questions or resolves a review you requested. \`schedule_next_iteration\` is refused. End each turn with what you have and wait: do not promise to check back later.`;
 
+/** The heading the resident session-control guidance opens with. */
+export const RESIDENT_SESSION_CONTROL_HEADING = "### Session control";
+
+/**
+ * Standing guidance for every resident eligible to ask for Control other sessions. Delivered by
+ * `RESIDENT_LAUNCH_CONTRIBUTORS` after the Persona and profile instructions so it reaches
+ * built-in, overridden, duplicated, and custom residents alike, survives compaction restatement,
+ * and overrides any prompt wording that directs operator asks to `request_input`. System
+ * residents (Copilot) and inspection-only residents (`inspectOtherSessions`) do not receive it
+ * because Mission Control refuses `request_session_control` for both.
+ */
+export const RESIDENT_SESSION_CONTROL_SECTION = `${RESIDENT_SESSION_CONTROL_HEADING}\n\nReading or steering other sessions (\`read_sessions\`, \`control_session\`, and cross-session workflow tools) requires the operator's **Control other sessions** grant on this session. If you need that access and do not hold it, or if a call is refused because you lack it, call the \`request_session_control\` Mission Control MCP tool with a \`reason\` naming which sessions you need to inspect or steer and why (load it through your harness's tool search or lazy MCP loader if Mission Control tools are deferred). Mission Control shows an Accept/Decline permission card in the operator's inbox and waits for their decision. Never use \`request_input\` to ask the operator for session control: answering a question cannot grant it, and only the operator clicking Accept on the permission card (or turning Control other sessions on from the desktop session menu) grants access. If \`request_session_control\` is declined, do not ask again unless the operator tells you to.`;
+
+/**
+ * Tell eligible residents how to ask for Control other sessions instead of using `request_input`.
+ * Skips system residents (forbidden by `COPILOT_MISSION_MCP_TOOLS`) and read-only inspection
+ * residents (whose menu scope is `read`, so `request_session_control` returns 403).
+ */
+export const sessionControlContributor: ResidentLaunchContributor = {
+  id: "sessionControl",
+  contribute({ run }) {
+    if (isSystemResident(run) || residentSessionMenuScope(run.settings.authority) !== "control") return {};
+    return { standingInstructions: RESIDENT_SESSION_CONTROL_SECTION };
+  },
+};
+
 /** Ordered. Append; never reorder an existing entry, because order is delivery order. */
 export const RESIDENT_LAUNCH_CONTRIBUTORS: readonly ResidentLaunchContributor[] = [
   { id: "residentInstructions", contribute: ({ residentInstructions }) => residentInstructions
@@ -162,6 +188,7 @@ export const RESIDENT_LAUNCH_CONTRIBUTORS: readonly ResidentLaunchContributor[] 
     `### Durable resident state\n\nYour profile state directory is ${residentStateDir(run.profileId)} (RESIDENT_STATE_DIR). Read it at the start of each run. Store notes, corrections, ledgers and already-handled watermarks here. It survives restarts and profile edits; the run workspace is temporary. Concurrent runs of this profile share this directory; coordinate writes.` }) },
   activeHoursContributor,
   { id: "loopOff", contribute: ({ run }) => residentLoops(run.settings.loop) ? {} : { standingInstructions: RESIDENT_LOOP_OFF_SECTION } },
+  sessionControlContributor,
 ];
 
 /** The composed resident additions to one launch. */

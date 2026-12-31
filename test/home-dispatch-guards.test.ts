@@ -34,6 +34,7 @@ const {
   "POST /mcp/work-streams/create": createWorkStream,
   "POST /mcp/work-streams/move-tasks": moveTasksToWorkStream,
   "POST /mcp/cost/report": costReport,
+  "POST /api/tasks/:id/close-hibernated": closeHibernated,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -95,6 +96,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(costReport, '401 {"error":"unauthorized"}');
+  assert.match(closeHibernated ?? "", /^400 \{"error":.*invalid_value.*done.*cancelled.*status.*hibernatedAt/);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");

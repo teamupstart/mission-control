@@ -51,6 +51,24 @@ export function sessionController(registry: Registry, credential: string | undef
   return caller && registry.sessionControlEnabled(caller, required) ? caller : null;
 }
 
+/**
+ * Guidance appended to cross-session 403 refusals for callers eligible to ask for Control other
+ * sessions (`menuScope(caller) === "control"`). Read-only inspection residents and unverified
+ * callers omit it because `request_session_control` refuses them.
+ */
+export const SESSION_CONTROL_REQUEST_HINT =
+  "Call request_session_control with your reason to ask the operator for Control other sessions " +
+  "(do not ask through request_input; only the operator accepting that permission card or turning " +
+  "Control other sessions on from the desktop session menu grants access).";
+
+/** The request hint when `caller` may call `request_session_control`, else empty string. */
+export function sessionControlRequestHint(
+  caller: string | null,
+  menuScope: (sessionId: string) => SessionGrantScope | null,
+): string {
+  return caller && menuScope(caller) === "control" ? ` ${SESSION_CONTROL_REQUEST_HINT}` : "";
+}
+
 /** Walk retained history using the same bounded backward pages as the conversation panel. */
 function sessionHistory(session: Session, cursor: SessionHistoryPageRequest) {
   const transcript = sessionMessages(session);
@@ -303,8 +321,14 @@ export function registerSessionControlRoutes(
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, SessionControlReadSchema);
     if (!parsed.ok) return parsed.res;
-    const caller = sessionController(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER), "read");
-    if (!caller) return c.json({ error: "Reading other sessions requires read-only inspection or Control other sessions. Launch an inspection profile from the desktop to grant read-only access." }, 403);
+    const credential = c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER);
+    const caller = sessionController(registry, credential, "read");
+    if (!caller) {
+      const hint = sessionControlRequestHint(sessionControlCaller(registry, credential), menuScope);
+      return c.json({
+        error: `Reading other sessions requires read-only inspection or Control other sessions. Launch an inspection profile from the desktop to grant read-only access.${hint}`,
+      }, 403);
+    }
     if (!parsed.data.sessionId) {
       const sessions = registry.sessionList().filter((s) => s.id !== caller && s.state !== "exited" && s.state !== "stopping"
         && (!parsed.data.blocked || hasBlocker(s))
@@ -343,8 +367,12 @@ export function registerSessionControlRoutes(
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, SessionControlRequestSchema);
     if (!parsed.ok) return parsed.res;
-    const caller = sessionController(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
-    if (!caller) return c.json({ error: "Session control is not enabled for this caller" }, 403);
+    const credential = c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER);
+    const caller = sessionController(registry, credential);
+    if (!caller) {
+      const hint = sessionControlRequestHint(sessionControlCaller(registry, credential), menuScope);
+      return c.json({ error: `Session control is not enabled for this caller${hint ? `.${hint}` : ""}` }, 403);
+    }
     const { sessionId, command } = parsed.data;
     const target = registry.getSession(sessionId);
     if (!target || target.state === "exited" || target.state === "stopping" || sessionId === caller) return c.json({ error: "No such other live session" }, 404);

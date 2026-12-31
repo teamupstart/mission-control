@@ -1,3 +1,4 @@
+import type { CloseHibernatedTask } from "@shared/hibernation.ts";
 import type { SkillsConfigPatch } from "@shared/skills-config.ts";
 import type {
   WorkStreamBacklogCompletionChoice,
@@ -3201,6 +3202,8 @@ export const api = {
   resumeSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/resume`),
   /** Hibernate a task's session: stop its agent and keep its conversation for Resume. */
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
+  closeHibernatedTask: (taskId: string, input: CloseHibernatedTask) =>
+    post<CompleteTaskResult>(`/api/tasks/${encodeURIComponent(taskId)}/close-hibernated`, input),
   /** Reopen a hibernated task's conversation in its worktree. */
   resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
   /**

@@ -53,6 +53,7 @@ export const OVERLAY_IDS = {
   diff: "diff",
   reset: "reset",
   complete: "complete",
+  closeHibernated: "close-hibernated",
   kill: "kill",
   assignReset: "assign-reset",
   digest: "digest",

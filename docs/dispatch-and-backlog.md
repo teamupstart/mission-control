@@ -1068,7 +1068,9 @@ remote-tracking ref update. Timeouts, signals, and ordinary remote refusals stop
 
 A task whose agent you [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) leaves the
 board and waits in a **Hibernated** section above the queued cards, in the Board's Backlog column
-and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not queued work:
+and in the Line's **Backlog** drawer. Each row offers **Resume** (or **Retry**), **Mark done**
+and **Cancel task**. Closing without resuming keeps the conversation record and leaves checkout
+cleanup to you. These rows are not queued work:
 they are never ordered, selected, or taken by the backlog autopilot. The column's count includes
 them, and both the fleet filter and the backlog's own search narrow them like any card.
 

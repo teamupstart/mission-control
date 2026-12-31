@@ -22,12 +22,19 @@ process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
 // Every MCP-client launch is granted the operator input tools and the retro's report tool
 // (`withOperatorInputTools`), and a launch refuses a bundle that does not publish a granted tool.
-process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "mcp.mjs"), ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes", "request_input", "request_plan_decisions", "report_retro_outcome"]);
+process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "mcp.mjs"), ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes", "request_session_control", "request_input", "request_plan_decisions", "report_retro_outcome"]);
 
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
-const { RESIDENT_STANDING_HEADING, composeResidentLaunch } = await import("../src/server/residents/launch.ts");
+const {
+  RESIDENT_SESSION_CONTROL_HEADING,
+  RESIDENT_SESSION_CONTROL_SECTION,
+  RESIDENT_STANDING_HEADING,
+  composeResidentLaunch,
+  residentStandingRestatement,
+  residentStandingSection,
+} = await import("../src/server/residents/launch.ts");
 const { closeDb, openDb, getStandingInstructions } = await import("../src/server/db.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { standingInstructionsView, updateStandingInstructions } = await import("../src/server/instructions/config.ts");
@@ -468,3 +475,123 @@ for (const agent of ["claude", "codex"] as const) {
     }
   });
 }
+
+test("session-control guidance reaches built-in, overridden, duplicated, and custom residents across harnesses and compaction, and skips Copilot and inspection-only residents", async () => {
+  const { BUILTIN_RESIDENTS, builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+  const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
+  const { reconcileBuiltinResidentProfiles, writeResidentProfileOverrides } = await import("../src/server/residents/store.ts");
+  const { kindMissionMcpRequirement, withSystemResidentTools } = await import("../src/server/mission-mcp.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+
+  const repo = seedRepo("resident-session-control-guidance");
+  repos.push(repo);
+  const sidekickPersona = BUILTIN_PERSONAS.find((candidate) => candidate.id === "builtin:sidekick")!;
+  const { supervisor, residents } = residentFixture({ current: sidekickPersona });
+  reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 10);
+
+  // 1. Built-in Agent Shepherd (with saved built-in override) and built-in Sidekick.
+  const shepherdId = builtinResidentProfileId("agent-shepherd");
+  const shepherdShipped = BUILTIN_RESIDENTS.find((b) => b.id === shepherdId)!;
+  const overrideResult = writeResidentProfileOverrides({
+    id: shepherdId,
+    expectedRevision: 1,
+    defaults: shepherdShipped.settings,
+    loopSchedule: { loop: { delaySeconds: 600 }, schedule: shepherdShipped.settings.schedule },
+    at: 11,
+  });
+  assert.equal(overrideResult.status, "ok");
+
+  for (const [label, profileId] of [
+    ["overridden built-in Agent Shepherd", shepherdId],
+    ["built-in Sidekick", builtinResidentProfileId("sidekick")],
+  ] as const) {
+    const startIndex = supervisor.starts.length;
+    const outcome = await residents.launch(profileId, { repoRoot: repo, requestId: `req-${profileId}` });
+    if (!("result" in outcome) || outcome.result.state !== "launched") assert.fail(JSON.stringify(outcome));
+    const delivered = supervisor.starts[startIndex]!.standingInstructions!.delivery.text;
+    assert.ok(delivered.includes(RESIDENT_SESSION_CONTROL_SECTION), `${label} receives session-control guidance on launch`);
+    assert.ok(delivered.includes("request_session_control"), `${label} names request_session_control`);
+    assert.match(delivered, /Never use `request_input` to ask the operator for session control/, `${label} forbids request_input for session control`);
+    assert.ok(
+      delivered.indexOf(RESIDENT_SESSION_CONTROL_HEADING) > delivered.indexOf(RESIDENT_STANDING_HEADING),
+      `${label} receives session-control guidance after its role`,
+    );
+    const restated = residentStandingRestatement(outcome.result.run);
+    assert.ok(restated.includes(RESIDENT_SESSION_CONTROL_SECTION), `${label} retains session-control guidance after compaction`);
+  }
+
+  // 2. Duplicated built-in with completely replaced instructions, and custom residents (with/without
+  //    controlOtherSessions, with/without Persona, across Claude, Codex, and Gemini).
+  const sidekickShipped = BUILTIN_RESIDENTS.find((b) => b.id === builtinResidentProfileId("sidekick"))!;
+  const duplicated = residents.createProfile({
+    ...sidekickShipped.settings,
+    identity: { ...sidekickShipped.settings.identity, name: "Custom Sidekick Override" },
+    persona: { personaId: "" },
+    instructions: { markdown: "Completely replaced custom prompt." },
+  });
+  assert.ok(duplicated.ok, duplicated.ok ? "" : duplicated.error);
+  const dupStart = supervisor.starts.length;
+  const dupLaunch = await residents.launch(duplicated.profile.id, { repoRoot: repo, requestId: "req-dup-sidekick" });
+  if (!("result" in dupLaunch) || dupLaunch.result.state !== "launched") assert.fail(JSON.stringify(dupLaunch));
+  assert.ok(
+    supervisor.starts[dupStart]!.standingInstructions!.delivery.text.includes(RESIDENT_SESSION_CONTROL_SECTION),
+    "duplicated built-in with replaced instructions still receives session-control guidance",
+  );
+
+  const none = { text: "", mechanism: "none" as const, sources: [] };
+  for (const agent of ["claude", "codex", "gemini"] as const) {
+    for (const controlOtherSessions of [false, true]) {
+      const customRun = {
+        profileId: `custom-${agent}-${controlOtherSessions}`,
+        persona: null,
+        runInstructions: "",
+        settings: ResidentProfileRevisionSchema.parse({
+          identity: { name: `Custom ${agent}` },
+          persona: { personaId: "" },
+          instructions: { markdown: "Do custom resident work." },
+          execution: { agent },
+          authority: { controlOtherSessions },
+        }),
+      } as never;
+      const delivered = composeResidentLaunch({ run: customRun, agent, runtime: "sdk" }, none).standing.text;
+      assert.ok(
+        delivered.includes(RESIDENT_SESSION_CONTROL_SECTION),
+        `custom ${agent} resident (controlOtherSessions=${controlOtherSessions}) receives session-control guidance`,
+      );
+      assert.ok(
+        residentStandingSection(customRun).includes(RESIDENT_SESSION_CONTROL_SECTION),
+        `custom ${agent} resident restates session-control guidance after compaction`,
+      );
+    }
+  }
+
+  // 3. System resident (Copilot) and inspection-only resident (Bug Fix Inspector) do NOT receive it.
+  const copilotShipped = BUILTIN_RESIDENTS.find((b) => b.id === builtinResidentProfileId("copilot"))!;
+  const copilotRun = {
+    profileId: copilotShipped.id,
+    persona: null,
+    runInstructions: "",
+    settings: copilotShipped.settings,
+  } as never;
+  const copilotDelivered = composeResidentLaunch({ run: copilotRun, agent: "claude", runtime: "sdk" }, none).standing.text;
+  assert.equal(copilotDelivered.includes(RESIDENT_SESSION_CONTROL_HEADING), false, "Copilot does not receive session-control request guidance");
+  assert.equal(copilotDelivered.includes("request_session_control"), false, "Copilot prompt never names request_session_control");
+
+  const inspectorShipped = BUILTIN_RESIDENTS.find((b) => b.id === builtinResidentProfileId("bug-fix-inspector"))!;
+  const inspectorRun = {
+    profileId: inspectorShipped.id,
+    persona: null,
+    runInstructions: "",
+    settings: inspectorShipped.settings,
+  } as never;
+  const inspectorDelivered = composeResidentLaunch({ run: inspectorRun, agent: "claude", runtime: "sdk" }, none).standing.text;
+  assert.equal(inspectorDelivered.includes(RESIDENT_SESSION_CONTROL_HEADING), false, "Bug Fix Inspector does not receive full session-control request guidance");
+  assert.equal(inspectorDelivered.includes("request_session_control"), false, "inspection-only resident prompt never names request_session_control");
+
+  // 4. Resident kind pre-approves request_session_control, while Copilot's system-resident list still excludes it.
+  const residentTask = mkTask({ id: "resident-kind-task", kind: "resident" });
+  const req = kindMissionMcpRequirement(residentTask, null, false, false);
+  assert.ok(req?.tools.includes("request_session_control"), "resident kind pre-approves request_session_control");
+  const systemReq = withSystemResidentTools(req, true);
+  assert.equal(systemReq?.tools.includes("request_session_control"), false, "system resident still excludes request_session_control");
+});

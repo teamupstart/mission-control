@@ -681,6 +681,14 @@ control for one conversation, as it can for any session, and that grant ends at 
   dock reports *Started without session control*. The
   session control menu in the desktop app can still grant it for that conversation, the way it
   can for any session; that grant ends at the next restart.
+- **Asking when a grant is missing.** Every resident eligible for session control (built-in,
+  overridden, duplicated, and custom profiles, excluding Copilot and read-only inspection
+  profiles such as Bug Fix Inspector) receives standing guidance at launch and on compaction
+  restatement directing it to call `request_session_control` rather than `request_input` when it
+  needs session control and does not hold the grant, including on harnesses that defer MCP tools.
+  Eligible resident launches also pre-approve `request_session_control` so calling it raises the
+  inbox Permission card directly. Only the operator's **Accept** click (or the desktop session
+  menu) grants control.
 
 The exact rule, and what cannot create a grant, is in [security](security.md#resident-launch-grants).
 

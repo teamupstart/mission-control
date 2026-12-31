@@ -1828,3 +1828,29 @@ test("an uncached call made while a new sign-in is held, and answered after it i
     forgetGuidanceSignInEpochs();
   }
 });
+
+test("guidance whose snapshot expires while a later stage still runs is dropped at the launch's delivery boundary, and the expiry is reported", async () => {
+  const h = harness();
+  const repo = repository();
+  const shaper = selectorShaper();
+  await h.launch([repo]);
+  assert.equal(h.fake.stats.calls, 1);
+  const router = ShaperSchema.parse({ id: "router", label: "Router", stage: "route", transport: { type: "command", command: "/usr/bin/true" } });
+  // The selector is answered from the cache inside the window; the route stage is held past its end.
+  h.clock.now = START + 72 * HOUR - 60_000;
+  h.transports = {
+    ...h.transports,
+    command: (async () => {
+      h.clock.now = START + 72 * HOUR + 1_000;
+      return { kind: "data", data: JSON.stringify({ skills: [] }) } as TransportReply;
+    }) as ShapingTransportCalls["command"],
+  };
+  const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [shaper, router], overrides: { [shaper.id]: true, router: true } });
+  const run = await h.launch([repo], { config });
+  assert.equal(h.fake.stats.calls, 1, "answered from the cache, inside its window");
+  assert.deepEqual(ids(run), [], "nothing past the three-day window reaches the launch");
+  assert.doesNotMatch(run.section, /global/);
+  const [record] = records(run);
+  assert.equal(record!.counts.delivered, 0);
+  assert.ok(record!.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")));
+});

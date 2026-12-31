@@ -273,7 +273,7 @@ interface CallResult {
   guidance?: {
     record: GuidanceDeliveryRecord;
     tiers: number[];
-    /** Rechecks the sign-in its entries were obtained under, at the launch's delivery boundary. */
+    /** Rechecks the sign-in its entries were obtained under, and their snapshot's window, at the launch's delivery boundary. */
     revalidate?: (calls: number) => Promise<GuidanceOutcome | null>;
   };
 }
@@ -868,7 +868,8 @@ async function runShaping(
   }
 
   // The launch's delivery boundary: every stage has settled. Guidance obtained under a sign-in that has
-  // changed since, while later calls or the route stage still ran, is dropped here, with its warning.
+  // changed since, or resting on a snapshot whose window closed, while later calls or the route stage
+  // still ran, is dropped here, with its warning.
   let revoked = false;
   for (const item of results) {
     const guidance = item.result.guidance;

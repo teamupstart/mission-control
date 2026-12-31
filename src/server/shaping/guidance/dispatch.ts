@@ -87,7 +87,8 @@ export interface GuidanceCall {
   release(): void;
   /**
    * At the launch's own delivery boundary, after every other stage: null while the sign-in this
-   * call's guidance was obtained under is still the current one, otherwise the outcome that replaces it.
+   * call's guidance was obtained under is still the current one and the snapshot it rests on is
+   * still in its window, otherwise the outcome that replaces it.
    */
   revalidate(calls: number): Promise<GuidanceOutcome | null>;
 }
@@ -426,16 +427,19 @@ export function createGuidanceCall(input: {
    * obtained under must still be the current one, and the snapshot they rest on must still be in its
    * window. Otherwise none of them is delivered, and the launch says why.
    */
-  const finish = async (result: GuidanceOutcome, calls: number): Promise<GuidanceOutcome> => {
-    if (result.entries.length === 0) return result;
+  /** The outcome that replaces delivered entries whose sign-in changed or whose snapshot expired, or null while both hold. */
+  const stale = async (calls: number): Promise<GuidanceOutcome | null> => {
     if (!(await keyStillCurrent())) return signInChanged(calls);
     if (snapshot && snapshot.deadline <= now()) {
       warn("expired", `The cached assessment expired at ${at(snapshot.deadline)} before it could be delivered, so none of it was used. The next launch asks for a fresh one.`);
       snapshot = null;
       return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The cached assessment expired during this launch; nothing was used." }), degraded: true };
     }
-    return result;
+    return null;
   };
+
+  const finish = async (result: GuidanceOutcome, calls: number): Promise<GuidanceOutcome> =>
+    result.entries.length === 0 ? result : (await stale(calls)) ?? result;
 
   const inner: Omit<GuidanceCall, "revalidate"> = {
     release,
@@ -661,9 +665,10 @@ export function createGuidanceCall(input: {
       try { return await finish(await inner.failed(reply), 1); } finally { release(); }
     },
     async revalidate(calls) {
-      // Fails closed: a sign-in that cannot be confirmed is treated as changed.
+      // The same checks as at the call, again once every stage has settled. Fails closed: a
+      // sign-in that cannot be confirmed is treated as changed.
       try {
-        return (await keyStillCurrent()) ? null : signInChanged(calls);
+        return await stale(calls);
       } catch {
         return signInChanged(calls);
       }

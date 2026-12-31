@@ -1907,8 +1907,8 @@ the least recently used snapshot goes first, whole, with its retry file.
   continuation of it is sent, a reply that crossed the change is not used, and nothing is written.
   The last step before any guidance is delivered, after every cache read and write, checks the
   sign-in once more, and that the snapshot is still inside its window: if either changed, none of it
-  is delivered and the launch says why. The sign-in is checked again at the launch's own delivery
-  boundary, once every other shaper and the route stage have settled. Each check also compares the
+  is delivered and the launch says why. The sign-in and the snapshot's window are checked again at
+  the launch's own delivery boundary, once every other shaper and the route stage have settled. Each check also compares the
   connection's count of sign-in changes (holds, rotations, releases), so an uncached call made while
   a new sign-in was completing, and answered after it completed, is never delivered either. A held sign-in's refresh keeps the connection uncached until its own record is
   really written, while the write is pending and through any refused writes.

@@ -351,6 +351,16 @@ export function createGuidanceCall(input: {
 
   const release = () => { const free = releaseClaim; releaseClaim = null; free?.(); };
 
+  /**
+   * The outcome for a call whose sign-in changed while it ran: nothing is merged, delivered or kept.
+   * The previous account's snapshot was dropped by `keyStillCurrent`, and the reply came back under
+   * whichever sign-in the transport used, so neither may reach this launch.
+   */
+  const signInChanged = (): GuidanceOutcome => {
+    warn("reply-lost", "The sign-in to the selector changed while it was being asked, so neither its reply nor any cached guidance was used for this launch. The next launch asks again under the current sign-in.");
+    return { ...outcome({ entries: [], source: "none", calls: 1, coverage: "unknown", note: "The sign-in changed during the call; nothing was used." }), degraded: true };
+  };
+
   /** Whether the store still holds the snapshot the call resumed (true for a call that resumed none). */
   const stillHeld = async (): Promise<boolean> => {
     if (!resumed || !store || !key) return true;
@@ -481,6 +491,8 @@ export function createGuidanceCall(input: {
 
     async received(value, entries) {
       try {
+        // Before anything is merged or delivered: a reply that crossed a sign-in change is not used.
+        if (!(await keyStillCurrent())) return signInChanged();
         const body = value && typeof value === "object" ? value as { coverage?: unknown; diagnostics?: unknown } : {};
         const diagnostics: GuidanceDiagnostics = GuidanceDiagnosticsSchema.safeParse(body.diagnostics ?? {}).data ?? {};
         if (diagnostics.model === false) warn("no-model", "The selector had no model, so only global guidance, saved choices and completed results could be used.");
@@ -522,7 +534,9 @@ export function createGuidanceCall(input: {
         // Nor is one whose partition changed hands meanwhile, or whose resumed snapshot was removed
         // meanwhile (a confirmed loss, a newer review): a late reply never puts back what was ended.
         let cached = false;
-        const writable = store && key && persist && await keyStillCurrent() && await stillHeld();
+        // Checked once more right before the write: a sign-in that changed meanwhile has none of it.
+        if (key && !(await keyStillCurrent())) return signInChanged();
+        const writable = store && key && persist && await stillHeld();
         if (writable && store && key) {
           cached = await store.writeSnapshot(kept);
           if (merged.outstanding > 0) {
@@ -553,6 +567,8 @@ export function createGuidanceCall(input: {
 
     async failed(reply) {
       try {
+        // Nor is the previous account's snapshot delivered in place of a lost reply.
+        if (!(await keyStillCurrent())) return signInChanged();
         const code = "code" in reply && typeof reply.code === "string" ? reply.code : null;
         if (snapshot && code && (GUIDANCE_CONFIRMED_LOSS_ERRORS as readonly string[]).includes(code)) {
           // Confirmed: the pinned release is gone or the snapshot cannot be resumed. Start fresh next time.

@@ -1613,3 +1613,46 @@ test("a late reply never puts back a snapshot a confirmed loss removed meanwhile
   assert.equal(records(late)[0]!.source, "selector-uncached", "the late reply is used for its own launch but not kept");
   assert.equal(snapshots().length, 0, "and the withdrawn release's snapshot stays removed");
 });
+
+test("a sign-in that changes during the call delivers neither the reply nor the previous account's cached guidance, and keeps nothing", async () => {
+  const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({
+      releases: { "v1.0.0": [{ id: "global", kind: "global" }, { id: "technology/http-validation", task_criteria: "The task changes HTTP validation.", task_threshold: 0.7 }] },
+      taskJudge: () => true,
+    }, shaper);
+    const connection = await SIGNED_IN_CONNECTION();
+    const repo = repository();
+    const launch = () => shapeTask(taskInput([repo]), {
+      config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+    });
+    const snapshots = () => readdirSync(h.storeDir).filter((name) => /^[0-9a-f]{64}\.json$/.test(name)).sort();
+    const base = h.transports.mcp;
+    // The next launch's task check is in flight when another account signs in.
+    const switching = (fail: boolean) => (async (...args: Parameters<typeof base>) => {
+      const reply = await base(...args);
+      await rotateGuidanceSignInEpoch(connection, h.store);
+      return fail ? { kind: "timed_out", reason: "Timed out after 5 s." } as const : reply;
+    }) as typeof base;
+    for (const fail of [false, true]) {
+      // The current account's guidance is cached first, so there is something it could leak.
+      h.transports = { command: base, mcp: base, http: base, builtin: base } as unknown as ShapingTransportCalls;
+      const warm = await launch();
+      assert.deepEqual(ids(warm), ["global", "technology/http-validation"], "the current account's guidance, cached");
+      const before = snapshots();
+      const call = switching(fail);
+      h.transports = { command: call, mcp: call, http: call, builtin: call } as unknown as ShapingTransportCalls;
+      const crossed = await launch();
+      const [record] = records(crossed);
+      assert.deepEqual(ids(crossed), [], `${fail ? "a lost reply" : "a reply"} that crossed the change delivers nothing, cached or new`);
+      assert.equal(record!.source, "none");
+      assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("sign-in to the selector changed")));
+      assert.deepEqual(snapshots(), before, "and nothing is written");
+    }
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});

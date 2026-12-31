@@ -114,8 +114,11 @@ test("launches apply saved choices per repository, label shared rules, disclose 
   });
   const server = await startGuidanceHttp({ mode: "selector", selector });
   try {
-    // The primary repository saved a no for a folder this release no longer has.
-    seedDecisions(daemon.repo, { "technology/service/legacy": false });
+    // Differing saved choices, applied per repository: the primary says yes to the applet rules the
+    // selector would infer no for, and saved a no for a folder this release no longer has; the
+    // second says no to the payments rules the selector would infer yes for.
+    seedDecisions(daemon.repo, { "technology/frontend/java-applet": true, "technology/service/legacy": false });
+    seedDecisions(daemon.secondRepo, { "business-domain/payments": false });
     await registerSelector(daemon, server.url);
     await api(daemon, "/api/ui/config", { layout: "console" }, "PUT");
     await dashboard.reload();
@@ -126,12 +129,15 @@ test("launches apply saved choices per repository, label shared rules, disclose 
     const [primary, second] = (await guidanceOf(daemon, title))!;
     expect(primary).toMatchObject({ repository: "demo-repo", source: "selector", calls: 1, coverage: "partial", release: "v1.0.0", unused: ["technology/service/legacy"] });
     expect(second).toMatchObject({ repository: "second-repo", source: "selector", coverage: "partial" });
-    expect(primary!.counts.outstanding).toBe(2);
+    // One repository check each this call; a node with a saved choice is never asked about.
+    expect(primary!.counts.outstanding).toBe(1);
+    expect(second!.counts.outstanding).toBe(1);
     expect(selector.stats.repository).toBe(2);
 
-    // Each saved choice went to the selector with the evidence; the flat facts never did.
+    // Each repository's own saved choices went to the selector with the evidence; the flat facts never did.
     const first = selector.stats.requests.filter((request) => request.repo.name === "demo-repo")[0]!;
-    expect(first.decisions).toEqual({ "technology/service/legacy": false });
+    expect(first.decisions).toEqual({ "technology/frontend/java-applet": true, "technology/service/legacy": false });
+    expect(selector.stats.requests.filter((request) => request.repo.name === "second-repo")[0]!.decisions).toEqual({ "business-domain/payments": false });
     expect(first.evidence.schema).toBe(1);
     expect(first.repo.facts).toBeUndefined();
 
@@ -140,12 +146,17 @@ test("launches apply saved choices per repository, label shared rules, disclose 
     await dashboard.keyboard.press("Enter");
     const note = card.getByRole("region", { name: "Guidance matching" });
     await expect(note).toBeVisible();
-    await expect(note.getByRole("note").first()).toContainText("demo-repo: one selector call, kept in the local cache, release v1.0.0; 2 nodes have no result yet.");
+    await expect(note.getByRole("note").first()).toContainText("demo-repo: one selector call, kept in the local cache, release v1.0.0; 1 node has no result yet.");
     await expect(card.getByRole("list", { name: "Guidance warnings for demo-repo" })).toContainText("technology/service/legacy");
     await expect(card.getByRole("list", { name: "Guidance warnings for demo-repo" })).toContainText("no result yet");
     const delivered = card.getByRole("region", { name: "Task context as delivered" });
     await expect(delivered).toContainText("### Shared context: global (demo-repo, second-repo)");
-    await expect(delivered).toContainText("### Shared context: business-domain/payments (demo-repo, second-repo)");
+    // The saved yes delivers the applet rules to the primary only; the second's saved no keeps the
+    // payments rules, which the primary's inferred yes delivers, out of the second repository.
+    await expect(delivered).toContainText("### Shared context: technology/frontend/java-applet (demo-repo)");
+    await expect(delivered).toContainText("### Shared context: business-domain/payments (demo-repo)");
+    await expect(delivered).not.toContainText("business-domain/payments (demo-repo, second-repo)");
+    await expect(delivered).not.toContainText("java-applet (demo-repo, second-repo)");
     expect((await delivered.innerText()).split("Shared global rules.").length - 1).toBe(1);
     await shoot(dashboard, "card-partial-two-repositories", dashboard.locator(".console-detail"));
 

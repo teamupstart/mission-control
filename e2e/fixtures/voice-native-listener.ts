@@ -12,7 +12,12 @@ const execute = promisify(execFile);
  * macOS speech models (`MISSION_LONG_VOICE_MODELS`); the specs that call it skip without them.
  */
 export async function nativeListener(daemon: DaemonHandle, models: string, wav: string): Promise<number> {
-  const { stdout } = await execute("swift", ["test", "-c", "release", "--package-path", "native/voice-listener",
+  return (await nativeListenerRun(daemon, models, wav)).fedAt;
+}
+
+/** The same run, with how many phrases the listener itself cut the audio into and transcribed. */
+export async function nativeListenerRun(daemon: DaemonHandle, models: string, wav: string): Promise<{ fedAt: number; phrases: number }> {
+  const { stdout, stderr } = await execute("swift", ["test", "-c", "release", "--package-path", "native/voice-listener",
     "--filter", "ContinuousSpeechTests.testContinuousDesktopCapture"], {
     env: { ...process.env, MISSION_LONG_VOICE_NATURAL: "1", MISSION_LONG_VOICE_HELD: "0", MISSION_LONG_VOICE_WAV: wav,
       MISSION_VOICE_MODEL_DIR: models, MISSION_VOICE_LISTENER_INSTANCE: "desktop-cpu", MISSION_VOICE_DAEMON_URL: daemon.baseURL,
@@ -20,5 +25,5 @@ export async function nativeListener(daemon: DaemonHandle, models: string, wav: 
   });
   const fedAt = Number(stdout.match(/feed started at Unix ms (\d+)/u)?.[1]);
   expect(fedAt, stdout).toBeGreaterThan(0);
-  return fedAt;
+  return { fedAt, phrases: `${stdout}\n${stderr}`.match(/event=phrase-decoded/gu)?.length ?? 0 };
 }

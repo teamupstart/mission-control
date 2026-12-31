@@ -264,3 +264,129 @@ test("a near miss of the wake word is listed in Recently heard, and the words af
     listener.stop();
   }
 });
+
+test("while a message counts down, a short breath after the wake word does not lose the message", async ({ dashboard: page, daemon }) => {
+  await requireWakeWord(page, daemon);
+  const listener = await beListener(daemon);
+  try {
+    await runningAgent(page, daemon, "Steve");
+    await runningAgent(page, daemon, "Carol");
+    await speak(daemon, "Houston, Carol, run the tests");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    const screen = await recordScreen(page);
+
+    // The listener ended this phrase at the breath, before the message was said.
+    const indicator = page.locator("button.vi-status-line");
+    await expect(indicator).toContainText('Waiting for "Houston"');
+    await speak(daemon, "Houston");
+    await page.waitForTimeout(700);
+    await expect(indicator, "what follows the breath needs no word").toHaveAccessibleName("Voice: listening. Mute");
+    const speech = await startSpeech(daemon);
+    await transcriptSample(daemon, { phase: "audio", onset: speech.onset });
+    await transcriptSample(daemon, { phase: "words", onset: speech.onset, text: "Steve, check the" });
+    await expect(transcript(page), "the words after the breath show while they are spoken").toContainText("Steve, check the");
+    await evidence(page, "breath-live-words");
+    expect((await (await speech.finish("Steve, check the build")).json()).accepted).toBe(true);
+    await expect(toTheAgent(page, "Steve")).toContainText("check the build");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    await evidence(page, "breath-one-message");
+    expect((await heard(page, daemon)).map(entry => entry.text)).toEqual(["Steve, check the build", "Carol, run the tests"]);
+
+    // With nothing after the breath, the name alone is answered once the End-of-speech delay is over.
+    await speak(daemon, "Houston, Steve");
+    const notice = page.getByRole("status").filter({ hasText: "Not sent. Say a message after the name." });
+    await expect(notice).toHaveCount(0);
+    await expect(notice).toBeVisible();
+    await evidence(notice, "breath-nothing-followed");
+    // The word alone does nothing, and what comes after the delay needs it again.
+    await speak(daemon, "Houston");
+    await page.waitForTimeout(2600);
+    await expect(indicator).toContainText('Waiting for "Houston"');
+    await speak(daemon, "Steve, deploy the site");
+    await expect(toTheAgent(page, "Steve").filter({ hasText: "deploy" })).toHaveCount(0);
+    expect((await screen()).filter(text => /Houston|deploy/iu.test(text))).toEqual([]);
+  } finally {
+    listener.stop();
+  }
+});
+
+test("a name said into a text field during a countdown stays there, whether or not the rest follows", async ({ dashboard: page, daemon }) => {
+  await requireWakeWord(page, daemon);
+  const listener = await beListener(daemon);
+  try {
+    await runningAgent(page, daemon, "Steve");
+    await runningAgent(page, daemon, "Carol");
+    await speak(daemon, "Houston, Carol, run the tests");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    const task = dialog.getByPlaceholder("What should this agent do?");
+    await expect(task).toBeFocused();
+    const notice = page.getByRole("status").filter({ hasText: "Not sent." });
+
+    // The caret stays, and nothing follows.
+    await speak(daemon, "Houston, Steve,");
+    await page.waitForTimeout(2600);
+    await expect(task).toHaveValue("Steve,");
+
+    // The rest follows a breath, and takes the place of what was there.
+    await task.fill("");
+    await speak(daemon, "Houston, Steve,");
+    await page.waitForTimeout(700);
+    await speak(daemon, "check the build");
+    await expect(task).toHaveValue("Steve, check the build");
+
+    // The caret leaves before the wait is over.
+    await task.fill("");
+    await speak(daemon, "Houston, Steve,");
+    await task.blur();
+    await page.waitForTimeout(2600);
+    await expect(task).toHaveValue("Steve,");
+    await expect(notice).toHaveCount(0);
+    expect((await heard(page, daemon)).map(entry => entry.text)).toEqual(["Carol, run the tests"]);
+    await evidence(dialog, "name-kept-in-field");
+  } finally {
+    listener.stop();
+  }
+});
+
+test("a message whose caret moves during the breath is typed whole in one field", async ({ dashboard: page, daemon }) => {
+  await requireWakeWord(page, daemon);
+  const listener = await beListener(daemon);
+  try {
+    await runningAgent(page, daemon, "Steve");
+    await runningAgent(page, daemon, "Carol");
+    await speak(daemon, "Houston, Carol, run the tests");
+    await expect(toTheAgent(page, "Carol")).toContainText("run the tests");
+    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    const task = dialog.getByPlaceholder("What should this agent do?");
+    await dialog.getByRole("button", { name: /^Backlog details/ }).click();
+    const title = dialog.getByPlaceholder("summarized from the task if left blank");
+    await expect(title).toBeVisible();
+
+    // To another field: the name goes with it.
+    await task.focus();
+    await speak(daemon, "Houston, Steve,");
+    await expect(task).toHaveValue("Steve,");
+    await title.focus();
+    await page.waitForTimeout(500);
+    await speak(daemon, "check the build");
+    await expect(title).toHaveValue("Steve, check the build");
+    await expect(task).toHaveValue("");
+
+    // Away and back: the rest still takes the name's place.
+    await task.focus();
+    await speak(daemon, "Houston, Steve,");
+    await expect(task).toHaveValue("Steve,");
+    await task.blur();
+    await task.focus();
+    await page.waitForTimeout(500);
+    await speak(daemon, "check the logs");
+    await expect(task).toHaveValue("Steve, check the logs");
+    await expect(title).toHaveValue("Steve, check the build");
+    await evidence(dialog, "message-moved-field");
+  } finally {
+    listener.stop();
+  }
+});

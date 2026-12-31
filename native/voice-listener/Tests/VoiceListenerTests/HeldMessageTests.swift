@@ -437,7 +437,7 @@ final class HeldMessageTests: XCTestCase {
 
     @MainActor func testHeldInboxAddressCorrectionSurvivesPauseAfterTheRecipient() async throws {
         struct AddressTranscriber: SegmentTranscriber {
-            func transcribe(_ segment: Segment, boosting: Never?, separator: String?, deferInboxRewrite: Bool) async throws -> Utterance? {
+            func transcribe(_ segment: Segment, boosting: Never?, separator: String?, wakeWord: String?, deferInboxRewrite: Bool) async throws -> Utterance? {
                 if segment.startNs > 0 {
                     return Utterance(text: "check the inbox", words: [
                         .init(text: "check", startMs: 20, endMs: 100),

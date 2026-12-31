@@ -818,6 +818,11 @@ export const VoiceListenerDirectiveSchema = z.object({
    */
   separator: z.string().min(1).optional(),
   /**
+   * The wake word, present only for automatic capture while Always-on speech needs it. The daemon
+   * looks for it; a listener corrects a misheard agent name after it and never rewrites the word itself.
+   */
+  wakeWord: z.string().min(1).optional(),
+  /**
    * Voiced milliseconds an Always-on phrase must hold before its first live preview, present only
    * while `VOICE_FIRST_PREVIEW_HOLD_FLAG` is on. A listener that ignores it previews as before.
    */

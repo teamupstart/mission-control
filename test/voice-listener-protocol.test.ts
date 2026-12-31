@@ -20,6 +20,7 @@ import {
 } from "../src/shared/voice.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "../src/shared/voice-wake-word.ts";
 import { VoiceNameRegistry, wireVoiceNameEvents } from "../src/server/voice/names.ts";
 import { Registry } from "../src/server/registry.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -94,6 +95,38 @@ for (const [backend, Client] of [["fluidaudio", FakeVoiceListener], ["sherpa-onn
       assert.deepEqual(await (await listener.utterance("hello", words, captureRevision)).json(), { accepted: false });
       assert.deepEqual(await (await listener.utterance("hello", words, previousPoll)).json(), { accepted: false });
       setVoiceConfig({ endOfSpeechMs: 2000 });
+    });
+
+    test("the wake word is sent only while Always-on speech needs it, and a change keeps the capture grant", { timeout: 5000 }, async t => {
+      const flag = (enabled: boolean) => assert.ok(applyFeatureFlagIntent({ kind: "flag", id: VOICE_WAKE_WORD_FLAG, enabled }).ok);
+      t.after(() => {
+        setVoiceConfig({ wakeWordRequired: false, wakeWord: "Houston", listeningMode: "always-on" });
+        flag(false);
+      });
+      assert.ok((await listener.hello()).ok);
+      const today = await listener.poll();
+      assert.ok(today.capture && !("wakeWord" in today));
+      let directive = today;
+      // Each change wakes the waiting listener. Neither the flag nor the switch is enough alone.
+      const next = async (change: () => void) => {
+        const waiting = listener.poll(directive.revision);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        change();
+        directive = await waiting;
+        assert.equal(directive.captureRevision, today.captureRevision, "the microphone stays open");
+        return directive.wakeWord;
+      };
+      flag(true);
+      assert.equal((await listener.poll()).revision, today.revision);
+      assert.equal(await next(() => setVoiceConfig({ wakeWordRequired: true })), "Houston");
+      assert.equal(await next(() => setVoiceConfig({ wakeWord: "Pineapple" })), "Pineapple");
+      assert.equal(await next(() => flag(false)), undefined);
+      const { revision: _now, ...off } = directive;
+      const { revision: _then, ...before } = today;
+      assert.deepEqual(off, before, "with the gate off, the directive is today's");
+      assert.equal(await next(() => flag(true)), "Pineapple");
+      setVoiceConfig({ listeningMode: "push-to-talk" });
+      assert.equal((await listener.poll()).wakeWord, undefined);
     });
 
     test("poll holds through identical hellos then returns unchanged at 25 seconds", async (t) => {

@@ -208,11 +208,13 @@ import {
   type GuidedPass,
   type GuidedStepId,
 } from "../lib/guided-dispatch-steps.ts";
-import type {
-  PersonaView,
-  WorkflowConfig,
-  WorkflowLaunchFix,
-  WorkflowSummary,
+import {
+  workflowEngineOf,
+  type PersonaView,
+  type WorkflowConfig,
+  type WorkflowEngine,
+  type WorkflowLaunchFix,
+  type WorkflowSummary,
 } from "@shared/workflow.ts";
 import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
 import { pickableWorkflows, workflowNeedsForeman, workflowOptionLabel } from "../workflows/pickable.ts";
@@ -2056,9 +2058,13 @@ function DispatchModal({
   }, [pendingSubmit, draft.repoRoot]);
   // A plan that follows a default keeps the engine it was filed under when its storage changes, as the
   // daemon does. So that engine's default is the one to name, also after Settings moved to the other one.
+  const engineOf = (workflowId: string | null | undefined): WorkflowEngine | null => {
+    const workflow = workflowSummaries.find(({ id }) => id === workflowId);
+    return workflow ? workflowEngineOf(workflow) : null;
+  };
   const savedPlanDefaults = editing?.kind === "plan"
     ? followedDefaults(
-      editing.workflowId, "plan", workflowConfig?.kindWorkflowDefaults ?? {},
+      editing.workflowId, engineOf(editing.workflowId), "plan", workflowConfig?.kindWorkflowDefaults ?? {},
       workflowConfig?.builtinDefaults ?? BUILTIN_WORKFLOW_DEFAULTS.v1, editing.planPolicy?.storage ?? "repository",
     )
     : undefined;
@@ -4585,9 +4591,12 @@ function DispatchModal({
                         const rows = workflowConfig?.kindWorkflowDefaults ?? {};
                         const builtins = workflowConfig?.builtinDefaults ?? BUILTIN_WORKFLOW_DEFAULTS.v1;
                         // A plan filed under the other engine's default sits on that one, and stays there.
-                        const followed = followedDefaults(draft.workflowId ?? null, "plan", rows, builtins, draft.planStorage ?? planStorage ?? "repository");
+                        const followed = followedDefaults(draft.workflowId ?? null, engineOf(draft.workflowId), "plan", rows, builtins, draft.planStorage ?? planStorage ?? "repository");
+                        // Saving without a choice lands on this engine's default. A workflow of the other one,
+                        // picked in this form, needs its own local or repository version named.
+                        const unchosen = editing?.kind === "plan" ? savedPlanDefaults : builtins;
                         update({ planStorage: storage,
-                          ...(followed ? { workflowId: savedPlanDefaults || !editing || editing.kind !== "plan"
+                          ...(followed ? { workflowId: followed.localPlan === unchosen?.localPlan
                             ? undefined
                             : kindAfterWork("plan", rows, followed, storage ?? planStorage ?? "repository") } : {}) });
                       }}>

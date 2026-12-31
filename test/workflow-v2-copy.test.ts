@@ -134,6 +134,16 @@ test("every setting V2 doesn't have is left out and named", async () => {
   assert.deepEqual(workflow.draft.nodes.map((node) => node.id), source.draft.nodes.map((node) => node.id));
 });
 
+test("a setting that only the published version or only the draft has is named too", async () => {
+  const gate = { completionPolicy: { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" } } as const;
+  const none = { completionPolicy: { kind: "none" } } as const;
+  for (const [name, published, edited] of [["Gate dropped", gate, none], ["Gate added", none, gate]] as const) {
+    const source = v1Workflow(name, draft(judge("Ann")), published);
+    assert.ok(manager.update(source.id, { expectedDraftRevision: source.draftRevision, ...edited }).ok);
+    assert.deepEqual((await copied(source.id)).leftOut.map((line) => line.split(":")[0]), ["Final gate"], name);
+  }
+});
+
 test("a workflow you never published is copied as a draft", async () => {
   const source = v1Workflow("Not yet", draft(judge("Ann")), {}, false);
   const { summary, unpublished } = await copied(source.id);

@@ -93,7 +93,7 @@ import {
 import { subagentActivityLine } from "@shared/subagents.ts";
 import { agentLaunchAction } from "@shared/session-launch.ts";
 import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
-import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
+import { api, acknowledgeTelemetryOrganizationNotice, fetchKindWorkflowDefaults, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
 import { reportPairSnapshotToken } from "@shared/inbox/report-pairs.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
@@ -645,9 +645,20 @@ export function App(): React.JSX.Element {
   // An action only V2 workflows can run says nothing to somebody who doesn't have them.
   const showsV2 = enginesShown(workflowsV2On, workflowSummaries);
   const openedAssetId = requestedRoute.page === "library" ? requestedRoute.assetId : undefined;
+  // With the preview off, a V2 built-in that a kind of task uses stays listed, as the daemon lists it.
+  const [kindWorkflowIds, setKindWorkflowIds] = useState<readonly (string | null | undefined)[]>([]);
+  const readsKindWorkflows = requestedRoute.page === "library" && hasSnapshot && !workflowsV2On;
+  useEffect(() => {
+    if (!readsKindWorkflows) return;
+    let current = true;
+    void fetchKindWorkflowDefaults().then((defaults) => {
+      if (current && defaults) setKindWorkflowIds(Object.values(defaults.kindWorkflowDefaults));
+    });
+    return () => { current = false; };
+  }, [readsKindWorkflows]);
   const libraryWorkflows = useMemo(
-    () => workflowSummaries.filter((workflow) => workflowOffered(workflow, workflowsV2On, [openedAssetId])),
-    [openedAssetId, workflowSummaries, workflowsV2On],
+    () => workflowSummaries.filter((workflow) => workflowOffered(workflow, workflowsV2On, [openedAssetId, ...kindWorkflowIds])),
+    [kindWorkflowIds, openedAssetId, workflowSummaries, workflowsV2On],
   );
   const sessionActions = useMemo(
     () => showsV2 ? streamSessionActions : streamSessionActions.filter((action) => sessionActionFitsEngine(action, "v1")),

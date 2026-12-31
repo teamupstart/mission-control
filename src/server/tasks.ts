@@ -32,7 +32,7 @@ import {
 import { parsePrUrl } from "./inspector/github.ts";
 import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
-import { v1DeliveredActionOwnsPrompt, type DeliveredPromptRef } from "./workflow-engines/index.ts";
+import { v1DeliveredActionOwnsPrompt, workflowEngineOfId, type DeliveredPromptRef } from "./workflow-engines/index.ts";
 import { heldBySnoozedPlan, questionsAwaitingOperator } from "@shared/async-input.ts";
 import { followedDefaults, taskDefaultWorkflowId } from "@shared/task.ts";
 import type { PauseRelease } from "./pause/release.ts";
@@ -5631,7 +5631,7 @@ export class TaskManager {
         const followed = becomesPlan ? builtins
           : planPolicy.storage === storedAs ? undefined
             // A None plan row makes a stored null look like the default; it is an opt-out.
-            : followedDefaults(t.workflowId, "plan", rows, builtins, storedAs);
+            : followedDefaults(t.workflowId, t.workflowId ? workflowEngineOfId(t.workflowId) : null, "plan", rows, builtins, storedAs);
         if (patch.workflowId === undefined && followed) workflowId = taskDefaultWorkflowId("plan", rows, followed, planPolicy.storage);
       }
       const roots = [patch.repoRoot ?? t.repoRoot, ...(patch.extraRepoRoots ?? t.extraRepos.map((r) => r.repoRoot))];

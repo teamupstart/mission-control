@@ -20,6 +20,7 @@ const { closeDb } = await import("../src/server/db.ts");
 const { MERGED_NOTE } = await import("../src/server/workflows-v2/decide.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { registerV1WorkflowRoutes } = await import("../src/server/workflows/routes.ts");
+const { encodeWorkflowRunCursor } = await import("../src/server/workflows/store.ts");
 const { completedWorkflowPrFor } = await import("../src/server/foreman/worker.ts");
 const { checkoutsOf, repoRootOfSlot, slotOfRepoRoot } = await import("../src/server/workflows-v2/checkouts.ts");
 
@@ -241,6 +242,36 @@ test("a finished run leaves later work alone, for Foreman too, and notes what th
   assert.equal(await answer(older, done), true);
   assert.equal(await answer({ ...done!, id: "going", status: "running" }, done), false);
   assert.equal(await answer({ ...done!, bindingState: "archived" }), false);
+});
+
+test("one session's runs come in pages of the size asked for, both engines together, newest first", async () => {
+  type Listed = { id: string; engine: "v1" | "v2"; status: string; updatedAt: number };
+  const runs = (engine: "v1" | "v2", ...times: number[]): Listed[] => times.map((updatedAt) => ({ id: `${engine}-${updatedAt}`, engine, status: "completed", updatedAt }));
+  const v1Runs = runs("v1", 9, 6, 5, 1);
+  const app = new Hono();
+  registerV1WorkflowRoutes(app, {
+    workflowManager: () => ({
+      runPage: async ({ limit, cursor }: { limit: number; cursor: { updatedAt: number } | null }) => {
+        const rest = v1Runs.filter((run) => !cursor || run.updatedAt < cursor.updatedAt);
+        const items = rest.slice(0, limit);
+        const last = items.at(-1);
+        return { items, nextCursor: rest.length > limit && last ? encodeWorkflowRunCursor(last) : null };
+      },
+    }),
+    workflowRouter: () => ({ runs: () => runs("v2", 8, 7, 4, 3) }),
+    requireFeature: () => async (_c: unknown, next: () => Promise<void>) => { await next(); }, isOperatorDashboardRequest: () => true,
+  } as unknown as V1WorkflowRouteDeps);
+  for (const limit of [1, 2, 3, 200]) {
+    const seen: string[] = [];
+    for (let cursor: string | null = "", pages = 0; cursor !== null; pages += 1) {
+      assert.ok(pages < 10);
+      const page = await (await app.request(`/api/workflow-runs?session=s&limit=${limit}${cursor && `&cursor=${cursor}`}`)).json() as WorkflowRunPage;
+      assert.ok(page.items.length <= limit);
+      seen.push(...page.items.map((run) => run.id));
+      cursor = page.nextCursor;
+    }
+    assert.deepEqual(seen, ["v1-9", "v2-8", "v2-7", "v1-6", "v1-5", "v2-4", "v2-3", "v1-1"], `pages of ${limit}`);
+  }
 });
 
 test("a slot and its repository name each other, and nothing else gets one", async () => {

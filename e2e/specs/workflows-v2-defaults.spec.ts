@@ -126,6 +126,27 @@ test("a plan filed under V1 says it stays there when its storage changes, and do
   expect([saved.planPolicy?.storage, saved.workflowId]).toEqual(["local", "builtin-workflow:local-plan-validation"]);
 });
 
+test("a V2 workflow picked while editing a V1 plan stays V2 when its storage changes", async ({ dashboard: page, daemon }) => {
+  await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, true);
+  const plan = await api(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, intent: "Plan it", title: "Plan it", agent: "claude", kind: "plan", planStorage: "repository", backlog: true,
+  }) as Task;
+  expect(plan.workflowId).toBe("builtin-workflow:plan-validation");
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await page.reload();
+  await page.locator(".bl-card", { hasText: plan.title }).getByRole("button", { name: plan.title, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit a backlog task" });
+  await editor.getByRole("button", { name: /^Advanced/ }).click();
+  const afterWork = editor.getByRole("combobox", { name: "After work", exact: true });
+  await afterWork.selectOption("builtin-workflow-v2:plan-validation");
+  await editor.getByRole("combobox", { name: "Plan storage", exact: true }).selectOption("local");
+  await expect(afterWork).toHaveValue("builtin-workflow-v2:local-plan-validation");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+  const saved = (await api(daemon, "/api/tasks") as Task[]).find((task) => task.id === plan.id)!;
+  expect([saved.planPolicy?.storage, saved.workflowId]).toEqual(["local", "builtin-workflow-v2:local-plan-validation"]);
+});
+
 test("Ship it starts the V2 review once V2 is the default", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await allowV2(daemon);
@@ -139,8 +160,14 @@ test("Ship it starts the V2 review once V2 is the default", async ({ dashboard: 
   await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Ready to ship/ }).first().click();
   await page.getByRole("tab", { name: "Work queue" }).click();
   const review = page.getByRole("button", { name: "Run No-Mistakes Review" });
-  await review.click();
   const confirm = page.getByRole("dialog", { name: "Run No-Mistakes Review" });
+  // Without the settings there is no telling which review it is, so it says so and can be tried again.
+  await page.route("**/api/workflows/config", (route) => route.abort());
+  await review.click();
+  await expect(page.getByText("Couldn't read which review this session gets. Try again.")).toBeVisible();
+  await expect(confirm).toBeHidden();
+  await page.unroute("**/api/workflows/config");
+  await review.click();
   await expect(confirm).toContainText("Start No-Mistakes Review (V2)");
   // V2 reviews what the session hands in, so there is nothing to attach here.
   await expect(confirm.getByText(/evidence/i)).toHaveCount(0);

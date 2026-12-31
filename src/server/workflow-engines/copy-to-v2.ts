@@ -3,7 +3,7 @@ import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { CopyToV2Result } from "@shared/workflow-v2/copy.ts";
 import {
   WORKFLOW_LIMITS, workflowCommandName, workflowEngineOf, type Persona, type PublishedWorkflowGraph, type WorkflowDefinition,
-  type WorkflowDraftGraph, type WorkflowDraftNode,
+  type WorkflowDraftGraph, type WorkflowDraftNode, type WorkflowVersion,
 } from "@shared/workflow.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { llmRunner } from "../llm/index.ts";
@@ -68,7 +68,7 @@ export function copyToV2(manager: WorkflowManager, id: string): CopyToV2 {
       summary: store.summary(store.getWorkflow(workflow.id)!), builtin: false, unpublished,
       leftOut: [
         ...(editsKept ? [] : ["Your unpublished edits: they couldn't be saved to the copy. The V1 workflow still has them."]),
-        ...leftOut(source, nodes, store.personaCatalog()),
+        ...leftOut(version ? [version, source] : [source], nodes, store.personaCatalog()),
       ],
     },
   };
@@ -115,8 +115,13 @@ function withoutV1Settings(draft: WorkflowDraftGraph): WorkflowDraftGraph {
   };
 }
 
-/** The settings V2 doesn't have, and file access a Persona loses, in the words the Library uses. */
-function leftOut(source: WorkflowDefinition, nodes: readonly WorkflowDraftNode[], personas: readonly Persona[]): string[] {
+type Policies = Pick<WorkflowVersion, "completionPolicy" | "evidenceReadinessPolicy" | "resumptionPolicy">;
+
+/**
+ * The settings V2 doesn't have, and file access a Persona loses, in the words the Library uses. The copy
+ * is made of the published version and the draft, so a setting of either is named.
+ */
+function leftOut(from: readonly Policies[], nodes: readonly WorkflowDraftNode[], personas: readonly Persona[]): string[] {
   const names = (of: readonly string[]) => [...new Set(of)].join(", ");
   const persona = (node: WorkflowDraftNode) => node.kind === "persona" ? personas.find((item) => item.id === node.personaId) : undefined;
   const optional = nodes.flatMap((node) => (node.kind === "persona" || node.kind === "check") && node.optionalForRecovery
@@ -128,9 +133,9 @@ function leftOut(source: WorkflowDefinition, nodes: readonly WorkflowDraftNode[]
     return opensFiles(llmRunner(runner.id)) ? [] : [judge.name];
   });
   return [
-    ...(source.completionPolicy.kind === "none" ? [] : ["Final gate: V2 has no gate after a workflow's last step."]),
-    ...(source.evidenceReadinessPolicy === "off" ? [] : ["Evidence preflight: a V2 session submits its evidence with its work, and the judges read what is there."]),
-    ...(source.resumptionPolicy === "auto" ? [] : ["Repair resumption was Manual: a V2 session submits its next round itself."]),
+    ...(from.every((one) => one.completionPolicy.kind === "none") ? [] : ["Final gate: V2 has no gate after a workflow's last step."]),
+    ...(from.every((one) => one.evidenceReadinessPolicy === "off") ? [] : ["Evidence preflight: a V2 session submits its evidence with its work, and the judges read what is there."]),
+    ...(from.every((one) => one.resumptionPolicy === "auto") ? [] : ["Repair resumption was Manual: a V2 session submits its next round itself."]),
     ...(optional.length === 0 ? [] : [`Optional after execution error (${names(optional)}): in V2 you can switch off any member during a run.`]),
     ...(blind.length === 0 ? [] : [`Repository access (${names(blind)}): only Personas that run on Claude can open files in V2. The others judge from the changes they are given.`]),
   ];

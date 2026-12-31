@@ -997,10 +997,21 @@ function Wrapup({
 
   /** The engine this conversation is on already, else the one new work uses. The daemon decides the same way. */
   async function openReview(): Promise<void> {
+    if (workflowBinding) {
+      setReviewOpen(isWorkflowV2Id(workflowBinding.id) ? "v2" : "v1");
+      return;
+    }
     setBusy(true);
-    const review = workflowBinding ? null : (await fetchKindWorkflowDefaults())?.builtinDefaults.kinds.ship;
+    setErr(null);
+    const defaults = await fetchKindWorkflowDefaults();
     setBusy(false);
-    setReviewOpen(isWorkflowV2Id(workflowBinding?.id ?? "") || (review && v1TwinOf(review)) ? "v2" : "v1");
+    // V2 takes no images, so a guess here could collect some that the daemon then ignores.
+    if (!defaults) {
+      setErr("Couldn't read which review this session gets. Try again.");
+      return;
+    }
+    const review = defaults.builtinDefaults.kinds.ship;
+    setReviewOpen(review && v1TwinOf(review) ? "v2" : "v1");
   }
 
   async function runReview(evidence: WorkflowUploadEvidenceLocator[] = []): Promise<void> {

@@ -120,6 +120,20 @@ test("new tasks get the V2 workflow, and tasks that are already there keep their
   assert.equal(f.registry.getTask(before.id)!.workflowId, REVIEW);
 });
 
+test("a plan under a row of your own keeps that workflow's engine when its storage changes", async () => {
+  const f = await createV2Fixture();
+  const { tasks } = await dashboard(f);
+  preview(true);
+  for (const [row, engine, useV2ByDefault] of [[REVIEW, v1, true], [REVIEW_V2, v2, false]] as const) {
+    patchWorkflowPolicy({ useV2ByDefault, kindWorkflowDefaults: { plan: row } });
+    const plan = tasks.create({ repoRoot: f.repo, intent: "Plan it", title: "Plan it", kind: "plan", planStorage: "repository", enabled: false, backlog: true });
+    assert.equal(plan.workflowId, row);
+    const moved = await tasks.update(plan.id, { planStorage: "local" });
+    assert.deepEqual([moved.error, moved.task?.workflowId], [undefined, engine.localPlan]);
+    assert.equal((await tasks.update(plan.id, { planStorage: "repository" })).task?.workflowId, row);
+  }
+});
+
 test("a save about something else stores no choice, and doesn't undo one", () => {
   preview(true);
   patchWorkflowPolicy({ skipPassedJudges: false });

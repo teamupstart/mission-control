@@ -58,6 +58,7 @@ import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { sessionControlActor, sessionControlCallerRefusal } from "../session-control.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl, type AuthorizeWorkflowDecision } from "../session-control-authorization.ts";
 import { offeredWorkflows } from "./config.ts";
+import { mergedPage } from "./mcp.ts";
 import { CommandArtifactReadError } from "./command-artifacts.ts";
 import { readSubmissionImageBody, WorkflowImageEvidenceError } from "./images.ts";
 import type {
@@ -538,10 +539,11 @@ export function registerV1WorkflowRoutes(app: Hono, deps: V1WorkflowRouteDeps): 
     const status = rawStatus as (typeof WORKFLOW_RUN_STATUSES)[number] | undefined;
     const page = await manager.runPage({ limit, cursor, status, workflowId, session });
     // The pages come from V1's tables. Whoever asks for one session's runs, as Foreman does before it
-    // asks about wrapping up, also gets that session's V2 runs. They are few, so the first page has them.
-    const v2 = !session || cursor ? [] : (workflowRouter()?.runs({ noteKey: session, sessionId: session }) ?? [])
+    // asks about wrapping up, also gets that session's V2 runs, in the same order and page size.
+    if (!session) return c.json(page);
+    const v2 = (workflowRouter()?.runs({ noteKey: session, sessionId: session }) ?? [])
       .filter((run) => run.engine === "v2" && (!status || run.status === status) && (!workflowId || run.workflowId === workflowId));
-    return c.json({ ...page, items: [...v2, ...page.items] });
+    return c.json(mergedPage(page, v2, cursor, limit));
   });
   app.get("/api/workflow-runs/:id/repository-queries", (c) => {
     const manager = workflowManager();

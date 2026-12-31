@@ -923,18 +923,22 @@ export function taskDefaultWorkflowId(
  * when its workflow is a choice of its own.
  *
  * A task keeps the engine it was filed with, so after the default moves to the other engine an
- * older task still sits on what used to be the default. `null` is None, which nobody follows.
+ * older task still sits on what used to be the default. A row of your own names the same workflow
+ * under either engine's defaults, so there `engine`, the workflow's own, decides. `null` is None,
+ * which nobody follows.
  */
 export function followedDefaults(
   workflowId: string | null,
+  engine: WorkflowEngine | null,
   kind: TaskKind,
   configured: KindWorkflowDefaults,
   current: BuiltinWorkflowDefaults,
   storage: "repository" | "local" = "repository",
 ): BuiltinWorkflowDefaults | undefined {
   if (workflowId === null) return undefined;
-  return [current, ...Object.values(BUILTIN_WORKFLOW_DEFAULTS)]
+  const followed = [current, ...Object.values(BUILTIN_WORKFLOW_DEFAULTS)]
     .find((builtins) => workflowId === taskDefaultWorkflowId(kind, configured, builtins, storage));
+  return followed && engine ? BUILTIN_WORKFLOW_DEFAULTS[engine] : followed;
 }
 
 /**

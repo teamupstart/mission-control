@@ -110,6 +110,48 @@ test.describe("from a Git link", () => {
     await pages(dashboard).getByRole("button", { name: "Stats" }).click();
     await expect(stats(dashboard).getByRole("heading", { name: "Acme Stats, improved" })).toBeVisible();
   });
+
+  test("a check that is never answered gives its button back and says so", async ({ dashboard, daemon }) => {
+    const host = new PluginGitHost(daemon);
+    cpSync(SAMPLE, host.folder, { recursive: true });
+    host.publish();
+    await approvePlugin(daemon, `${host.link}#main:plugins/board`);
+    // The real deadline, ended early by the test.
+    await dashboard.addInitScript(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => {
+        if (ms !== 90_000) return timeout(ms);
+        const deadline = new AbortController();
+        window.addEventListener("fixture:check-deadline", () => deadline.abort(new DOMException("Timed out.", "TimeoutError")), { once: true });
+        return deadline.signal;
+      };
+    });
+    const asked = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    await dashboard.route("**/api/plugins/*/check", async (route) => {
+      asked.resolve();
+      await finish.promise;
+      await route.abort().catch(() => {});
+    }, { times: 1 });
+    try {
+      await dashboard.reload();
+      await openPlugins(dashboard);
+      const row = dashboard.getByRole("listitem", { name: "Acme Board" });
+      const check = row.getByRole("button", { name: /^Check/ });
+      await check.click();
+      await asked.promise;
+      await expect(check).toBeDisabled();
+      await dashboard.evaluate(() => window.dispatchEvent(new Event("fixture:check-deadline")));
+      await expect(row.getByText("Mission Control did not answer in time. Try again.")).toBeVisible();
+      await expect(check).toBeEnabled();
+      // The next one is answered, and clears what the last one said.
+      await check.click();
+      await expect(row.getByText("Mission Control did not answer in time. Try again.")).toHaveCount(0);
+      await expect(check).toBeEnabled();
+    } finally {
+      finish.resolve();
+    }
+  });
 });
 
 test("an edited folder is noticed on the plugin's page and in Settings, and loads with one click", async ({ dashboard, daemon }) => {

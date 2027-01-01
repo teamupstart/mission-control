@@ -210,10 +210,12 @@ export class UiPluginStore {
   /**
    * Keep what one check found: a newer version waits, and a failure only says why. What waits is
    * always what the source holds now, so files that are running or were before it leave nothing
-   * waiting. Ignored when the plugin was removed or pointed somewhere else during the check.
+   * waiting. Ignored when the plugin was removed or pointed somewhere else during the check, and
+   * once `stop` says plugins were turned off.
    */
-  recordCheck(id: string, asked: UiPluginGitSource, found: GitPluginReading | { problems: string[] }): Promise<void> {
+  recordCheck(id: string, asked: UiPluginGitSource, found: GitPluginReading | { problems: string[] }, stop?: AbortSignal): Promise<void> {
     return this.serially(async () => {
+      if (stop?.aborted) return;
       if (JSON.stringify(this.sourceOf(id)) !== JSON.stringify(asked)) return;
       const failed = async (problems: string[]): Promise<void> => {
         this.db.prepare("UPDATE ui_plugins SET last_checked_at = ?, check_error = ? WHERE id = ?").run(this.now(), problems.join(" "), id);
@@ -231,8 +233,11 @@ export class UiPluginStore {
         try {
           await keepPluginCopy(files, this.dir);
         } catch (error) {
+          if (stop?.aborted) return;
           return failed(refusalOf(error).problems);
         }
+        // The copy just made is deleted with the other unused ones, once plugins are on again.
+        if (stop?.aborted) return;
       }
       const now = this.now();
       inTransaction(() => {

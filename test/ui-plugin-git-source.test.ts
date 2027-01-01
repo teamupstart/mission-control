@@ -2,6 +2,7 @@
 // files may be, and that nothing in a repository or in this computer's Git settings can run.
 // Repositories are local. Only the transport is replaced, so every Git command is the real one.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import test, { beforeEach } from "node:test";
 import { PLUGIN_SECTION } from "../src/shared/plugin-api/v1/manifest.ts";
 import { inspectPluginFolder } from "../src/server/ui-plugins/files.ts";
 import { GitPlugins, GitReadingStopped, gitSourceKey, readPluginLink, type GitPluginDeps } from "../src/server/ui-plugins/git-source.ts";
+import { FIXTURE_GIT_ENV } from "./helpers/fixture-git-env.ts";
 import { pluginManifestText, writePluginFolder } from "./helpers/ui-plugin-folder.ts";
 import { GitWeb, leftoverRepos, type ServedRepo } from "./helpers/ui-plugin-git.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -127,6 +129,27 @@ test("links, submodules and files that are too large are refused before they are
   repo.git("reset", "--quiet", "--hard", inner);
   repo.commit(Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`f${i}`, "x"])), "many");
   await refused(`${LINK}#many`, /more than 10 files/, { fileLimits });
+  // Every folder counts towards the same limit, with the plugin's own among them, as in a copy of it.
+  repo.git("reset", "--quiet", "--hard", inner);
+  repo.commit(Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`a${i}/b/f`, "x"])), "folders");
+  await refused(`${LINK}#folders`, /too many folders/, { fileLimits });
+});
+
+test("folders go as deep from a link as they do in a folder", async () => {
+  const deep = (folders: number) => ({ [`${Array.from({ length: folders }, () => "d").join("/")}/f`]: "x" });
+  repo.commit(deep(32));
+  assert.equal((await plugins().open(LINK)).files!.fingerprint, (await inspectPluginFolder(repo.work)).fingerprint);
+  repo.commit(deep(33));
+  await refused(LINK, /too many folders/);
+  await assert.rejects(inspectPluginFolder(repo.work), /too many folders/);
+});
+
+test("an annotated tag that did not move is not downloaded again", async () => {
+  repo.commit({});
+  repo.tag("v1", "-a", "-m", "annotated");
+  const { source, commit } = await plugins().open(`${LINK}#v1`);
+  assert.equal(commit, repo.git("rev-parse", "HEAD"));
+  assert.deepEqual(await plugins().latest(source, new Set([commit])), { source, commit, files: null });
 });
 
 test("no hook, filter or setting of this computer's Git runs or redirects a download", async () => {
@@ -148,11 +171,18 @@ test("no hook, filter or setting of this computer's Git runs or redirects a down
     // Every Git command that still sees this one fails.
     GIT_CONFIG_COUNT: "not a number",
   };
+  // The daemon can be started inside a repository, and that one's settings are not the plugin's either.
+  const started = join(root, "started-here");
+  execFileSync("git", ["init", "--quiet", started], { env: FIXTURE_GIT_ENV });
+  execFileSync("git", ["-C", started, "config", "url.file:///nowhere/.insteadOf", "file://"], { env: FIXTURE_GIT_ENV });
+  const home = process.cwd();
   const before = Object.keys(hostile).map((name) => [name, process.env[name]] as const);
   Object.assign(process.env, hostile);
+  process.chdir(started);
   try {
     assert.equal(await versionAt(LINK), "1.0.0");
   } finally {
+    process.chdir(home);
     // One by one. Assigning a new object to `process.env` leaves the real variables set for child processes.
     for (const [name, value] of before) {
       if (value === undefined) Reflect.deleteProperty(process.env, name);

@@ -2052,6 +2052,11 @@ const post = <T extends ActionResult = ActionResult>(path: string, body?: unknow
  * daemon keys the start on the episode and answers a repeat with the run it already started.
  */
 const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
+/**
+ * How long Check now waits before its button comes back. Longer than the daemon gives one reading
+ * of a repository (`GIT_FETCH_LIMITS.timeMs`), so a slow repository still says why it failed.
+ */
+const UI_PLUGIN_CHECK_REQUEST_MS = 90_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
@@ -3957,7 +3962,11 @@ export const api = {
   loadUiPluginChanges: (id: string, body: ApproveUiPlugin) =>
     post(`/api/plugins/${encodeURIComponent(id)}/load`, body),
   /** Look for a newer version of a plugin from Git. Why it failed, if it did, is in its `checkError`. */
-  checkUiPlugin: (id: string) => post(`/api/plugins/${encodeURIComponent(id)}/check`, {}),
+  checkUiPlugin: async (id: string) => {
+    const signal = AbortSignal.timeout(UI_PLUGIN_CHECK_REQUEST_MS);
+    const result = await post(`/api/plugins/${encodeURIComponent(id)}/check`, {}, { signal });
+    return result.ok || !signal.aborted ? result : { ...result, error: "Mission Control did not answer in time. Try again." };
+  },
   /** Run the version before this one. */
   goBackUiPlugin: (id: string) => post(`/api/plugins/${encodeURIComponent(id)}/back`, {}),
   setUiPluginEnabled: (id: string, enabled: boolean) =>

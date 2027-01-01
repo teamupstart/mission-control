@@ -190,7 +190,9 @@ export class GitPlugins {
 
   /** The refs among `names` that the repository has, each with the commit it leads to. */
   private async refs(address: string, names: readonly string[], job: Job): Promise<Map<string, string>> {
-    const result = await this.git(["ls-remote", "--", this.remote(address), ...names], address, job);
+    // The commit an annotated tag marks is listed only when its `^{}` name is asked for as well.
+    const marked = names.filter((name) => name.startsWith("refs/tags/")).map((name) => `${name}^{}`);
+    const result = await this.git(["ls-remote", "--", this.remote(address), ...names, ...marked], address, job);
     if (result.code !== 0) refuse(this.failure(result, address));
     const found = new Map<string, string>();
     for (const line of result.stdout.split("\n")) {
@@ -322,6 +324,8 @@ export class GitPlugins {
       "-c", "fetch.unpackLimit=1", "-c", "fetch.recurseSubmodules=false", "-c", "core.askPass=", "-c", "credential.helper=",
       ...signIn, ...(this.deps.transport?.config ?? []), ...args,
     ], {
+      // The daemon can be started inside a repository, and Git would read that one's settings.
+      cwd: tmpdir(),
       env: {
         ...await ownGitEnv(), LC_ALL: "C", SSH_ASKPASS: undefined, GIT_TERMINAL_PROMPT: "0",
         GIT_ALLOW_PROTOCOL: this.deps.transport?.protocol ?? "https",

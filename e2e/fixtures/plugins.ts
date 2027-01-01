@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FrameLocator, Page, Route } from "@playwright/test";
 import type { UiPluginView } from "../../src/shared/ui-plugins.ts";
+import { FIXTURE_GIT_ENV } from "../../test/helpers/fixture-git-env.ts";
 import { withDaemonDb } from "./daemon-db.ts";
 import type { DaemonHandle } from "./daemon.ts";
 import { setFeatureFlag } from "./feature-flags-advanced.ts";
@@ -59,7 +60,7 @@ export class PluginGitHost {
   constructor(daemon: DaemonHandle) {
     const bare = join(daemon.home, "plugin-git-host", "acme", "board");
     this.work = join(daemon.home, "plugin-git-work");
-    for (const args of [["--bare", bare], [this.work]]) execFileSync("git", ["init", "--quiet", "--initial-branch=main", ...args]);
+    for (const args of [["--bare", bare], [this.work]]) execFileSync("git", ["init", "--quiet", "--initial-branch=main", ...args], { env: FIXTURE_GIT_ENV });
     this.git("remote", "add", "origin", bare);
   }
 
@@ -67,7 +68,7 @@ export class PluginGitHost {
   get folder(): string { return join(this.work, "plugins", "board"); }
 
   private git(...args: string[]): string {
-    return execFileSync("git", ["-C", this.work, "-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    return execFileSync("git", ["-C", this.work, "-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: FIXTURE_GIT_ENV }).trim();
   }
 
   /** Publish what the checkout holds now. Returns the commit. */

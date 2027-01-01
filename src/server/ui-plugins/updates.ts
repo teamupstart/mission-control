@@ -61,9 +61,10 @@ export class UiPluginUpdates {
   private async run(id: string): Promise<void> {
     const plugin = this.store.toCheck(id);
     if (!plugin) return;
+    const stop = this.stopping?.signal;
     let found: GitPluginReading | { problems: string[] };
     try {
-      found = await this.store.git.latest(plugin.source, plugin.commits, this.stopping?.signal);
+      found = await this.store.git.latest(plugin.source, plugin.commits, stop);
     } catch (error) {
       if (error instanceof GitReadingStopped) return;
       if (!(error instanceof PluginFilesError)) {
@@ -71,7 +72,7 @@ export class UiPluginUpdates {
       }
       found = { problems: error instanceof PluginFilesError ? error.problems : ["Mission Control could not check this plugin."] };
     }
-    await this.store.recordCheck(id, plugin.source, found);
+    await this.store.recordCheck(id, plugin.source, found, stop);
   }
 }
 

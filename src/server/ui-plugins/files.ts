@@ -55,6 +55,8 @@ const refuse: (problem: string) => never = (problem) => { throw new PluginFilesE
 const megabytes = (bytes: number): string => `${bytes / (1024 * 1024)} MB`;
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code;
 
+const isMissing = (error: unknown): boolean => errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR";
+
 /** A refusal as it is, and any other failure to read `root` as one. */
 const refuseUnreadable = (root: string, error: unknown): never => {
   if (error instanceof PluginFilesError) throw error;
@@ -215,7 +217,7 @@ export async function inspectPluginFolder(
     if (!(await lstat(root)).isDirectory()) return refuse(`${path} is not a folder.`);
   } catch (error) {
     if (error instanceof PluginFilesError) throw error;
-    return refuse(errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR"
+    return refuse(isMissing(error)
       ? `There is no folder at ${path}.`
       : `Mission Control cannot read ${path}.`);
   }
@@ -273,11 +275,13 @@ export async function inspectGitFiles(
   for (const entry of entries) {
     const parts = entry.path.split("/");
     if (isLeftOut(parts[0]!, parts.at(-1)!)) continue;
-    if (parts.length > MAX_DEPTH) refuse("This folder has too many folders inside it.");
+    if (parts.length - 1 > MAX_DEPTH) refuse("This folder has too many folders inside it.");
     for (let depth = 1; depth < parts.length; depth++) {
       const folder = parts.slice(0, depth).join("/");
       if (folders.has(folder)) continue;
       folders.add(folder);
+      // The plugin's own folder counts too, as it does in `walk`, which reads the copy back.
+      if (folders.size + 1 > limits.files) refuse("This folder has too many folders inside it.");
       rules.name(folder);
     }
     rules.name(entry.path);
@@ -309,7 +313,7 @@ export class PluginFolderLook {
 
   /** Null when there is no folder there, such as a disk that is not connected. */
   async read(): Promise<PluginFolder | null> {
-    const root = await realpath(this.path).catch(() => null);
+    const root = await realpath(this.path).catch((error: unknown) => isMissing(error) ? null : refuseUnreadable(this.path, error));
     if (!root) return null;
     let found: FoundFile[];
     try {

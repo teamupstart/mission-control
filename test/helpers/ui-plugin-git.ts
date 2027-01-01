@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GhRun } from "../../src/server/repo-clone/gh.ts";
 import type { GitPluginDeps } from "../../src/server/ui-plugins/git-source.ts";
+import { FIXTURE_GIT_ENV } from "./fixture-git-env.ts";
 import { writeFiles } from "./ui-plugin-folder.ts";
 
 const IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@test", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
@@ -11,12 +12,12 @@ const IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@test", "-c", "commit.
 export class ServedRepo {
   constructor(readonly bare: string, readonly work: string) {
     mkdirSync(dirname(bare), { recursive: true });
-    execFileSync("git", ["init", "--quiet", "--bare", "--initial-branch=main", bare]);
-    execFileSync("git", ["init", "--quiet", "--initial-branch=main", work]);
+    execFileSync("git", ["init", "--quiet", "--bare", "--initial-branch=main", bare], { env: FIXTURE_GIT_ENV });
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main", work], { env: FIXTURE_GIT_ENV });
   }
 
   git(...args: string[]): string {
-    return execFileSync("git", ["-C", this.work, ...IDENTITY, ...args], { stdio: "pipe", encoding: "utf8" }).trim();
+    return execFileSync("git", ["-C", this.work, ...IDENTITY, ...args], { stdio: "pipe", encoding: "utf8", env: FIXTURE_GIT_ENV }).trim();
   }
 
   /** Write files, commit everything and push it to `branch`. Returns the commit. */

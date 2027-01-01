@@ -225,6 +225,32 @@ test("a plugin removed or pointed elsewhere during its check keeps nothing from 
   assert.deepEqual(store.list(), []);
 });
 
+test("a check still under way when plugins are turned off keeps nothing", async () => {
+  const { id } = await approved();
+  const { source } = store.toCheck(id)!;
+  const before = store.get(id);
+  repo.commit(version("2.0.0"));
+  const latest = store.git.latest.bind(store.git);
+  const stop = updates.start();
+  // Turned off when the reading is done and its result is not yet kept.
+  store.git.latest = async (...asked) => {
+    const found = await latest(...asked);
+    stop();
+    return found;
+  };
+  await updates.check(id);
+  assert.deepEqual(store.get(id), before);
+
+  // Turned off while the newer version's files are being copied.
+  const found = await latest(source, new Set());
+  const stopping = new AbortController();
+  const recorded = store.recordCheck(id, source, found, stopping.signal);
+  while (!readdirSync(UI_PLUGINS_DIR).some((name) => name.startsWith(".incoming-"))) await new Promise((resolve) => setImmediate(resolve));
+  stopping.abort();
+  await recorded;
+  assert.deepEqual(store.get(id), before);
+});
+
 test("changes in a folder are noticed, and loading them copies and approves exactly those", async () => {
   const folder = writePluginFolder(join(home, `folder-${clock}`, "acme-board"));
   const added = await store.add(folder);
@@ -263,6 +289,14 @@ test("changes in a folder are noticed, and loading them copies and approves exac
     assert.deepEqual(await store.folderNow(id), { state: "broken", problems: [`Mission Control cannot read ${realpathSync(folder)} (EACCES).`] });
   } finally {
     chmodSync(closed, 0o700);
+  }
+  const above = join(folder, "..");
+  const { path } = store.get(id)!.source as { path: string };
+  chmodSync(above, 0o000);
+  try {
+    assert.deepEqual(await store.folderNow(id), { state: "broken", problems: [`Mission Control cannot read ${path} (EACCES).`] });
+  } finally {
+    chmodSync(above, 0o700);
   }
   writeFiles(folder, { "plugin.json": "{" });
   assert.deepEqual(await store.folderNow(id), { state: "broken", problems: ["plugin.json is not valid JSON."] });

@@ -228,6 +228,7 @@ import { useStalls } from "./lib/stalls.ts";
 import { workflowOffered } from "@shared/workflow-v2/doors.ts";
 import { enginesShown } from "./workflows/pickable.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
+import { cardRunSession } from "./lib/run-session.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
 import { lineChoice, toggleLineDensity, useLineDensity } from "./lib/line-density.ts";
 import { toggleSessionRail } from "./lib/session-rail.ts";
@@ -7919,6 +7920,7 @@ export function App(): React.JSX.Element {
                     if (sessionId === copilotSession?.id) openCopilotConsole();
                     else focusSession(sessionId);
                   }}
+                  runSessionFor={(review) => cardRunSession(review, workflowRuns, streamSessions, tasks)}
                   onOpenWorktreeSettings={() => openSettingsAnchor("worktrees", worktreesSplitView ? WORKTREE_CLEANUP_ANCHOR : "worktrees/automatic-cleanup")}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}

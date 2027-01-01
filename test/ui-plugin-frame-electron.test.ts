@@ -53,11 +53,13 @@ interface Results {
   direct: Record<string, string>;
   opened: string[];
   restarts: Record<string, boolean>;
+  firstWindowAnswers: number;
 }
 let results: Results;
 /** What reached the outside, as the first line of each connection. */
 const reached: string[] = [];
 let ownPage = "";
+let origin = "";
 const closers: (() => void)[] = [];
 
 const helped = (body: string, script = "") => `<!doctype html><link rel="stylesheet" href="/api/plugins/sdk/v1/mission-control.css">
@@ -141,11 +143,12 @@ before(async () => {
     const server = serve({ fetch: daemon.fetch, port: 0, hostname: "127.0.0.1" }, (info) => resolve(info.port));
     closers.push(() => server.close());
   });
+  origin = `http://127.0.0.1:${port}`;
 
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const input = {
-    frames: join(out, "frames.cjs"), preload: join(out, "preload.cjs"), origin: `http://127.0.0.1:${port}`, sink: sinkPort, dir: home,
+    frames: join(out, "frames.cjs"), preload: join(out, "preload.cjs"), origin, sink: sinkPort, dir: home,
     own: { id: own.id, page: ownPage }, other: { id: other.id, page: `${other.files}/other.html` },
   };
   const { stdout } = await promisify(execFile)(...electronGuiCommand(createRequire(import.meta.url)("electron") as string, [
@@ -186,8 +189,10 @@ test("a page cannot reach the dashboard around it, its routes or another plugin"
 });
 
 test("a page cannot move its frame to another site, the dashboard or another plugin", () => {
-  assert.equal(results.moved.length, 3);
-  for (const paths of results.moved.slice(0, 2)) assert.deepEqual(paths, [ownPage.replace("links", "escape")]);
+  const own = `${origin}${ownPage.replace("links", "escape")}`;
+  // The dashboard's own policy stops the other site, which leaves the browser's error page.
+  assert.deepEqual(results.moved, [[own], [own], ["chrome-error://chromewebdata/"]]);
+  assert.ok(!reached.some((line) => line.includes("/moved")), "the other site was never asked");
 });
 
 test("one of its files opened directly is still sealed, and still loads the helper files", () => {
@@ -229,6 +234,7 @@ test("a page stuck in a loop leaves the dashboard quick, and Try again ends its 
 
 test("any dashboard window can end a stuck page, and nothing else can", () => {
   assert.deepEqual(results.restarts, { pluginAlone: false, unknownWindow: false, secondDashboard: true });
+  assert.equal(results.firstWindowAnswers, 2, "the other windows load their page again");
 });
 
 test("leaving a stuck page does not stop the next plugin's page from loading", () => {

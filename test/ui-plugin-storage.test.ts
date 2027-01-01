@@ -94,6 +94,18 @@ test("a plugin has 1 MB in all, counted in bytes with its names", async () => {
   assert.equal(writePluginStorage(id, "c", "small"), true);
 });
 
+test("a request too large to fit is refused before it is read, and the largest that fits is not", async () => {
+  const id = await plugin();
+  // Each of these is one byte kept and six sent.
+  assert.equal((await call("PUT", id, "a", "\u0001".repeat(PLUGIN_STORAGE_MAX_BYTES - 1))).status, 200);
+  const sent = { pulled: 0 };
+  const chunk = new TextEncoder().encode(" ".repeat(1024 * 1024));
+  const body = new ReadableStream<Uint8Array>({ pull(out) { if (++sent.pulled > 50) out.close(); else out.enqueue(chunk); } });
+  const reply = await app.request(`/api/plugins/${id}/storage/b`, { method: "PUT", headers: dashboard, body, duplex: "half" } as RequestInit);
+  assert.deepEqual([reply.status, await reply.json()], [413, { error: UI_PLUGIN_STORAGE_FULL }]);
+  assert.ok(sent.pulled < 15, `read ${sent.pulled} MB`);
+});
+
 test("plugins do not share values or room, and removing one deletes only its own", async () => {
   const [one, two] = [await plugin(), await plugin()];
   assert.equal(writePluginStorage(one, "note", "x".repeat(PLUGIN_STORAGE_MAX_BYTES - 4)), true);

@@ -39,6 +39,16 @@ test("waiting out a dashboard click tells the two apart", async () => {
   assert.equal(await awaitPluginClick(() => facts({ now, dashboardInputAt: now }), sleep), false, "it does not wait for ever");
 });
 
+test("a click the dashboard has not heard of yet still counts, and no click never does", async () => {
+  for (const late of ["active", "focused"] as const) {
+    let looks = 0;
+    assert.equal(await awaitPluginClick(() => facts({ [late]: looks++ > 0 }), async () => {}), true, late);
+  }
+  let looks = 0;
+  assert.equal(await awaitPluginClick(() => { looks++; return facts({ active: false }); }, async () => {}), false);
+  assert.equal(looks, 2, "it looks again only once");
+});
+
 /** Tick for `ms`, starting at `from`. Returns the first step that is not `wait`, and when. */
 function tickUntil(health: FrameHealth, from: number, ms: number): { step: HealthStep; after: number } | null {
   for (let now = from + PLUGIN_TICK_MS; now <= from + ms; now += PLUGIN_TICK_MS) {

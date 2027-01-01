@@ -259,7 +259,7 @@ export async function bodies(store: Inventory, pair: Pair, signal: AbortSignal) 
   const read = async (mode: string, id: string) => {
     if (mode === "000000" || mode === "160000") return Buffer.alloc(0);
     try { return await store.read("blob", id, signal); }
-    catch { throw new InventoryGap("object", pair.id); }
+    catch (error) { throw new InventoryGap("object", pair.id, error instanceof InventoryGap ? error.check : "object_missing"); }
   };
   return { old: await read(pair.oldMode, pair.oldId), new: await read(pair.newMode, pair.newId) };
 }

@@ -83,7 +83,8 @@ async function run() {
   for (const target of ["/", other.page, `http://127.0.0.1:${sink}/moved`]) {
     await frame.executeJavaScript(`location = ${JSON.stringify(target)}; 0`).catch(() => {});
     await sleep(400);
-    results.moved.push(webContents.mainFrame.frames.map(({ url }) => new URL(url).pathname));
+    // Asked of the page itself: a stopped frame still reports the address it was sent to.
+    results.moved.push(await Promise.all(webContents.mainFrame.frames.map((each) => each.executeJavaScript("location.href"))));
   }
   await session.defaultSession.netLog.stopLogging();
   results.lookedUp = [...new Set(readFileSync(join(dir, "net.json"), "utf8").match(/[a-z0-9-]+\.leak\.example/g))];
@@ -174,11 +175,15 @@ async function run() {
 
   // Which windows may end the plugins' process. A second dashboard may, as the first one may.
   const restarts = async (from) => from.webContents.executeJavaScript("missionDesktop.restartPluginFrames()");
+  await dashboard("document.querySelector('iframe').old = true");
   results.restarts = {
     pluginAlone: await restarts(direct),
     unknownWindow: await restarts(await windowFor(origin, () => {})),
     secondDashboard: await restarts(await windowFor(origin)),
   };
+  // Sooner than the 15 seconds after which this window would notice by itself.
+  await until("the first window's page is loaded again", () => dashboard("document.querySelector('.plugin-page.is-ready iframe')?.old === undefined && document.querySelector('.plugin-page.is-ready') !== null"), 8_000);
+  results.firstWindowAnswers = await pluginFrame("other").executeJavaScript("1 + 1");
   return results;
 }
 

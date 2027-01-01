@@ -98,6 +98,16 @@ test("a shortcut pressed inside the page works, except while typing in it, and a
   await dashboard.keyboard.type("www");
   await expect(note).toHaveValue("www");
   await expect(heading(dashboard)).toBeVisible();
+  // A field inside a custom element is one too.
+  await stats(dashboard).locator("body").evaluate((body) => {
+    const root = body.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
+    root.innerHTML = '<input aria-label="Inner note">';
+  });
+  const inner = stats(dashboard).getByLabel("Inner note");
+  await inner.click();
+  await dashboard.keyboard.type("www");
+  await expect(inner).toHaveValue("www");
+  await expect(heading(dashboard)).toBeVisible();
   await heading(dashboard).click();
   await dashboard.keyboard.press("w");
   await expect(dashboard).toHaveURL(/#\/library$/);

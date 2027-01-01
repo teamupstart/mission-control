@@ -286,7 +286,7 @@ test("the occurrence line counts repeats only when there are some", () => {
 
 test("a snoozed alert is drawn with no session, and offers Show now", () => {
   const html = renderToStaticMarkup(createElement(SnoozedReminderInboxRow, {
-    row: { kind: "system_alert", id: ITEM, notification: alert(), until: Date.now() + 60_000 }, onShowNow: async () => null,
+    row: { kind: "system_alert", id: ITEM, notification: alert(), until: Date.now() + 60_000 }, onShowNow: async () => null, onOpenSession: () => {},
   }));
   assert.match(html, /aria-label="Snoozed: Scheduled database backup failed"/);
   assert.match(html, />Show now</);

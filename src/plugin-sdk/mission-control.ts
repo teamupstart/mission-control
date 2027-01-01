@@ -110,13 +110,15 @@ window.addEventListener("message", connect);
 const typesInto = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea, select"));
 /** Enter and Space press a focused button or link by themselves, which counts as using them. */
-const presses = (event: KeyboardEvent): boolean =>
+const presses = (event: KeyboardEvent, target: EventTarget | null): boolean =>
   (event.key === "Enter" || event.key === " ") && !event.metaKey && !event.ctrlKey && !event.altKey
-  && event.target instanceof Element && event.target.closest("a[href], button, summary, [role=button]") !== null;
+  && target instanceof Element && target.closest("a[href], button, summary, [role=button]") !== null;
 
 window.addEventListener("keydown", (event) => {
-  if (!event.isTrusted || event.isComposing || presses(event)) return;
-  const typing = typesInto(event.target);
+  // Where the key really went: out here, `event.target` names only the custom element around it.
+  const target = event.composedPath()[0] ?? null;
+  if (!event.isTrusted || event.isComposing || presses(event, target)) return;
+  const typing = typesInto(target);
   // After every handler of the page's own has run: a key it called `preventDefault` on is used.
   setTimeout(() => {
     if (event.defaultPrevented) return;

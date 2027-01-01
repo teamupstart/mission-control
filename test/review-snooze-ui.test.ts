@@ -185,7 +185,7 @@ test("the sheet asks when and, the first time only, what the agent does meanwhil
 });
 
 test("a snoozed question in the inbox and the conversation offers Answer now", () => {
-  const row = renderToStaticMarkup(createElement(SnoozedInboxRow, { review: snoozed("judgment"), session: mkSession({ id: "s1", name: "add-lint" }) }));
+  const row = renderToStaticMarkup(createElement(SnoozedInboxRow, { review: snoozed("judgment"), session: mkSession({ id: "s1", name: "add-lint" }), onOpenSession: () => {} }));
   assert.match(row, /aria-label="Snoozed: Which linter should this repo use\?"/);
   assert.match(row, /Answer now/);
   assert.match(row, /Meanwhile: use its best judgment/);
@@ -219,7 +219,7 @@ function snoozedRowHead(session: Session, residentRuns: { taskId: string; colorI
   }));
   const html = renderToStaticMarkup(
     createElement(ResidentNamesContext.Provider, { value: runs },
-      createElement(SnoozedInboxRow, { review: snoozed("judgment"), session })),
+      createElement(SnoozedInboxRow, { review: snoozed("judgment"), session, onOpenSession: () => {} })),
   );
   return /<header class="inbox-head">.*?(<strong[^>]*>[^<]*<\/strong>)/.exec(html)![1]!;
 }
@@ -240,7 +240,7 @@ test("a snoozed row names its agent by the one rule, a resident in its board col
 
 test("Answer now is the Cmd+Enter default of a snoozed question only, never of a snoozed plan", () => {
   const session = mkSession({ id: "s1", name: "add-lint" });
-  const draw = (review: ReviewItem) => renderToStaticMarkup(createElement(SnoozedInboxRow, { review, session }));
+  const draw = (review: ReviewItem) => renderToStaticMarkup(createElement(SnoozedInboxRow, { review, session, onOpenSession: () => {} }));
   const asked = draw(snoozed("judgment"));
   assert.match(asked, /<button[^>]*data-dialog-default="true"[^>]*>\s*Answer now/);
   assert.match(asked, /\(Cmd\+Enter\)/);

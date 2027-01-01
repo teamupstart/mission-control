@@ -11,6 +11,13 @@ import { useSyncExternalStore } from "react";
 let generation = 0;
 const listeners = new Set<() => void>();
 let running: Promise<boolean> | null = null;
+/** Stops hearing of restarts another window asked for. Set while this window has a frame. */
+let unhear: (() => void) | undefined;
+
+function restarted(): void {
+  generation += 1;
+  for (const listener of listeners) listener();
+}
 
 /** Whether this window can end a stuck page. A browser tab, and an older desktop app, cannot. */
 export const canRestartPluginFrames = (): boolean => typeof window.missionDesktop?.restartPluginFrames === "function";
@@ -20,10 +27,7 @@ export function restartPluginFrames(): Promise<boolean> {
   return running ??= (async () => {
     try {
       const ended = await window.missionDesktop?.restartPluginFrames?.().catch(() => false) ?? false;
-      if (ended) {
-        generation += 1;
-        for (const listener of listeners) listener();
-      }
+      if (ended) restarted();
       return ended;
     } finally {
       running = null;
@@ -33,7 +37,13 @@ export function restartPluginFrames(): Promise<boolean> {
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  unhear ??= window.missionDesktop?.onPluginFramesRestarted?.(restarted);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size > 0) return;
+    unhear?.();
+    unhear = undefined;
+  };
 };
 /** How many restarts there have been. A frame older than the last one is already gone. */
 export const pluginFrameGeneration = (): number => generation;

@@ -29,8 +29,9 @@ after(async () => {
 const tool = fileURLToPath(new URL("../e2e/fixtures/fake-coderabbit.mjs", import.meta.url));
 const records = join(home, "records");
 mkdirSync(records);
+/** Its finished lines only: the tool may still be writing, and its file is empty just after it is made. */
 const calls = (): Array<{ args: string[]; cwd: string }> => (existsSync(join(records, "coderabbit.jsonl"))
-  ? readFileSync(join(records, "coderabbit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string }) : []);
+  ? readFileSync(join(records, "coderabbit.jsonl"), "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line) as { args: string[]; cwd: string }) : []);
 const probe: CodeRabbitDeps["probe"] = async () => ({
   command: tool, error: null,
   env: { PATH: process.env.PATH, MC_E2E_CODERABBIT_SCRIPT: join(home, "script.json"), MC_E2E_RECORD_DIR: records },

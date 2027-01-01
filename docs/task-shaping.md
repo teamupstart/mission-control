@@ -215,7 +215,9 @@ The result:
   reason. A reply that is not degraded keeps its `notes` as its reason too, such as the files a
   gatherer skipped, without marking the run degraded.
 - `truncated: true`, on the reply or on an entry, marks that shaper truncated in the record, so
-  the run says its context is incomplete. Truncation alone does not make the run degraded.
+  the run says its context is incomplete. Truncation alone does not make the run degraded. Set it
+  only for context turn one would have carried: `repo.summary` and `repo.facts` go only to the
+  selectors and routers, so a gatherer that cut them says so in `notes` instead.
 - A reply of the form `{ "error": "denied" }` or `{ "error": { "code": "denied", "message": "..." } }`
   is a failure, and its code and message become the reason.
 - Unknown fields are ignored. A reply carries at most 32 entries, and no string in it may be
@@ -1548,8 +1550,12 @@ Like every registered shaper it is stored switched off. Dry-run it, then switch 
   file read becomes one context entry whose id and title are its path, marked `truncated` when
   it was cut. Entries share the shaper's and the run's budget like any other shaper's. An entry's
   id is at most 512 characters, so a longer path is skipped unread with a note.
-- **`summary`.** One path, cut to 4 KiB and returned as the repository's `summary`. A cut summary
-  marks the reply `truncated`, and so does an include or summary cut to nothing.
+- **`summary`.** One path, cut to 4 KiB at a line boundary and returned as the repository's
+  `summary`. The summary goes only to the selectors and routers, so a cut summary does not mark
+  the reply `truncated`: its note, such as `Cut the summary "AGENTS.md" at its 4096-byte cap for
+  the selectors and routers; a summary is not added to turn one.`, becomes the shaper's reason in
+  the review's Shapers tab. A summary cut to nothing is skipped with a note. An include cut to nothing marks
+  the reply `truncated`, because turn one carries less than the configured files hold.
 - **`facts`.** One path to a JSON object whose values are strings or lists of strings, at most
   64 KiB in all, such as
   `{ "language": "python", "framework": ["django"] }`. It is returned as the repository's

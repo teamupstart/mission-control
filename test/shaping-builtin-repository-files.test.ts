@@ -176,10 +176,16 @@ test("the summary is cut to 4 KiB at a line boundary and returned as repo.summar
   assert.ok(utf8Length(summary) <= SHAPING_LIMITS.summaryBytes);
   assert.equal(summary, line.repeat(40).slice(0, -1), "the last whole line within 4 KiB");
   assert.deepEqual(result?.guidance, []);
-  assert.equal(result?.truncated, true, "a cut summary says the context is incomplete, entries or not");
+  // The summary goes only to the selectors and routers, so cutting it is no cut of what the session
+  // receives: the reply is not truncated, and its notes say what those stages were given.
+  assert.equal(result?.truncated, undefined, "a cut summary is not a cut of the section");
+  assert.deepEqual(result?.notes, [
+    `Cut the summary "SUMMARY.md" at its ${SHAPING_LIMITS.summaryBytes}-byte cap for the selectors and routers; a summary is not added to turn one.`,
+  ]);
 
   const { root: whole } = fixture({ "SUMMARY.md": "short summary\n" });
-  assert.equal((await gatherRepositoryFiles(whole, options({ summary: "SUMMARY.md" }), never))?.truncated, undefined);
+  const uncut = await gatherRepositoryFiles(whole, options({ summary: "SUMMARY.md" }), never);
+  assert.deepEqual([uncut?.truncated, uncut?.notes], [undefined, undefined]);
 });
 
 test("a newline at offset zero is a line boundary, so a cut never publishes part of the next line", async () => {
@@ -353,7 +359,8 @@ test("a file whose capped prefix is white space is cut, not empty: no entry, and
   assert.deepEqual(result?.guidance, [], "a blank cut is no context");
   assert.equal(result?.truncated, true, "a blank cut still marks the reply truncated");
   const summaryOnly = await gatherRepositoryFiles(root, options({ summary: "SUMMARY.md" }), never);
-  assert.deepEqual([summaryOnly?.repo, summaryOnly?.truncated], [undefined, true], "a summary cut to nothing marks it too");
+  assert.deepEqual([summaryOnly?.repo, summaryOnly?.truncated], [undefined, undefined], "a summary cut to nothing is noted, not a cut of the section");
+  assert.deepEqual(summaryOnly?.notes, [`Skipped the summary "SUMMARY.md" (cut to nothing at its ${SHAPING_LIMITS.summaryBytes}-byte cap).`]);
   assert.equal(result?.repo, undefined);
   assert.deepEqual(result?.notes, [
     'Skipped include 1 "spaced.md" (cut to nothing at its 32-byte cap).',
@@ -881,6 +888,37 @@ test("the engine hands the gatherer's facts and summary to a selector, and two w
   assert.equal(record.outcome, "ok", "a skipped file is not a failure");
   assert.equal(result.summary!.state, "ok");
   assert.match(record.reason ?? "", /Skipped include 2 "MISSING\.md" \(missing\)\./, "the skip is recorded");
+});
+
+test("a summary cut for the selectors leaves the launch record uncut, and an include cut at its cap still cuts it", async () => {
+  const long = `${"- rule\n".repeat(1000)}`;
+  assert.ok(utf8Length(long) > SHAPING_LIMITS.summaryBytes);
+  const { root } = fixture({ "AGENTS.md": long, "docs/runbook.md": "step 1\nstep 2\nstep 3\n" });
+  const run = async (shaper: Shaper) => {
+    const config = ShapingConfigSchema.parse({ shapers: [shaper], overrides: { files: true } });
+    const input: ShapeTaskInput = {
+      task: "Drain the queue",
+      context: {
+        taskId: "t_1", title: "Drain", kind: "ship", harness: "claude", runtime: "sdk", afterWork: null, labels: [], priority: null,
+        repositories: [{ name: "billing-api", role: "primary", branch: "a", baseSha: null, path: root }],
+      },
+    };
+    return await shapeTask(input, { config, discovered: [], enabled: true, transports: SHAPING_TRANSPORT_CALLS });
+  };
+
+  const summarised = await run(filesShaper({ include: [{ path: "docs/runbook.md" }], summary: "AGENTS.md" }));
+  assert.deepEqual(summarised.entries.map((entry) => [entry.id, entry.body, entry.truncated]), [["docs/runbook.md", "step 1\nstep 2\nstep 3\n", false]]);
+  assert.ok(!summarised.section.includes("- rule"), "a summary is never part of the section");
+  const quiet = summarised.summary!;
+  assert.equal(quiet.truncated, false, "nothing the session receives was cut");
+  assert.equal(quiet.shapers[0]!.truncated, false);
+  assert.equal(quiet.state, "ok");
+  assert.equal(quiet.shapers[0]!.reason,
+    `Cut the summary "AGENTS.md" at its ${SHAPING_LIMITS.summaryBytes}-byte cap for the selectors and routers; a summary is not added to turn one.`);
+
+  const capped = await run(filesShaper({ include: [{ path: "docs/runbook.md", maxBytes: 8 }] }));
+  assert.equal(capped.summary!.truncated, true, "an entry cut at its cap is a cut of what the session receives");
+  assert.equal(capped.summary!.shapers[0]!.truncated, true);
 });
 
 test("a registered built-in gatherer never reads a file its options do not name", async () => {

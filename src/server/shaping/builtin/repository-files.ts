@@ -408,8 +408,8 @@ function skipNote(role: { include: number } | "summary" | "facts", configured: s
 /**
  * A read that was cut and left nothing but white space: a capped prefix that is blank, or a whole
  * file whose replacement characters outgrew the cap so no line fit. The file is not empty, so it
- * is not reported as `empty`, but a blank cut is no context either: it is noted, marks the reply
- * truncated, and contributes nothing.
+ * is not reported as `empty`, but a blank cut is no context either: it is noted and contributes
+ * nothing. An include cut to nothing also marks the reply truncated; a summary does not.
  */
 function blankCut(read: Extract<FileRead, { ok: true }>): boolean {
   return read.truncated && read.text.trim() === "";
@@ -417,6 +417,11 @@ function blankCut(read: Extract<FileRead, { ok: true }>): boolean {
 
 function blankCutReason(cap: number): string {
   return `cut to nothing at its ${cap}-byte cap`;
+}
+
+/** The note for a summary cut to fit: what the selectors and routers read, and that it is not in turn one. */
+function summaryCutNote(configured: string): string {
+  return `Cut the summary ${quotedPath(configured)} at its ${SHAPING_LIMITS.summaryBytes}-byte cap for the selectors and routers; a summary is not added to turn one.`;
 }
 
 /** A facts file's text as `repo.facts`: one JSON object of strings or lists of strings, at most 64 names. */
@@ -439,10 +444,13 @@ export async function gatherRepositoryFiles(
   fs: RepositoryFilesFs = NODE_REPOSITORY_FILES_FS,
 ): Promise<ShapingResult | null> {
   const guidance: ShapingEntry[] = [];
+  // One sentence for each file skipped, cut to nothing, or cut for later stages: the reply's notes.
   const skips: string[] = [];
   let summary: string | undefined;
-  // Content was cut: a summary cut to fit, or a file cut to nothing. Selectors or the section get
-  // less than the file holds, so the reply says its context is incomplete, entry or not.
+  // An include cut to nothing: the section gets less than the configured files hold, so the reply
+  // says its context is incomplete, entry or not. A summary cut to fit never sets it: the summary
+  // goes only to the selectors and routers and is never part of the section, so the record's "cut to fit"
+  // would claim the session lost context it was never going to receive. That cut is noted instead.
   let cut = false;
   let facts: ShapingFacts | undefined;
 
@@ -472,8 +480,11 @@ export async function gatherRepositoryFiles(
     const read = await readWorktreeFile(root, options.summary, SHAPING_LIMITS.summaryBytes, fs, signal);
     if ("stopped" in read) return null;
     if (!read.ok) skips.push(skipNote("summary", options.summary, read.skip));
-    else if (blankCut(read)) { cut = true; skips.push(skipNote("summary", options.summary, blankCutReason(SHAPING_LIMITS.summaryBytes))); }
-    else { summary = read.text; cut ||= read.truncated; }
+    else if (blankCut(read)) skips.push(skipNote("summary", options.summary, blankCutReason(SHAPING_LIMITS.summaryBytes)));
+    else {
+      summary = read.text;
+      if (read.truncated) skips.push(summaryCutNote(options.summary));
+    }
   }
 
   if (options.facts !== undefined) {

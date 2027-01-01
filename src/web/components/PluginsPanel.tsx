@@ -5,7 +5,9 @@ import {
 } from "@shared/ui-plugins.ts";
 import { api } from "../lib/api.ts";
 import { authorizePluginApproval, canAuthorizePluginApproval } from "../lib/session-control-authorization.ts";
+import { retryPluginBackground, usePluginBackgroundStopped } from "../ui-plugins/background.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
+import { PluginActivity } from "./PluginActivity.tsx";
 import { SetupStatusPill } from "./SetupParts.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -145,6 +147,7 @@ export function PluginRow({ plugin, busy, error, onReview, onEnabled, onRemove }
         <p className="plugin-row-waiting">{titled(plugin.waiting, plugin.name)} is waiting for your approval.</p>
       )}
       {shown && <PluginNotes notes={shown.notes} />}
+      {plugin.current && <PluginActivity pluginId={plugin.id} />}
       {removing ? (
         <div className="plugin-row-actions" role="group" aria-label={`Remove ${plugin.name}`}>
           <span>Remove {plugin.name}? What it saved in Mission Control is deleted. Its own folder is not touched.</span>
@@ -172,6 +175,30 @@ export function PluginRow({ plugin, busy, error, onReview, onEnabled, onRemove }
       )}
       {error && <p className="settings-error" role="alert">{error}</p>}
     </li>
+  );
+}
+
+function BackgroundStopped(): React.JSX.Element | null {
+  const stopped = usePluginBackgroundStopped();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!stopped) return null;
+  const retry = async (): Promise<void> => {
+    setBusy(true);
+    setFailed(!await retryPluginBackground());
+    setBusy(false);
+  };
+  return (
+    <div className="settings-warn plugins-background-stopped" role="alert">
+      <span>
+        A plugin stopped responding, so Mission Control stopped the background work of every plugin. Their pages still open.
+        If it happens again, turn plugins off one at a time to find which.
+      </span>{" "}
+      <Tooltip label="Start every plugin's background work again">
+        <button type="button" className="btn" disabled={busy} onClick={() => void retry()}>Try again</button>
+      </Tooltip>
+      {failed && <span>The stuck plugin could not be ended. Quit Mission Control and open it again.</span>}
+    </div>
   );
 }
 
@@ -263,7 +290,7 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
   return (
     <section className="settings-section plugins-settings" aria-label="Plugins">
       <p className="settings-hint settings-blurb">
-        A plugin adds screens to Mission Control. Nothing in it runs until you approve that exact copy, and any
+        A plugin adds screens to Mission Control, and can send messages, manage tasks and answer questions as you. Nothing in it runs until you approve that exact copy, and any
         change to its files needs a new approval. A plugin's pages open from the title bar and the command palette.
       </p>
       <form className="plugins-add" data-anchor="plugins/add" onSubmit={(event) => { event.preventDefault(); void add(); }}>
@@ -284,6 +311,7 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
         {added && <p className="settings-hint" role="status">{added}</p>}
       </form>
       {readError && <div className="settings-error plugins-read-error" role="alert"><span>{readError}</span> <RetryRead onRetry={() => void read()} /></div>}
+      <BackgroundStopped />
       <div data-anchor="plugins/list">
         {plugins.length === 0 ? (
           <p className="settings-hint">No plugins yet. Enter a folder that holds a <code>plugin.json</code>, or let an agent add one with <code>mctl plugin add</code>.</p>

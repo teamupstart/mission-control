@@ -118,7 +118,7 @@ test("plugins do not share values or room, and removing one deletes only its own
 test("a schema 198 database gains the storage table and loses nothing", async () => {
   const id = await plugin();
   const before = db.openDb();
-  before.exec("DROP TABLE ui_plugin_storage; PRAGMA user_version = 198;");
+  before.exec("DROP TABLE ui_plugin_storage; DROP TABLE ui_plugin_activity; DROP TABLE ui_plugin_messages; PRAGMA user_version = 198;");
   db.closeDb();
   const { user_version: version } = db.openDb().prepare("PRAGMA user_version").get() as { user_version: number };
   assert.equal(version, db.CURRENT_DATABASE_SCHEMA_VERSION);

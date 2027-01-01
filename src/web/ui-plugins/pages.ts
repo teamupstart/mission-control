@@ -23,6 +23,18 @@ export function pluginPages(plugins: readonly UiPluginView[]): PluginPage[] {
   });
 }
 
+/** The page a plugin works in when none of its screens is open. */
+export interface PluginBackgroundPage extends Omit<PluginPage, "screen"> {
+  background: string;
+}
+
+/** The background pages of the plugins that may run now. */
+export function pluginBackgroundPages(plugins: readonly UiPluginView[]): PluginBackgroundPage[] {
+  return plugins.flatMap(({ id, name, enabled, problem, current }) =>
+    enabled && problem === null && current?.manifest?.background
+      ? [{ pluginId: id, pluginName: name, fingerprint: current.fingerprint, background: current.manifest.background }] : []);
+}
+
 /** What the title bar shows: nothing, the one page by its own name, or a list called Plugins. */
 export function pluginsTopbarItem(pages: readonly PluginPage[]): { label: string; hint: string; route: PluginsRoute } | null {
   const [only] = pages;
@@ -37,5 +49,5 @@ export function pluginsTopbarItem(pages: readonly PluginPage[]): { label: string
 }
 
 /** Where the daemon serves a page. Each part is encoded, because a file's name can hold `?` or `#`. */
-export const pluginPageUrl = ({ pluginId, fingerprint, screen }: PluginPage): string =>
-  `/api/plugins/${pluginId}/files/${fingerprint}/${screen.entry.split("/").map(encodeURIComponent).join("/")}`;
+export const pluginPageUrl = (page: PluginPage | PluginBackgroundPage): string =>
+  `/api/plugins/${page.pluginId}/files/${page.fingerprint}/${("screen" in page ? page.screen.entry : page.background).split("/").map(encodeURIComponent).join("/")}`;

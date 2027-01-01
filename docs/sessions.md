@@ -1892,6 +1892,10 @@ session is still your voice: it stays under "you", drawn in the Remote Control c
 **via Remote Control (Android)** tag naming the device, and `you@claude.ai` on the terminal
 rendering's shell host.
 
+A message you sent with a [plugin](plugins.md#what-a-plugin-can-change) is your voice too. It stays under "you" with a
+**Sent with Acme Board** tag, from the moment it waits its turn, and counts as your own words everywhere. When the
+same words were also sent another way while the first were on their way, the tag is left out rather than guessed.
+
 What the CLI writes into the conversation on its own behalf is not one of those voices and
 never reaches the dashboard: the note it leaves in place of a pasted image, the payload it
 attaches when a skill loads, its own resume nudge. The CLI marks those records as its own
@@ -3931,6 +3935,9 @@ outbox as a message you type into the session. The review id makes that fallback
 a daemon restart can finish the handoff without delivering the answer twice. A pending review
 restored after restart is treated as detached because the stdio request owned by the old daemon
 process cannot have survived it.
+
+An answer given with a [plugin](plugins.md#what-a-plugin-can-change) is stored as yours and releases the same work.
+The entry still says "you answered", with **Answered by Acme Board** below it.
 
 **Your answer stays in the conversation.** Submitting a review writes a gold entry into that
 session's conversation, at the point in time you answered (or, for an answer delivered as a

@@ -4,8 +4,11 @@ import { JSON_UTF8_MAX_BYTES_PER_CHAR } from "@shared/workflow.ts";
 import { PLUGINS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { PLUGIN_STORAGE_MAX_BYTES, PluginStorageKeySchema } from "@shared/plugin-api/v1/messages.ts";
 import {
-  AddUiPluginSchema, ApproveUiPluginSchema, SetUiPluginEnabledSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
-  UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, type UiPluginsReply,
+  PLUGIN_CHANGES_PER_MINUTE, PLUGIN_OPERATIONS, type PluginOperationInput, type PluginRefusalCode,
+} from "@shared/plugin-api/v1/operations.ts";
+import {
+  AddUiPluginSchema, ApproveUiPluginSchema, RunUiPluginOperationSchema, SetUiPluginEnabledSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
+  UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, type UiPluginActivityReply, type UiPluginOperationReply, type UiPluginsReply,
 } from "@shared/ui-plugins.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
@@ -13,6 +16,9 @@ import { loopbackOriginOnly } from "../loopback.ts";
 import { expandHome } from "../repo-index-config.ts";
 import { uiPluginApproval, type AuthorizeUiPluginApproval } from "../session-control-authorization.ts";
 import { isOperatorDashboardRequest } from "../session-control.ts";
+import { PluginActivity, type PluginOutcome } from "./activity.ts";
+import { sendAsPlugin } from "./caller.ts";
+import { operationTarget, runOperation, type PluginOperationContext } from "./operations.ts";
 import { servePluginFile, servePluginSdk } from "./serve.ts";
 import { deletePluginStorage, readPluginStorage, writePluginStorage } from "./storage.ts";
 import { uiPluginStore, type UiPluginRefusal, type UiPluginStore } from "./store.ts";
@@ -23,6 +29,9 @@ export interface UiPluginRouteDeps {
   /** Ask the desktop app whether the operator just clicked Approve. Defaults to its private channel. */
   authorize?: AuthorizeUiPluginApproval;
   store?: UiPluginStore;
+  activity?: PluginActivity;
+  /** The questions and names an operation reads. Without them a plugin can still run, and change nothing. */
+  operations?: Pick<PluginOperationContext, "review" | "names">;
 }
 
 /**
@@ -40,6 +49,8 @@ export interface UiPluginRouteDeps {
  *   a sealed frame has no origin to show, and what they send is sealed wherever it is opened.
  * - `/api/plugins/:id/storage/:key` reads, writes and deletes what a plugin keeps for itself. The
  *   dashboard calls it for the plugin, which cannot make requests of its own.
+ * - `POST /api/plugins/:id/operations` makes one change for a plugin, through the handler the
+ *   dashboard's own button uses, and `GET /api/plugins/:id/activity` lists what it did.
  * - `POST /mcp/plugins` is the one an agent can use, through `mctl plugin add`. It can only add.
  */
 export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void {
@@ -141,6 +152,48 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     if (asked instanceof Response) return asked;
     deletePluginStorage(asked.id, asked.key);
     return c.json({ ok: true });
+  });
+
+  const activity = deps.activity ?? new PluginActivity();
+  app.post("/api/plugins/:id/operations", feature, operator, async (c) => {
+    const refuse = (status: 400 | 404 | 409 | 429, code: PluginRefusalCode, error: string) =>
+      c.json({ ok: false, code, error } satisfies UiPluginOperationReply, status);
+    const parsed = await parseBody(c, RunUiPluginOperationSchema);
+    if (!parsed.ok) return refuse(400, "input", parsed.error);
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    if (!id.success) return refuse(404, "not-running", "This plugin is no longer in Mission Control.");
+    const { fingerprint, requestId, operation } = parsed.data;
+    const answer = ({ status, reply }: PluginOutcome): Response => Response.json(reply, { status });
+    // Asked first, and again after the wait below. A change already made, or being made, answers
+    // the same whatever became of the plugin since, and is never made again.
+    const before = activity.earlier(id.data, requestId);
+    if (before) return answer(await before);
+    const running = await store.runnable(id.data);
+    if (!running.ok) return refuse(running.reason === "unknown" ? 404 : 409, "not-running", "This plugin is not running.");
+    if (running.fingerprint !== fingerprint) return refuse(409, "replaced", "A newer version of this plugin is running. Open its page again.");
+    const input = PLUGIN_OPERATIONS[operation].input.safeParse(parsed.data.input);
+    if (!input.success) return refuse(400, "input", `"${operation}" was called with something it does not accept.`);
+    // Checking the files took a moment, and a retry may have arrived in it. Nothing is awaited from
+    // here until `run` has written its row, so two with one request id cannot both go on.
+    const meanwhile = activity.earlier(id.data, requestId);
+    if (meanwhile) return answer(await meanwhile);
+    if (!deps.operations) return refuse(409, "refused", "Mission Control cannot do this now.");
+    if (activity.overLimit(id.data)) {
+      return refuse(429, "limit", `A plugin can make ${PLUGIN_CHANGES_PER_MINUTE} changes a minute, and this one has. Try again in a moment.`);
+    }
+    const plugin = { id: id.data, name: running.manifest.displayName };
+    const context: PluginOperationContext = {
+      ...deps.operations, requestId,
+      send: (method, path, body) => sendAsPlugin(app, plugin, requestId, method, path, body),
+    };
+    const change = input.data as PluginOperationInput<typeof operation>;
+    return answer(await activity.run(id.data, requestId, operation, operationTarget(operation, change, context),
+      () => runOperation(operation, change, context)));
+  });
+
+  app.get("/api/plugins/:id/activity", feature, operator, (c) => {
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    return id.success ? c.json({ activity: activity.list(id.data) } satisfies UiPluginActivityReply) : notFound(c);
   });
 
   // An agent can put a plugin in front of the operator. Approving it is not something a token can do.

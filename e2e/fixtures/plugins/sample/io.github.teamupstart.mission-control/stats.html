@@ -17,6 +17,25 @@
       <tbody id="sessions"></tbody>
     </table>
     <p id="empty" class="mc-muted" hidden>No sessions are running.</p>
+    <h2>Questions</h2>
+    <ul id="questions" class="questions" aria-label="Questions"></ul>
+    <h2>Message</h2>
+    <p class="act">
+      <label for="session">To</label>
+      <select id="session"></select>
+      <label for="text">Text</label>
+      <input id="text" autocomplete="off">
+      <button type="button" id="send" class="mc-primary">Send</button>
+    </p>
+    <h2>Any change</h2>
+    <p class="act">
+      <label for="operation">Change</label>
+      <input id="operation" autocomplete="off" placeholder="rename-session">
+      <label for="input">Input</label>
+      <input id="input" autocomplete="off" placeholder='{"sessionId":"…","name":"…"}'>
+      <button type="button" id="run">Run</button>
+    </p>
+    <p id="result" role="status" class="mc-muted"></p>
     <p class="note">
       <label for="note">Note</label>
       <input id="note" autocomplete="off">

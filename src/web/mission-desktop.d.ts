@@ -6,7 +6,7 @@ import type { UpdateApplyOutcome, UpdateSnapshot } from "@shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "@shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "@shared/voice-routing.ts";
 import type { VoiceFocusTargetReport } from "@shared/voice-focus-runtime.ts";
-import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
+import type { PluginClickAuthorization, ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
 export {};
 
@@ -43,6 +43,11 @@ declare global {
     authorizeWorkflowDecision?(capability: string, input: WorkflowDecisionAuthorization): boolean;
     /** Arm the approval of one exact copy of one plugin, only inside a trusted Approve click. */
     authorizePluginApproval?(capability: string, input: UiPluginApproval): boolean;
+    /**
+     * Arm one protected action, only when the operator just clicked or pressed a key inside this
+     * plugin frame. It may take five seconds to say. Optional for an older preload.
+     */
+    authorizePluginClick?(capability: string, frame: HTMLIFrameElement, click: PluginClickAuthorization): Promise<boolean>;
     /** Arm one exact report only for the module that claimed the private capability. */
     authorizeProductIssue?(
       capability: string,

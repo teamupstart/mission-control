@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>231</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>233</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -790,11 +790,13 @@ LIMIT 20;
             </details>
 
             <details class="family">
-              <summary><strong>Plugins</strong><span>3 tables</span></summary>
+              <summary><strong>Plugins</strong><span>5 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>ui_plugins</code><p>One row per plugin the operator or an agent added in Settings &gt; Plugins: the folder it came from and whether it is turned on. A folder can be added once.</p></div>
                 <div class="table-row"><code>ui_plugin_versions</code><p>At most one waiting, one approved and one previous copy of each plugin, keyed by plugin and status, with its fingerprint, its <code>plugin.json</code> and the size and hash of every file. Only an operator&#39;s click in the desktop app makes a waiting copy the approved one. Removing the plugin deletes its rows.</p></div>
                 <div class="table-row"><code>ui_plugin_storage</code><p>What each plugin&#39;s page keeps for itself: text by plugin and key, up to 1 MB a plugin. Removing the plugin deletes its rows.</p></div>
+                <div class="table-row"><code>ui_plugin_activity</code><p>Each change a plugin asked for: what, on what, when and what came of it. A row is written before the change is made, which is what stops a retry making it twice. It holds no message text. The newest 500 per plugin are kept, and removing the plugin deletes them.</p></div>
+                <div class="table-row"><code>ui_plugin_messages</code><p>Ties each message a plugin sent to its turn in the conversation, with the plugin&#39;s name at the time. It outlives the plugin, so an old conversation still says what it was sent with.</p></div>
               </div>
             </details>
 

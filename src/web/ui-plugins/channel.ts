@@ -3,6 +3,7 @@ import {
   PLUGIN_CALLS, PLUGIN_CONNECT, PluginToHostSchema, isPluginCall,
   type HostToPlugin, type PluginCallInput, type PluginCallName, type PluginChanges, type PluginKey,
 } from "@shared/plugin-api/v1/messages.ts";
+import type { PluginRefusalCode } from "@shared/plugin-api/v1/operations.ts";
 import type { PluginCollections } from "./data.ts";
 
 /**
@@ -55,6 +56,13 @@ export class SentData {
     if (nextView !== this.view) changes.view = view;
     this.view = nextView;
     return Object.keys(changes).length > 0 ? changes as PluginChanges : null;
+  }
+}
+
+/** A change that did not happen, with the code the page is given beside the reason. */
+export class PluginRefusal extends Error {
+  constructor(readonly code: PluginRefusalCode, reason: string) {
+    super(reason);
   }
 }
 
@@ -144,14 +152,14 @@ export class PluginChannel {
   }
 
   private async answer(id: number, name: string, input: unknown): Promise<void> {
-    const refuse = (error: string) => this.send({ type: "reply", id, ok: false, error });
+    const refuse = (error: string, code?: PluginRefusalCode) => this.send({ type: "reply", id, ok: false, error, ...(code && { code }) });
     if (!isPluginCall(name)) return refuse(`Mission Control has nothing called "${name}".`);
     const checked = PLUGIN_CALLS[name].safeParse(input);
     if (!checked.success) return refuse(`"${name}" was called with something it does not accept.`);
     try {
       this.send({ type: "reply", id, ok: true, value: await this.handlers.onCall(name, checked.data) });
     } catch (error) {
-      refuse(error instanceof Error ? error.message : "Mission Control could not do that.");
+      refuse(error instanceof Error ? error.message : "Mission Control could not do that.", error instanceof PluginRefusal ? error.code : undefined);
     }
   }
 

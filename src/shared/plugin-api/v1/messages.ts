@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   PluginDataSchema, PluginQuestionSchema, PluginSessionSchema, PluginTaskSchema, PluginViewSchema, PluginWorkflowRunSchema,
 } from "./data.ts";
+import { PLUGIN_REFUSALS } from "./operations.ts";
 
 /**
  * Every message between a plugin's page and Mission Control: API version 1.
@@ -42,6 +43,8 @@ export const PLUGIN_CALLS = {
   "storage-get": z.strictObject({ key: PluginStorageKeySchema }),
   "storage-set": z.strictObject({ key: PluginStorageKeySchema, value: StorageValueSchema }),
   "storage-delete": z.strictObject({ key: PluginStorageKeySchema }),
+  /** One change, by its name in `PLUGIN_OPERATIONS`, which also says what its input must be. */
+  act: z.strictObject({ operation: z.string().max(64), input: z.unknown() }),
 } as const;
 export type PluginCallName = keyof typeof PLUGIN_CALLS;
 export type PluginCallInput<Name extends PluginCallName> = z.infer<(typeof PLUGIN_CALLS)[Name]>;
@@ -91,6 +94,6 @@ export const HostToPluginSchema = z.union([
   z.strictObject({ type: z.literal("changes"), changes: PluginChangesSchema }),
   z.strictObject({ type: z.literal("ping"), id: CallId }),
   z.strictObject({ type: z.literal("reply"), id: CallId, ok: z.literal(true), value: z.unknown() }),
-  z.strictObject({ type: z.literal("reply"), id: CallId, ok: z.literal(false), error: z.string() }),
+  z.strictObject({ type: z.literal("reply"), id: CallId, ok: z.literal(false), error: z.string(), code: z.enum(PLUGIN_REFUSALS).optional() }),
 ]);
 export type HostToPlugin = z.infer<typeof HostToPluginSchema>;

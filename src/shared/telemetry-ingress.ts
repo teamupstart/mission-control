@@ -57,6 +57,7 @@ export const TELEMETRY_OPERATION_SURFACES = [
   "unknown",
   "mcp",
   "automation",
+  "plugin",
 ] as const;
 export type TelemetryOperationSurface = (typeof TELEMETRY_OPERATION_SURFACES)[number];
 

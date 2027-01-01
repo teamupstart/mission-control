@@ -130,7 +130,8 @@ import { WorkStreamCompleteModal } from "./components/work-streams/WorkStreamCom
 import type { ActiveWorkStreamContext } from "./components/layouts/types.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
-import { pluginPages, pluginsTopbarItem } from "./ui-plugins/pages.ts";
+import { pluginBackgroundPages, pluginPages, pluginsTopbarItem } from "./ui-plugins/pages.ts";
+import { PluginBackground } from "./ui-plugins/PluginBackground.tsx";
 import { PluginsPage } from "./ui-plugins/PluginsPage.tsx";
 import { usePluginHost } from "./ui-plugins/usePluginHost.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -679,6 +680,7 @@ export function App(): React.JSX.Element {
   const disabledWorkStreamsRoute = requestedRoute.page === "work-streams" && hasSnapshot && !workStreamsOn;
   const pluginsOn = resolveFeatureFlag(PLUGINS_FLAG_ID, featureFlags);
   const pluginScreens = useMemo(() => (pluginsOn ? pluginPages(uiPlugins) : []), [pluginsOn, uiPlugins]);
+  const pluginBackgrounds = useMemo(() => (pluginsOn ? pluginBackgroundPages(uiPlugins) : []), [pluginsOn, uiPlugins]);
   const disabledPluginsRoute = requestedRoute.page === "plugins" && hasSnapshot && !pluginsOn;
   const route = disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute || disabledPluginsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
   // A successful acknowledgment can remove the card via SSE before its HTTP response.
@@ -6511,6 +6513,7 @@ export function App(): React.JSX.Element {
     workflowRuns,
     inbox: attention.items,
     residents: residentRuns,
+    residentProfiles,
     spokenNames,
     search: filter,
     pages: pluginScreens,
@@ -8165,6 +8168,7 @@ export function App(): React.JSX.Element {
         {connected && hasSnapshot && speakerOverlayOn && voice && <SpeakerOverlay key={voice.modeVersion?.source} voice={voice}
           daemonClockSample={daemonClockSample} />}
         </>}
+        <PluginBackground pages={pluginBackgrounds} host={pluginHost} />
         <DispatchLayer
           opening={dispatchOpening}
           formClient={!activeTour && !dispatchRefusal && (!dispatchRequest || (dispatchRequest.kind === "new" && !dispatchRequest.followUp))

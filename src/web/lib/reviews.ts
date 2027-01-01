@@ -116,6 +116,11 @@ export function reviewAnswerVerb(review: ReviewItem): string {
   }
 }
 
+/** Which plugin the operator answered with, in a sentence, or null when it was Mission Control itself. */
+export function pluginAnsweredLine(review: Pick<ReviewItem, "status" | "viaPlugin">): string | null {
+  return review.viaPlugin ? `${review.status === "dismissed" ? "Dismissed" : "Answered"} by ${review.viaPlugin.name}` : null;
+}
+
 // ---- naming a pending review on a surface that does not answer it ----
 
 /**

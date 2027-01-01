@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UI_PLUGIN_DESKTOP_REQUIRED, UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_SERVICE_APPROVAL, UI_PLUGIN_UNCHECKED, type UiPluginVersionView, type UiPluginView } from "../src/shared/ui-plugins.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
+import { PluginActivityTable } from "../src/web/components/PluginActivity.tsx";
 import { PluginApprovalWindow, PluginRow, PluginsPanel } from "../src/web/components/PluginsPanel.tsx";
 import { NO_UI_PLUGINS, uiPluginsAfter } from "../src/web/lib/ui-plugins.ts";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
@@ -77,6 +78,20 @@ test("a row offers what its state allows", () => {
   const unchecked = text(row(plugin({ waiting: null, current: approved, problem: UI_PLUGIN_UNCHECKED })));
   assert.match(unchecked, /Not running.*has not checked these files yet\./);
   assert.doesNotMatch(unchecked, /repair/);
+});
+
+test("recent activity says what, on what and what came of it", () => {
+  const at = Date.parse("2026-09-01T10:00:00Z");
+  const words = text(renderToStaticMarkup(createElement(PluginActivityTable, { activity: [
+    { id: "1", operation: "send-message", target: "Parser", state: "done", reason: null, at },
+    { id: "2", operation: "start-task", target: null, state: "refused", reason: "The task is running.", at },
+    { id: "3", operation: "report-issue", target: "A bug", state: "unknown", reason: null, at },
+  ] })));
+  assert.match(words, /Time Action On Result/);
+  assert.match(words, /Send a message Parser Done/);
+  assert.match(words, /Start a task - Not done: The task is running\./);
+  assert.match(words, /Report an issue A bug Unknown/);
+  assert.match(renderToStaticMarkup(createElement(PluginActivityTable, { activity: [] })), /has not changed anything yet/);
 });
 
 test("the panel says where a plugin's pages open, and how to add the first plugin", () => {

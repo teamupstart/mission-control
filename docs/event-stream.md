@@ -257,6 +257,10 @@ empty list, which clears every window, unless the last list sent was already emp
 `src/server/ui-plugins/events.ts` is the one bridge, and `MissionState.uiPlugins` the only browser owner. It is
 not a `LINE_INPUT_EVENTS` member: a plugin adds screens, never work.
 
+What a plugin changes arrives on the events its handler already sends. A review, a pending turn and a steered turn
+that came through one carry an optional `viaPlugin`, `{ id, name }`, and so does its turn in a transcript. Recent
+activity is not on the stream: Settings reads `GET /api/plugins/:id/activity` every three seconds while it is open.
+
 ## Voice
 
 While voice is enabled, `voiceIndicators` in the snapshot carries the saved indicator IDs.

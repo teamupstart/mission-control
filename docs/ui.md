@@ -2303,6 +2303,10 @@ is on top, the page takes no keys or clicks.
 | "`<plugin>` stopped responding" | It has not answered for 15 seconds. The desktop app offers **Try again**; a browser tab says to close it and open a new one. **Turn off** stops the plugin and keeps your approval |
 | "This plugin is turned off." | An address or an open page of a plugin that is not running, with the way to **Settings > Plugins** |
 
+Under each approved plugin, **Settings > Plugins** has **Recent activity**: what it changed, when, on what and what
+came of it. When a plugin's [background work](plugins.md#background-work) has stopped, the same page says so, with
+**Try again**.
+
 ## Keyboard shortcuts
 
 The dashboard is keyboard-driven - use the arrow keys to navigate Board, to walk

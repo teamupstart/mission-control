@@ -81,7 +81,8 @@ import {
   type TaskShaping,
   type TaskSkillPrompt,
 } from "@shared/shaping.ts";
-import type { UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
+import type { PluginRefusalCode } from "@shared/plugin-api/v1/operations.ts";
+import type { RunUiPluginOperation, UiPluginActivityReply, UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
 import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import type { SessionPauseMode } from "@shared/pause.ts";
@@ -3953,6 +3954,11 @@ export const api = {
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
+  /** One change a plugin's page asked for. Retry with the same request id, which never makes it twice. */
+  runUiPluginOperation: (id: string, body: RunUiPluginOperation) =>
+    post<ActionResult & { result?: unknown; code?: PluginRefusalCode }>(`/api/plugins/${encodeURIComponent(id)}/operations`, body),
+  uiPluginActivity: (id: string) =>
+    request<ActionResult & Partial<UiPluginActivityReply>>("GET", `/api/plugins/${encodeURIComponent(id)}/activity`),
   /** What a plugin's page keeps for itself. Called for the page, which can make no request of its own. */
   getPluginStorage: (id: string, key: string) =>
     request<ActionResult & { value?: string | null }>("GET", `/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`),

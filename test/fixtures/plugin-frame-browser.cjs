@@ -1,68 +1,21 @@
 // The desktop app's side of `ui-plugin-frame-electron.test.ts`: one window with the app's own
 // frame rules and preload, driven with real input. It prints what happened. The test judges it.
-const { app, BrowserWindow, ipcMain, session } = require("electron");
+const { app, ipcMain, session } = require("electron");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { input, sleep, until, openWindow, driveDashboard, forgetClicks, report } = require("./plugin-electron-driver.cjs");
 
-const { frames, preload, origin, sink, own, other, dir } = JSON.parse(process.argv.at(-1));
-const { PLUGIN_FRAME_PREFERENCES, sealPluginFrames, servePluginFrameRestart } = require(frames);
+const { origin, sink, own, other, dir } = input;
 /** The Command key, as DevTools numbers it. */
 const META = 4;
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const opened = [];
 const armed = [];
 ipcMain.handle("mission:open-external", (_event, url) => { opened.push(url); });
-ipcMain.on("mission:plugin-approval-click", (event, input) => { armed.push(input); event.returnValue = true; });
-servePluginFrameRestart(ipcMain);
-
-async function until(what, look, ms = 20_000) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const found = await look();
-    if (found) return found;
-    if (Date.now() > deadline) throw new Error(`Timed out waiting until ${what}`);
-    await sleep(50);
-  }
-}
+ipcMain.on("mission:plugin-approval-click", (event, approval) => { armed.push(approval); event.returnValue = true; });
 
 async function run() {
-  const windowFor = async (url, seal = sealPluginFrames) => {
-    const window = new BrowserWindow({
-      show: false, width: 900, height: 700,
-      webPreferences: { ...PLUGIN_FRAME_PREFERENCES, preload, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
-    });
-    seal(window.webContents);
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    await window.loadURL(url);
-    // Focus as in a window in front, without putting one in front of whoever runs this.
-    window.webContents.debugger.attach();
-    await window.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
-    return window;
-  };
-  const window = await windowFor(origin);
-  const { webContents } = window;
-  const dashboard = (code) => webContents.executeJavaScript(code);
-  await until("the dashboard is there", () => dashboard("typeof harness === 'object'"));
-  const pluginFrame = (page) => webContents.mainFrame.frames.find(({ url }) => url.endsWith(`/${page}.html`));
-  const show = async (pluginId, screen) => {
-    await dashboard(`harness.show(${JSON.stringify({ page: "plugins", pluginId, screen })})`);
-    await until(`${screen} is ready`, () => dashboard("document.querySelector('.plugin-page.is-ready') !== null"));
-    return until(`the frame of ${screen} is there`, () => pluginFrame(screen));
-  };
-  // Through the browser's own routing, which finds the frame under the pointer or with focus.
-  // `sendInputEvent` would hand everything to the dashboard.
-  const input = (method, params) => webContents.debugger.sendCommand(`Input.${method}`, params);
-  const click = async (x, y) => {
-    for (const type of ["mousePressed", "mouseReleased"]) await input("dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-  };
-  const press = async (key, modifiers = 0) => {
-    const code = key.toUpperCase().charCodeAt(0);
-    for (const type of ["rawKeyDown", "keyUp"]) await input("dispatchKeyEvent", { type, key, code: `Key${key.toUpperCase()}`, windowsVirtualKeyCode: code, modifiers });
-  };
-  /** Longer than the browser remembers a click for. */
-  const forgetClicks = () => sleep(5_300);
-  const activeElement = () => dashboard("document.activeElement.tagName");
+  const { webContents, dashboard, pluginFrame, show, click, press, activeElement } = await driveDashboard(await openWindow(origin));
   const results = {};
 
   // A page that says it is ready before React has run the effects of the frame it is in.
@@ -167,7 +120,7 @@ async function run() {
   results.dashboardSurvived = webContents.mainFrame.osProcessId === pids.dashboard;
 
   // One of its files opened as a page of its own.
-  const direct = await windowFor(`${origin}${own.page}`);
+  const direct = await openWindow(`${origin}${own.page}`);
   await until("the helper files loaded", () => direct.webContents.executeJavaScript("typeof missionControl === 'object'"));
   results.direct = await direct.webContents.executeJavaScript("probe()");
   results.direct.styled = await direct.webContents.executeJavaScript("getComputedStyle(document.body).backgroundColor");
@@ -178,8 +131,8 @@ async function run() {
   await dashboard("document.querySelector('iframe').old = true");
   results.restarts = {
     pluginAlone: await restarts(direct),
-    unknownWindow: await restarts(await windowFor(origin, () => {})),
-    secondDashboard: await restarts(await windowFor(origin)),
+    unknownWindow: await restarts(await openWindow(origin, () => {})),
+    secondDashboard: await restarts(await openWindow(origin)),
   };
   // Sooner than the 15 seconds after which this window would notice by itself.
   await until("the first window's page is loaded again", () => dashboard("document.querySelector('.plugin-page.is-ready iframe')?.old === undefined && document.querySelector('.plugin-page.is-ready') !== null"), 8_000);
@@ -187,7 +140,4 @@ async function run() {
   return results;
 }
 
-app.whenReady().then(run).then(
-  (results) => { process.stdout.write(`${JSON.stringify(results)}\n`, () => app.exit(0)); },
-  (error) => { console.error(error); app.exit(1); },
-);
+report(run);

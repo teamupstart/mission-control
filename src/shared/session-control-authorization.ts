@@ -133,6 +133,17 @@ export interface UiPluginApprovalReply {
   granted: boolean;
 }
 
+/**
+ * A click inside a plugin's own page, spent on one protected action. Each arms the same one-use
+ * grant as that action's button in the dashboard.
+ */
+export type PluginClickAuthorization =
+  | { operation: "set-session-control"; grant: Pick<SessionControlAuthorization, "requestId" | "sessionId" | "enabled"> }
+  | { operation: "set-session-settings"; grant: SessionSettingsAuthorization }
+  | { operation: "launch-resident"; grant: ResidentLaunchAuthorization }
+  | { operation: "record-decision"; grant: RecordWorkflowDecision & { runId: string } }
+  | { operation: "report-issue"; grant: { requestId: string; draftIdentity: string } };
+
 export const SESSION_CONTROL_DESKTOP_REQUIRED =
   "Changing session control requires the Mission Control desktop app and its own daemon. " +
   "Stop any standalone daemon, then reopen the desktop app.";

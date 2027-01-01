@@ -32,6 +32,8 @@ import { plainLinkText } from "@shared/inbox-links.ts";
 import { useAgentName } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxHead } from "./InboxHead.tsx";
+import { RunSessionButton, RunSessionRefusal, type RunSessionResume } from "./RunSessionButton.tsx";
+import type { RunSession } from "../lib/run-session.ts";
 import { useSessionSubject } from "../lib/inbox-subject.ts";
 import type { SnoozedReminder, SnoozedSystemAlertRow } from "@shared/inbox/fold.ts";
 import { SYSTEM_ALERT_GLYPH } from "./SystemAlertCard.tsx";
@@ -325,17 +327,37 @@ function AnswerNowButton({ busy, onClick, plan = false }: { busy: boolean; onCli
 }
 
 /** One snoozed question in the attention inbox's Snoozed section. */
-export function SnoozedInboxRow({ review, session }: { review: ReviewItem; session: Session }): React.JSX.Element {
+export function SnoozedInboxRow({
+  review,
+  session,
+  runSession,
+  resume,
+  onOpenSession,
+}: {
+  review: ReviewItem;
+  session: Session;
+  /** Where a run's card finds its run now. Without one, it is the session that asked. */
+  runSession?: RunSession;
+  resume?: RunSessionResume;
+  onOpenSession: (sessionId: string) => void;
+}): React.JSX.Element {
   const { busy, err, wake } = useWake(review.id);
   const subject = useSessionSubject(session);
+  const target: RunSession | null = isWorkflowRunCard(review) ? runSession ?? { state: "live", sessionId: session.id } : null;
   return (
     <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${plainLinkText(review.title)}`}>
       <InboxHead
         subject={subject}
         lead={<AgentDot agent={session.agent} />}
         facts={[snoozesPlan(review) ? "Snoozed plan" : "Snoozed question", review.snooze && <SnoozeWhen key="when" until={review.snooze.until} />]}
-        actions={<AnswerNowButton busy={busy} onClick={wake} plan={snoozesPlan(review)} />}
+        actions={
+          <>
+            {target && <RunSessionButton target={target} onOpenSession={onOpenSession} resume={resume} />}
+            <AnswerNowButton busy={busy} onClick={wake} plan={snoozesPlan(review)} />
+          </>
+        }
       />
+      <RunSessionRefusal target={target} resume={resume} />
       <p className="inbox-line inbox-snoozed-question"><ReviewTitleText review={review} preferOriginalQuestion /></p>
       {review.snooze && (
         <p className="inbox-line">Meanwhile: {lowerFirst(snoozeMeanwhileLabel(review, review.snooze))}</p>
@@ -380,10 +402,18 @@ function useShowNow(itemId: string, name: string, onShowNow?: OnShowNow): { butt
 }
 
 /** A reminder on the Inbox's Snoozed tab: a Stuck row, a workflow run or a system alert. */
-export function SnoozedReminderInboxRow({ row, onShowNow }: { row: SnoozedReminder; onShowNow?: OnShowNow }): React.JSX.Element {
+export function SnoozedReminderInboxRow({
+  row,
+  onShowNow,
+  onOpenSession,
+}: {
+  row: SnoozedReminder;
+  onShowNow?: OnShowNow;
+  onOpenSession: (sessionId: string) => void;
+}): React.JSX.Element {
   return row.kind === "system_alert"
     ? <SnoozedSystemAlert row={row} onShowNow={onShowNow} />
-    : <SnoozedSessionReminder row={row} onShowNow={onShowNow} />;
+    : <SnoozedSessionReminder row={row} onShowNow={onShowNow} onOpenSession={onOpenSession} />;
 }
 
 /** A snoozed system alert, which is about no session. */
@@ -406,21 +436,30 @@ function SnoozedSystemAlert({ row, onShowNow }: { row: SnoozedSystemAlertRow; on
 function SnoozedSessionReminder({
   row,
   onShowNow,
+  onOpenSession,
 }: {
   row: Exclude<SnoozedReminder, SnoozedSystemAlertRow>;
   onShowNow?: OnShowNow;
+  onOpenSession: (sessionId: string) => void;
 }): React.JSX.Element {
   const name = useAgentName(row.session);
   const subject = useSessionSubject(row.session);
   const rule = row.kind === "workflow_run" ? row.run.workflowName : STUCK_RULE_LABELS[row.stall.kind];
   const { button, error } = useShowNow(row.id, name.name, onShowNow);
+  // A run, or a Stuck row about one that is parked or never started.
+  const workflow = row.kind === "workflow_run" || row.stall.kind === "workflow-parked" || row.stall.kind === "workflow-unstarted";
   return (
     <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} ${row.kind === "workflow_run" ? rule : "is stuck"}`}>
       <InboxHead
         subject={subject}
         lead={<AgentDot agent={row.session.agent} />}
         facts={["Snoozed", rule, <SnoozeWhen key="when" until={row.until} />]}
-        actions={button}
+        actions={
+          <>
+            {workflow && <RunSessionButton target={{ state: "live", sessionId: row.session.id }} onOpenSession={onOpenSession} />}
+            {button}
+          </>
+        }
       />
       <p className="inbox-line">{row.kind === "workflow_run" ? row.attention.cause : row.stall.reason}</p>
       {error}

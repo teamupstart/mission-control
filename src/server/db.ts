@@ -624,6 +624,7 @@ let checkpointer: WalCheckpointer | undefined;
 // 197: the seven `workflow2_*` tables of the Workflows V2 engine, and its rows in both views.
 // 198: plugins the operator added (`ui_plugins`) and the exact copies kept of each
 //      (`ui_plugin_versions`). Both empty after an upgrade.
+// 199: what each plugin keeps for itself (`ui_plugin_storage`). Empty after an upgrade.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -8229,6 +8230,9 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * `previous`. The primary key allows at most one of each per plugin. `manifest_json` is
  * `plugin.json` as written, read again on every use so a later Mission Control sees parts this
  * one did not know. `files_json` lists every file with its size and SHA-256.
+ *
+ * `ui_plugin_storage` (schema 199) is each plugin's own small settings, as text. Written only by
+ * `ui-plugins/storage.ts`, which holds a plugin to 1 MB.
  */
 function migrateUiPlugins(d: DatabaseSync): void {
   d.exec(`
@@ -8250,6 +8254,12 @@ function migrateUiPlugins(d: DatabaseSync): void {
       approved_at    INTEGER,
       PRIMARY KEY (plugin_id, status),
       CHECK ((status = 'waiting') = (approved_at IS NULL))
+    );
+    CREATE TABLE IF NOT EXISTS ui_plugin_storage (
+      plugin_id  TEXT NOT NULL REFERENCES ui_plugins(id) ON DELETE CASCADE,
+      key        TEXT NOT NULL,
+      value      TEXT NOT NULL,
+      PRIMARY KEY (plugin_id, key)
     );
   `);
 }

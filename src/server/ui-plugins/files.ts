@@ -309,3 +309,23 @@ export class PluginCopyCheck {
     }
   }
 }
+
+/**
+ * One file of a kept copy, or null when it is not byte for byte the file that was approved. Read
+ * and compared on every use, so what is served is the approved content whatever happened to the
+ * file since the last whole check.
+ */
+export async function readKeptFile(dir: string, file: PluginFile): Promise<Buffer | null> {
+  const handle = await open(join(dir, file.path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
+  if (!handle) return null;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== file.size) return null;
+    const data = await handle.readFile();
+    return data.length === file.size && sha256(data) === file.sha256 ? data : null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
+}

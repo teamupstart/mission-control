@@ -42,6 +42,7 @@ import { VoiceNameRegistry, wireVoiceNameEvents } from "./voice/names.ts";
 import { allocateCallSign } from "./voice/call-sign-allocation.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { onUiSkinChanged, onVoiceIndicatorsChanged, seedInboxCategories, storedSkin, syncWindowBackground } from "./ui-config.ts";
+import { DASHBOARD_CONTENT_POLICY } from "@shared/dashboard-policy.ts";
 import { renderDashboardDocument } from "./dashboard-document.ts";
 import { ResidentLoop } from "./residents/loop.ts";
 import { defaultResidentHarnessAvailability, ResidentFallback, residentHarnessesUnavailable } from "./residents/fallback.ts";
@@ -1509,8 +1510,13 @@ if (hasDist) {
   // per request: a rebuild replaces the file, and the skin can change between loads.
   // `storedSkin()`: serving a page never writes the config, and a malformed field elsewhere in
   // the record cannot fail the page.
+  //
+  // Its frames may hold only this daemon's own pages and text the dashboard writes itself. A
+  // plugin's frame could otherwise take itself to any website, carrying what it has read.
   const dashboardDocument = (c: Context) =>
-    c.html(renderDashboardDocument(readFileSync(join(webDir, "index.html"), "utf8"), storedSkin()));
+    c.html(renderDashboardDocument(readFileSync(join(webDir, "index.html"), "utf8"), storedSkin()), 200, {
+      "Content-Security-Policy": DASHBOARD_CONTENT_POLICY,
+    });
   app.get("/", dashboardDocument);
   app.get("/index.html", dashboardDocument);
   app.use("/*", serveStatic({ root: webDir }));

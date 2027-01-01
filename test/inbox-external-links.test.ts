@@ -1085,7 +1085,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     state: "idle",
     task: null,
   } as unknown as Session;
-  const snoozedInboxHtml = render(createElement(SnoozedInboxRow, { review: snoozedReview, session }));
+  const snoozedInboxHtml = render(createElement(SnoozedInboxRow, { review: snoozedReview, session, onOpenSession: () => {} }));
   assert.match(snoozedInboxHtml, /aria-label="Snoozed: Revisit Issue #35\?"/);
   assert.match(
     snoozedInboxHtml,
@@ -1127,7 +1127,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
       instructed: true,
     },
   };
-  const snoozedFiledInboxHtml = render(createElement(SnoozedInboxRow, { review: snoozedFiledReview, session }));
+  const snoozedFiledInboxHtml = render(createElement(SnoozedInboxRow, { review: snoozedFiledReview, session, onOpenSession: () => {} }));
   assert.match(snoozedFiledInboxHtml, /aria-label="Snoozed: Merge PR #42 now\?"/);
   assert.match(
     snoozedFiledInboxHtml,
@@ -1157,7 +1157,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     body: mixedAsk.body,
     decisions: mixedAsk.decisions,
   };
-  const snoozedMixedInboxHtml = render(createElement(SnoozedInboxRow, { review: snoozedMixedReview, session }));
+  const snoozedMixedInboxHtml = render(createElement(SnoozedInboxRow, { review: snoozedMixedReview, session, onOpenSession: () => {} }));
   assert.match(
     snoozedMixedInboxHtml,
     /href="https:\/\/docs\.example\.com\/guide" target="_blank" rel="noreferrer noopener"[^>]*>https:\/\/docs\.example\.com\/guide<\/a>/,
@@ -1195,7 +1195,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     decisions: multiParaAsk.decisions,
   };
   for (const html of [
-    render(createElement(SnoozedInboxRow, { review: snoozedMultiParaReview, session })),
+    render(createElement(SnoozedInboxRow, { review: snoozedMultiParaReview, session, onOpenSession: () => {} })),
     render(createElement(SnoozedReviewCard, { review: snoozedMultiParaReview })),
   ]) {
     assert.match(
@@ -1221,7 +1221,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     decisions: null,
   };
   for (const html of [
-    render(createElement(SnoozedInboxRow, { review: legacyClippedReview, session })),
+    render(createElement(SnoozedInboxRow, { review: legacyClippedReview, session, onOpenSession: () => {} })),
     render(createElement(SnoozedReviewCard, { review: legacyClippedReview })),
   ]) {
     assert.match(
@@ -1251,7 +1251,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     decisions: null,
   };
   for (const html of [
-    render(createElement(SnoozedInboxRow, { review: legacyLaterLinkReview, session })),
+    render(createElement(SnoozedInboxRow, { review: legacyLaterLinkReview, session, onOpenSession: () => {} })),
     render(createElement(SnoozedReviewCard, { review: legacyLaterLinkReview })),
   ]) {
     assert.ok(html.includes(legacyClippedPara1Title), "shows clipped ellipsis preview");
@@ -1279,7 +1279,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     decisions: null,
   };
   for (const html of [
-    render(createElement(SnoozedInboxRow, { review: legacyMultiParaLinkReview, session })),
+    render(createElement(SnoozedInboxRow, { review: legacyMultiParaLinkReview, session, onOpenSession: () => {} })),
     render(createElement(SnoozedReviewCard, { review: legacyMultiParaLinkReview })),
   ]) {
     assert.doesNotMatch(html, /<a\b/);
@@ -1299,7 +1299,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     decisions: null,
   };
   for (const html of [
-    render(createElement(SnoozedInboxRow, { review: unrecoverableClippedReview, session })),
+    render(createElement(SnoozedInboxRow, { review: unrecoverableClippedReview, session, onOpenSession: () => {} })),
     render(createElement(SnoozedReviewCard, { review: unrecoverableClippedReview })),
   ]) {
     assert.doesNotMatch(html, /<a\b/);
@@ -1350,6 +1350,7 @@ test("generated plain question preview titles never turn a URL inside a link lab
       snooze: { at: 1000, until: 5000, mode: "hold", optionId: null, remindedAt: null, instructed: true },
     },
     session,
+    onOpenSession: () => {},
   }));
   assert.match(
     snoozedHtml,

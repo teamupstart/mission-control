@@ -79,9 +79,9 @@ test("a row offers what its state allows", () => {
   assert.doesNotMatch(unchecked, /repair/);
 });
 
-test("the panel says that nothing runs yet, and how to add the first plugin", () => {
+test("the panel says where a plugin's pages open, and how to add the first plugin", () => {
   const html = renderToStaticMarkup(withOverlayHost(createElement(PluginsPanel, { plugins: [] })));
-  assert.match(text(html), /cannot run them yet/);
+  assert.match(text(html), /pages open from the title bar and the command palette/);
   assert.match(text(html), /No plugins yet/);
   for (const anchor of ["plugins/add", "plugins/list"]) assert.ok(html.includes(`data-anchor="${anchor}"`));
 });

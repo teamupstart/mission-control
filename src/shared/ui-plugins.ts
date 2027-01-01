@@ -58,12 +58,15 @@ export const ApproveUiPluginSchema = z.strictObject({
   requestId: z.uuid(),
   fingerprint: UiPluginFingerprintSchema,
 });
+export const SetUiPluginStorageSchema = z.strictObject({ value: z.string() });
 export const SetUiPluginEnabledSchema = z.strictObject({ enabled: z.boolean() });
 
 /** Shown from the moment plugins turn on until an approved copy has been read. */
 export const UI_PLUGIN_UNCHECKED = "Mission Control has not checked these files yet.";
 /** Shown when the files kept for an approved version are missing or different. */
 export const UI_PLUGIN_FILES_CHANGED = "These files are not the ones you approved.";
+/** Said to the plugin when a value would take it past its limit. */
+export const UI_PLUGIN_STORAGE_FULL = "This plugin can keep 1 MB of its own settings, and this would be more.";
 export const UI_PLUGIN_DESKTOP_REQUIRED = "Open the desktop app to approve this plugin.";
 export const UI_PLUGIN_SERVICE_APPROVAL =
   "Approving plugins is not available with the background service yet. " +

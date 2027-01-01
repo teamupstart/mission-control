@@ -3217,8 +3217,9 @@ export const api = {
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
   closeHibernatedTask: (taskId: string, input: CloseHibernatedTask) =>
     post<CompleteTaskResult>(`/api/tasks/${encodeURIComponent(taskId)}/close-hibernated`, input),
-  /** Reopen a hibernated task's conversation in its worktree. */
-  resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /** Reopen a hibernated task's conversation in its worktree. A terminal one gets a new session, which the task names. */
+  resumeHibernatedTask: (taskId: string) =>
+    post<ActionResult & { task?: Task }>(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
   /**
    * Give a task that still holds a voice practice call sign from before the names were reserved
    * a fresh automatic one: the operator's "New call sign", never run on its own.
@@ -3964,6 +3965,13 @@ export const api = {
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
+  /** What a plugin's page keeps for itself. Called for the page, which can make no request of its own. */
+  getPluginStorage: (id: string, key: string) =>
+    request<ActionResult & { value?: string | null }>("GET", `/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`),
+  setPluginStorage: (id: string, key: string, value: string) =>
+    put(`/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`, { value }),
+  deletePluginStorage: (id: string, key: string) =>
+    request("DELETE", `/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
   getShaping: (signal?: AbortSignal) =>

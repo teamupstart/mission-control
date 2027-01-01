@@ -51,11 +51,10 @@ test("reads the plan's example and names what it adds", () => {
     background: `${PLUGIN_SECTION}/background.html`,
   });
   assert.deepEqual(describeParts(read!), ["a board", "a page called Stats", "background work"]);
-  // Nothing runs in this phase, so every part is listed as not used yet.
-  assert.deepEqual(SUPPORTED_PARTS, []);
+  // Pages can be opened. What cannot be used yet is listed, so approving promises nothing more.
+  assert.deepEqual(SUPPORTED_PARTS, ["page"]);
   assert.deepEqual(notes, [
     'Not used by this version: the board "Acme Board"',
-    'Not used by this version: the page "Stats"',
     "Not used by this version: background work",
   ]);
 });
@@ -87,15 +86,15 @@ test("unknown fields, unknown screen kinds, skills, MCP servers and hooks are no
 test("two screens that earn the same note say it once", () => {
   const { manifest: read, notes } = readManifest(manifest({
     screens: [
-      { id: "one", kind: "page", title: "Stats", entry: "stats.html" },
-      { id: "two", kind: "page", title: "Stats", entry: "stats.html" },
+      { id: "one", kind: "board", title: "Stats", entry: "stats.html" },
+      { id: "two", kind: "board", title: "Stats", entry: "stats.html" },
       { id: "three", kind: "widget" },
       { id: "four", kind: "widget" },
     ],
   }), files);
   assert.equal(read?.screens.length, 2);
   assert.equal(new Set(notes).size, notes.length);
-  assert.ok(notes.includes('Not used by this version: the page "Stats"'));
+  assert.ok(notes.includes('Not used by this version: the board "Stats"'));
   assert.ok(notes.includes('Not used by this version: a screen of the unknown kind "widget"'));
 });
 

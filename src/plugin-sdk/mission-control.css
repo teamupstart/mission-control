@@ -1,0 +1,109 @@
+/* The stylesheet a plugin's page can load from `/api/plugins/sdk/v1/mission-control.css`.
+ *
+ * The helper script sets every `--mc-*` value from the operator's skin and keeps them current.
+ * The values here are what the page has before the first data arrives, while Mission Control
+ * still keeps the frame hidden. A page can use the values without these element styles, which are
+ * kept plain so a framework's own can sit on top. */
+
+:root {
+  color-scheme: dark;
+  --mc-background: #0a0c0f;
+  --mc-panel: #14181e;
+  --mc-panel-raised: #171c23;
+  --mc-border: #232a33;
+  --mc-text: #e7ebf1;
+  --mc-text-strong: #fff;
+  --mc-text-muted: #939eae;
+  --mc-text-dim: #7c8798;
+  --mc-accent: #4a9eff;
+  --mc-button: #4a9eff;
+  --mc-button-text: #fff;
+  --mc-focus: #4a9eff;
+  --mc-working: #4a9eff;
+  --mc-idle: #35c08a;
+  --mc-attention: #f6a733;
+  --mc-danger: #f85149;
+  --mc-exited: #707a88;
+  --mc-radius: 8px;
+  --mc-font: system-ui, sans-serif;
+  --mc-font-mono: ui-monospace, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 24px;
+  background: var(--mc-background);
+  color: var(--mc-text);
+  font: 14px/1.5 var(--mc-font);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0 0 12px;
+  color: var(--mc-text-strong);
+  line-height: 1.25;
+}
+h1 { font-size: 20px; }
+h2 { font-size: 16px; }
+h3 { font-size: 14px; }
+
+a { color: var(--mc-accent); }
+code,
+pre { font-family: var(--mc-font-mono); }
+
+button {
+  padding: 6px 12px;
+  border: 1px solid var(--mc-border);
+  border-radius: var(--mc-radius);
+  background: var(--mc-panel-raised);
+  color: var(--mc-text);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--mc-accent); }
+button:disabled { opacity: 0.55; cursor: default; }
+button.mc-primary {
+  border-color: transparent;
+  background: var(--mc-button);
+  color: var(--mc-button-text);
+}
+
+input,
+select,
+textarea {
+  padding: 6px 10px;
+  border: 1px solid var(--mc-border);
+  border-radius: var(--mc-radius);
+  background: var(--mc-panel-raised);
+  color: var(--mc-text);
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--mc-focus);
+  outline-offset: 2px;
+}
+
+table { border-collapse: collapse; }
+th,
+td {
+  padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--mc-border);
+  text-align: left;
+}
+th { color: var(--mc-text-muted); font-weight: 500; }
+
+.mc-card {
+  padding: 14px 16px;
+  border: 1px solid var(--mc-border);
+  border-radius: var(--mc-radius);
+  background: var(--mc-panel);
+}
+.mc-muted { color: var(--mc-text-muted); }

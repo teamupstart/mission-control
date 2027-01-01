@@ -30,6 +30,7 @@ import {
   Layers,
   MessageSquareQuote,
   Play,
+  Puzzle,
   Settings,
   SlidersHorizontal,
   Sparkles,
@@ -67,6 +68,7 @@ import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import type { TourId } from "../tour/contracts.ts";
 import { availableTourEntries, tourEntry } from "../tour/entries.ts";
 import { visibleSettingsCategories, settingsCategory } from "./settings-registry.ts";
+import type { PluginPage } from "../ui-plugins/pages.ts";
 import { settingsControls, type SettingsBindings } from "./settings-search.ts";
 
 /**
@@ -273,6 +275,8 @@ export interface PaletteStores {
    * off, and no such row.
    */
   copilot?: boolean;
+  /** The pages the operator's plugins add. Absent while the `plugins` preview is off. */
+  pluginPages?: readonly PluginPage[];
   /** Work streams catalogue projection when the `work-streams` feature flag is on (View 24). */
   workStreams?: {
     open: number;
@@ -401,6 +405,20 @@ const pageProvider: PaletteProvider = {
 
 /** The palette's Achievements page row. Selecting it records no telemetry. */
 export const ACHIEVEMENTS_PALETTE_ROW_ID = "page:achievements";
+
+/** One row for each page a plugin adds, by the name the plugin gave it. */
+const pluginPageProvider: PaletteProvider = {
+  id: "plugin-pages",
+  rows: ({ pluginPages = [] }) => pluginPages.map(({ pluginId, pluginName, screen }) => ({
+    id: `plugin-page:${pluginId}/${screen.id}`,
+    kind: "page" as const,
+    title: screen.title,
+    detail: `A page from ${pluginName}.`,
+    keywords: ["plugin", pluginName],
+    icon: Puzzle,
+    target: { kind: "route" as const, route: { page: "plugins" as const, pluginId, screen: screen.id } },
+  })),
+};
 
 /**
  * Library workflows.
@@ -896,6 +914,7 @@ const workStreamProvider: PaletteProvider = {
  */
 export const PALETTE_PROVIDERS: readonly PaletteProvider[] = [
   pageProvider,
+  pluginPageProvider,
   workStreamProvider,
   workflowProvider,
   runProvider,
@@ -940,6 +959,8 @@ function routeDestination(route: MissionRoute): string {
       return "Achievements";
     case "work-streams":
       return "Work streams";
+    case "plugins":
+      return "Plugins";
   }
 }
 

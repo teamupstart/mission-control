@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -11,24 +11,17 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { sampleFolder } from "../fixtures/plugins.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 // Settings > Plugins: add a folder, read what it wants, approve that exact copy, turn it off and
 // on, and remove it. Only the macOS test can approve, because approving needs the desktop app.
 
-const SAMPLE = fileURLToPath(new URL("../fixtures/plugins/sample", import.meta.url));
 const SECTION = "io.github.teamupstart.mission-control";
 const WARNING = "This plugin acts with your authority in Mission Control. It can message and start agents, answer questions "
   + "and read every conversation, including in the background without asking you. Agents can run commands on this Mac. "
   + "Approve it only if you trust who wrote it.";
 
-/** A copy of the sample plugin this test may edit. */
-function sampleFolder(daemon: DaemonHandle, name = "acme-board"): string {
-  const folder = join(daemon.home, "plugin-sources", name);
-  mkdirSync(join(daemon.home, "plugin-sources"), { recursive: true });
-  cpSync(SAMPLE, folder, { recursive: true });
-  return folder;
-}
 const editManifest = (folder: string, from: string, to: string) => {
   const file = join(folder, "plugin.json");
   writeFileSync(file, readFileSync(file, "utf8").replace(from, to));
@@ -87,7 +80,7 @@ test("a browser can add a plugin and read what it wants, and is sent to the desk
   await expect(dialog.getByText("Access: isolated")).toBeVisible();
   const notes = dialog.getByRole("region", { name: "Notes" });
   await expect(notes.getByText('Included, not used by this version: the skill "triage"')).toBeVisible();
-  await expect(notes.getByText('Not used by this version: the page "Stats"')).toBeVisible();
+  await expect(notes.getByText('Not used by this version: the board "Acme Board"')).toBeVisible();
   await expectContentClearsBorder(dialog);
 
   // The fixture's daemon has no desktop app behind it, as the background service has none.

@@ -105,6 +105,13 @@ declare global {
      * beside a newer bundle has no such member. Only `src/web/lib/skin.ts` calls it.
      */
     setWindowBackground?(color: string): Promise<void>;
+    /**
+     * End the process every plugin's page shares. False when it could not be ended. Optional for
+     * the same reason. Only `src/web/ui-plugins/restart.ts` calls it.
+     */
+    restartPluginFrames?(): Promise<boolean>;
+    /** Another window restarted them. Returns an unsubscribe. Optional for the same reason. */
+    onPluginFramesRestarted?(callback: () => void): () => void;
     /** Subscribe to the native Settings… menu item (⌘,). Returns an unsubscribe. */
     onOpenSettings(cb: () => void): () => void;
   }

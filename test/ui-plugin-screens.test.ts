@@ -211,8 +211,15 @@ test("the pickers list only what an enabled plugin offers, and mark what is in u
   const chosen: UiPluginScreens = { board: { pluginId: plugin.id, screen: "board" }, sessionView: { pluginId: plugin.id, screen: "talk" } };
 
   assert.ok(!html("board", []).includes("Conversation window"));
-  assert.ok(!html("board", [{ ...plugin, enabled: false }], chosen).includes("Acme"));
-  assert.deepEqual(checked(html("board", [{ ...plugin, enabled: false }], chosen)), ["Board"]);
+  // A saved screen that cannot be shown is not offered, but there is a way to let go of it.
+  const clear = (markup: string) => [...markup.matchAll(/<button[^>]*>(Use the built-in [^<]*)</g)].map(([, label]) => label);
+  for (const unable of [{ ...plugin, enabled: false }, { ...plugin, problem: UI_PLUGIN_FILES_CHANGED }]) {
+    const markup = html("board", [unable], chosen);
+    assert.deepEqual(checked(markup), ["Board", "Built-in"]);
+    assert.deepEqual(clear(markup), ["Use the built-in board", "Use the built-in conversation window"]);
+  }
+  assert.deepEqual(clear(html("board", [{ ...plugin, enabled: false }], { ...chosen, sessionView: null })), ["Use the built-in board"]);
+  for (const layout of ["board", "console"] as const) assert.deepEqual(clear(html(layout, listed(), chosen)), []);
   assert.deepEqual(checked(html("board", listed())), ["Board", "Built-in"]);
   assert.deepEqual(checked(html("board", listed(), chosen)), ["Acme Board", "Acme Talk"]);
   assert.deepEqual(checked(html("console", listed(), chosen)), ["Console", "Acme Talk"], "the plugin board waits");

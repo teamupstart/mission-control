@@ -78,6 +78,9 @@ When a chosen screen cannot be drawn, the built-in one takes its place and a not
 | "was removed" | You removed the plugin | Nothing. Your choice went with it |
 | "cannot be shown" | Its files changed on disk, or the version you approved has no such screen | **Settings > Plugins** |
 
+To let go of a chosen screen its plugin cannot show, use **Use the built-in board** or **Use the built-in
+conversation window** under **Layout** in Settings. It no longer comes back with the plugin.
+
 A screen that stopped is also loaded again when you turn its plugin off and on, or choose it again.
 
 A guided tour uses the built-in screens, and yours are back when it ends.

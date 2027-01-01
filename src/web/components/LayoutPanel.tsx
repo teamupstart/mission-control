@@ -80,6 +80,26 @@ function LayoutOption({ name, value, label, description, glyph, checked, onChoos
 }
 
 /**
+ * A saved screen its plugin cannot show now. The built-in one is in use and already marked, so
+ * choosing it again does nothing: this is the way to let go of the saved one.
+ */
+function UnavailableChoice({ what, choice, plugins, onClear }: {
+  what: string;
+  choice: UiPluginScreenChoice;
+  plugins: readonly UiPluginView[];
+  onClear: () => void;
+}): React.JSX.Element {
+  const name = plugins.find(({ id }) => id === choice.pluginId)?.name;
+  return (
+    <p className="settings-hint">
+      Your chosen {what} is from {name ? `the plugin ${name}` : "a plugin"}, which cannot show it now. It comes back when
+      the plugin can.{" "}
+      <button type="button" className="btn btn-sm" onClick={onClear}>Use the built-in {what}</button>
+    </p>
+  );
+}
+
+/**
  * Which shape the dashboard takes: the split-pane Console or the state Board. The same
  * sessions and actions are available either way; only the
  * arrangement changes - so this is a preference about this screen, persisted per machine
@@ -110,6 +130,8 @@ export function LayoutPanel({
   // A chosen screen whose plugin cannot run now is not offered, and the built-in one is in use.
   const boardInUse = boards.find((page) => isChoice(page, uiPluginScreens.board));
   const windowInUse = windows.find((page) => isChoice(page, uiPluginScreens.sessionView));
+  const boardMissing = boardInUse ? null : uiPluginScreens.board;
+  const windowMissing = windowInUse ? null : uiPluginScreens.sessionView;
   const save = async (change: SetUiPluginScreens): Promise<boolean> => {
     setError(null);
     const reply = await api.setUiPluginScreens(change);
@@ -146,13 +168,15 @@ export function LayoutPanel({
             checked={layout === "board" && page === boardInUse} onChoose={() => void chooseBoard(page)} />
         ))}
       </div>
+      {boardMissing && <UnavailableChoice what="board" choice={boardMissing} plugins={uiPlugins}
+        onClear={() => void save({ board: null })} />}
       <p className="settings-hint">
         Every layout reaches the same sessions and actions, so only their arrangement changes.
         Console opens the selected session's detail as you move. Board keeps selection and detail
         apart: the arrow keys move a cursor over tiles and <kbd>Enter</kbd> opens the selected one.
       </p>
 
-      {windows.length > 0 && (
+      {(windows.length > 0 || windowMissing) && (
         <>
           <h4 className="settings-subhead">Conversation window</h4>
           <div className="layout-picker" role="radiogroup" aria-label="Conversation window">
@@ -165,6 +189,8 @@ export function LayoutPanel({
                 checked={page === windowInUse} onChoose={() => void save({ sessionView: choiceOf(page) })} />
             ))}
           </div>
+          {windowMissing && <UnavailableChoice what="conversation window" choice={windowMissing} plugins={uiPlugins}
+            onClear={() => void save({ sessionView: null })} />}
           <p className="settings-hint">
             This is the window a session opens in, from Console and from every board. Diff, files and the message
             box are in the built-in one, which opens when you use a shortcut or a link to one of them.

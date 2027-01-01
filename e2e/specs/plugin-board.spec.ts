@@ -25,6 +25,12 @@ async function openPickers(page: Page): Promise<void> {
   await page.goto(`${new URL(page.url()).origin}/#/settings/display`);
   await openDisplaySection(page, "Theme & layout");
 }
+async function capturePickers(page: Page, name: string): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await windows(page).evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await capture(page, name);
+  await page.setViewportSize({ width: 1280, height: 720 });
+}
 const fleet = (page: Page) => page.goto(`${new URL(page.url()).origin}/#/fleet`);
 
 test("the two pickers work apart, and each combination opens a session", async ({ dashboard, daemon }) => {
@@ -61,10 +67,7 @@ test("the two pickers work apart, and each combination opens a session", async (
   await windows(dashboard).getByRole("radio", { name: "Acme Talk" }).click();
   await expect(windows(dashboard).getByRole("radio", { name: "Acme Talk" })).toBeChecked();
   await expect(layouts(dashboard).getByRole("radio", { name: "Acme Board" })).toBeChecked();
-  await dashboard.setViewportSize({ width: 1280, height: 1000 });
-  await windows(dashboard).evaluate((element) => element.scrollIntoView({ block: "center" }));
-  await capture(dashboard, "pickers");
-  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  await capturePickers(dashboard, "pickers");
   await fleet(dashboard);
   await board(dashboard).getByRole("button", { name: /Parser count/ }).click();
   await expect(talk(dashboard).getByRole("heading", { name: "Parser count" })).toBeVisible();
@@ -204,6 +207,39 @@ test("turning the plugin off or removing it brings the built-in screens back wit
   await notice(dashboard).getByText("was removed").click();
   await expect(notice(dashboard)).toHaveCount(0);
   expect((await api(daemon, "/api/plugins")).screens).toEqual({ board: null, sessionView: null });
+});
+
+test("Settings lets go of chosen screens whose plugin is off", async ({ dashboard, daemon }) => {
+  await waitForDashboardReady(dashboard);
+  await dispatch(daemon, "Parser count");
+  const plugin = await approvePlugin(daemon, sampleFolder(daemon));
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await dashboard.reload();
+  await chooseAll(dashboard, plugin.id);
+  await expect(board(dashboard).getByRole("button", { name: /Parser count/ })).toBeVisible();
+  await setEnabled(dashboard, plugin.id, false);
+  await expect(notice(dashboard)).toContainText("Acme Board is turned off.");
+
+  await openPickers(dashboard);
+  await expect(layouts(dashboard).getByRole("radio", { name: "Board", exact: true })).toBeChecked();
+  await expect(windows(dashboard).getByRole("radio", { name: "Built-in" })).toBeChecked();
+  await expect(dashboard.getByText("Your chosen board is from the plugin Acme Board, which cannot show it now.")).toBeVisible();
+  await capturePickers(dashboard, "pickers-clear");
+  await dashboard.getByRole("button", { name: "Use the built-in board" }).click();
+  await expect(dashboard.getByRole("button", { name: "Use the built-in board" })).toHaveCount(0);
+  expect((await api(daemon, "/api/plugins")).screens).toEqual({ board: null, sessionView: { pluginId: plugin.id, screen: "talk" } });
+  await dashboard.getByRole("button", { name: "Use the built-in conversation window" }).click();
+  await expect(windows(dashboard)).toHaveCount(0);
+  expect((await api(daemon, "/api/plugins")).screens).toEqual({ board: null, sessionView: null });
+
+  // Nothing is missed any more, and turning the plugin on does not bring its screens back.
+  await fleet(dashboard);
+  await expect(card(dashboard, "Parser count")).toBeVisible();
+  await expect(notice(dashboard)).toHaveCount(0);
+  await setEnabled(dashboard, plugin.id, true);
+  await openPickers(dashboard);
+  await expect(layouts(dashboard).getByRole("radio", { name: "Acme Board" })).not.toBeChecked();
+  await expect(windows(dashboard).getByRole("radio", { name: "Built-in" })).toBeChecked();
 });
 
 test("a board and a window that do not load give way to the built-in ones, and Try again brings them back", async ({ dashboard, daemon }) => {

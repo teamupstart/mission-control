@@ -244,6 +244,19 @@ only browser owner, empty before the snapshot and while a flag is off. It is not
 `LINE_INPUT_EVENTS` member. See
 [Signing in over the API](task-shaping.md#signing-in-over-the-api).
 
+## Plugins
+
+`ui_plugins` carries `{ plugins }`, every [plugin](plugins.md) as a `UiPluginView`: its id, name, source,
+whether it is on, a `problem` when the approved copy cannot run, and its `waiting`, `current` and `previous`
+versions. The event and the reconnect snapshot's `uiPlugins` field are behind the opt-in `plugins` flag. The
+list is sent whole, at most 50 plugins, when one is added, approved, turned on or off or removed, and when an
+approved copy is found changed on disk. Repeats are suppressed by canonical JSON.
+
+While the flag is off the snapshot has no field and nothing reads the plugin tables. Turning it off sends one
+empty list, which clears every window, unless the last list sent was already empty. `wireUiPluginEvents` in
+`src/server/ui-plugins/events.ts` is the one bridge, and `MissionState.uiPlugins` the only browser owner. It is
+not a `LINE_INPUT_EVENTS` member: a plugin adds screens, never work.
+
 ## Voice
 
 While voice is enabled, `voiceIndicators` in the snapshot carries the saved indicator IDs.

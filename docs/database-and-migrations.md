@@ -737,3 +737,22 @@ in-memory queue (`queueBootSystemNotification`, max 32 entries) or the atomic JS
 `$MISSION_HOME/diagnostics/boot-notifications.json` (`recordBootSystemNotificationFile`). After the
 daemon wins its port and starts the service, `ingestBootHandoff()` drains both paths through `raise()`,
 removes the consumed handoff file atomically, and skips malformed entries without interrupting startup.
+
+### Plugins
+
+Schema version 198 adds two tables for [plugins](plugins.md). Both are empty after an upgrade, and
+`src/server/ui-plugins/store.ts` is their only writer.
+
+| Table | Holds |
+| --- | --- |
+| `ui_plugins` | One row per plugin: `id` (16 random hex characters, never reused), `source_key` (unique: `folder:` and the folder's real path), `source_json`, `enabled` and times |
+| `ui_plugin_versions` | One row per kept copy: `plugin_id`, `status`, `fingerprint`, `manifest_json` (`plugin.json` as written), `files_json` (every path with its size and SHA-256), `added_at` and `approved_at` |
+
+`status` is `waiting`, `current` or `previous`. The primary key `(plugin_id, status)` allows one of each per
+plugin, and a check keeps `approved_at` empty exactly while a version waits. Deleting a plugin deletes its
+versions.
+
+The files are at `$MISSION_HOME/plugins/<fingerprint>/`. A copy that no version names is deleted after the next
+change, and when the daemon starts with the `plugins` flag on. Neither the tables nor the copies are in settings
+backups, so approving a plugin on one computer does not approve it on another. A full-database recovery point
+holds the tables and not the copies: a plugin whose copy is missing does not run until you add its folder again.

@@ -1,9 +1,9 @@
 import type { UtilityProcess } from "electron";
 import type { z } from "zod";
 import {
-  ResidentLaunchAuthorizationSchema, SessionControlAuthorizationSchema, SessionSettingsAuthorizationSchema, WorkflowDecisionAuthorizationSchema,
+  ResidentLaunchAuthorizationSchema, SessionControlAuthorizationSchema, SessionSettingsAuthorizationSchema, UiPluginApprovalSchema, WorkflowDecisionAuthorizationSchema,
   type ResidentLaunchAuthorizationReply, type SessionControlAuthorizationReply, type SessionSettingsAuthorizationReply,
-  type WorkflowDecisionAuthorizationReply, CLICK_AUTHORIZATION_TTL_MS,
+  type UiPluginApprovalReply, type WorkflowDecisionAuthorizationReply, CLICK_AUTHORIZATION_TTL_MS,
 } from "../shared/session-control-authorization.ts";
 
 /**
@@ -48,6 +48,8 @@ const workflowDecision = clickAuthorizations(WorkflowDecisionAuthorizationSchema
     && ("runId" in armed
       ? "runId" in asked && armed.runId === asked.runId
       : "reviewId" in asked && armed.reviewId === asked.reviewId));
+const pluginApproval = clickAuthorizations(UiPluginApprovalSchema,
+  (armed, asked) => armed.pluginId === asked.pluginId && armed.fingerprint === asked.fingerprint);
 
 /** Called only by IPC from the main dashboard's trusted-click preload capability. */
 export function armSessionControlAuthorization(value: unknown, now = Date.now()): boolean {
@@ -60,6 +62,11 @@ export function armSessionSettingsAuthorization(value: unknown, now = Date.now()
 
 export function armWorkflowDecisionAuthorization(value: unknown, now = Date.now()): boolean {
   return workflowDecision.arm(value, now);
+}
+
+/** Called only by IPC from the main dashboard's trusted Approve click in the plugin approval window. */
+export function armUiPluginApproval(value: unknown, now = Date.now()): boolean {
+  return pluginApproval.arm(value, now);
 }
 
 /**
@@ -76,6 +83,7 @@ export function serveSessionControlAuthorization(child: UtilityProcess): void {
   sessionSettings.clear();
   residentLaunch.clear();
   workflowDecision.clear();
+  pluginApproval.clear();
   child.on("message", (value: unknown) => {
     if (!value || typeof value !== "object") return;
     const { type, id, ...input } = value as Record<string, unknown>;
@@ -92,6 +100,9 @@ export function serveSessionControlAuthorization(child: UtilityProcess): void {
     } else if (type === "mission:workflow-decision-authorization") {
       const granted = workflowDecision.consume(input);
       child.postMessage({ type: "mission:workflow-decision-authorization-reply", id, granted } satisfies WorkflowDecisionAuthorizationReply);
+    } else if (type === "mission:plugin-approval") {
+      const granted = pluginApproval.consume(input);
+      child.postMessage({ type: "mission:plugin-approval-reply", id, granted } satisfies UiPluginApprovalReply);
     }
   });
 }

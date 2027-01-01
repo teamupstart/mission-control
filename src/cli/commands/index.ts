@@ -12,6 +12,7 @@ import { command as logs } from "./logs.ts";
 import { command as ls } from "./ls.ts";
 import { command as resident } from "./resident.ts";
 import { command as open } from "./open.ts";
+import { command as plugin } from "./plugin.ts";
 import { command as run } from "./run.ts";
 import { command as service } from "./service.ts";
 import { command as setup } from "./setup.ts";
@@ -25,7 +26,7 @@ export type { CliIo, CommandOwner, CommandSpec, LinkOpener, PickItem, Picker, Wa
  * Every `mctl` command, in help order (spec 7.13). A phase replaces a command's file and leaves
  * this list alone, so there is nothing to merge here after P2.
  */
-export const COMMANDS: readonly CommandSpec[] = [get, ls, resident, open, describe, logs, complete, completion, kill, status, config, run, claude, clone, setup, trust, doctor, daemon, service];
+export const COMMANDS: readonly CommandSpec[] = [get, ls, resident, open, describe, logs, complete, completion, kill, status, config, run, claude, clone, plugin, setup, trust, doctor, daemon, service];
 
 export function findCommand(name: string): CommandSpec | undefined {
   return COMMANDS.find((c) => c.name === name);

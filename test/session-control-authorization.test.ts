@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { armSessionControlAuthorization, armSessionSettingsAuthorization, armWorkflowDecisionAuthorization } from "../src/main/session-control-authorization.ts";
-import { sessionControlAuthorization, sessionSettingsAuthorization, workflowDecisionAuthorization } from "../src/server/session-control-authorization.ts";
+import { armSessionControlAuthorization, armSessionSettingsAuthorization, armUiPluginApproval, armWorkflowDecisionAuthorization } from "../src/main/session-control-authorization.ts";
+import { sessionControlAuthorization, sessionSettingsAuthorization, uiPluginApproval, workflowDecisionAuthorization } from "../src/server/session-control-authorization.ts";
 import { desktopAuthorizationChannel } from "./helpers/desktop-authorization-channel.ts";
 
 test("the private channel requires an exact, unexpired click and consumes it once", async () => {
@@ -99,4 +99,27 @@ test("an authorized input-review answer cannot authorize a direct run decision",
   assert.equal(armWorkflowDecisionAuthorization(input), true);
   assert.equal(await authorize(input), true);
   assert.equal(await authorize(input), false);
+});
+
+test("a plugin approval binds one fresh desktop click to one plugin and one fingerprint", async () => {
+  const c = desktopAuthorizationChannel();
+  const authorize = uiPluginApproval(c.port as never);
+  const input = { requestId: randomUUID(), pluginId: "0123456789abcdef", fingerprint: "a".repeat(64) };
+  assert.equal(await uiPluginApproval(undefined)(input), false, "a daemon without the app's channel approves nothing");
+  assert.equal(await authorize(input), false, "no operator click");
+  for (const invalid of [{ ...input, pluginId: "acme-board" }, { ...input, fingerprint: "a" }, { ...input, extra: true }]) {
+    assert.equal(armUiPluginApproval(invalid), false);
+  }
+  for (const mismatch of [{ pluginId: "f".repeat(16) }, { fingerprint: "b".repeat(64) }]) {
+    assert.equal(armUiPluginApproval(input), true);
+    assert.equal(await authorize({ ...input, ...mismatch }), false);
+    assert.equal(await authorize(input), false, "a mismatch also consumes the click");
+  }
+  assert.equal(armUiPluginApproval(input, Date.now() - 15_001), true);
+  assert.equal(await authorize(input), false, "expired click");
+  assert.equal(armUiPluginApproval(input), true);
+  assert.equal(await authorize(input), true);
+  assert.equal(await authorize(input), false, "replayed click");
+  assert.equal(armUiPluginApproval(input), true);
+  assert.equal(await uiPluginApproval(desktopAuthorizationChannel().port as never)(input), false, "restart clears clicks");
 });

@@ -239,6 +239,11 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/api/shaping/test", "settings.shaping_test", "settings"],
   ["POST", "/api/shaping/sign-in", "settings.shaper_sign_in", "settings"],
   ["POST", "/api/shaping/sign-out", "settings.shaper_sign_out", "settings"],
+  ["POST", "/api/plugins", "settings.plugin_add", "settings"],
+  ["POST", "/mcp/plugins", "settings.plugin_add", "settings"],
+  ["POST", "/api/plugins/:id/approve", "settings.plugin_approve", "settings"],
+  ["PUT", "/api/plugins/:id/enabled", "settings.plugin_enabled", "settings"],
+  ["DELETE", "/api/plugins/:id", "settings.plugin_remove", "settings"],
 ] as const;
 export type PrimaryAction = typeof PRIMARY_ACTION_ROUTES[number][2] | typeof ensembleActions[number] | typeof pipelineActions[number];
 export type PrimaryFeature = typeof PRIMARY_ACTION_ROUTES[number][3];

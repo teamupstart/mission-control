@@ -81,6 +81,7 @@ import {
   type TaskShaping,
   type TaskSkillPrompt,
 } from "@shared/shaping.ts";
+import type { UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
 import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import type { SessionPauseMode } from "@shared/pause.ts";
@@ -3940,6 +3941,18 @@ export const api = {
   removeVoiceDecisionKey: (provider: VoiceKeyProvider, options: VoiceKeyWriteOptions) =>
     request<ActionResult & Partial<VoiceDecisionKeyReport> & { reason?: string }>(
       "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
+  // --- Plugins, behind their preview flag (404 while it is off) ---
+  /** Every plugin, and how this daemon can take an approval. Checks the approved copies first. */
+  uiPlugins: () => request<ActionResult & Partial<UiPluginsReply>>("GET", "/api/plugins"),
+  /** Copy the plugin in a folder. A refusal carries every reason in `problems`. */
+  addUiPlugin: (path: string) =>
+    post<ActionResult & { plugin?: UiPluginView; waiting?: boolean; problems?: string[] }>("/api/plugins", { path }),
+  /** Approve one exact copy. Arm the click with `authorizePluginApproval` first, for the same request id. */
+  approveUiPlugin: (id: string, body: { requestId: string; fingerprint: string }) =>
+    post(`/api/plugins/${encodeURIComponent(id)}/approve`, body),
+  setUiPluginEnabled: (id: string, enabled: boolean) =>
+    put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
+  removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
   getShaping: (signal?: AbortSignal) =>

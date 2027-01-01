@@ -622,6 +622,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      workflow names (`idx_workflow_definitions_engine_normalized_name`), and shared
 //      `workflow_owners` / `workflow_open_runs` views.
 // 197: the seven `workflow2_*` tables of the Workflows V2 engine, and its rows in both views.
+// 198: plugins the operator added (`ui_plugins`) and the exact copies kept of each
+//      (`ui_plugin_versions`). Both empty after an upgrade.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -7755,6 +7757,7 @@ function migrate(d: DatabaseSync): void {
   // for a start recorded before the column existed.
   addColumn(d, "session_retro_starts", "retro_task_id", "TEXT");
   migrateRepoSetup(d);
+  migrateUiPlugins(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -8216,6 +8219,39 @@ function migrateIntentProposals(d: DatabaseSync): void {
     } catch {}
     throw error;
   }
+}
+
+/**
+ * Plugins the operator added, and the exact copies kept of each (schema 198). Written only by
+ * `ui-plugins/store.ts`. `source_key` says where a plugin came from, which is what makes it the
+ * same plugin next time; its name is only for reading. A version is one copy, named by the
+ * SHA-256 fingerprint of its files: `waiting` for approval, `current` once approved, or
+ * `previous`. The primary key allows at most one of each per plugin. `manifest_json` is
+ * `plugin.json` as written, read again on every use so a later Mission Control sees parts this
+ * one did not know. `files_json` lists every file with its size and SHA-256.
+ */
+function migrateUiPlugins(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS ui_plugins (
+      id           TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 16),
+      source_key   TEXT NOT NULL UNIQUE,
+      source_json  TEXT NOT NULL,
+      enabled      INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+      created_at   INTEGER NOT NULL,
+      updated_at   INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ui_plugin_versions (
+      plugin_id      TEXT NOT NULL REFERENCES ui_plugins(id) ON DELETE CASCADE,
+      status         TEXT NOT NULL CHECK (status IN ('waiting', 'current', 'previous')),
+      fingerprint    TEXT NOT NULL CHECK (length(fingerprint) = 64),
+      manifest_json  TEXT NOT NULL,
+      files_json     TEXT NOT NULL,
+      added_at       INTEGER NOT NULL,
+      approved_at    INTEGER,
+      PRIMARY KEY (plugin_id, status),
+      CHECK ((status = 'waiting') = (approved_at IS NULL))
+    );
+  `);
 }
 
 /**

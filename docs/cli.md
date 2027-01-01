@@ -2,11 +2,11 @@
 
 `mctl` reads and drives a running Mission Control daemon from a terminal. Build it with `npm run build`, then run `node dist/cli/mctl.mjs <command>` (the `bin.mctl` entry in `package.json`). Setup, diagnostics and the Claude Code mod live in [Claude-session control](headless-mode.md); this page is the reference for the data commands and for how every command names things.
 
-`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below. Commands are `ls`, `get`, `describe`, `resident` and `completion`, with `status`, `setup`, `doctor`, `trust` and `service` covered in [Claude-session control](headless-mode.md).
+`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below. Commands are `ls`, `get`, `describe`, `resident`, `plugin` and `completion`, with `status`, `setup`, `doctor`, `trust` and `service` covered in [Claude-session control](headless-mode.md).
 
 ## Rules every command follows
 
-- **Gate.** Every command that calls the daemon sits behind the `headless-mode` preview flag. With the flag off, or the daemon not running, or the token refused, the command prints the same actionable message `mctl status` prints (prefixed with its own name) and exits 1.
+- **Gate.** Every command that calls the daemon, except [`mctl plugin add`](#mctl-plugin), sits behind the `headless-mode` preview flag. With the flag off, or the daemon not running, or the token refused, the command prints the same actionable message `mctl status` prints (prefixed with its own name) and exits 1.
 - **Streams.** Data goes to stdout. Errors, prompts, spinners and progress go to stderr. With `--json`, stdout carries only JSON, on one line.
 - **Exit codes.** `0` success. `1` a runtime failure or refusal: the daemon is down, the token is refused, the preview is off. `2` a usage error: an unknown command or flag, a missing value, an unknown name, an ambiguous target. `130` a picker or prompt was cancelled.
 - **Terminals.** Output is plain text, with no escape sequences, when stdout is not a terminal, when `NO_COLOR` is set to a non-empty value, when `TERM` is `dumb`, or when `--no-color` is given. On a terminal, state colors and the needs-you accent are drawn. Tables fit the terminal width: flexible columns are cut with an ellipsis, a row never wraps, and a pipe gets whole values.
@@ -599,6 +599,18 @@ mctl resident ls [--json] [--no-color]
 List resident profiles, built-in and custom, with what each is doing now. Columns: `NAME`, `MODE` (`loop` or `on call`), `PROVIDER`, `MODEL`, `REPOSITORY`, `KIND` (`built-in` or `custom`), `STATUS` and `NEXT WAKE`. Status is `running`, `standing by` (idle until its next wake), `paused` or `not running`, drawn in state colors on a terminal. A looping resident that is standing by shows when it next wakes, such as `in 5m`. Flexible columns are truncated with an ellipsis to fit the terminal and a row never wraps. Custom profiles come first, then built-ins, each by name.
 
 `--json` prints `{ "profiles": [...] }` shaped by `ResidentRosterAnswerSchema`: for each profile its id, name, `builtIn`, pinned `revision`, `mode`, `agent`, `model`, `repository` path, `allowsSessionControl`, `status`, `nextWakeAt`, and the live `runId` and `taskId`. An archived profile is not listed. With no profiles it prints one line and exits 0. Exit 1 means the daemon did not answer, refused the token or has headless mode off, and 2 an unknown flag or argument.
+
+## mctl plugin
+
+```text
+mctl plugin check <folder> [--json]
+mctl plugin add <folder> [--json]
+```
+
+- **`check`** reads a [plugin](plugins.md) folder with the daemon's own checks and prints its name, what it adds and any notes, or every reason it cannot be added. It runs nothing, changes nothing and needs no running Mission Control or preview flag. With `--json` it prints `{ ok, problems, notes, manifest, fingerprint, files, bytes }`, where `files` is a count. A folder that cannot be read gives only `ok`, `problems` and `notes`.
+- **`add`** asks the daemon to copy the folder (`POST /mcp/plugins`). The plugin then waits in **Settings > Plugins**. With `--json` it prints `{ ok, waiting, plugin }`, where `waiting` is false when those exact files are already approved, or `{ ok: false, problems }`.
+
+`add` needs the opt-in `plugins` preview, and not `headless-mode`. No command approves a plugin, turns one on or removes one: that takes the dashboard, and approving takes a click in the desktop app. A plugin that cannot be added exits 1. An unknown action or a missing folder exits 2.
 
 ## mctl completion
 

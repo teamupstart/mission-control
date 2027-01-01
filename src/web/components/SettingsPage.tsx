@@ -21,6 +21,7 @@ import {
   Mail,
   Play,
   Plus,
+  Puzzle,
   Rocket,
   RotateCcw,
   Search,
@@ -127,6 +128,9 @@ import {
 } from "../lib/settings-registry.ts";
 import { inboxSettingsHubDrawn } from "../lib/inbox-settings-sections.ts";
 import { settingsRailDot, storageDotTone, type SettingsDotTone } from "../lib/settings-dots.ts";
+import type { UiPluginView } from "@shared/ui-plugins.ts";
+import { NO_UI_PLUGINS } from "../lib/ui-plugins.ts";
+import { PluginsPanel } from "./PluginsPanel.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import type { TourId } from "../tour/contracts.ts";
 import { availableTourEntries } from "../tour/entries.ts";
@@ -149,6 +153,7 @@ const SETTINGS_CATEGORY_ICONS: Record<SettingsCategoryId, LucideIcon> = {
   "task-shaping": Sparkles,
   worktrees: GitBranch,
   skills: Wand2,
+  plugins: Puzzle,
   "standing-instructions": FilePenLine,
   reports: Mail,
   achievements: Trophy,
@@ -325,6 +330,7 @@ export function SettingsPage({
   onOpenSession,
   featureFlagsSettings,
   shapingSettings,
+  uiPlugins = NO_UI_PLUGINS,
   reportMutes = [],
   replyMutes,
   voice = null,
@@ -346,6 +352,8 @@ export function SettingsPage({
   featureFlagsSettings?: FeatureFlagsSettings;
   /** Settings > Task shaping's state, App's because its confirmed config is the event stream's. */
   shapingSettings?: ShapingSettings;
+  /** The operator's plugins from the event stream, empty while the `plugins` flag is off. */
+  uiPlugins?: UiPluginView[];
   /** `MissionState.voice`, which Settings > Voice's mode line and roster draw. */
   voice?: VoiceState | null;
   voiceConfig: VoiceConfigState;
@@ -802,6 +810,8 @@ export function SettingsPage({
             onOpenFlag={(flag) => navigateWithAnchor("feature-flags", `feature-flags/${flag}`)}
             jumpAnchor={unhandledJump?.anchor ?? null} jumpRequestId={unhandledJump?.id ?? null} />
         );
+      case "plugins":
+        return <PluginsPanel plugins={uiPlugins} />;
       case "reports":
         return <ReportsSettingsPanel mutes={reportMutes} onNavigate={navigateWithAnchor} />;
       case "inbox":

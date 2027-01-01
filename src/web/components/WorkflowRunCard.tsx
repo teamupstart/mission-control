@@ -22,6 +22,7 @@ import type { InboxRulesControls } from "./AttentionInbox.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import type { BeginInboxSubmission } from "./InboxSplitView.tsx";
 import { Keycap } from "./Keycap.tsx";
+import { RunSessionButton } from "./RunSessionButton.tsx";
 import { RemindLaterPicker } from "./StuckCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { WorkflowNeedIcon, workflowNeed } from "./WorkflowNeed.tsx";
@@ -54,6 +55,7 @@ type Props = {
   subject: InboxSubject;
   rules?: InboxRulesControls;
   onOpenRun: (id: string) => void;
+  onOpenSession: (sessionId: string) => void;
   onLeave: () => void;
   onDismiss: () => void;
   beginSubmission?: BeginInboxSubmission;
@@ -93,7 +95,7 @@ function RepairBudget({ run }: { run: WorkflowRunRow["run"] }) {
 }
 
 export function WorkflowRunContent({
-  item, subject, rules, onOpenRun, onLeave, onDismiss, beginSubmission, moves, loadError, ledger,
+  item, subject, rules, onOpenRun, onOpenSession, onLeave, onDismiss, beginSubmission, moves, loadError, ledger,
 }: Props & { moves: WorkflowAttentionMove[]; loadError?: string; ledger?: WorkflowStageLedger | WorkflowLedgerEvidenceState }): React.JSX.Element {
   const { run, session, attention } = item;
   const [rounds, setRounds] = useState(String(run.recovery?.grantRounds ?? 1));
@@ -193,7 +195,11 @@ export function WorkflowRunContent({
   };
   return (
     <section className="inbox-item inbox-workflow" aria-label={`Workflow run: ${run.workflowName}`}>
-      <InboxHead subject={subject} facts={[run.workflowName, repo]} />
+      <InboxHead
+        subject={subject}
+        facts={[run.workflowName, repo]}
+        actions={<RunSessionButton target={{ state: "live", sessionId: session.id }} onOpenSession={onOpenSession} />}
+      />
       <WorkflowRunPrStatus run={run} session={session} />
       <div className={`workflow-stop is-${tone}`} role="group" aria-label="Why this run stopped">
         <div className="workflow-stop-head">

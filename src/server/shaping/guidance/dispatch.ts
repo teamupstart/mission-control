@@ -107,8 +107,11 @@ export interface GuidanceCall {
 
 /** Launches of one repository waiting on the same assessment wait for the first, then look again. */
 const inflight = new Map<string, Promise<void>>();
-/** Claims released per repository, so a launch whose cache read predates one reads again. */
-const released = new Map<string, number>();
+/**
+ * Claims released so far, so a launch whose cache read predates one reads again. One count for every
+ * repository: nothing is kept per partition, and another repository's release only costs a second read.
+ */
+let releases = 0;
 
 const DEGRADING: ReadonlySet<GuidanceDeliveryWarning> = new Set([
   "not-applied", "incoherent", "decisions-invalid", "outstanding", "backoff", "task-unanswered", "withheld",
@@ -371,7 +374,7 @@ export function createGuidanceCall(input: {
       let done!: () => void;
       inflight.set(key, new Promise<void>((resolve) => { done = resolve; }));
       const mine = inflight.get(key);
-      releaseClaim = () => { released.set(key!, (released.get(key!) ?? 0) + 1); if (inflight.get(key!) === mine) inflight.delete(key!); done(); };
+      releaseClaim = () => { releases += 1; if (inflight.get(key!) === mine) inflight.delete(key!); done(); };
     }
     return waited;
   };
@@ -507,7 +510,7 @@ export function createGuidanceCall(input: {
       const identity = await (deps.repositoryIdentity ?? gitCommonDir)(root).catch(() => null);
       if (!signedIn || identity === null || (target !== null && epoch === null)) store = null;
       else key = partitionKey(shaper, setting, request.context.caller, identity, epoch, deps.environment ?? process.env);
-      const releasedBefore = key ? released.get(key) ?? 0 : 0;
+      const releasesBefore = releases;
       await loadSnapshot();
 
       if (decisionsFile.state === "invalid") {
@@ -530,7 +533,7 @@ export function createGuidanceCall(input: {
       // Only a call that writes the repository's shared answers is coalesced: a launch that needs
       // just its own task checks makes its call at once, rather than waiting out another's round trip.
       const taskOnly = plan.call && plan.why === "task" && resolution !== null && resolution.unassessed === 0;
-      if (plan.call && !taskOnly && (await claim() || (key !== null && (released.get(key) ?? 0) !== releasedBefore))) {
+      if (plan.call && !taskOnly && (await claim() || (key !== null && releases !== releasesBefore))) {
         // Another launch finished an assessment meanwhile: one this launch waited for, or one that saved
         // its answers and released its claim after this launch had read the cache.
         await loadSnapshot();

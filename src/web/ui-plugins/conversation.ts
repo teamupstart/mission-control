@@ -93,8 +93,11 @@ class ConversationReader {
   private sent: PluginTurn[] = [];
   private readonly projected = new WeakMap<TranscriptMessage, { message: TranscriptMessage | null }>();
   private readonly turns = new WeakMap<TranscriptMessage, PluginTurn>();
-  /** Some agents' records name no turn, and the names made up for them can repeat. */
-  private readonly ids = new Set<string>();
+  /**
+   * The ids in use, each with the number its next copy gets. Some agents' records name no turn, and
+   * the names made up for them can repeat.
+   */
+  private readonly ids = new Map<string, number>();
   private readonly ended = new AbortController();
   private closeStream: (() => void) | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -227,8 +230,10 @@ class ConversationReader {
 
   private newId(id: string): string {
     let unique = id;
-    for (let copy = 2; this.ids.has(unique); copy++) unique = `${id}-${copy}`;
-    this.ids.add(unique);
+    let copy = this.ids.get(id) ?? 2;
+    while (this.ids.has(unique)) unique = `${id}-${copy++}`;
+    this.ids.set(id, copy);
+    if (unique !== id) this.ids.set(unique, 2);
     return unique;
   }
 }

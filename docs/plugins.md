@@ -65,9 +65,9 @@ is not part of a settings backup, because it names a plugin approved here. An ag
 The title bar, the Line and the Residents drawer stay around a plugin's board. The search box reaches it, and so
 does the open session. The work stream filter does not: a plugin's board gets every session.
 
-A plugin's conversation window only reads in this version. A shortcut or link to something only the built-in
-window has, such as Diff, Files, search or the message box, opens that session in the built-in window until you
-close it.
+A plugin's conversation window only reads in this version. A control, shortcut or link to something only the
+built-in window has, such as Diff, Files, the work queue, search, rename or the message box, opens that session in
+the built-in window until you close it.
 
 When a chosen screen cannot be drawn, the built-in one takes its place and a notice says why:
 

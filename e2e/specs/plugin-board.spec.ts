@@ -5,6 +5,7 @@ import { openDisplaySection } from "../fixtures/display-items.ts";
 import { approvePlugin, sampleFolder } from "../fixtures/plugins.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { expect, test } from "../fixtures/test.ts";
+import type { Stall } from "../../src/shared/stall.ts";
 
 // A plugin's board and conversation window in place of the built-in ones: choosing them, every
 // combination of the two, what happens when one cannot be drawn, and getting it back.
@@ -169,6 +170,51 @@ test("a plugin board keeps its own keys, hands on the rest, and shows its own em
   await expect(dashboard.locator('iframe[title="Acme Talk"]')).toHaveCount(0);
   await dashboard.getByRole("button", { name: "Back to the board" }).click();
   await parser.click();
+  await expect(talk(dashboard).getByRole("status")).toHaveText("live");
+});
+
+test("the queue, the message box and rename open the session in the built-in window", async ({ dashboard, daemon }) => {
+  await waitForDashboardReady(dashboard);
+  const session = await dispatch(daemon, "Parser count");
+  await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/queue`, { intent: "Count the lexer too" });
+  const plugin = await approvePlugin(daemon, sampleFolder(daemon));
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await choose(dashboard, { sessionView: { pluginId: plugin.id, screen: "talk" } });
+  const stall: Stall = {
+    sessionId: session.id, kind: "unfinished-work", forMs: 21 * 60_000, reason: "idle 21m with work unfinished",
+    facts: { kind: "unfinished-work", task: { id: session.task!.id, title: "Parser count" }, queueOpen: 1 }, fingerprint: "queue",
+  };
+  await dashboard.route("**/api/away/stalls", (route) => route.fulfill({ json: [stall] }));
+  await dashboard.reload();
+  const stalled = dashboard.getByRole("group", { name: "Why Parser count stalled" });
+  const back = dashboard.getByRole("button", { name: "Back to the board" });
+
+  await stalled.getByRole("button", { name: "Open queue" }).click();
+  await expect(dashboard.getByRole("tab", { name: /queue/i })).toHaveAttribute("aria-selected", "true");
+  await expect(dashboard.getByText("Count the lexer too").first()).toBeVisible();
+  await capture(dashboard, "queue-built-in-window");
+  await back.click();
+
+  await stalled.getByRole("button", { name: "Message…" }).click();
+  await expect(messageBox(dashboard)).toBeFocused();
+  await back.click();
+
+  // Rename from inside the plugin's window, and the keys work again after it.
+  await card(dashboard, "Parser count").locator(".tile-name").click();
+  await expect(talk(dashboard).getByRole("status")).toHaveText("live");
+  await talk(dashboard).getByRole("status").click();
+  await dashboard.keyboard.press("Shift+R");
+  const title = dashboard.getByLabel("Rename session");
+  await expect(title).toBeFocused();
+  await title.fill("Parser total");
+  await title.press("Enter");
+  await expect(dashboard.getByRole("heading", { name: /Parser total/ })).toBeVisible();
+  await dashboard.keyboard.press("Shift+D");
+  await expect(dashboard.getByRole("tab", { name: /^Diff/ })).toHaveAttribute("aria-selected", "true");
+
+  // Closed, the session opens in the plugin's window again.
+  await back.click();
+  await card(dashboard, "Parser total").locator(".tile-name").click();
   await expect(talk(dashboard).getByRole("status")).toHaveText("live");
 });
 

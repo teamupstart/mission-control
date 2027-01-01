@@ -150,7 +150,7 @@ import type {
   TranscriptScrollDistance,
 } from "./components/TranscriptPanel.tsx";
 import { ReviewModal } from "./components/ReviewModal.tsx";
-import { requestComposerFocus } from "./lib/composer-focus.ts";
+import { requestComposerFocus, subscribeAnyComposerFocus } from "./lib/composer-focus.ts";
 import { useVoiceFocusRequests } from "./lib/voice-focus.ts";
 import { inboxForConversation, listenForVoiceOpenInbox } from "./lib/voice-open-inbox.ts";
 import { canMessage, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
@@ -2007,6 +2007,8 @@ export function App(): React.JSX.Element {
   // The open session whose shortcut needs the built-in conversation window, which has the action
   // bar, search and terminal buttons. Used until that session is closed.
   const [builtInWindowFor, setBuiltInWindowFor] = useState<string | null>(null);
+  // Only the built-in conversation window has a message box.
+  useEffect(() => subscribeAnyComposerFocus(setBuiltInWindowFor), []);
   // A launcher chord may have to reveal the conversation pane before its button exists.
   // Registration below consumes this the moment that exact session's toolbar mounts.
   const pendingLauncherAction = useRef<{
@@ -3617,8 +3619,6 @@ export function App(): React.JSX.Element {
       dispatchCopilotSession({ type: "read" });
     },
     requestComposerFocus: (sessionId, report) => {
-      // Only the built-in conversation window has a message box.
-      setBuiltInWindowFor(sessionId);
       requestComposerFocus(sessionId, Date.now(), report);
     },
     reveal: (activate) => window.missionDesktop?.revealVoiceDashboard?.({ activate }),
@@ -5015,7 +5015,7 @@ export function App(): React.JSX.Element {
    * The plugin conversation window to draw. A link or shortcut to something only the built-in
    * window has, such as Diff or Files, opens that session in the built-in one until it is closed.
    */
-  const needsBuiltInWindow = detailId !== null && (builtInWindowFor === detailId
+  const needsBuiltInWindow = detailId !== null && (builtInWindowFor === detailId || renamingId === detailId
     || [fileTabRequest, diffTabRequest, workflowsTabRequest, scoutsTabRequest, intentTabRequest]
       .some((request) => request?.sessionId === detailId));
   const pluginWindow = needsBuiltInWindow ? null : pluginScreensInUse.sessionView;
@@ -5495,6 +5495,7 @@ export function App(): React.JSX.Element {
       layout === "board"
         ? (id, tab) => {
             setQueueTabSession(tab === "queue" ? id : null);
+            if (tab === "queue") setBuiltInWindowFor(id);
             setSelectedId(id);
             setBoardOpen(true);
           }
@@ -6392,6 +6393,7 @@ export function App(): React.JSX.Element {
         // Only renameable sessions (a live terminal pane) open the editor.
         if (!sel || !canRenameSession(sel)) return;
         e.preventDefault();
+        setBuiltInWindowFor(selectedId);
         setRenamingId(selectedId);
         return;
       }
@@ -6415,7 +6417,6 @@ export function App(): React.JSX.Element {
         e.preventDefault();
         if (target.kind === "resident" && target.opens === "conversation") {
           if (target.sessionId !== keys.detailId) keys.openDetail(target.sessionId);
-          setBuiltInWindowFor(target.sessionId);
           requestComposerFocus(target.sessionId);
           return;
         }
@@ -8036,7 +8037,6 @@ export function App(): React.JSX.Element {
                     delete document.documentElement.dataset.mcTourReview;
                     setReviewSessionId(null);
                     focusSession(sessionId);
-                    setBuiltInWindowFor(sessionId);
                     requestComposerFocus(sessionId);
                   }}
                   files={files}

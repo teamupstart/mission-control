@@ -93,7 +93,7 @@ function followConversation(sessionId: string, listener: ConversationListener): 
     held.listeners.delete(own);
     if (held.listeners.size > 0 || followed.get(sessionId) !== held) return;
     followed.delete(sessionId);
-    void ready.then(() => call("stop-conversation", { session: sessionId })).catch(() => {});
+    void ready.then(() => call("stop-conversation", { session: sessionId })).catch(reportError);
   };
 }
 

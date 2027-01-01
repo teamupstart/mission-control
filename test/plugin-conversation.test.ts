@@ -187,6 +187,17 @@ test("a turn is in our own words, without Mission Control's own lines", () => {
   page.pages.close();
 });
 
+test("turns that share an id each get their own, and a fresh start counts again", () => {
+  const page = follower();
+  page.pages.follow("s1");
+  page.line().say(init([say("steer"), say("steer"), say("steer-2"), say("steer-4")]));
+  page.line().say({ type: "append", messages: [say("steer"), say("steer")], pos: 300 });
+  assert.deepEqual(page.ids(), ["steer", "steer-2", "steer-2-2", "steer-4", "steer-3", "steer-5"]);
+  page.line().say(init([say("steer"), say("steer")]));
+  assert.deepEqual(page.ids(), ["steer", "steer-2"]);
+  page.pages.close();
+});
+
 test("a page whose listener fails at once still gets its way to stop, and gives its place back", async () => {
   const heard: string[] = [];
   const failures: unknown[] = [];
@@ -203,8 +214,9 @@ test("a page whose listener fails at once still gets its way to stop, and gives 
       port1.onmessage = ({ data }) => {
         if (data.type !== "call") return;
         heard.push(data.name);
-        port1.postMessage({ type: "reply", id: data.id, ok: true, value: null });
-        if (data.name === "stop-conversation") resolve();
+        const stopping = data.name === "stop-conversation";
+        port1.postMessage({ type: "reply", id: data.id, ...(stopping ? { ok: false, error: "no such call" } : { ok: true, value: null }) });
+        if (stopping) resolve();
       };
     });
     const connect = new Event("message");
@@ -218,6 +230,8 @@ test("a page whose listener fails at once still gets its way to stop, and gives 
     stop();
     await asked;
     assert.deepEqual(heard, ["follow-conversation", "stop-conversation"]);
+    for (let turn = 0; turn < 50 && failures.length < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal((failures[1] as Error | undefined)?.message, "no such call", "a stop that is refused is reported, not thrown");
   } finally {
     port1.close();
     for (const name of Object.keys(globals)) Reflect.deleteProperty(globalThis, name);

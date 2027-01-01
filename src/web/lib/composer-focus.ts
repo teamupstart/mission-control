@@ -26,10 +26,18 @@ export type ComposerFocusReport = (outcome: ComposerFocusOutcome) => void;
 
 const pending = new Map<string, { expires: number; report?: ComposerFocusReport }>();
 const listeners = new Map<string, Set<() => void>>();
+const anyListeners = new Set<(sessionId: string) => void>();
 
 export function requestComposerFocus(sessionId: string, now: number = Date.now(), report?: ComposerFocusReport): void {
   pending.set(sessionId, { expires: now + TTL_MS, ...(report && { report }) });
+  for (const listener of anyListeners) listener(sessionId);
   for (const listener of listeners.get(sessionId) ?? []) listener();
+}
+
+/** Hear of every request, whichever session it is for. It is left for the view that takes it. */
+export function subscribeAnyComposerFocus(listener: (sessionId: string) => void): () => void {
+  anyListeners.add(listener);
+  return () => { anyListeners.delete(listener); };
 }
 
 /**

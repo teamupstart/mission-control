@@ -10,6 +10,7 @@ import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import type { ArchiveManager } from "../archives/manager.ts";
 import { taskOwner } from "./owners.ts";
 import { failureDetail } from "./case-discard.ts";
+import { hibernatedTaskOwningAny } from "../hibernation/worktree-guard.ts";
 import type { pinEmptyLeftover } from "./empty-leftover.ts";
 import type { WorktreeSweep } from "./automatic-cleanup.ts";
 import {
@@ -523,6 +524,7 @@ export class OrdinaryCleanup {
       const cleanup = this.operations.cleanupTaskCheckout;
       const taskId = issue.ownership.kind === "task" ? issue.ownership.taskId : undefined;
       const current = () => live() && !this.operations.cleanupPending(issue.path) &&
+        !hibernatedTaskOwningAny({ taskId: taskId ?? null, paths: [issue.path] }) &&
         !unresolvedCleanup(issue.path, requestId) && !this.archives?.hasUnfinishedCapture(issue.path, taskId) &&
         this.visible().get(issue.id)?.recovery.checkout?.revision === checkoutRevision;
       if (!cleanup || !checkoutRevision || issue.recovery.checkout?.revision !== checkoutRevision ||
@@ -600,6 +602,10 @@ export class OrdinaryCleanup {
     if (!pin || !owner) return blocked;
     const current = () => {
       if (!live() || this.operations.cleanupPending(issue.path)) return false;
+      if (hibernatedTaskOwningAny({
+        taskId: issue.ownership.kind === "task" ? issue.ownership.taskId : null,
+        paths: [issue.path],
+      })) return false;
       const fresh = this.sweep.cleanupTarget(target.id);
       return !!fresh && this.operations.cleanupRevision(fresh) === revision;
     };

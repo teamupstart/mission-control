@@ -47,8 +47,8 @@ function rig(t: TestContext, unavailable = false) {
     open: scope => service.open(scope), request: (windowId, reference) => frames.push({ windowId, reference }),
   });
   t.after(() => owner.dispose());
-  const send = (text: string, phase: FormCaptureUpdate["phase"] = "final", sequence = 1, id = "one") =>
-    owner.receive({ text, phase, sequence, id, capability: "activity", atUs: 100, onsetUs: 1, held: true,
+  const send = (text: string, phase: FormCaptureUpdate["phase"] = "final", sequence = 1, id = "one", wake?: FormCaptureUpdate["wake"]) =>
+    owner.receive({ text, phase, sequence, id, wake, capability: "activity", atUs: 100, onsetUs: 1, held: true,
       releaseVerified: phase === "final", speech: phase === "words" ? "speaking" : phase === "pause" ? "paused" : "ended", replacement: false });
   const take = () => {
     const frame = frames.at(-1)!;
@@ -291,6 +291,25 @@ test("a keyword-only final supersedes the suffix and buffers a new capture durin
   const apply = r.take();
   assert.equal(apply.instance, open.instance);
   assert.equal(apply.kind, "apply");
+});
+
+test("a wake word found after a pause takes the message back out of the form", async t => {
+  const r = rig(t);
+  r.send("Dispatch");
+  await setImmediate();
+  r.acknowledge(r.take());
+  assert.equal(r.send("Hous Bill check the logs", "pause", 1, "two", "none"), true);
+  const read = r.take();
+  assert.equal(read.kind, "read");
+  assert.equal(r.send("Steve, check the logs", "final", 2, "two", "heard"), false, "the message is left to ordinary routing");
+  assert.equal(r.owner.claimed("two"), false);
+  assert.equal(r.acknowledge(read), undefined);
+  const rollback = r.take();
+  assert.equal(rollback.kind, "rewind");
+  assert.ok(r.send("fix login", "final", 1, "three", "none"));
+  r.acknowledge(rollback);
+  await setImmediate();
+  assert.deepEqual(JSON.parse(r.calls[0]!).speech.map((entry: { text: string }) => entry.text), ["fix login"]);
 });
 
 test("private window exchange buffers one suffix and acknowledges the settled snapshot, never intent", async t => {

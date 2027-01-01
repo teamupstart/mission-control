@@ -182,7 +182,7 @@ import { SessionActionManager } from "./workflows/session-actions.ts";
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import { WorkflowManager } from "./workflows/manager.ts";
 import { LocalPlanPublication } from "./plans/publication.ts";
-import { V1WorkflowEngineAdapter, WorkflowEngineRouter } from "./workflow-engines/index.ts";
+import { createWorkflowLibraryStore, V1WorkflowEngineAdapter, WorkflowEngineRouter } from "./workflow-engines/index.ts";
 import { WorkflowsV2 } from "./workflows-v2/port.ts";
 import { connectCatalogEffects } from "./workflows/catalog-effects.ts";
 import { EnsembleManager } from "./ensembles/manager.ts";
@@ -680,7 +680,7 @@ const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
   unboundWrapup: (session) => workflowRouter.unboundWrapup(session),
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
-const personas = new PersonaManager(registry);
+const personas = new PersonaManager(registry, createWorkflowLibraryStore());
 const modelCatalogs = configureDaemonModelCatalogs(() => personas.refreshExecution());
 // Shares the Persona manager's store handle, so both catalogs and the workflow family are
 // read through one connection and one transaction boundary.
@@ -856,8 +856,11 @@ const workflows = new WorkflowManager(registry, personas.store, {
 const workflowsV1 = new V1WorkflowEngineAdapter(workflows);
 const workflowsV2 = new WorkflowsV2({
   registry, reviews, workflows: personas.store, schedule: reviewScheduler, inject: injectWorkflowPrompt,
+  // The same limit V1's Commands follow, so the two engines together run no more than you allow.
+  scheduleCommand: checkScheduler, commands: workflowCommands,
   canBindSession: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
-  pullRequests: workflowsV1.pullRequests,
+  afterWorkSkills,
+  followCi: () => getForemanConfig().trackCiFailures,
 });
 const workflowRouter = new WorkflowEngineRouter(workflowsV1, workflowsV2, registry);
 // Every Persona and Session Action write, through any surface, refreshes workflow summaries.
@@ -871,6 +874,7 @@ connectCatalogEffects(workflows, personas, sessionActions);
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflowRouter.facts(task.workflowId)?.acceptsEvidence)
 );
+tasks.registerSubmitWorkText((task) => task.workflowId ? workflowRouter.launchInstructions(task.workflowId, task.kind === "plan" && task.planPolicy?.storage === "local") : null);
 tasks.registerWorkflowNames((workflowId) => workflowRouter.facts(workflowId)?.name ?? null);
 tasks.registerWorkflowPromptOwnership((prompt) => workflowRouter.ownsLastPrompt(prompt));
 tasks.registerLocalPlanStore((target) => workflowRouter.localPlanStore(target));
@@ -1362,6 +1366,7 @@ const stopPipelines = startPipelineWatcher(registry);
 // they sit beside `upsertEnsemble` / `upsertWorkflow`), but it IS the Registry.
 const schedules = new ScheduleManager({
   tasks,
+  workflowExists: (workflowId) => workflowRouter.facts(workflowId) !== null,
   notifier: {
     upsert: (schedule) => registry.upsertSchedule(schedule),
     remove: (id) => registry.removeSchedule(id),

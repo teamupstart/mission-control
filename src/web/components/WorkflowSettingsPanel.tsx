@@ -11,9 +11,11 @@ import type { WorkflowSettingsPatch } from "@shared/protocol.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { TRUSTED_FOLDERS_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { TrustGrantSummary } from "./TrustPanel.tsx";
 import { TestEvidenceReadinessCard } from "./TestEvidenceReadinessCard.tsx";
+import { DefaultEngineCard } from "./DefaultEngineCard.tsx";
+import { EngineComparisonCard } from "./EngineComparisonCard.tsx";
 import {
   ConsoleCard,
   ConsoleLinkStrip,
@@ -345,6 +347,7 @@ export function WorkflowSettingsPanel({
   const repair = config?.retentionNeedsRepair === true;
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
   const trustedFolders = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
+  const workflowsV2 = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [edits, setRetention] = useState<Partial<RetentionDraft>>({});
@@ -598,6 +601,8 @@ export function WorkflowSettingsPanel({
             )}
           </ConsoleCard>
 
+          {workflowsV2 && <EngineComparisonCard />}
+
           <ConsoleCard title="Run retention" anchor="workflows/retention">
           {repair && <p className="settings-warn" role="alert">
             Cleanup is paused because saved retention limits are unreadable. Review all three limits and apply them to resume cleanup.
@@ -712,6 +717,10 @@ export function WorkflowSettingsPanel({
           <TestEvidenceReadinessCard aggregate={testEvidenceAudit} workflows={workflows} />
         </div>
         <div className="sc-controls">
+          {workflowsV2 && (
+            <DefaultEngineCard config={config} workflows={workflows} busy={busy} onSave={save} onConfirm={setConfirm} />
+          )}
+
           <ConsoleCard title="Judge passes" anchor="workflows/judge-passes">
             <Tooltip label="Keep earned judge passes across repair rounds. Turn off to review every judge again.">
               <label className="wf-judge-passes">

@@ -35,6 +35,7 @@ const { providerJsonSchema, renderJsonSchema, nullAsAbsent } = await import("../
 const { InspectorVerdictSchema, InspectorReplySchema } = await import(
   "../src/server/inspector/verdict.ts"
 );
+const { ReplyEvidence } = await import("../src/server/inspector/chunked-review.ts");
 const { BacklogReportSchema } = await import("../src/server/foreman/backlog-plan.ts");
 const { QueueVerdictSchema, IntentReviewVerdictSchema } = await import("../src/server/foreman/queue-verify.ts");
 const { IntentDraftSchema } = await import("../src/server/foreman/intent-draft.ts");
@@ -83,6 +84,7 @@ const SCHEMAS = [
   })),
   { identifier: "InspectorVerdictSchema", schema: InspectorVerdictSchema },
   { identifier: "InspectorReplySchema", schema: InspectorReplySchema },
+  { identifier: "ReplyEvidence", schema: ReplyEvidence },
   { identifier: "BacklogReportSchema", schema: BacklogReportSchema },
   { identifier: "QueueVerdictSchema", schema: QueueVerdictSchema },
   { identifier: "IntentReviewVerdictSchema", schema: IntentReviewVerdictSchema },

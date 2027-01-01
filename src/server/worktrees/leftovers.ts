@@ -3,6 +3,12 @@ import { lstat, open, opendir, readdir, realpath, rename, rmdir } from "node:fs/
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { ARCHIVE_LIMITS } from "@shared/archives.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
+import {
+  hibernatedCheckoutPaths,
+  hibernatedTaskOwningPath,
+  hibernatedWorktreeRefusal,
+  taskOwnedCheckoutPaths,
+} from "../hibernation/worktree-guard.ts";
 import type { Task } from "@shared/types.ts";
 import {
   leftoverCheckoutId,
@@ -601,8 +607,9 @@ export class WorktreeLeftovers {
   private ownedPaths(candidates: readonly string[]): Set<string> {
     const owned = new Set<string>();
     for (const task of this.deps.tasks()) {
-      for (const ref of taskRepoRefs(task)) if (ref.worktreePath) owned.add(canonicalWorktreePath(ref.worktreePath));
+      for (const path of taskOwnedCheckoutPaths(task)) owned.add(path);
     }
+    for (const path of hibernatedCheckoutPaths()) owned.add(path);
     for (const slot of this.deps.slots()) owned.add(canonicalWorktreePath(slot.path));
     const spellings = [...new Set(candidates.flatMap((path) => [path, canonicalWorktreePath(path)]))];
     // The owner queries bind one SQL parameter per spelling: dead registrations across many
@@ -1113,11 +1120,15 @@ export class WorktreeLeftovers {
     const changed = `${path} changed after its preview`;
     // Durable owners are read again at every step that takes time or destroys: a task, check or
     // managed return may begin naming the path while its files are archived.
-    const owner = (): string | null => this.deps.unresolvedCleanup(path)
-      ? "a previous removal needs reconciliation"
-      : this.ownedPaths([path]).has(canonicalWorktreePath(path))
-      ? `${path} is now owned by a task, check or managed session`
-      : null;
+    const owner = (): string | null => {
+      const hibernated = hibernatedTaskOwningPath(path);
+      if (hibernated) return hibernatedWorktreeRefusal(hibernated);
+      if (this.deps.unresolvedCleanup(path)) return "a previous removal needs reconciliation";
+      if (this.ownedPaths([path]).has(canonicalWorktreePath(path))) {
+        return `${path} is now owned by a task, check or managed session`;
+      }
+      return null;
+    };
     if (owner()) throw new LeftoverRefusal(owner()!);
     const busy = await this.occupied(path);
     if (busy) throw new LeftoverRefusal(busy);
@@ -1252,6 +1263,10 @@ export class WorktreeLeftovers {
     if (!physicalTarget || physicalTarget !== targetPath || dirname(physicalTarget) !== physicalRoot) {
       return { ok: false, code: "fs-error", error: "target path resolves outside its worktree root" };
     }
+    const hibernated = hibernatedTaskOwningPath(targetPath);
+    if (hibernated) {
+      return { ok: false, code: "fs-error", error: hibernatedWorktreeRefusal(hibernated) };
+    }
     if (this.ownedPaths([targetPath]).has(canonicalWorktreePath(targetPath))) {
       return { ok: false, code: "fs-error", error: "folder is owned by a task, check, slot, or managed session" };
     }
@@ -1274,6 +1289,10 @@ export class WorktreeLeftovers {
 
   /** Re-verify ownership and occupancy immediately before a destructive mutation. */
   private async recheckDirectGuard(targetPath: string): Promise<{ code: "occupied" | "fs-error"; error: string } | null> {
+    const hibernated = hibernatedTaskOwningPath(targetPath);
+    if (hibernated) {
+      return { code: "fs-error", error: hibernatedWorktreeRefusal(hibernated) };
+    }
     if (this.ownedPaths([targetPath]).has(canonicalWorktreePath(targetPath))) {
       return { code: "fs-error", error: "folder is now owned by a task, check, slot, or managed session" };
     }

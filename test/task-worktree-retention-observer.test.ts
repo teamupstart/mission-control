@@ -126,6 +126,19 @@ test("running, dispatching and backlog tasks are never candidates", async () => 
   for (const task of live) assert.equal(getTaskWorktreeRetention(task.id), null);
 });
 
+test("closed hibernations skip retention after reload, including attached checkouts", async () => {
+  const tasks = (["done", "cancelled"] as const).map((status) => mkT({
+    id: `kept-${status}`, status, closedHibernation: { record: null }, extraRepos: [attached("/wt/b")],
+  }));
+  const { observer, state } = harness({ tasks });
+  state.tasks = tasks.map((task) => getTask(task.id)!);
+  assert.equal((await observer.runPass()).observed, 0);
+  state.now += 2 * RETENTION_WINDOW_MS;
+  assert.equal((await observer.runPass()).observed, 0);
+  assert.deepEqual(state.probes, []);
+  for (const task of tasks) assert.equal(getTaskWorktreeRetention(task.id), null);
+});
+
 test("a terminal task with no tree left is not a candidate, tree or home", async () => {
   assert.equal(isRetentionCandidate(mkT({ id: "x", worktreePath: null })), false);
   // A terminal HOME is a resource, but it is not a checkout - there is no Git state to observe,

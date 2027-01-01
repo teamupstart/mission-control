@@ -1,4 +1,6 @@
-import { resolveMaxDiffBytes, runInspectorReview, INSPECTOR_VERDICT_JSON_SCHEMA } from "./review-core.ts";
+import { DEFAULT_SERIAL_WINDOW } from "./serial-review.ts";
+import { agyReplyBytes, agyReviewBytes, chunkedReply, chunkedReview, INSPECTOR_REPLY_JSON_SCHEMA } from "./chunked-review.ts";
+import { prepareInspectorReview, resolveMaxDiffBytes, runInspectorReview, INSPECTOR_VERDICT_JSON_SCHEMA } from "./review-core.ts";
 import { INSPECTOR_DENY_PATHS } from "@shared/repository-policy.ts";
 import { codeRabbitEnabled } from "../shipping/config.ts";
 import { observeCodeRabbit } from "./code-rabbit.ts";
@@ -22,9 +24,9 @@ import {
   upsertInspectorComment,
 } from "../db.ts";
 import { AgyEmptyResponseError } from "../llm/gemini-agy.ts";
+import { providerFailureKind } from "../llm/provider-failure.ts";
 import { createLimiter, runStructured, parseModelReply } from "../llm/structured.ts";
 import { llmRunner } from "../llm/index.ts";
-import { providerJsonSchema } from "../llm/json-schema.ts";
 import type { LlmSpendContext, LlmSpendRole } from "@shared/llm-spend.ts";
 import type { WorkflowLocalReviewMatch } from "@shared/workflow.ts";
 import { unref } from "../util/timers.ts";
@@ -42,11 +44,11 @@ import type {
 } from "@shared/types.ts";
 import type { PipelineRun } from "@shared/pipeline.ts";
 import type { InspectorConfig } from "@shared/protocol.ts";
-import { getInspectorConfig, inspectorCheckout, liveInspectorExecution } from "./config.ts";
+import { getInspectorConfig, inspectorCheckout, inspectorRunner, liveInspectorExecution } from "./config.ts";
 import { inspectorRecoveryConsent, inspectorReviewBudget, inspectorReviewLimitError } from "./review-allowance.ts";
 import { readBrief } from "./brief.ts";
 import { changedPaths, commentableLines } from "./diff-lines.ts";
-import { buildReplyPrompt, promptedOpenRows } from "./prompt.ts";
+import { buildReviewPrompt, buildReplyPrompt, promptedOpenRows } from "./prompt.ts";
 import {
   CLEAN_REVIEW_FINGERPRINT,
   formatMarker,
@@ -54,7 +56,7 @@ import {
   parseMarker,
   reviewHeader,
 } from "./marker.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets, scrubSecrets } from "../util/scrub-secrets.ts";
 import { configuredGitHubRepositories } from "../github/repository.ts";
 import { maybeMerge, type WorkflowGateReader } from "../shipping/merge.ts";
 import { reviewBaseChanged } from "@shared/shipping.ts";
@@ -97,8 +99,6 @@ import type {
 } from "./github.ts";
 import { transientRetryAt, type GitHubTransient } from "../github/quota.ts";
 import { noteAchievementSignal } from "../achievements/signals.ts";
-
-const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
 
 // The Inspector's tick: review the pull requests we opened, answer follow-ups in our own
 // threads, and close our own threads once a push has fixed what they were about.
@@ -268,7 +268,6 @@ async function inspectorCall(
     timeoutMs,
     role,
     spendContext,
-    ...(schema ? { schema } : {}),
     // Invite repository reads only for runners that can enforce the exact deny list.
     ...(runner.sandbox
       ? { grant: { tools: REVIEW_TOOLS.split(","), cwd, denyPaths: DENY_PATHS } }
@@ -280,12 +279,15 @@ async function inspectorCall(
   let failureKind: "persistent" | "empty-response" = "persistent";
   return {
     repositoryReads: !!options.grant,
+    runnerId: execution.runner.id,
     get failureKind() { return failureKind; },
-    async run(prompt: string): Promise<string> {
+    async run(prompt: string, deadline?: number, responseSchema = schema): Promise<string> {
       let firstEmpty: AgyEmptyResponseError | undefined;
       for (;;) {
         try {
-          const text = await runner.run(prompt, options);
+          const remaining = deadline === undefined ? timeoutMs : deadline - Date.now();
+          if (remaining <= 0) throw new Error("Inspector review time budget exhausted");
+          const text = await runner.run(prompt, { ...options, schema: responseSchema, timeoutMs: remaining });
           if (firstEmpty) console.info(`[inspector] ${role} recovered on fresh session: ${firstEmpty.message}`);
           return text;
         } catch (error) {
@@ -375,7 +377,7 @@ function emptyResponse(pr: FailureState): boolean {
  */
 export function pushEndsTheWait(pr: FailureState): boolean {
   if (pr.lastFailKind === "transient") return false;
-  if (pr.lastFailKind === "push-fixable" || emptyResponse(pr)) return true;
+  if (pr.lastFailKind === "push-fixable" || pr.lastFailKind === "too-large" || emptyResponse(pr)) return true;
   return pr.failCount < PUSH_UNPARK_MAX_FAILURES;
 }
 
@@ -491,13 +493,13 @@ function noteFailure(
   // review resets it before a pending resolution or clean publication fails.
   const kind = typeof failure === "string" ? failure : "transient";
   const failCount = (getInspectorPr(pr.key)?.failCount ?? pr.failCount) + (kind === "transient" ? 0 : 1);
-  const nextAttemptAt = typeof failure !== "string"
+  const nextAttemptAt = failure === "too-large" ? null : typeof failure !== "string"
     ? Math.min(now + 90_000, transientRetryAt(failure, now))
     : failure === "push-fixable" ? now + BACKOFF_CEILING_MS
     : failure === "empty-response" ? now + Math.min(backoffMs(failCount), 15 * 60_000)
     : now + backoffMs(failCount);
-  reason = scrubSecrets(reason.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim().slice(0, 500);
-  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${new Date(nextAttemptAt).toISOString()} ${reason}`);
+  reason = scrubSecrets(reason).replace(/\s+/g, " ").trim().slice(0, 500);
+  console.error(`[inspector] ${pr.key} failCount=${failCount} nextAttemptAt=${nextAttemptAt === null ? "blocked" : new Date(nextAttemptAt).toISOString()} ${reason}`);
   updateInspectorPr(
     pr.key,
     { lastError: reason, failCount, lastFailKind: kind, nextAttemptAt },
@@ -694,9 +696,9 @@ function threadsAwaitingUs(
  * returns before either consumer runs and must keep fetching ZERO diffs.
  *
  * The memo shares the raw result, FAILURES INCLUDED. The two consumers disagree about
- * what a failed fetch means and each is right: a reply is answering a person, so it
- * degrades to an empty diff rather than leaving them unanswered, while a review with no
- * diff has nothing to judge, so it books the failure - `tooLarge` into the push-fixable
+ * what a failed fetch means. Gemini needs a complete diff for both steps. Other
+ * runners can still answer a thread with an empty diff while a review books
+ * the failure - `tooLarge` into the push-fixable
  * park, everything else onto the ordinary ladder. Only the fetch is shared; the
  * interpretation stays at each call site.
  */
@@ -725,6 +727,22 @@ function prObservationPatch(s: PrSnapshot, now: number) {
   };
 }
 
+/** A read of an existing publication must honor the same intervening observations as adoption. */
+export function publicationObservationConflict(adopted: InspectorPr, snapshot: PrSnapshot, observationStartedAt: number,
+  lineage: LineageSource | null): string | null {
+  if (adopted.state !== "open") return "Inspector has retired this PR. Recheck its open state.";
+  if (adopted.observedAt != null && adopted.observedAt >= observationStartedAt
+    && (adopted.observedHeadSha !== snapshot.headSha || adopted.observedState !== snapshot.state
+      || adopted.observedHeadRepository?.toLowerCase() !== snapshot.headRepository?.toLowerCase()
+      || adopted.headRefName !== snapshot.headRefName || adopted.baseRefName !== snapshot.baseRefName)) {
+    return "Inspector observed a different PR state, head or base during verification. Retry the read.";
+  }
+  if (adopted.stack && (adopted.stack.taskId !== lineage?.task?.id || adopted.stack.episode !== lineage?.episodeId)) {
+    return "The stacked PR belongs to another task or work episode. Check the workflow binding.";
+  }
+  return null;
+}
+
 /** Persist an already verified workflow target and its GitHub observation together. */
 export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: PrSnapshot, observationStartedAt: number,
   lineage: LineageSource | null): boolean {
@@ -735,21 +753,14 @@ export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: P
   try {
     return inTransaction(() => {
       let adopted = getInspectorPrForTarget(repository, target.number);
-      if (adopted && adopted.state !== "open") return false;
-      // A sweep can record a different publication while workflow verification awaits Git.
-      // Leave the newer observation intact even when it confirms the same publication.
+      // Preserve newer observations even when they confirm the same publication.
       const newerObservation = adopted?.observedAt != null && adopted.observedAt >= observationStartedAt;
-      if (adopted && newerObservation && (adopted.observedHeadSha !== snapshot.headSha || adopted.observedState !== snapshot.state
-        || adopted.observedHeadRepository?.toLowerCase() !== snapshot.headRepository?.toLowerCase()
-        || adopted.headRefName !== snapshot.headRefName || adopted.baseRefName !== snapshot.baseRefName)) return false;
       if (!adopted) {
         if (!adoptPr(url, ctx, "workflow", now)) return false;
         adopted = getInspectorPrForTarget(repository, target.number);
         if (!adopted) throw new Error("Verified pull request adoption is ambiguous in the Inspector ledger.");
       }
-      if (adopted.stack && (adopted.stack.taskId !== lineage?.task?.id || adopted.stack.episode !== lineage?.episodeId)) {
-        return false;
-      }
+      if (publicationObservationConflict(adopted, snapshot, observationStartedAt, lineage)) return false;
       if (lineage && !adopted.stack && !adoptStackLineage(adopted.key, lineage, now)) {
         throw new Error("Could not record lineage for the verified stacked pull request.");
       }
@@ -838,7 +849,7 @@ async function processPr(
   const tick: TickState = { failed: false };
   const sweepRealStart = Date.now();
   const clock = (): number => now + Math.max(0, Date.now() - sweepRealStart);
-  const backedOff = pr.nextAttemptAt !== null && now < pr.nextAttemptAt;
+  const backedOff = pr.lastFailKind === "too-large" || (pr.nextAttemptAt !== null && now < pr.nextAttemptAt);
 
   if (backedOff && pr.lastFailKind === "transient") return false;
   const dir = inspectorCheckout(pr);
@@ -936,13 +947,18 @@ async function processPr(
   // whose worktree was reaped climbs to a long wait with it still null, and crediting
   // that as a push would drop the whole penalty the moment the directory reappears. We
   // record the head so the next tick can compare, and leave the wait in force.
+  // Preserve a serial retry earned before the PR preference column existed.
+  if ((pr.emptyReviewCount ?? 0) >= 3 && (pr.emptyReviewBytes ?? 0) > DEFAULT_SERIAL_WINDOW) {
+    rememberSerial(pr, now);
+  }
   const pushed = pr.lastAttemptSha !== null && !!s.headSha && s.headSha !== pr.lastAttemptSha;
   const unpark = pushed && pushEndsTheWait(pr);
   if (s.headSha && s.headSha !== pr.lastAttemptSha) {
     updateInspectorPr(pr.key, {
       lastAttemptSha: s.headSha,
+      emptyReviewBytes: null, emptyReviewCount: 0,
       ...(unpark ? { nextAttemptAt: null } : {}),
-      ...(unpark && emptyResponse(pr) ? { lastError: null, lastFailKind: null, failCount: 0 } : {}),
+      ...(unpark && (emptyResponse(pr) || pr.lastFailKind === "too-large") ? { lastError: null, lastFailKind: null, failCount: 0 } : {}),
     }, now);
   }
   if (!unpark && backedOff) return false;
@@ -1051,9 +1067,10 @@ async function processPr(
         const diff = await readDiff();
         const replied = await answerFollowUp(
           cfg, pr, dir, { ...w, row: rows.get(w.row.fingerprint) ?? w.row }, rows,
-          diff.value?.diff ?? "", diff.value?.truncated ?? false,
+          diff, snapshot,
           post, login, now, fetchStartedAt, clock, tick, resolvedThreadIds,
         );
+        if (replied === "stale") return key;
         if (replied) acted = true;
         if (!tick.failed) return null;
         // A reply that posted is complete. Only the resolution needs another turn.
@@ -1258,6 +1275,33 @@ function recordLocalReview(
   return true;
 }
 
+// Keep the head-local failure count independent of the PR's learned routing.
+// Mutate the sweep snapshot too: another thread or the review may run this tick.
+function rememberSerial(pr: InspectorPr, now: number) {
+  if (pr.geminiSerial) return;
+  updateInspectorPr(pr.key, { geminiSerial: true }, now);
+  pr.geminiSerial = true;
+}
+
+function serialFailure(pr: InspectorPr, step: "review" | "reply", tick: TickState, error: unknown) {
+  const kind = providerFailureKind(error);
+  const reason = kind === "authentication" ? "Gemini account access refused"
+    : kind === "token_exhausted" ? "Gemini quota or token limit reached"
+    : kind === "turn_limit" ? "Gemini turn limit reached"
+    : error instanceof Error && /timed out|time budget exhausted/i.test(error.message) ? "request timed out"
+    : "runner or connection failure";
+  return noteFailure(pr, `Inspector serial ${step} interrupted: ${reason}.`, tick);
+}
+
+function blockTooLarge(pr: InspectorPr, step: "review" | "reply", tick: TickState) {
+  const detail = step === "reply"
+    ? "Inspector could not complete a reply from the entire diff. The question remains unanswered. Resolve outstanding findings before waiving."
+    : "A complete review was not possible.";
+  return noteFailure(pr,
+    `This change is too large for the Inspector. ${detail} Push a smaller change or confirm a waiver for this head in Runs.`,
+    tick, "too-large");
+}
+
 async function answerFollowUp(
   cfg: InspectorConfig,
   pr: InspectorPr,
@@ -1265,8 +1309,8 @@ async function answerFollowUp(
   w: ReturnType<typeof threadsAwaitingUs>[number],
   /** This tick's ledger. Mutated in place when the reply drops its own finding. */
   rows: Map<string, InspectorComment>,
-  diff: string,
-  diffTruncated: boolean,
+  diffRes: Awaited<ReturnType<TickDiff>>,
+  snapshot: PrSnapshot,
   post: boolean,
   login: string,
   now: number,
@@ -1274,26 +1318,36 @@ async function answerFollowUp(
   clock: () => number,
   tick: TickState,
   resolvedThreadIds: Set<string>,
-): Promise<boolean> {
+): Promise<boolean | "stale"> {
   // A reply we cannot actually send must not be drafted, spent or stamped. Comments
   // have `drafted` for exactly this and replies have no equivalent: burning a
   // `REPLY_TIMEOUT_MS` model run and then marking the question answered means switching
   // back to live never answers it, and six such rounds retire the thread outright.
   if (!post || w.newest.databaseId === null) return false;
 
+  if (inspectorRunner(cfg).id === "gemini") {
+    if (diffRes.tooLarge || diffRes.value?.truncated) {
+      console.info(`[inspector] ${pr.key} incomplete diff for Gemini reply promptBytes=0 chunks=0`);
+      return blockTooLarge(pr, "reply", tick);
+    }
+    if (!diffRes.ok || !diffRes.value) {
+      return noteFailure(pr, diffRes.error ?? "could not read the diff for a reply", tick, diffRes.transient);
+    }
+  }
   const brief = readBrief(pr.repoRoot);
   const first = w.thread.comments[0]!;
-  const prompt = buildReplyPrompt({
+  const input = {
     brief,
-    original: { path: w.row.path, title: w.row.title, body: first.body },
+    original: { path: w.row.path, line: w.row.line, title: w.row.title, body: first.body },
     thread: w.thread.comments.map((c) => ({
       author: c.author,
       ours: isOurs(c, login),
       body: c.body,
     })),
-    diff,
-    diffTruncated,
-  });
+    diff: diffRes.value?.diff ?? "",
+    diffTruncated: diffRes.value?.truncated ?? false,
+  };
+  const prompt = buildReplyPrompt(input);
 
   const run = await inspectorCall(
     cfg,
@@ -1303,23 +1357,42 @@ async function answerFollowUp(
     prSpendContext(pr),
     INSPECTOR_REPLY_JSON_SCHEMA,
   );
-  const result = await runStructured<typeof InspectorReplySchema>(
-    run.run,
-    prompt,
-    (raw) => parseModelReply(raw, InspectorReplySchema),
-    "The inspector",
-    undefined,
-    { deferOnDrain: true },
-  ).catch((error: unknown) => {
-    if (error instanceof LiveRunDraining) return null;
+  const promptBytes = agyReplyBytes(prompt);
+  const large = run.runnerId === "gemini" && promptBytes > DEFAULT_SERIAL_WINDOW;
+  let answer: InspectorReply | null = null;
+  let serial = large && !!pr.geminiSerial;
+  try {
+    if (!serial) {
+      if (large) console.info(`[inspector] ${pr.key} whole Gemini reply promptBytes=${promptBytes} chunks=1`);
+      const result = await runStructured<typeof InspectorReplySchema>(
+        run.run, prompt, raw => parseModelReply(raw, InspectorReplySchema),
+        "The inspector", undefined, { deferOnDrain: true, maxAttempts: large ? 1 : 2 },
+      );
+      if (result.kind === "ok") {
+        answer = result.value;
+        serial = large && !answer.reply.trim();
+      } else {
+        serial = large && (run.failureKind === "empty-response" || result.cause === "parse");
+        if (!serial) return noteFailure(pr, `reply failed: ${result.reason}`, tick, run.failureKind);
+      }
+    }
+    if (serial) {
+      rememberSerial(pr, clock());
+      answer = await chunkedReply(input, run.run, pr.key, promptBytes, REPLY_TIMEOUT_MS);
+      if (!answer?.reply.trim()) return blockTooLarge(pr, "reply", tick);
+      const fresh = await fetchPrRefs(dir, pr.owner, pr.repo, pr.number);
+      if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the reply's current head and base", tick, fresh.transient);
+      if (fresh.value.state !== "OPEN" || fresh.value.headSha !== snapshot.headSha ||
+          fresh.value.baseSha !== snapshot.baseSha || fresh.value.baseRefName !== snapshot.baseRefName) return "stale";
+    }
+  } catch (error) {
+    if (error instanceof LiveRunDraining) return false;
+    if (serial) return serialFailure(pr, "reply", tick, error);
     throw error;
-  });
-  if (!result) return false;
-  if (result.kind !== "ok") return noteFailure(pr, `reply failed: ${result.reason}`, tick, run.failureKind);
-  const answer = result.value as InspectorReply;
-
-  const reply = scrubSecrets(answer.reply.trim());
-  if (!reply) return false;
+  }
+  if (!answer) return false;
+  const reply = scrubCodeSecrets(answer.reply.trim());
+  if (!reply) return serial ? blockTooLarge(pr, "reply", tick) : false;
   if (inspectorPosture(getInspectorConfig(), pr.cwd, pr.repoRoot) !== "live") return false;
 
   // Same marker fingerprint as the thread it belongs to, so a reply of ours is
@@ -1445,6 +1518,10 @@ async function reviewRound(
   reconcilePosting(rows, threads, now);
 
   const diffRes = await readDiff();
+  if ((diffRes.tooLarge || diffRes.value?.truncated) && inspectorRunner(cfg).id === "gemini") {
+    console.info(`[inspector] ${pr.key} incomplete diff for Gemini review promptBytes=0 chunks=0`);
+    return blockTooLarge(pr, "review", tick);
+  }
   if (!diffRes.ok || !diffRes.value) {
     // A diff too large to buffer is not a transient failure - the same request returns
     // the same bytes forever - so it goes straight to the backoff ceiling instead of
@@ -1496,28 +1573,50 @@ async function reviewRound(
     if (error instanceof LiveRunDraining) return false;
     return noteFailure(pr, `The inspector failed: ${String(error)}`, tick);
   }
-  const result = await runInspectorReview({
+  const input = prepareInspectorReview({
     repoRoot: pr.repoRoot, prTitle: s.title, prBody: s.body,
     diff, diffTruncated: truncated, changedPaths: paths, open, round: pr.round + 1,
-  }, call.run, call.repositoryReads).catch((error: unknown) => {
-    if (error instanceof LiveRunDraining) return null;
-    throw error;
   });
-  if (!result) return false;
-  if (result.kind !== "ok") {
-    // A transient failure must NEVER advance the head sha: doing so would record this
-    // push as reviewed and the PR would never be looked at again.
-    return noteFailure(pr, result.reason, tick, call.failureKind);
+  const prompt = buildReviewPrompt(input, call.repositoryReads);
+  const promptBytes = agyReviewBytes(prompt);
+  const previous = call.runnerId === "gemini" && pr.lastAttemptSha === s.headSha && pr.emptyReviewBytes === promptBytes
+    ? pr.emptyReviewCount ?? 0 : 0;
+  let verdict: InspectorVerdict | null = null;
+  const large = call.runnerId === "gemini" && promptBytes > DEFAULT_SERIAL_WINDOW;
+  let serial = previous >= 3 || (large && !!pr.geminiSerial);
+  try {
+    if (!serial) {
+      if (large) console.info(`[inspector] ${pr.key} whole Gemini review promptBytes=${promptBytes} chunks=1`);
+      const result = await runInspectorReview(prompt, call.run, large ? 1 : 2);
+      if (result.kind === "ok") verdict = result.value;
+      const count = call.failureKind === "empty-response" ? previous + 1 : 0;
+      if (count || pr.emptyReviewCount) {
+        updateInspectorPr(pr.key, { emptyReviewBytes: count ? promptBytes : null, emptyReviewCount: count }, clock());
+      }
+      if (result.kind !== "ok" && count < 3 && !(large && result.cause === "parse")) {
+        return noteFailure(pr, result.reason, tick, call.failureKind);
+      }
+    }
+    if (!verdict) {
+      serial = true;
+      if (large) rememberSerial(pr, clock());
+      verdict = await chunkedReview(input, call.run, pr.key, promptBytes, TIMEOUT_MS);
+      if (!verdict) return blockTooLarge(pr, "review", tick);
+    }
+  } catch (error) {
+    if (error instanceof LiveRunDraining) return false;
+    if (serial) return serialFailure(pr, "review", tick, error);
+    throw error;
   }
 
-  // A recovery slot is for current content. A push, retarget, or closure during the
-  // model call leaves the slot unspent and the next sweep observes the new state.
-  if (recovering) {
+  // A push, retarget or closure during a serial or allowance recovery review
+  // leaves the slot unspent. Only apply findings to the original comparison.
+  if (recovering || serial) {
     const fresh = await fetchPrRefs(dir, pr.owner, pr.repo, pr.number);
     if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the recovery review's current head and base", tick, fresh.transient);
     if (fresh.value.state !== "OPEN" || fresh.value.headSha !== s.headSha ||
       fresh.value.baseSha !== s.baseSha || fresh.value.baseRefName !== s.baseRefName ||
-      !inspectorRecoveryConsent(pr)) return false;
+      (recovering && !inspectorRecoveryConsent(pr))) return false;
   }
 
   const round = pr.round + 1;
@@ -1527,7 +1626,7 @@ async function reviewRound(
     prompted: new Set(promptedOpenRows(open).map((c) => c.fingerprint)),
     maxComments: cfg.maxCommentsPerRound,
     round,
-    verdict: result.value as InspectorVerdict,
+    verdict,
     lines: commentableLines(diff),
     existing: rows,
     threads,
@@ -1668,6 +1767,7 @@ async function reviewRound(
       reviewedBaseSha: s.baseSha || null,
       reviewPosture: inspectorPosture(cfg, pr.cwd, pr.repoRoot),
       round,
+      emptyReviewBytes: null, emptyReviewCount: 0,
       reviewComplete: plan.droppedOffDiff === 0 && plan.droppedOverCap === 0,
       cleanReviewHeadSha: null,
       lastReviewedAt: now,

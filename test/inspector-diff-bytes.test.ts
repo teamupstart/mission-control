@@ -32,6 +32,7 @@ process.env.MISSION_GH_BIN = join(binDir, "gh");
 // The fake serves the payload file verbatim as bytes, so the test and the subprocess
 // cannot drift about what the diff "is".
 const ghPath = join(binDir, "gh");
+process.env.MISSION_GH_BIN = ghPath;
 writeFileSync(
   ghPath,
   `#!/usr/bin/env node

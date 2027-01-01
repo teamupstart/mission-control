@@ -8,17 +8,16 @@ import {
 // sets its line to null. The daemon and the pickers both read this file.
 
 export const V2_DOORS = {
-  publishCommand: "V2 workflows can't run Commands yet. Remove the Command, or use a V1 workflow.",
-  publishStep: "V2 workflows can't run Session Actions yet. Remove the step, or use a V1 workflow.",
-  taskLaunch: "A task can't be given a V2 workflow yet. Bind it to the running session instead, or choose a V1 workflow.",
-  localPlan: "Local plans can't use a V2 workflow yet. Choose a V1 workflow.",
-  ensemble: "Ensembles can't use a V2 workflow yet. Choose a V1 workflow.",
-  /** Read as "answer like a session without a workflow" while closed. Nothing is refused. */
-  pullRequestWriting: "V2 doesn't write pull request text yet.",
-  move: "A session with a V2 workflow can't continue in a terminal yet. Unbind the workflow first.",
-  sleep: "A session with a V2 workflow can't be put to sleep yet.",
-  claudeCodeDispatch: "V2 workflows can't be used from Claude Code or mctl yet.",
-  dashboardLists: "V2 workflows aren't listed in the dashboard yet.",
+  publishCommand: null,
+  publishStep: null,
+  taskLaunch: null,
+  localPlan: null,
+  ensemble: null,
+  pullRequestWriting: null,
+  move: null,
+  sleep: null,
+  claudeCodeDispatch: null,
+  dashboardLists: null,
 } as const satisfies Record<string, string | null>;
 
 export type V2Door = keyof typeof V2_DOORS;
@@ -41,4 +40,14 @@ export function v2DraftDiagnostics(draft: WorkflowDraftGraph): WorkflowDiagnosti
 /** Whether the dashboard's lists show this workflow. */
 export function workflowListed(workflow: { engine?: WorkflowEngine | null }): boolean {
   return workflowEngineOf(workflow) !== "v2" || v2DoorClosed("dashboardLists") === null;
+}
+
+/**
+ * Whether a list offers this workflow. The V2 built-ins are there only while the `workflows-v2` flag
+ * is on, or where one is already chosen. A V2 workflow of your own is always in the lists.
+ */
+export function workflowOffered(
+  workflow: { id: string; engine?: WorkflowEngine | null; builtin?: boolean }, v2On: boolean, chosen: readonly (string | null | undefined)[] = [],
+): boolean {
+  return v2On || workflowEngineOf(workflow) !== "v2" || workflow.builtin !== true || chosen.includes(workflow.id);
 }

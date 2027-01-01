@@ -60,6 +60,9 @@ test("a hint fills in the agent's name, and adds the open-card form only while t
   assert.equal(spokenHintText(inboxAction("answer"), { name: "Sage", isReferenceName: true }, true), '"Sage", ... or "reply, ..."');
   assert.equal(spokenHintText(inboxAction("answer"), '"Sage"', true), '""Sage", ..." or "reply, ..."');
   assert.equal(spokenHintText(inboxAction("answer"), "Steve"), '"Steve, ..."');
+  // Only the form that names the agent takes the wake word: "reply" goes to the open card without it.
+  assert.equal(spokenHintText(inboxAction("answer"), "Steve", true, "Houston"), '"Houston, Steve, ..." or "reply, ..."');
+  assert.equal(spokenHintText(inboxAction("answer"), { name: "Sage", isReferenceName: true }, false, "Houston"), 'Houston, "Sage", ...');
   assert.equal(spokenHintText(inboxAction("answer"), "Steve", true), '"Steve, ..." or "reply, ..."');
   assert.equal(spokenHintText(inboxAction("answer-option"), "Steve", true), '"Steve, option B"');
   assert.equal(spokenHintText({ id: "x", label: "X", spoken: null, clickOnly: "navigation" }, "Steve"), null);

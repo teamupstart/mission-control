@@ -195,11 +195,11 @@ test("a mixed fleet holds the invariant with every population at once", () => {
   assert.deepEqual(
     result.items.map((i) => i.id),
     [
-      "ensemble-decision:run-decide",
       "reviews:s-ask",
       // "Menu" sorts before "run-1 candidate 2" - the dialogs order by name, then id.
       "dialog:s-menu",
       "dialog:s-member",
+      "ensemble-decision:run-decide",
       "blocked:s-hook",
     ],
     "sections never interleave, and the settling sessions contribute nothing",

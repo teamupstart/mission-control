@@ -63,6 +63,7 @@ import {
   GEMINI_INTEGRATION_FLAG_ID,
   REPOSITORY_CLONE_FLAG_ID,
   TRUSTED_FOLDERS_FLAG_ID,
+  WORKFLOWS_V2_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
@@ -76,6 +77,7 @@ import { withAttachments } from "@shared/attachments.ts";
 import { kindAfterWork } from "@shared/after-work.ts";
 import {
   BACKLOG_TASK_KINDS,
+  BUILTIN_WORKFLOW_DEFAULTS,
   SCHEDULE_TASK_KINDS,
   DISPATCH_TASK_KINDS,
   MAX_LABELS,
@@ -83,6 +85,7 @@ import {
   TASK_KIND_INFO,
   TASK_KIND_BEHAVIOR,
   TASK_PRIORITIES,
+  followedDefaults,
   hasReviewableDiff,
   isGrillFirstTaskKind,
   taskAllowsBacklog,
@@ -205,12 +208,16 @@ import {
   type GuidedPass,
   type GuidedStepId,
 } from "../lib/guided-dispatch-steps.ts";
-import type {
-  PersonaView,
-  WorkflowConfig,
-  WorkflowLaunchFix,
-  WorkflowSummary,
+import {
+  workflowEngineOf,
+  type PersonaView,
+  type WorkflowConfig,
+  type WorkflowEngine,
+  type WorkflowLaunchFix,
+  type WorkflowSummary,
 } from "@shared/workflow.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { pickableWorkflows, workflowNeedsForeman, workflowOptionLabel } from "../workflows/pickable.ts";
 import { workflowRequest } from "../workflows/workflowApi.ts";
 import {
   EnsembleDispatch,
@@ -700,6 +707,7 @@ const KIND_FIELD_TIP =
   "What this task is asked to produce - a kind with no diff also clears the after-work Workflow";
 const AFTER_WORK_FIELD_TIP =
   "Run a published Workflow when Foreman confirms this agent's work is complete";
+const V2_AFTER_WORK_TIP = "Have this Workflow review the work when the agent submits it";
 
 /**
  * What a harness would launch with, as one line - the model and effort the pass deliberately
@@ -2048,23 +2056,38 @@ function DispatchModal({
     // the checkout.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSubmit, draft.repoRoot]);
-  const publishedWorkflows = useMemo(
-    () =>
-      workflowSummaries.filter(
-        (workflow) => workflow.archivedAt === null && workflow.currentVersionId !== null,
-      ),
-    [workflowSummaries],
-  );
+  // A plan that follows a default keeps the engine it was filed under when its storage changes, as the
+  // daemon does. So that engine's default is the one to name, also after Settings moved to the other one.
+  const engineOf = (workflowId: string | null | undefined): WorkflowEngine | null => {
+    const workflow = workflowSummaries.find(({ id }) => id === workflowId);
+    return workflow ? workflowEngineOf(workflow) : null;
+  };
+  const savedPlanDefaults = editing?.kind === "plan"
+    ? followedDefaults(
+      editing.workflowId, engineOf(editing.workflowId), "plan", workflowConfig?.kindWorkflowDefaults ?? {},
+      workflowConfig?.builtinDefaults ?? BUILTIN_WORKFLOW_DEFAULTS.v1, editing.planPolicy?.storage ?? "repository",
+    )
+    : undefined;
   // Null while the config is out, as it always was: the rows are not known yet, and arming a
   // built-in the operator may have replaced would gate the launch on Foreman for nothing.
   const defaultWorkflowId = workflowConfig
     ? kindAfterWork(
       draft.kind,
       workflowConfig.kindWorkflowDefaults,
+      (draft.kind === "plan" ? savedPlanDefaults : undefined) ?? workflowConfig.builtinDefaults,
       draft.planStorage ?? planStorage ?? "repository",
     )
     : null;
   const selectedWorkflowId = draft.workflowId === undefined ? defaultWorkflowId : draft.workflowId;
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
+  const publishedWorkflows = useMemo(
+    () => pickableWorkflows(workflowSummaries, {
+      pick: draft.kind === "plan" && (draft.planStorage ?? planStorage) === "local" ? "local_plan" : "task",
+      v2On: workflowsV2On,
+      chosenId: draft.workflowId,
+    }),
+    [draft.kind, draft.planStorage, draft.workflowId, planStorage, workflowSummaries, workflowsV2On],
+  );
   const defaultWorkflow = workflowSummaries.find((workflow) => workflow.id === defaultWorkflowId) ?? null;
   const kindBehavior = TASK_KIND_BEHAVIOR[draft.kind];
   const usesHarness = kindBehavior.launch === "harness";
@@ -2102,8 +2125,9 @@ function DispatchModal({
       kind === draft.kind ||
       (availableTaskKinds.includes(kind) && kindAvailable(kind)),
   );
+  const needsForeman = workflowNeedsForeman(workflowSummaries, selectedWorkflowId);
   const selectedWorkflowBlocked = usesHarness && Boolean(
-    selectedWorkflowId
+    needsForeman
     && (!foremanEnabled || !capabilitiesFor(draft.agent).workQueue),
   );
   // Whether this harness can hold write access outside its cwd. Read through
@@ -2226,12 +2250,14 @@ function DispatchModal({
       return { workflowId: undefined };
     }
     const rows = workflowConfig?.kindWorkflowDefaults ?? {};
+    // The daemon's answer replaces this guess when it lands, like the rows.
+    const builtins = workflowConfig?.builtinDefaults ?? BUILTIN_WORKFLOW_DEFAULTS.v1;
     const storage = draft.planStorage ?? planStorage ?? "repository";
-    const target = kindAfterWork(kind, rows, storage);
+    const target = kindAfterWork(kind, rows, builtins, storage);
     if (
       !hasReviewableDiff(kind)
       && !hasReviewableDiff(draft.kind)
-      && target === kindAfterWork(draft.kind, rows, storage)
+      && target === kindAfterWork(draft.kind, rows, builtins, storage)
     ) {
       // The rows only agree as built-ins, so a guess still standing stays a guess.
       if (guess && guess.kind === draft.kind && guess.workflowId === draft.workflowId) {
@@ -2258,6 +2284,7 @@ function DispatchModal({
     const resolved = kindAfterWork(
       guess.kind,
       workflowConfig.kindWorkflowDefaults,
+      workflowConfig.builtinDefaults,
       draft.planStorage ?? planStorage ?? "repository",
     );
     if (resolved !== guess.workflowId) writeDraft({ workflowId: resolved });
@@ -2465,7 +2492,7 @@ function DispatchModal({
       update({ workflowId });
     };
     const defaultName = defaultWorkflow
-      ? `${defaultWorkflow.name} · v${defaultWorkflow.publishedVersion}`
+      ? workflowOptionLabel(defaultWorkflow)
       : workflowConfig === null
         ? "loading…"
         : defaultWorkflowId
@@ -2488,11 +2515,11 @@ function DispatchModal({
       commit: () => chosen(null),
     });
     for (const workflow of publishedWorkflows) {
-      const label = `${workflow.name} · v${workflow.publishedVersion}`;
+      const label = workflowOptionLabel(workflow);
       push({
         value: workflow.id,
         label,
-        short: workflow.name,
+        short: workflowDisplayName(workflow),
         hotkey: guidedMnemonic(workflow.name, taken),
         commit: () => chosen(workflow.id),
       });
@@ -3173,7 +3200,7 @@ function DispatchModal({
     if (!config) return editing || requireKnownDefault ? { resolved: false } : { resolved: true, workflowId: undefined };
     return {
       resolved: true,
-      workflowId: kindAfterWork(d.kind, config.kindWorkflowDefaults, d.planStorage ?? planStorage ?? "repository"),
+      workflowId: kindAfterWork(d.kind, config.kindWorkflowDefaults, config.builtinDefaults, d.planStorage ?? planStorage ?? "repository"),
     };
   }
 
@@ -4562,14 +4589,16 @@ function DispatchModal({
                       onChange={(event) => {
                         const storage = event.target.value === "__default" ? null : event.target.value as "repository" | "local";
                         const rows = workflowConfig?.kindWorkflowDefaults ?? {};
-                        const previousDefault = kindAfterWork("plan", rows, draft.planStorage ?? planStorage ?? "repository");
-                        const savedDefault = editing?.kind === "plan"
-                          && editing.workflowId === kindAfterWork("plan", rows, editing.planPolicy?.storage ?? "repository");
+                        const builtins = workflowConfig?.builtinDefaults ?? BUILTIN_WORKFLOW_DEFAULTS.v1;
+                        // A plan filed under the other engine's default sits on that one, and stays there.
+                        const followed = followedDefaults(draft.workflowId ?? null, engineOf(draft.workflowId), "plan", rows, builtins, draft.planStorage ?? planStorage ?? "repository");
+                        // Saving without a choice lands on this engine's default. A workflow of the other one,
+                        // picked in this form, needs its own local or repository version named.
+                        const unchosen = editing?.kind === "plan" ? savedPlanDefaults : builtins;
                         update({ planStorage: storage,
-                          // A None plan row makes an explicit null look like the default.
-                          ...(draft.workflowId !== null && draft.workflowId === previousDefault ? { workflowId: savedDefault || !editing || editing.kind !== "plan"
+                          ...(followed ? { workflowId: followed.localPlan === unchosen?.localPlan
                             ? undefined
-                            : kindAfterWork("plan", rows, storage ?? planStorage ?? "repository") } : {}) });
+                            : kindAfterWork("plan", rows, followed, storage ?? planStorage ?? "repository") } : {}) });
                       }}>
                       <option value="__default">Use global default - {planStorage === null ? "loading…" : planStorage === "local" ? "Local plan store" : "Repository"}</option>
                       <option value="local">Local plan store</option>
@@ -4606,7 +4635,7 @@ function DispatchModal({
           </span>
           <label className="dispatch-workflow-control">
             <span className="field-label">After work</span>
-            <Tooltip label={AFTER_WORK_FIELD_TIP}>
+            <Tooltip label={selectedWorkflowId && !needsForeman ? V2_AFTER_WORK_TIP : AFTER_WORK_FIELD_TIP}>
               <select
                 className="field-input"
                 disabled={!usesHarness || afterWorkLocked}
@@ -4640,7 +4669,7 @@ function DispatchModal({
                       ? "Dispatch default — loading…"
                       : defaultWorkflowId
                       ? defaultWorkflow
-                        ? `Dispatch default — ${defaultWorkflow.name} · v${defaultWorkflow.publishedVersion}`
+                        ? `Dispatch default — ${workflowOptionLabel(defaultWorkflow)}`
                         : "Dispatch default — unavailable workflow"
                       : "Dispatch default — none"}
                   </option>
@@ -4648,7 +4677,7 @@ function DispatchModal({
                 <option value="__none">None — finish without a Workflow</option>
                 {publishedWorkflows.map((workflow) => (
                   <option key={workflow.id} value={workflow.id}>
-                    {workflow.name} · v{workflow.publishedVersion}
+                    {workflowOptionLabel(workflow)}
                   </option>
                 ))}
                 {draft.workflowId
@@ -4663,7 +4692,7 @@ function DispatchModal({
           </label>
           <span className="dispatch-workflow-state">
             <Icon icon={ArrowRight} size="sm" />
-            {selectedWorkflowId ? "Foreman complete" : "No handoff"}
+            {needsForeman ? "Foreman complete" : selectedWorkflowId ? "Submits its work" : "No handoff"}
           </span>
           {/* The one question that says something the others do not have to: the row it
               opens on was moved by the answer before it, and a preselection nobody

@@ -41,6 +41,8 @@ export const factoryTranscript: TranscriptSpec = {
   metaSource: "transcript",
   locate: (session) => session.transcriptPath,
   passiveRead: () => ({ meta: null, activity: null }),
+  // Factory sessions are always driven, and the driver says how a turn ended.
+  turnEnd: null,
   messages: factoryMessages,
   retain: null,
   subagentLaunch: null,

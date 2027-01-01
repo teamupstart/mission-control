@@ -11,6 +11,7 @@ process.env.MISSION_HOME = home;
 
 const { closeDb } = await import("../src/server/db.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { REPEATED } = await import("../src/server/workflows-v2/instructions.ts");
 
 const fixture = createV2Fixture;
 after(async () => {
@@ -316,10 +317,15 @@ test("a restart loses nothing: the copy, the judge, the findings and the message
 
   // Between the first key and the answer: nobody knows whether it arrived.
   f.store.messages.update(f.store.messagesOf(f.run().id)[0]!.id, { state: "sending" });
+  const sending = f.store.messagesOf(f.run().id)[0]!;
+  f.store.messages.update(sending.id, { anchor: { ...sending.anchor, deliveredAt: Date.now() } as typeof sending.anchor });
   await f.restart();
-  assert.equal(f.store.messagesOf(f.run().id)[0]!.state, "unsure");
   await f.pass();
-  assert.equal(f.typed.length, 1, "an uncertain message isn't typed twice");
+  assert.equal(f.store.messages.get(sending.id)!.state, "unsure");
+  assert.equal(f.typed.length, 2, "nothing shows that it arrived, so it is sent once more");
+  assert.ok(f.typed[1]!.startsWith(f.typed[0]!) && f.typed[1]!.endsWith(REPEATED));
+  await f.pass(1_000);
+  assert.equal(f.typed.length, 2);
   await submitted(f);
   assert.equal(f.run().round, 2);
 });

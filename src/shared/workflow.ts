@@ -3,7 +3,7 @@ import type { OpeningChanges, PullRequestPublicationScope, PullRequestDraft, Pul
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
-import type { KindWorkflowDefaults } from "./task.ts";
+import { BUILTIN_WORKFLOW_DEFAULTS, type BuiltinWorkflowDefaults, type KindWorkflowDefaults } from "./task.ts";
 import { LLM_IMAGE_LIMITS, LLM_RUNNER_IDS, resolveLlmEffort } from "./llm.ts";
 import type { LlmRunnerId, ResolvedLlmEffort, ResolvedLlmRunner } from "./llm.ts";
 import type { RasterImageMimeType } from "./images.ts";
@@ -23,6 +23,8 @@ import type { ThinkingLevel } from "./types.ts";
 import type { IntentActor, IntentSurface } from "./intent.ts";
 import { repoAllowlisted } from "./allowlist.ts";
 import { parseBuiltinWorkflowVersionId } from "./builtin-workflow.ts";
+import { workflowDisplayName } from "./workflow-v2/label.ts";
+import type { V2Wait } from "./workflow-v2/lists.ts";
 
 // Browser-safe workflow contracts. This module is intentionally data and pure helpers only:
 // the daemon persists and executes these records, while the dashboard renders the same wire
@@ -1479,6 +1481,8 @@ export interface SessionAction {
    * may change the instruction, not where it may run.
    */
   workflowStage?: false;
+  /** The one engine whose workflows may run this action. Absent when every engine's may. */
+  workflowEngine?: WorkflowEngine;
   /** An editable built-in whose instruction is the operator's rather than the shipped text. */
   customized?: boolean;
 }
@@ -1527,16 +1531,22 @@ export function sessionActionsForDisplay<
  * honest "nothing is addable yet" rather than a silent fallback to everything.
  */
 export function addableSessionActions<
-  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName" | "workflowStage">,
->(actions: readonly T[], available: ReadonlySet<SessionActionCompletionKind>): T[] {
+  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName" | "workflowEngine" | "workflowStage">,
+>(actions: readonly T[], available: ReadonlySet<SessionActionCompletionKind>, engine: WorkflowEngine = "v1"): T[] {
   return sessionActionsForDisplay(actions)
     .filter((action) =>
-      action.archivedAt === null && available.has(action.completion.kind) && sessionActionIsStage(action));
+      action.archivedAt === null && available.has(action.completion.kind)
+        && sessionActionIsStage(action) && sessionActionFitsEngine(action, engine));
 }
 
 /** Whether a Workflow stage may run this action. See `SessionAction.workflowStage`. */
 export function sessionActionIsStage(action: Pick<SessionAction, "workflowStage">): boolean {
   return action.workflowStage !== false;
+}
+
+/** Whether a workflow of `engine` may run this action. See `SessionAction.workflowEngine`. */
+export function sessionActionFitsEngine(action: Pick<SessionAction, "workflowEngine">, engine: WorkflowEngine): boolean {
+  return action.workflowEngine === undefined || action.workflowEngine === engine;
 }
 
 /**
@@ -1552,13 +1562,14 @@ export function sessionActionIsStage(action: Pick<SessionAction, "workflowStage"
  * to edit.
  */
 export function sessionActionChoicesForDisplay<
-  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "id" | "normalizedName">,
+  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "id" | "normalizedName" | "workflowEngine">,
 >(
   actions: readonly T[],
   retainedIds: readonly string[],
   available: ReadonlySet<SessionActionCompletionKind>,
+  engine: WorkflowEngine = "v1",
 ): Array<{ action: T; retained: boolean }> {
-  const addable = addableSessionActions(actions, available);
+  const addable = addableSessionActions(actions, available, engine);
   const addableIds = new Set(addable.map((action) => action.id));
   const retained = new Set(retainedIds);
   return [
@@ -2370,6 +2381,15 @@ export function sessionActionContinuationReachesOnlyEnd(
   return true;
 }
 
+/**
+ * Whether a workflow only reviews, so work that stays out of Git can finish it. A V2 step that ends
+ * with its turn is fine. V1 can't tell its steps apart, so there every session action rules it out.
+ */
+export function workflowReviewsOnly(version: Pick<WorkflowVersion, "completionPolicy" | "graph">, engine: WorkflowEngine): boolean {
+  return version.completionPolicy.kind === "none" && !version.graph.nodes.some((node) => node.kind === "session_action"
+    && (engine === "v1" || node.action.completion.kind !== "session_turn"));
+}
+
 /** Only successful forward routes count; a repair edge cannot promise future publication. */
 export function workflowHasPendingPullRequestAction(
   graph: PublishedWorkflowGraph,
@@ -2934,6 +2954,7 @@ export const WORKFLOW_GATE_WAIT_REASONS = [
   "pr_closed",
   "clean_review_pending",
   "reviewed_tree_changed",
+  "review_too_large",
 ] as const;
 export type WorkflowGateWaitReason = (typeof WORKFLOW_GATE_WAIT_REASONS)[number];
 
@@ -2963,6 +2984,7 @@ export type WorkflowLocalReviewMatch = {
 };
 
 export interface WorkflowInspectorGateState {
+  waivedHeadSha?: string;
   /** Ignore the saved observation when selecting the first head after a grant. */
   grantObservation?: { minimumObservedAt: number; requestedAt: number; verifiedHeadSha?: string };
   /**
@@ -3014,6 +3036,7 @@ export const WORKFLOW_GATE_SUMMARIES = [
   "findings",
   "clean",
   "blocked",
+  "waived",
 ] as const;
 export type WorkflowGateSummary = (typeof WORKFLOW_GATE_SUMMARIES)[number];
 
@@ -3696,7 +3719,7 @@ export interface WorkflowPolicy {
   repoAllowlist: string[];
   /**
    * The after-work Workflow each task kind preselects, overriding
-   * `BUILTIN_KIND_WORKFLOW_DEFAULTS` kind by kind. An absent kind follows the built-in, `null`
+   * `BuiltinWorkflowDefaults` kind by kind. An absent kind follows the built-in, `null`
    * is an explicit None, and a string is a workflow identity.
    *
    * The identity is resolved to its then-current immutable published version when the
@@ -3710,6 +3733,15 @@ export interface WorkflowPolicy {
    * alias for the Ship row (`WorkflowConfigSchema`).
    */
   kindWorkflowDefaults: KindWorkflowDefaults;
+  /**
+   * Whether the kinds without a row of their own, plans kept on this machine, repository setup and
+   * **Ship it** use V2's built-in workflows. It counts only while the `workflows-v2` flag is on.
+   *
+   * Missing means that nobody chose, which reads as V1. It has no default in the schema and is
+   * never filled in, so a later build can change what "nobody chose" means without overruling
+   * anyone who did. Resolve it through `builtinWorkflowDefaults`, never by reading it here.
+   */
+  useV2ByDefault?: boolean;
   retention: WorkflowRetentionConfig;
   /**
    * Machine-wide consent for running a configured command from a workflow.
@@ -3779,6 +3811,8 @@ export const WORKFLOW_CHECK_CONCURRENCY_LIMITS = { min: 1, max: 16 } as const;
 export interface WorkflowConfig extends WorkflowPolicy {
   /** Read-only policy used by the daemon to resolve these retention limits. */
   retentionMode: WorkflowRetentionMode;
+  /** Read-only. What a kind without a row follows right now, so the browser resolves it as the daemon does. */
+  builtinDefaults: BuiltinWorkflowDefaults;
   /** Read-only. Cleanup is paused until the operator saves valid retention limits. */
   retentionNeedsRepair?: boolean;
   /**
@@ -3817,7 +3851,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   // empty allowlist authorises nothing, so this changes nothing for a repository nobody named.
   liveEnabled: true,
   repoAllowlist: [],
-  // Every kind follows its built-in (`BUILTIN_KIND_WORKFLOW_DEFAULTS`) until an operator
+  // Every kind follows its built-in (`BuiltinWorkflowDefaults`) until an operator
   // sets a row, so an untouched install dispatches exactly as it always has.
   kindWorkflowDefaults: {},
   retention: {
@@ -3837,6 +3871,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = {
   ...DEFAULT_WORKFLOW_POLICY,
   retentionMode: "age-only",
+  builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1,
   checkCommands: [],
 };
 
@@ -4545,7 +4580,7 @@ export interface WorkflowSummary {
 
 /** The catalog facts naming a version id needs. A `WorkflowSummary` satisfies it as-is. */
 export type WorkflowNamingSource =
-  Pick<WorkflowSummary, "id" | "name" | "currentVersionId" | "publishedVersion">;
+  Pick<WorkflowSummary, "id" | "name" | "engine" | "currentVersionId" | "publishedVersion">;
 
 /**
  * What to call an immutable version id, for a surface that holds one and must say what it is.
@@ -4567,11 +4602,11 @@ export function workflowVersionLabel(
   workflows: readonly WorkflowNamingSource[],
 ): string {
   const current = workflows.find((workflow) => workflow.currentVersionId === versionId);
-  if (current) return `${current.name} · v${current.publishedVersion}`;
+  if (current) return `${workflowDisplayName(current)} · v${current.publishedVersion}`;
   const builtin = parseBuiltinWorkflowVersionId(versionId);
   if (builtin) {
     const named = workflows.find((workflow) => workflow.id === builtin.workflowId);
-    if (named) return `${named.name} · v${builtin.version}`;
+    if (named) return `${workflowDisplayName(named)} · v${builtin.version}`;
   }
   return versionId;
 }
@@ -4700,6 +4735,8 @@ export interface WorkflowBindingSummary {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   updatedAt: number;
+  /** What a bound session waits for, in one sentence. Only V2 sets it. Null when there is nothing to say. */
+  waiting?: { for: V2Wait; until: number | null; text: string } | null;
 }
 
 /**
@@ -5616,6 +5653,23 @@ export interface WorkflowRunRepeatOffender extends WorkflowRepeatOffender {
   maxRepairRounds: number;
 }
 
+/**
+ * What a run has at work at this moment, worked out by its engine from its own records.
+ *
+ * Work done FOR the run only. The session's own turn is never in it, and neither is a step or a
+ * session action, which is that turn. An ended run has nothing at work.
+ */
+export interface WorkflowRunActivity {
+  /** Personas and Local Inspector, each once however many model calls it makes. */
+  reviewers: number;
+  /** Commands whose process is up, CodeRabbit among them. */
+  commands: number;
+  /** Members that are due but held: for a free slot, for their turn, or for a scheduled retry. */
+  waiting: number;
+  /** The round's work is being copied or captured, so that somebody can review it. */
+  preparing: boolean;
+}
+
 export interface WorkflowRunSummary {
   id: WorkflowRunId;
   /** Which engine runs it. Optional on the wire; missing means `v1`. */
@@ -5676,6 +5730,8 @@ export interface WorkflowRunSummary {
   captureRestartRefusal?: string;
   /** A classified Persona infrastructure pause and its pending automatic retry, if any. */
   infrastructureFailure?: { cause: string; retryAt: number | null };
+  /** Absent while nothing is at work or waiting to be, which is nearly every run. */
+  activity?: WorkflowRunActivity;
   /** Absent outside the preview. Null is a daemon verdict that no person is needed. */
   attention?: WorkflowAttention | null;
   /** Cached checkout fact for the attention label. A mutation always probes again. */

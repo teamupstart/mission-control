@@ -54,8 +54,11 @@ export function createFinalizeDeps(deps: {
   const workflow: EnsembleWorkflowHandoffDeps = {
     acceptedReceipt: (bindingId, sourceKey, expectedHeadSha) =>
       handoff({ bindingId })?.acceptedExternalReceipt(bindingId, sourceKey, expectedHeadSha) ?? null,
-    skipPending(bindingId, sourceKey) {
-      const port = handoff(bindingId ? { bindingId } : undefined);
+    // Without a binding's id a claim is still found by its key, in the engine of its version.
+    alwaysReleased: (bindingId, workflowVersionId) =>
+      handoff(bindingId ? { bindingId } : { workflowVersionId })?.reviewsWithoutDelivery === true,
+    skipPending(bindingId, sourceKey, workflowVersionId) {
+      const port = handoff(bindingId ? { bindingId } : { workflowVersionId });
       if (!port) return { ok: false, detail: "Workflow handoff unavailable" };
       const result = port.skipExternalHandoff(bindingId, sourceKey);
       return result.ok ? { ok: true } : { ok: false, detail: result.message };
@@ -79,7 +82,7 @@ export function createFinalizeDeps(deps: {
               : "other";
       return { ok: false, reason, detail: result.message };
     },
-    async submit({ bindingId, winnerSessionId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false }) {
+    async submit({ bindingId, winnerSessionId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false, summary }) {
       const port = handoff({ bindingId });
       if (!port) return { ok: false, reason: "unavailable", detail: "Workflow handoff unavailable" };
       const result = await port.submitExternal(bindingId, {
@@ -87,6 +90,7 @@ export function createFinalizeDeps(deps: {
         source: { kind: "ensemble", sourceId, resultId },
         expectation: { expectedHeadSha, requireCleanWorktree: true },
         retryFailedCapture,
+        summary,
       });
       if (result.ok) return { ok: true, runId: result.value.run.id, submissionId: result.value.submission.id };
       if (result.reason === "stale_capture") return { ok: false, reason: result.reason, detail: result.message };
@@ -287,9 +291,8 @@ export function resolveEnsembleWorkflowVersion(
   agents: AgentType[],
 ): ResolvedWorkflowVersion | null {
   const handoff = workflows.externalHandoff(workflowId);
-  if (!handoff) return null;
-  const v = handoff.version(workflowId, version);
-  if (!v) return null;
+  const v = handoff?.version(workflowId, version);
+  if (!handoff || !v) return null;
   const { triggerMode, deliveryMode, maxRepairRounds } = v.bindingDefaults;
   const unsupportedReason = handoff.externalBindingIssue(v.bindingDefaults, repoRoot, agents);
   return {

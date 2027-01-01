@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Clock,
   Layers,
@@ -21,7 +22,12 @@ import type {
   WorkflowRunSummary,
   WorkflowSummary,
 } from "@shared/workflow.ts";
+import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { EngineFilterControl } from "../workflows/EngineFilter.tsx";
+import { ImportWorkflow } from "../workflows-v2/ImportWorkflow.tsx";
+import { ENGINE_LABELS, enginesShown, type EngineFilter } from "../workflows/pickable.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
   FOREMAN_PROFILE_DESCRIPTION,
@@ -120,6 +126,7 @@ function Shelf({
   openHint,
   newCard,
   empty,
+  tools,
 }: {
   id: Parameters<typeof libraryShelfCopy>[0];
   cards: LibraryCard[];
@@ -142,6 +149,8 @@ function Shelf({
   newCard: { label: string; hint: string; sub: string; onClick: () => void } | null;
   /** What to say when the shelf has no cards yet. */
   empty: string;
+  /** Controls for this shelf alone, beside its eyebrow. */
+  tools?: React.ReactNode;
 }): React.JSX.Element {
   const copy = libraryShelfCopy(id);
   const query = filter.trim().toLowerCase();
@@ -155,6 +164,7 @@ function Shelf({
     <section className="lib-shelf" aria-labelledby={`lib-shelf-${id}`}>
       <div className="lib-shelf-top">
         <span className="lib-shelf-eyebrow">{copy.eyebrow}</span>
+        {tools}
         {crossLink && (
           <Tooltip label={crossLinkHint}>
             <button
@@ -260,7 +270,19 @@ export function LibraryPage({
   onOpenMissions: () => void;
   onOpenTaskSources: () => void;
 }): React.JSX.Element {
-  const workflows = workflowCards(workflowSummaries);
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
+  const showEngines = enginesShown(workflowsV2On, workflowSummaries);
+  const [chosenEngine, setEngine] = useState<EngineFilter>(null);
+  // Opened only once the list has it: the builder opens another workflow when it can't find this one.
+  const [importedId, setImportedId] = useState<string | null>(null);
+  const importedHere = importedId !== null && workflowSummaries.some((summary) => summary.id === importedId);
+  useEffect(() => {
+    if (!importedHere || importedId === null) return;
+    setImportedId(null);
+    onOpenAsset("workflows", importedId);
+  }, [importedHere, importedId, onOpenAsset]);
+  const engine = showEngines ? chosenEngine : null;
+  const workflows = workflowCards(workflowSummaries, { showEngine: showEngines, engine });
   const reviewers = [foremanProfileCard(foremanSummary), ...personaCards(personas, personaUpstream)];
   const actions = actionCards(sessionActions);
   const strategies = ensembleStrategyCards();
@@ -326,7 +348,13 @@ export function LibraryPage({
           hint: "Create a workflow draft and open it in the builder",
           onClick: () => onCreateAsset("workflows"),
         }}
-        empty="No workflows yet."
+        empty={engine ? `No ${ENGINE_LABELS[engine]} workflows yet.` : "No workflows yet."}
+        tools={showEngines && (
+          <div className="lib-shelf-tools">
+            <EngineFilterControl value={engine} onChange={setEngine} />
+            {workflowsV2On && <ImportWorkflow onImported={(summary) => setImportedId(summary.id)} />}
+          </div>
+        )}
       />
 
       <Shelf

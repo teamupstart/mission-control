@@ -250,7 +250,7 @@ import type { CheapAction, Divergence, SkipReason } from "@shared/foreman.ts";
 import { normalizeLabels } from "@shared/task.ts";
 import { isWorkUnitId } from "@shared/work-unit.ts";
 import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLaunch } from "@shared/launch-failure.ts";
-import { parseTaskHibernation } from "@shared/hibernation.ts";
+import { parseClosedHibernation, parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
 import type { LlmSpendContext } from "@shared/llm-spend.ts";
@@ -1113,9 +1113,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       launch_failure TEXT,
       -- A Report bug session: the failed task it was started to report. NULL on every other.
       launch_report_for TEXT,
-      -- JSON TaskHibernation (@shared/hibernation.ts): the embedded session that resumes, the
-      -- conversation it reopens and the blocker it carried. Written only while the task is
-      -- 'hibernated' and NULL on every other row.
+      -- JSON TaskHibernation while parked, ClosedHibernation on explicit close without
+      -- resuming, otherwise NULL. No change to pre-existing hibernation records.
       hibernation TEXT,
       -- JSON TaskClaimWarning[]: the dependency claims that failed in this task's worktrees
       -- when they were leased. NULL when none failed, which is nearly every task.
@@ -7141,6 +7140,9 @@ function migrate(d: DatabaseSync): void {
   // it somehow survives alongside a non-zero `fail_count`, since an unnamed class falls
   // under the cap rather than escaping it.
   addColumn(d, "inspector_prs", "last_fail_kind", "TEXT");
+  addColumn(d, "inspector_prs", "empty_review_bytes", "INTEGER");
+  addColumn(d, "inspector_prs", "empty_review_count", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "inspector_prs", "gemini_serial", "INTEGER NOT NULL DEFAULT 0");
   // `merged_at` / `merge_block`: YOLO mode's half of the ledger - when we landed a PR
   // ourselves, and why we have not. Both nullable, and NULL reads as "never merged by us,
   // and nothing has evaluated it yet", which is the truthful answer for every row written
@@ -9495,6 +9497,11 @@ export function transferPendingReviews(sourceId: string, successorId: string, no
   return withStandingApprovalEligibility(rows.map(rowToReview));
 }
 
+/** One open review goes on under another session. Its transaction is the caller's. */
+export function moveOpenReview(id: string, sessionId: string): void {
+  openDb().prepare("UPDATE reviews SET session_id = ? WHERE id = ? AND status IN ('pending', 'snoozed')").run(sessionId, id);
+}
+
 /**
  * Every review still awaiting a human, reloaded into the registry on start: the pending ones,
  * and the snoozed ones, which are just as unanswered and must come back on time after a restart.
@@ -10986,8 +10993,9 @@ function rowToTask(
     error: r.error,
     launchFailure: parseLaunchFailure(r.launch_failure),
     launchReportFor: r.launch_report_for,
-    // Read only for a hibernated row, so a record can never outlive the status it describes.
     hibernation: r.status === "hibernated" ? parseTaskHibernation(r.hibernation) : null,
+    ...((r.status === "done" || r.status === "cancelled") && r.hibernation
+      ? { closedHibernation: parseClosedHibernation(r.hibernation) } : {}),
     automaticCleanup,
     residentRestart,
     ...readTaskClaimWarnings(r.claim_warnings ?? null),
@@ -11272,8 +11280,10 @@ export function upsertTask(
       t.launchFailure ? JSON.stringify(t.launchFailure) : null,
       t.launchReportFor ?? null,
       t.claimWarnings && t.claimWarnings.length > 0 ? JSON.stringify(t.claimWarnings) : null,
-      // Stored only while hibernated: a status change that forgot to clear it clears it here.
-      t.status === "hibernated" && t.hibernation ? JSON.stringify(t.hibernation) : null,
+      // Only an explicit close preserves history. Never promote a stale active record.
+      t.status === "hibernated" && t.hibernation ? JSON.stringify(t.hibernation)
+        : (t.status === "done" || t.status === "cancelled") && t.closedHibernation
+          ? JSON.stringify(t.closedHibernation) : null,
       t.createdAt,
       t.updatedAt, t.dispatchedAt, t.completedAt,
       t.pipelineCommissionId !== undefined ? 1 : 0,
@@ -15078,7 +15088,7 @@ export function completeTaskWithSessionClosure(
   try {
     alsoPersist?.();
     const displaced = upsertTask(task);
-    if (taskHasWorktrees(task)) {
+    if (isRetentionCandidate(task)) {
       d.prepare(`INSERT OR REPLACE INTO task_worktree_returns (task_id, completed_at, dispatched_at)
         VALUES (?, ?, ?)`).run(task.id, task.completedAt, task.dispatchedAt);
     }
@@ -18411,6 +18421,7 @@ export function intentProposalDetails(p: IntentProposalRecord): IntentProposalDe
     alternatives: distinctIntentAlternatives(p.proposed, p.alternatives),
     // The grant covers classifier and session cards (plan D7). A session with no task has nowhere to keep it.
     canStopAsking: p.taskId !== null && p.source !== "foreman",
+    ...(workflowOwnerEngine(p.noteKey) === "v2" ? { appliesNextRound: true } : {}),
     outcome: p.outcome,
     gaps: p.source === "foreman" ? p.gaps ?? [] : null,
     mismatchTrigger: p.source === "foreman" ? readPersistedEnum(INTENT_MISMATCH_TRIGGERS, p.mismatchTrigger) : null,
@@ -23312,6 +23323,9 @@ interface InspectorPrRow {
   last_error: string | null;
   fail_count: number;
   last_fail_kind: string | null;
+  empty_review_bytes: number | null;
+  empty_review_count: number;
+  gemini_serial: number;
   next_attempt_at: number | null;
   last_attempt_sha: string | null;
   merged_at: number | null;
@@ -23398,6 +23412,9 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     lastReviewedAt: r.last_reviewed_at,
     lastError: r.last_error,
     failCount: r.fail_count,
+    emptyReviewBytes: r.empty_review_bytes,
+    emptyReviewCount: r.empty_review_count,
+    geminiSerial: r.gemini_serial === 1,
     lastFailKind: (r.last_fail_kind as InspectorFailKind | null) ?? null,
     nextAttemptAt: r.next_attempt_at,
     lastAttemptSha: r.last_attempt_sha,
@@ -23501,6 +23518,9 @@ export function updateInspectorPr(
     lastError?: string | null;
     failCount?: number;
     lastFailKind?: InspectorFailKind | null;
+    emptyReviewBytes?: number | null;
+    emptyReviewCount?: number;
+    geminiSerial?: boolean;
     nextAttemptAt?: number | null;
     lastAttemptSha?: string | null;
     mergedAt?: number | null;
@@ -23533,6 +23553,7 @@ export function updateInspectorPr(
           SET state = ?, head_sha = ?, review_posture = ?, round = ?,
               review_complete = ?, clean_review_head_sha = ?,
               last_reviewed_at = ?, last_error = ?, fail_count = ?, last_fail_kind = ?,
+              empty_review_bytes = ?, empty_review_count = ?, gemini_serial = ?,
               next_attempt_at = ?, last_attempt_sha = ?,
               merged_at = ?, merge_block = ?,
               observed_head_sha = ?, observed_head_repository = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
@@ -23551,6 +23572,9 @@ export function updateInspectorPr(
       next.lastError,
       next.failCount,
       next.lastFailKind,
+      next.emptyReviewBytes ?? null,
+      next.emptyReviewCount ?? 0,
+      next.geminiSerial ? 1 : 0,
       next.nextAttemptAt,
       next.lastAttemptSha,
       next.mergedAt,

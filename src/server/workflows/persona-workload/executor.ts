@@ -1,3 +1,4 @@
+import { inspectorRefusal } from "./contracts.ts";
 import { repositoryCredentialKeys, ReviewCredentialMemory, type ReviewCredentialRequest } from "./credentials.ts";
 import {
   geminiSdkCredentialDigest,
@@ -360,7 +361,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       clearInterval(auditTimer);
       auditTimer = undefined;
       await journal.finish(job.controller.signal);
-      result = { status: "failed", code: "invalid_verdict" };
+      result = { status: "failed", code: "invalid_verdict",
+        ...((output.unverifiedObligations || inspectorRefusal(request, output.verdict)) && { unverifiedObligations: true }) };
       const parsed = parseRepositoryWorkloadVerdict(request, output.verdict);
       if (!parsed.success) throw parsed.error;
       const verdict = parsed.data.kind === "persona_verdict" ? parsed.data.verdict : null;

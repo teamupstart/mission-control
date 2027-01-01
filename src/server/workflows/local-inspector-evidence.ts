@@ -1,11 +1,11 @@
-import { INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
+import { hasInspectorObligations, INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
 import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, repositoryAuditPolicy, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
 import { locateExecutable } from "../executables/locator.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../util/scrub-secrets.ts";
 import { inspectorPromptJson, type Anchor, type Assignment, type Source } from "./local-inspector-assignment.ts";
-import { digest, ReviewGap } from "./local-inspector-ledger.ts";
+import { AssignmentGap, digest, ReviewGap } from "./local-inspector-ledger.ts";
 import type { RepositoryViewLease } from "./persona-workload/contracts.ts";
 import { createRepositoryReader } from "./persona-workload/reader.ts";
 
@@ -23,7 +23,7 @@ export class MissingConsumerGap extends ReviewGap {
 }
 
 export function safeText(raw: string) {
-  if (holdsSecretShape(raw) || scrubSecrets(raw) !== raw) throw new ReviewGap("redaction");
+  if (holdsSecretShape(raw) || scrubCodeSecrets(raw) !== raw) throw new ReviewGap("redaction");
   return raw;
 }
 
@@ -63,7 +63,7 @@ export async function readPriorLocations(lease: RepositoryViewLease, call: strin
         : { text: item.text, evidenceHandleId: item.evidenceHandleId }) });
     const size = Buffer.byteLength(row) + 1;
     const overBudget = result.truncated || rendered + size + start.length + end.length > attemptBytes;
-    if (overBudget || holdsSecretShape(row) || scrubSecrets(row) !== row) {
+    if (overBudget || holdsSecretShape(row) || scrubCodeSecrets(row) !== row) {
       // The reader succeeded but the prompt cannot deliver this result. Charge
       // the read and record the refusal without a citable handle or absence.
       const audit = audits.at(-1)!;
@@ -163,7 +163,7 @@ export function assignedSources(items: readonly Source[]) {
     if (item.sources) {
       for (const child of item.sources) indexSource(child);
     } else {
-      if (sources.has(item.id)) throw new ReviewGap("assignment", item.id);
+      if (sources.has(item.id)) throw new AssignmentGap(item.id, "duplicate_source", 1, 2);
       if (!item.ranges) return;
       // An empty or mode-only file has one implicit edit and no byte ranges.
       const edits = item.ranges.length ? item.ranges.map(range => range[4]) : [0];
@@ -176,6 +176,7 @@ export function assignedSources(items: readonly Source[]) {
 
 export function verifyInspectorUnit(input: QueryJournal & {
   items: Assignment[]; raw: string; changed: ReadonlySet<string>; prior: readonly LocalInspectorFinding[];
+  hasUnitAudit?: boolean;
   onParsed?: (reply: InspectorUnit) => void;
 }) {
   const { unit, items, changed } = input;
@@ -189,20 +190,23 @@ export function verifyInspectorUnit(input: QueryJournal & {
     throw error;
   }
   const parsed = InspectorUnitSchema.safeParse(decoded);
-  if (!parsed.success) throw new ReviewGap("invalid_verdict", unit);
+  if (!parsed.success) throw new ReviewGap("invalid_verdict", unit, hasInspectorObligations(decoded) ? "obligations" : undefined);
   const reply = parsed.data;
   // Recovery needs the original obligations even when assignment or evidence
   // checks below fail. Never let a malformed payload supply those obligations.
   input.onParsed?.(reply);
-  if (reply.unitId !== unit || reply.items.length !== items.length ||
-      new Set(reply.items.map(item => item.id)).size !== items.length) throw new ReviewGap("assignment", unit);
+  if (!input.reviewer && input.hasUnitAudit === false) throw new ReviewGap("workload", unit);
+  if (reply.unitId !== unit) throw new AssignmentGap(unit, "unit_id", items.length, reply.items.length);
+  if (reply.items.length !== items.length) throw new AssignmentGap(unit, "item_count", items.length, reply.items.length);
+  const unique = new Set(reply.items.map(item => item.id)).size;
+  if (unique !== items.length) throw new AssignmentGap(unit, "duplicate_item", items.length, unique);
   if (reply.saturated || [reply.findings, reply.resolved, reply.interactions].some(list => list.length >= INSPECTOR_UNIT_SATURATION))
     throw new ReviewGap("saturation", unit);
   for (const finding of reply.findings) {
     if (!changed.has(finding.path)) throw new ReviewGap("finding_path", unit);
   }
   const assigned = new Map(items.map(item => [item.id, item]));
-  for (const gap of reply.gaps) if (!assigned.has(gap.item)) throw new ReviewGap("assignment", unit);
+  for (const gap of reply.gaps) if (!assigned.has(gap.item)) throw new AssignmentGap(unit, "gap_item", items.length, reply.items.length);
   if (reply.gaps.length && !input.reviewer) throw new ReviewGap("requested", reply.gaps[0]!.item, reply.gaps);
   const audits = inspectorQueryEvidence(input);
   if (audits instanceof ReviewGap) throw audits;
@@ -218,13 +222,16 @@ export function verifyInspectorUnit(input: QueryJournal & {
   }
   for (const { id, evidence, confirmed } of reply.items) {
     const item = assigned.get(id);
-    if (!item) throw new ReviewGap("assignment", id);
+    if (!item) throw new AssignmentGap(id, "unassigned_item", items.length, reply.items.length);
     const cited = input.reviewer
       ? audits.some(a => a.operationId === evidence || a.handles.some(h => h.evidenceHandleId === evidence))
       : matchesAnchor(audits, item.anchor, evidence);
     // A refusal can explain an evidence request, never a pass or resolution.
     const request = input.reviewer && reply.gaps.length && input.audits.some(a => a.operationId === evidence);
-    if (!cited && !request) throw new ReviewGap(input.reviewer ? "invalid_verdict" : "anchor", id);
+    // Even a real citation from the daemon's prior reads cannot replace
+    // the reviewer's own query. Keep the parsed issues for correction.
+    if (input.hasUnitAudit === false || (!cited && !request))
+      throw new ReviewGap(input.reviewer ? "invalid_verdict" : "anchor", id);
     const inherited = new Set(item.edges?.map(edge => edge.id));
     if (confirmed.some(key => !inherited.delete(key)) || inherited.size) throw new ReviewGap("disagreement", id);
     for (const [i, query] of item.searches.entries()) {

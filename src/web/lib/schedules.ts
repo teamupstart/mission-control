@@ -12,6 +12,7 @@ import {
   type ScheduleTriggerKind,
 } from "@shared/schedules.ts";
 import type { WorkflowNamingSource } from "@shared/workflow.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
 
 /**
  * Presentation-only helpers for the Recurring Missions surface.
@@ -156,8 +157,8 @@ export function afterWorkLabel(
   const found = workflows.find((workflow) => workflow.id === workflowId);
   if (!found) return `Unavailable Workflow (${workflowId})`;
   return found.publishedVersion === null
-    ? found.name
-    : `${found.name} · v${found.publishedVersion}`;
+    ? workflowDisplayName(found)
+    : `${workflowDisplayName(found)} · v${found.publishedVersion}`;
 }
 
 export function missedPolicyLabel(policy: ScheduleMissedPolicy | null): string {

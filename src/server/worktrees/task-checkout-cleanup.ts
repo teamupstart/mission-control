@@ -13,6 +13,7 @@ import { NativeWorktreeGit } from "./git.ts";
 import type { WorktreeManager } from "./manager.ts";
 import { collectNativeLocalWork, IGNORED_LOCAL_WORK } from "./native-lease-return.ts";
 import { exactTaskSlots, taskOwnerKey } from "./owners.ts";
+import { hibernatedTaskOwningAny } from "../hibernation/worktree-guard.ts";
 import { checkoutRegistration } from "./registration.ts";
 import type { TerminalTaskHandoff } from "./store.ts";
 
@@ -45,6 +46,7 @@ export async function cleanupReservedCheckout(input: CheckoutCleanup): Promise<C
 
   // During release the allocator itself advances the version once, under the slot lock.
   const current = (returning = false) => {
+    if (hibernatedTaskOwningAny({ taskId: task.id, leaseId: task.worktreeLeaseId, paths: [path] })) return false;
     if (!handoff.current() || checkoutRegistration(path, repo.gitCommonDirectory) !== registration) return false;
     const row = manager.store.slotByPath(path);
     if (!slot) return !row;

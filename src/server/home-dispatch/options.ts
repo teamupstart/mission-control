@@ -1,10 +1,14 @@
 import type { Handler } from "hono";
 import { buildDispatchQuestions } from "@shared/dispatch-options.ts";
 import { HomeDispatchOptionsRequestSchema, type HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
+import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { workflowEngineOf, type WorkflowEngine } from "@shared/workflow.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { newPlanPolicy, PlanStoreError } from "../plans/store.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
-import { getWorkflowPolicy } from "../workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy } from "../workflows/config.ts";
 import { resolveTaskAgent } from "../harnesses.ts";
 import { runnableLauncherAgents } from "./launch-choices.ts";
 import { requireHomeSession } from "./sessions.ts";
@@ -14,11 +18,18 @@ import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 // pages come from `buildDispatchQuestions` in `src/shared/dispatch-options.ts`, a browser-safe
 // module the mod can import later, so the daemon only gathers what the pages depend on.
 
-/** Every active published Workflow, as the dashboard's After work picker lists them. */
-export function publishedWorkflows(deps: HomeDispatchDeps): Array<{ id: string; name: string }> {
+/**
+ * Every active published Workflow. A V2 one is offered while its preview is on, and says V2 in its
+ * name. One that you made a kind's After work keeps its name with the preview off, because tasks
+ * go on using it.
+ */
+export function publishedWorkflows(deps: HomeDispatchDeps): Array<{ id: string; name: string; engine: WorkflowEngine }> {
+  const v2 = featureEnabled(WORKFLOWS_V2_FLAG_ID);
+  const chosen = new Set(Object.values(getWorkflowPolicy().kindWorkflowDefaults));
   return (deps.workflows?.list() ?? [])
-    .filter((workflow) => workflow.archivedAt === null && workflow.currentVersionId !== null)
-    .map((workflow) => ({ id: workflow.id, name: workflow.name }));
+    .filter((workflow) => workflow.archivedAt === null && workflow.currentVersionId !== null
+      && (v2 || workflowEngineOf(workflow) !== "v2" || chosen.has(workflow.id)))
+    .map((workflow) => ({ id: workflow.id, name: workflowDisplayName(workflow), engine: workflowEngineOf(workflow) }));
 }
 
 /** The workspace repositories, or none when the scan cannot run: the Repo page is then simply absent. */
@@ -57,6 +68,7 @@ export const dispatchOptionsHandler: HomeDispatchHandler = (deps): Handler => as
       workspaceRepos: inRepository ? [] : await workspaceRepos(),
       workflows: publishedWorkflows(deps),
       configured: getWorkflowPolicy().kindWorkflowDefaults,
+      builtinDefaults: builtinWorkflowDefaults(),
       planStorage: defaultPlanStorage(),
     }),
     // The chip's Agent and Model slots need the kind, which a dialog's first page does not have yet.

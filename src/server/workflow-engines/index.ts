@@ -1,5 +1,6 @@
 export {
   WorkflowEngineRouter,
+  workflowEngineOfId,
   type ExternalHandoffTarget,
   type LocalPlanStoreTarget,
   type WorkflowEngineRouterOptions,
@@ -17,6 +18,8 @@ export {
   workflowGoalAmendmentBlocked,
   workflowLiveIntentRuns,
 } from "./v1-adapter.ts";
+export { createWorkflowLibraryStore } from "./catalog.ts";
+export { registerWorkflowEngineRoutes } from "./routes.ts";
 export { wrapWorkflowManager } from "./compat.ts";
 export {
   INTENT_PROPOSAL_OPEN_MESSAGE,
@@ -26,7 +29,10 @@ export type {
   ConversationRef,
   DeliveredPromptRef,
   EnsembleExternalWorkflowPort,
+  LocalPlanDefinitions,
+  LocalPlanReview,
   LocalPlanValidationStore,
+  PinnedLocalPlans,
   PinnedBinding,
   PullRequestWritingRead,
   PullRequestWritingReadResult,
@@ -36,6 +42,7 @@ export type {
   WorkflowLaunchTarget,
   WorkflowMovePort,
   WorkflowOwnership,
+  WorkflowRunRows,
   WorkflowPullRequestPort,
   WorkflowRuntimeMutation,
 } from "./port.ts";

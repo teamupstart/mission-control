@@ -1,6 +1,6 @@
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { TOUR_CONTENT_SOURCES } from "./content.generated.ts";
-import type { TourId, TourStep, TourStopDetail, TourStopDetailKind } from "./contracts.ts";
+import type { TourId, TourStep, TourStopDetail, TourStopDetailKind, TourStopDetailWake } from "./contracts.ts";
 
 export interface TourStageContent {
   title: string;
@@ -21,10 +21,12 @@ const DETAIL = /^-\s+\*\*(.+?):\*\*\s+(.+)$/;
  * One trailing `<!-- key: value -->` annotation on a definition entry. An entry may end with
  * several; they are read from the end. `requires: <id>` shows the entry only while that
  * integration is on; `kind: speech | action` says whether its description is words to say or
- * something to do; `mode: <id>` shows it only in that mode of the page that draws it.
+ * something to do; `mode: <id>` shows it only in that mode of the page that draws it; `wake:
+ * required | spoken` says it needs the wake word while voice requires one.
  */
 const ANNOTATION = /\s*<!--\s*([a-z]+):\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->$/;
 const DETAIL_KINDS: readonly TourStopDetailKind[] = ["speech", "action"];
+const DETAIL_WAKES: readonly TourStopDetailWake[] = ["required", "spoken"];
 
 /**
  * Which optional integrations this build offers, by the id a tour entry names in `requires`.
@@ -85,7 +87,7 @@ function parseStageBody(
         rest = rest.slice(0, note.index);
       }
       for (const key of notes.keys()) {
-        if (key !== "requires" && key !== "kind" && key !== "mode") {
+        if (key !== "requires" && key !== "kind" && key !== "mode" && key !== "wake") {
           throw new TourContentError(`tour ${slug} stage ${stageId} has unknown annotation ${key}`);
         }
       }
@@ -105,11 +107,16 @@ function parseStageBody(
         throw new TourContentError(`tour ${slug} stage ${stageId} has unknown kind ${kind}`);
       }
       const mode = notes.get("mode");
+      const wake = notes.get("wake");
+      if (wake !== undefined && !(DETAIL_WAKES as readonly string[]).includes(wake)) {
+        throw new TourContentError(`tour ${slug} stage ${stageId} has unknown wake ${wake}`);
+      }
       details.push({
         label: match[1]!.trim(),
         description: rest.trim(),
         ...(kind !== undefined && { kind: kind as TourStopDetailKind }),
         ...(mode !== undefined && { mode }),
+        ...(wake !== undefined && { wake: wake as TourStopDetailWake }),
       });
       continue;
     }

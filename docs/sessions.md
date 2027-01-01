@@ -826,6 +826,8 @@ workflow before stopping the SDK. Discovery must prove the same native conversat
 checkout and launch resource before their ownership moves together to the terminal.
 The task stays running, existing workflow versions and runs stay pinned, and staged and
 frozen evidence stay with the same review. Merely opening a terminal does not prove transfer.
+A [Workflows V2](workflows-v2.md#a-session-that-moves) run moves with its session too, together with
+its open card and any message that hasn't arrived yet.
 
 The permission mode crosses with it, where the harness has one - Pi does not, so nothing
 rides along on its resume. An embedded session's mode lives in the driver's own options -
@@ -1103,7 +1105,8 @@ but disabled, with the reason on it, when:
 The priority session is not offered Hibernate at all, and the route refuses it: end priority
 first. A session whose workflow run is still in progress is refused too, and the menu says so
 before you click. An armed workflow
-that has not started a run is kept: it is still attached when the task resumes.
+that has not started a run is kept: it is still attached when the task resumes. Both hold for V1
+and [V2](workflows-v2.md) workflows.
 
 **What Hibernate does.** The task is recorded as hibernated and unbound from its session first.
 Then the agent is stopped, after lifting its pause if it had one. An Agent SDK session is stopped
@@ -1121,11 +1124,31 @@ stop, the task goes back to running on its session and the menu says why.
 in a **Hibernated** section, with its title, the blocker it was waiting on, how long it has been
 hibernated, and **Resume**. In the Console layout, the Line's Backlog drawer shows the same
 section, and its Backlog stage reads `1 hibernated` when nothing else is queued. A hibernated
-task stays hibernated across a Mission Control restart until you resume it. Foreman's backlog
-autopilot never starts it, a recurring mission treats it as still in flight, and a blocker
-it carries is never pruned for age. Nothing but your Resume changes its status: even a pull
-request that merges while it is hibernated leaves it hibernated, and it is settled by that
-merge only once it is running again.
+task stays hibernated across a Mission Control restart until you resume or close it. Foreman's
+backlog autopilot never starts it, a recurring mission treats it as still in flight, and a
+blocker it carries is never pruned for age. Even a pull request that merges while it is
+hibernated leaves it hibernated.
+
+**Close without resuming.** Choose **Mark done** or **Cancel task** on the card, before or
+after a failed Resume. Check the warning and confirm, or choose **Keep hibernated** to go
+back. If an agent is still running, stop it first. Closing removes the card from Hibernated
+and records **Closed without resuming** in Sitrep under **Recent outcomes**. It preserves the
+saved conversation reference even if the transcript or checkout is missing.
+
+Closing leaves every checkout in place and excludes it from automatic cleanup, including
+early pool returns. Uncommitted changes, untracked files and Git-ignored files may exist only
+there. Copy anything you need before choosing **Clean up** separately in Sitrep or rescheduling
+a cancelled task. Either action can remove the checkout.
+
+**Worktree protection while hibernated.** Every checkout a hibernated task holds (its primary
+worktree, any attached repository worktrees, and its saved hibernation checkout) is protected
+from manual and automatic cleanup, background sweeps, leftover removal, session resets, and slot
+reassignment until the task is resumed, closed, or deleted. Settings -> Worktrees marks the
+slot **Hibernated** with no cleanup or bulk-delete controls, the Attention Inbox and Session
+history do not offer to clean up or end it, and a cleanup previewed or queued before the task
+hibernates is refused at the point of removal. Deliberately deleting a hibernated task still
+tears down its primary and attached worktrees, while closing it from its hibernated card keeps
+its checkouts in place as described under **Close without resuming**.
 
 **What Resume does.** No prompt is sent either way: the agent comes back idle where it left off,
 still blocked if it was blocked, and the task is bound back to it and returns to the board.
@@ -2501,6 +2524,8 @@ round is judged against the new intent and every judge runs again. A change made
 does not, so the run is shown behind the current version, with **Apply to this run** to apply
 it, and **Open run** goes to the run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
+A [Workflows V2](workflows-v2.md) run has no such button: it reads the intent when a round starts, so
+every change applies from its next round. The tab says so, and so does an intent card of its session.
 
 #### Intent cards
 
@@ -3259,6 +3284,10 @@ forged browser headers.
 A session that needs this grant can ask for it with the `request_session_control` tool, giving a
 reason. The ask appears as a **Permission** card in the attention inbox,
 showing the session's name and its reason verbatim, with **Decline** and **Accept**.
+Sessions are guided through their operator-input instructions, `request_input`'s tool description,
+and cross-session `403` refusals from `read_sessions`, `control_session`, and workflow tools to
+call `request_session_control` rather than asking through `request_input` (answering a question
+cannot grant access). Copilot and read-only inspection residents stay excluded from this hint.
 
 - **Accept** gives the session exactly the grant the menu above gives, through the same real
   desktop click. A scripted click, a browser dashboard, an agent, Foreman or another session

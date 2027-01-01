@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, utimesSync } from "node:fs";
+import { existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -17,7 +18,8 @@ const { workflowAttentionStops } = await import("../src/shared/alerts.ts");
 const { workflowInboxRows } = await import("../src/shared/inbox/fold.ts");
 const { snoozableAsk, snoozeMeanwhileSince } = await import("../src/shared/review-snooze.ts");
 const { V2_RUN_SECTIONS } = await import("../src/web/workflows-v2/sections.ts");
-const { memberStatus } = await import("../src/web/workflows-v2/StagesSection.tsx");
+const { WorkflowBoundWait } = await import("../src/web/components/session-bits.tsx");
+const { memberStatus } = await import("../src/web/workflows-v2/ladder.ts");
 
 const fixture = createV2Fixture;
 after(async () => {
@@ -30,7 +32,7 @@ const details = (f: V2Fixture): WorkflowV2RunDetails => f.v2.run.details(f.run()
 
 /** The run page as text: every section, in order, without its tags. */
 function page(f: V2Fixture): string {
-  const props = { details: details(f), session: f.session(), busy: null, act: () => {}, onOpenSession: () => {} };
+  const props = { details: details(f), session: f.session(), busy: null, refused: null, clearRefused: () => {}, act: async () => true, onOpenSession: () => {} };
   return V2_RUN_SECTIONS.map(({ Section }) => renderToStaticMarkup(createElement(Section, props))).join("\n")
     .replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 }
@@ -50,10 +52,14 @@ test("the run page says where the run stands, with the buttons that work now", a
   f.judges.pass("Bob");
   await f.pass();
   text = page(f);
-  assert.match(text, /The session is making the changes from round 1\./);
+  assert.match(text, /The session has just stopped\. If it doesn't submit, it is reminded once\./);
   assert.match(text, /Open findings Fix Ann Ann, round 1 app\.txt:1 Ann says why\./);
   assert.match(text, /Changes asked/);
   assert.match(text, /Submit now/);
+  assert.match(text, /What happened .*The findings of round 1 go back to the session\./);
+  f.hook("UserPromptSubmit", f.typed[0]!);
+  assert.match(page(f), /The session is making the changes from round 1\. It submits when it is done/);
+  f.hook("Stop");
 
   await f.submit("Second.");
   assert.equal(memberStatus(details(f).stages[0]![1]!, true).label, "Passed in round 1");
@@ -65,6 +71,66 @@ test("the run page says where the run stands, with the buttons that work now", a
   assert.match(text, /Notes/);
   assert.match(text, /Review again/);
   assert.doesNotMatch(text, /Submit now/);
+
+  // After the end only a step you asked for again is shown, by the rule the daemon sends it by.
+  const over = details(f);
+  assert.deepEqual(over.rounds.map((round) => round.round), [2, 1]);
+  assert.equal(over.endedAt, f.run().endedAt);
+  const Messages = V2_RUN_SECTIONS.find(({ Section }) => Section.name === "MessagesSection")!.Section;
+  const shown = (createdAt: number, kind: "step" | "findings" = "step") => renderToStaticMarkup(createElement(Messages, {
+    details: { ...over, messages: [{ ...over.messages[0]!, kind, state: "preview", createdAt }] },
+    session: f.session(), busy: null, refused: null, clearRefused: () => {}, act: async () => true, onOpenSession: () => {},
+  }));
+  assert.equal(shown(over.endedAt! - 1), "", "sent before the end of a run that is over");
+  assert.match(shown(over.endedAt!), /Message for the session/, "sent in the millisecond it ended");
+  assert.equal(shown(over.endedAt! + 1, "findings"), "", "only a step can be asked for again");
+});
+
+test("the run page shows what each Command ran, how it ended, and its last answer when it isn't run again", async () => {
+  const f = await fixture({ stages: [[{ id: "test", kind: "check", slot: "test" }], ["Ann"]] });
+  f.setCommand("test", ["sh", "-c", "cat app.txt; ! grep -q bad app.txt"], { maxRuns: 2 });
+  writeFileSync(join(f.repo, "app.txt"), "bad\n");
+  f.bind();
+  const submit = async (): Promise<string> => {
+    await f.submit();
+    assert.match(page(f), /Test Command is running in round \d\..*Test Command Running/);
+    await f.commandsDone();
+    if (f.run().state === "working") await f.pass(11_000);
+    return page(f);
+  };
+  let text = await submit();
+  assert.match(text, /Test Command Failed/);
+  assert.match(text, /Exit code 1 · Under a second/);
+  assert.match(text, /Open findings .* exited 1 Test Command, round 1 .* bad /);
+  assert.match(text, /Show output/);
+
+  writeFileSync(join(f.repo, "app.txt"), "good\n");
+  text = await submit();
+  assert.match(text, /Commands Test Command Passed sh -c [^·]*Exit code 0 · Under a second/);
+  f.judges.fail("Ann");
+  await f.pass(11_000);
+  await f.submit();
+  await f.commandsDone();
+  assert.match(page(f), /Test Command Skipped It already ran twice in this run, and 2 runs are allowed\. This is what it said in round 2: sh -c [^·]*Exit code 0/);
+});
+
+test("the session's card says what its workflow waits for, before a run and when a run can't go on", async () => {
+  const f = await fixture({ stages: [["Ann"]] });
+  f.bind();
+  const card = () => renderToStaticMarkup(createElement(WorkflowBoundWait, { binding: f.v2.bindingSummaries()[0]! }))
+    .replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+  assert.match(card(), /^Reviews \S+ The session has just stopped\. If it doesn't submit, it is reminded once\. That is in 2m\.$/);
+  f.registry.setSessionPause(f.session().id, { phase: "frozen", stopped: true } as never);
+  assert.match(card(), /You paused the session\.$/);
+  f.registry.setSessionPause(f.session().id, null);
+  await f.submit();
+  assert.equal(card(), "", "the run has a page of its own");
+  f.judges.fail("Ann");
+  await f.pass(11_000);
+  assert.equal(card(), "");
+  f.said.end = "unseen";
+  await f.pass(1_000);
+  assert.match(card(), /can't see how this session's turns end/);
 });
 
 test("a run that asks is in the inbox once, as its card", async () => {
@@ -116,15 +182,16 @@ test("cleanup follows the workflow retention limits, and leaves open runs and th
   assert.equal(f.store.runs.get(first.id), null);
 });
 
-test("the dashboard drops a workflow it listed once that workflow is V2", async () => {
+test("the dashboard lists V2 workflows next to V1 ones", async () => {
   const f = await fixture();
   const summary = { id: "same", name: "Ship" } as Parameters<typeof f.registry.upsertWorkflow>[0];
-  const removed: string[] = [];
-  const stop = f.registry.subscribe((event) => { if (event.type === "workflow_remove") removed.push(event.id); });
-  f.registry.upsertWorkflow({ ...summary, engine: "v1" });
-  assert.ok(f.registry.snapshot().workflowSummaries.some((workflow) => workflow.id === "same"));
+  const sent: string[] = [];
+  const stop = f.registry.subscribe((event) => {
+    if (event.type === "workflow_upsert") sent.push(`${event.workflow.id}:${event.workflow.engine}`);
+    if (event.type === "workflow_remove") sent.push(`removed:${event.id}`);
+  });
   f.registry.upsertWorkflow({ ...summary, engine: "v2" });
-  assert.ok(!f.registry.snapshot().workflowSummaries.some((workflow) => workflow.id === "same"));
-  assert.deepEqual(removed, ["same"]);
+  assert.equal(f.registry.snapshot().workflowSummaries.find((workflow) => workflow.id === "same")?.engine, "v2");
+  assert.deepEqual(sent, ["same:v2"]);
   stop();
 });

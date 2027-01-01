@@ -4,6 +4,7 @@ import { sanitizeReason } from "../util/sanitize-reason.ts";
 import { asDraft, classifyCleanupCases, previewCleanupCases, type CaptureObligation } from "./cleanup-cases.ts";
 import { cleanupFrontPage, type CleanupProjection, type LegacyCleanupSnapshot } from "./cleanup-projection.ts";
 import { taskResourceGeneration } from "../task-resource-generation.ts";
+import { hibernatedTaskOwningSlot } from "../hibernation/worktree-guard.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
@@ -193,6 +194,9 @@ export function classifyOwnedCheckouts(facts: SweepFacts, tallies: SweepTallies,
   for (const slot of facts.slots) {
     const attention = slotNeedsOperator(slot, (id) => tasks.has(id));
     if (slot.state === "quarantined") {
+      const ownerTaskId = slotOwnerTaskId(slotHolder(slot, (id) => tasks.get(id)));
+      const owner = ownerTaskId ? tasks.get(ownerTaskId) ?? null : null;
+      if (owner?.status === "hibernated" || hibernatedTaskOwningSlot(slot)) continue;
       quarantinedTotal += 1;
       const operator = attention !== null;
       if (operator) quarantinedOperator += 1;
@@ -201,8 +205,6 @@ export function classifyOwnedCheckouts(facts: SweepFacts, tallies: SweepTallies,
         : "quarantined until Reconcile re-proves it";
       tallies.skip("pool-lease", reason, operator);
       if (operator && issues) {
-        const ownerTaskId = slotOwnerTaskId(slotHolder(slot, (id) => tasks.get(id)));
-        const owner = ownerTaskId ? tasks.get(ownerTaskId) ?? null : null;
         issues.drafts.push(slotIssueDraft({
           slot, ownerTaskId, task: owner, pr: owner ? issues.pr(owner) : NO_PULL_REQUEST, repoRoot: pools.get(slot.poolId) ?? null,
           reason: sanitizeReason(reason), risks: ["quarantined"],
@@ -222,6 +224,7 @@ export function classifyOwnedCheckouts(facts: SweepFacts, tallies: SweepTallies,
     }
     const task = taskId ? tasks.get(taskId) : undefined;
     if (!task || accounted.has(task.id)) continue;
+    if (task.status === "hibernated" || hibernatedTaskOwningSlot(slot)) continue;
     if (isTerminalTask(task.status)) {
       tallies.skip("pool-lease", "waiting for task worktree retention to observe its finished task", false);
       continue;
@@ -595,7 +598,7 @@ export class WorktreeSweep {
     // locked to the owner while it is running, even without a pool alias.
     for (const row of facts.retention) {
       const task = tasks.get(row.taskId);
-      if (task && !isTerminalTask(task.status) && row.lastError && OPERATOR_BLOCKER.test(row.lastError)) {
+      if (task && !isTerminalTask(task.status) && task.status !== "hibernated" && row.lastError && OPERATOR_BLOCKER.test(row.lastError)) {
         sink.drafts.push(taskIssueDraft(task, "task-checkout", sanitizeReason(row.lastError), sink.pr(task), null));
       }
     }

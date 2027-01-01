@@ -14,8 +14,9 @@ import { optedInSelector, type OptedInSelector } from "./selector.ts";
  * either off it returns null before it lists a file, reads a manifest or opens the decisions file:
  * no inventory, no cache, no warning. The package is kept in the run's own scope under
  * `guidanceEvidenceKey` and nowhere else: it is not part of any `ShapingResult`, so no generic
- * consumer, prompt include, record or log can see it. Launches do not call this yet; the cached
- * dispatch that consumes it is a later phase.
+ * consumer, prompt include, record or log can see it. Launches collect through the same function
+ * with the same policy in cached dispatch (`./dispatch.ts`), which hands the package only to the
+ * opted-in selector's call.
  */
 
 /** The key a run's scope holds a repository slot's package under. */

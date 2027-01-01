@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { VOICE_MODE_LABEL, type VoiceMode } from "@shared/voice.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
 import { HEARD_LOG_PAGE_MAX, type HeardLogStatus } from "@shared/voice-heard-log.ts";
 import { quotedReferenceName, type SpokenName } from "@shared/voice-names.ts";
 import { voiceFocusedBySound, voiceFocusNameOffset } from "@shared/voice-commands.ts";
+import { WakeWordHintContext } from "../lib/agent-names.ts";
 import { fetchHeardLogPage, fetchRecentlyHeard } from "../lib/api.ts";
 import { addNewerRows, addOlderPage, canShowOlder, newerRowsSince, nextOlderCursor, NO_OLDER_ROWS, olderForStatus, olderRowsToShow,
   settlingRowIds, type OlderRows } from "../lib/heard-log-older.ts";
@@ -22,7 +23,8 @@ const ruleLabels: Record<string, string> = {
   "second-name": "second name", cancel: "spoken cancel", pick: "spoken selection",
   "separator-only": "separator word only", "cut-off": "cut off by a spoken reply",
   "recovered-prefix": "name within the first five words", "suggested-prefix": "possible name within the first five words",
-  "unaddressed-hold": "push-to-talk without a clear recipient",
+  "unaddressed-hold": "no clear recipient",
+  "near-wake-word": "near miss of the wake word", "wake-word-unconfirmed": "wake word not in the finished text",
   focus: "focus command", "focus-unsure": "focus: which agent?",
   resend: "resend command", "resend-nothing": "nothing to resend", "resend-expired": "too old to resend",
   "resend-delivered": "already delivered", "resend-in-flight": "still on its way", "resend-duplicate": "already resent",
@@ -157,6 +159,7 @@ function privacyNote(log: HeardLogStatus | undefined, compact: boolean): string 
 }
 
 export function RecentlyHeard({ roster, mode, onFixWord }: { roster: readonly SpokenName[]; mode?: VoiceMode; onFixWord?: (span: string) => void }) {
+  const wakeWord = useContext(WakeWordHintContext);
   const [entries, setEntries] = useState<HeardEntry[] | null>(null);
   const [log, setLog] = useState<HeardLogStatus>();
   const [readError, setReadError] = useState("");
@@ -230,7 +233,7 @@ export function RecentlyHeard({ roster, mode, onFixWord }: { roster: readonly Sp
   const knownEmpty = !readError && entries?.length === 0 && olderRows.length === 0;
   const readStatus = readError ? "History unavailable." : "Loading…";
   const saved = (log?.stored ?? 0) > 0;
-  const nothingYet = <p className="rh-empty"><b>Nothing heard yet.</b>Start with an agent's name, then say your message. Nothing is heard while voice is muted.</p>;
+  const nothingYet = <p className="rh-empty"><b>Nothing heard yet.</b>{wakeWord === undefined ? "Start with an agent's name, then say your message." : `Start with “${wakeWord}” and an agent's name, then say your message.`} Nothing is heard while voice is muted.</p>;
   const clearLabel = log && (log.enabled || saved) ? "Clear recently heard utterances and the heard log" : "Clear recently heard utterances";
   if (mode) return <section aria-label="Recently heard" className="rh-pop">
     <header>Recently heard <span className="rh-pop-mode"><i data-mode={mode} />{VOICE_MODE_LABEL[mode]}</span></header>

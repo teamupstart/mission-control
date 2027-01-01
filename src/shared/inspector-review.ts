@@ -118,3 +118,18 @@ export const InspectorUnitSchema = z.strictObject({
 }).refine(v => new TextEncoder().encode(JSON.stringify(v)).length < INSPECTOR_UNIT_REPLY_BYTES,
   "Local Inspector reply exceeded its budget");
 export type InspectorUnit = z.infer<typeof InspectorUnitSchema>;
+
+// An invalid envelope cannot supply trusted findings or evidence. Carry only
+// a refusal bit across the worker boundary so a retry cannot erase them.
+export function hasInspectorObligations(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  // A blank string cannot carry an issue. It still fails the unit schema and
+  // can only authorize a fresh attempt, never a successful verdict.
+  const empty = (field: unknown) => field == null || (typeof field === "string" && !field.trim());
+  const links = row.interactions;
+  // Compatible search hits are recovered independently from the audit.
+  return (!empty(links) && (!Array.isArray(links) || links.some(link => link?.disposition !== "compatible"))) ||
+    ["findings", "gaps", "resolved"].some(key =>
+      !empty(row[key]) && (!Array.isArray(row[key]) || row[key].length > 0));
+}

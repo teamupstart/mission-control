@@ -19,6 +19,7 @@ const {
   "GET /api/tours/voice-practice/preferences": practicePreferences,
   "POST /api/workflow-runs/:id/cancel-and-publish": cancelAndPublish,
   "POST /api/workflow-runs/:id/skip-stage": skipStage,
+  "POST /api/workflow-runs/:id/waive-inspector": waiveInspector,
   "GET /api/worktrees/inbox-cleanup/cases": cleanupCases,
   "GET /api/worktrees/inbox-cleanup/force-choices": cleanupForceChoices,
   "GET /api/worktrees/inbox-cleanup/history": cleanupHistory,
@@ -33,6 +34,7 @@ const {
   "POST /mcp/work-streams/create": createWorkStream,
   "POST /mcp/work-streams/move-tasks": moveTasksToWorkStream,
   "POST /mcp/cost/report": costReport,
+  "POST /api/tasks/:id/close-hibernated": closeHibernated,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -79,6 +81,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Pin the recovery routes independently so the digest still checks every pre-existing route.
   assert.equal(cancelAndPublish, '409 {"code":"feature_disabled","error":"Workflow attention is disabled."}');
   assert.equal(skipStage, '503 {"error":"Workflow manager unavailable"}');
+  assert.equal(waiveInspector, '403 {"error":"Only the operator dashboard can waive an Inspector review."}');
   assert.equal(cleanupCases, '404 {"error":"Cleanup inspection is disabled"}');
   assert.equal(cleanupForceChoices, '404 {"error":"Cleanup recovery disabled"}');
   assert.equal(cleanupHistory, '404 {"error":"Cleanup recovery disabled"}');
@@ -93,6 +96,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   assert.equal(createWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(moveTasksToWorkStream, '401 {"error":"unauthorized"}');
   assert.equal(costReport, '401 {"error":"unauthorized"}');
+  assert.match(closeHibernated ?? "", /^400 \{"error":.*invalid_value.*done.*cancelled.*status.*hibernatedAt/);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
@@ -331,9 +335,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Copilot daemon environment adds POST /mcp/copilot/environment, which answers 401 without the MCP token.
   // Workflows V2 adds POST /mcp/submit-work, which answers 401 without the MCP token, GET
   // /api/workflows-v2/runs/:id and /runs/:id/files/:key, which answer 503 without its engine, and POST
-  // /api/workflows-v2/bindings/:id/start and /runs/:id/{submit,stop,rounds,members,feedback}, which
+  // /api/workflows-v2/bindings/:id/start and /runs/:id/{submit,stop,skip-step,rounds,members,feedback}, which
   // validate their bodies.
-  assert.equal(others.length, 673);
+  // Copying a V1 workflow to V2 adds POST /api/workflows/:id/copy-to-v2, and V2 next to V1 in Settings
+  // adds GET /api/workflows/engines. Both answer 503 with no workflow manager. GET and PUT
+  // /api/workflows/config report `builtinDefaults`, the workflows new tasks follow, V1's by default.
+  // Sharing V2 workflows adds GET /api/workflows/:id/share, which answers 503 without its managers, and
+  // POST /api/workflows/import and /import/preview, which validate their bodies.
+  assert.equal(others.length, 681);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -411,8 +420,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Promoting eleven preview flags to default-on enables GET/DELETE /api/tasks/:id/source-close,
   // POST /api/tasks/:id/delete-with-source-close, POST /api/task-sources/:id/sync/resolve, and
   // adds `brief` to GET /api/reports/guidance in the default build.
+  // The headless shortcuts add GET and PUT /api/headless/keybindings, which answer 404 with headless mode off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "77d0d43d7195ba88e9eb1691c098ba90d0d4859367c187afe1bb8914ba7d5f12");
+    "24b5574d1df34181e283d8033ccdcad58cf2d7c2b1db86a5cde0c9a820779137");
 });
 
 function sourceFiles(dir: string): string[] {

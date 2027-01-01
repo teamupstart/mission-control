@@ -1,3 +1,4 @@
+import { v1TwinOf, v2TwinOf } from "@shared/builtin-workflow.ts";
 import { WORKFLOW_CHECK_CONTROLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
@@ -256,6 +257,7 @@ import {
 import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
 import { BUILTIN_SESSION_ACTIONS } from "./builtin-session-actions.ts";
 import { BUILTIN_WORKFLOWS, type BuiltinWorkflow } from "./builtin-workflows.ts";
+import { activityField } from "@shared/workflow-activity.ts";
 import { validateWorkflowGraph } from "@shared/workflow-graph.ts";
 import { v2DraftDiagnostics } from "@shared/workflow-v2/doors.ts";
 import { TERMINAL_ITEM_STATES } from "@shared/queue.ts";
@@ -650,7 +652,7 @@ function assertRunLifecycle(
 
 function compactGate(run: WorkflowRunMetadata, gate: WorkflowInspectorGateState | null): WorkflowGateSummary {
   if (!gate) return "none";
-  if (run.status === "completed") return "clean";
+  if (run.status === "completed") return gate.waivedHeadSha ? "waived" : "clean";
   if (run.status === "blocked") return "blocked";
   if (
     run.status === "waiting_for_pr"
@@ -3466,7 +3468,7 @@ interface BuiltinRoundLimit {
 }
 
 /** Apply installation defaults to binding reads without editing the immutable catalog. */
-const BUILTIN_WORKFLOWS_FOR_BINDING = BUILTIN_WORKFLOWS.map(({ definition, versions }) => {
+export const BUILTIN_WORKFLOWS_FOR_BINDING: readonly BuiltinWorkflow[] = BUILTIN_WORKFLOWS.map(({ definition, versions }) => {
   const { maxRepairRounds, judgeRepairPolicy } = definition.bindingDefaults;
   return {
     definition,
@@ -3504,6 +3506,18 @@ function withBuiltinRoundLimit(
     },
     versions: roundsChanged || judgeChanged ? builtin.versions.map(applyLimits) : builtin.versions,
   };
+}
+
+/**
+ * A V2 built-in starts from the limits its V1 twin has here, so a limit you set on one counts for
+ * the other until you set one there. What it starts from is its shipped value, not a change.
+ */
+function withTwinRoundLimit(builtin: BuiltinWorkflow, limits: ReadonlyMap<string, BuiltinRoundLimit>): BuiltinWorkflow {
+  const twin = v1TwinOf(builtin.definition.id);
+  const limit = twin === null ? undefined : limits.get(twin);
+  if (!limit) return builtin;
+  const { shippedMaxRepairRounds: _rounds, shippedJudgeRepairPolicy: _judges, ...limited } = withBuiltinRoundLimit(builtin, limit).definition;
+  return { definition: limited, versions: withBuiltinRoundLimit(builtin, limit).versions };
 }
 
 // Retain only the identities and sizes needed to check whether a retry fits.
@@ -3668,6 +3682,7 @@ export class WorkflowStore {
       personas: catalogs?.personas ?? this.personaCatalog(),
       sessionActions: catalogs?.sessionActions ?? this.sessionActionCatalog(),
       completionPolicy: workflow.completionPolicy,
+      engine: workflowEngineOf(workflow),
       sessionActionCompletionCapabilities: this.sessionActionCompletions,
     });
     if (workflowEngineOf(workflow) !== "v2") return result;
@@ -5064,15 +5079,15 @@ export class WorkflowStore {
   private builtinWorkflowDefinitions(): WorkflowDefinition[] {
     const limits = this.builtinRoundLimits();
     return this.builtinWorkflows.map((builtin) =>
-      withBuiltinRoundLimit(builtin, limits.get(builtin.definition.id)).definition);
+      withBuiltinRoundLimit(withTwinRoundLimit(builtin, limits), limits.get(builtin.definition.id)).definition);
   }
 
   /** Every operator round limit, by built-in id. Rows naming no shipped built-in are ignored. */
   private builtinRoundLimits(workflowId?: string): Map<string, BuiltinRoundLimit> {
     const rows = (workflowId === undefined
       ? this.db.prepare(`SELECT * FROM workflow_builtin_round_limits`).all()
-      : this.db.prepare(`SELECT * FROM workflow_builtin_round_limits WHERE workflow_id = ?`)
-        .all(workflowId)) as Array<Record<string, unknown>>;
+      : this.db.prepare(`SELECT * FROM workflow_builtin_round_limits WHERE workflow_id IN (?, ?)`)
+        .all(workflowId, v1TwinOf(workflowId) ?? workflowId)) as Array<Record<string, unknown>>;
     const out = new Map<string, BuiltinRoundLimit>();
     for (const row of rows) {
       const rounds = row.max_repair_rounds === null ? null : Number(row.max_repair_rounds);
@@ -5111,13 +5126,18 @@ export class WorkflowStore {
           ? { ok: false, reason: "not_builtin", current }
           : { ok: false, reason: "not_found", current: null };
       }
-      const stored = maxRepairRounds === shipped.definition.bindingDefaults.maxRepairRounds
+      const limits = this.builtinRoundLimits(id);
+      const base = withTwinRoundLimit(shipped, limits).definition.bindingDefaults;
+      // What a V2 built-in starts from can move with its V1 twin, so a value once set there stays
+      // set, also when the two happen to be the same.
+      const own = v1TwinOf(id) === null ? undefined : limits.get(id);
+      const stored = maxRepairRounds === base.maxRepairRounds && (own?.maxRepairRounds ?? null) === null
         ? null
         : maxRepairRounds;
-      const storedJudgePolicy = judgeRepairPolicy && !isDeepStrictEqual(
+      const storedJudgePolicy = judgeRepairPolicy && !(isDeepStrictEqual(
         judgeRepairPolicy,
-        shipped.definition.bindingDefaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
-      ) ? JSON.stringify(judgeRepairPolicy) : null;
+        base.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
+      ) && (own?.judgeRepairPolicy ?? null) === null) ? JSON.stringify(judgeRepairPolicy) : null;
       this.db.prepare(
         `INSERT INTO workflow_builtin_round_limits (workflow_id, max_repair_rounds, judge_repair_policy_json, updated_at)
          VALUES (?, ?, ?, ?)
@@ -5127,12 +5147,18 @@ export class WorkflowStore {
            updated_at = excluded.updated_at`,
       ).run(id, stored, storedJudgePolicy, updatedAt, Number(judgeRepairPolicy !== undefined));
       return { ok: true, workflow: this.builtinWorkflowById(id)!.definition };
-    }, (result) => result.ok ? { kind: "definition", id, now: updatedAt } : null);
+    }, (result) => {
+      if (!result.ok) return null;
+      const twin = v2TwinOf(id);
+      return [id, ...(twin && this.builtinWorkflowById(twin) ? [twin] : [])].map((changed) => ({ kind: "definition" as const, id: changed, now: updatedAt }));
+    });
   }
 
   private sortWorkflows(workflows: WorkflowDefinition[]): WorkflowDefinition[] {
+    // V1 first: it is the default, and its built-ins have the same names as V2's.
     return workflows.sort((a, b) =>
-      a.normalizedName.localeCompare(b.normalizedName, "en-US") || a.id.localeCompare(b.id));
+      a.normalizedName.localeCompare(b.normalizedName, "en-US")
+      || workflowEngineOf(a).localeCompare(workflowEngineOf(b)) || a.id.localeCompare(b.id));
   }
 
   /**
@@ -5143,7 +5169,9 @@ export class WorkflowStore {
    */
   private builtinWorkflowById(id: string): BuiltinWorkflow | null {
     const builtin = this.builtinWorkflows.find((candidate) => candidate.definition.id === id);
-    return builtin ? withBuiltinRoundLimit(builtin, this.builtinRoundLimits(id).get(id)) : null;
+    if (!builtin) return null;
+    const limits = this.builtinRoundLimits(id);
+    return withBuiltinRoundLimit(withTwinRoundLimit(builtin, limits), limits.get(id));
   }
 
   private builtinWorkflowNamed(normalizedName: string, engine: WorkflowEngine = "v1"): WorkflowDefinition | null {
@@ -6938,6 +6966,30 @@ export class WorkflowStore {
     return call?.error_code === "provider_authentication_required";
   }
 
+  /**
+   * What the run has at work, from its latest attempt on every node. An attempt is `running` only
+   * once it holds its slot, so a queued one, or one between retries, waits. A session action is the
+   * session's own turn and never counts. Nothing is due any more once a run has stopped advancing,
+   * and nothing runs once it has ended.
+   */
+  private runActivity(run: WorkflowRunMetadata, attempts: readonly WorkflowNodeAttempt[]): Pick<WorkflowRunSummary, "activity"> {
+    if (!workflowRunIsOpen(run.status)) return {};
+    const work = attempts.filter((attempt) => !attempt.sessionAction);
+    const running = work.filter((attempt) => attempt.state === "running");
+    const checks = running.filter((attempt) => !attempt.persona);
+    // Only the graph says which Command is Local Inspector, and it is read only while one runs.
+    const nodes = checks.length > 0 ? this.getWorkflowVersionById(run.workflowVersionId)?.graph.nodes ?? [] : [];
+    const inspectors = checks.filter((attempt) =>
+      nodes.some((node) => node.id === attempt.nodeId && node.kind === "check" && node.slot === "inspector")).length;
+    return activityField({
+      reviewers: running.length - checks.length + inspectors,
+      commands: checks.length - inspectors,
+      waiting: run.status === "running"
+        ? work.filter((attempt) => attempt.state === "queued" || attempt.state === "retry_wait").length : 0,
+      preparing: run.status === "capturing",
+    });
+  }
+
   private runSummaryFromRow(
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
@@ -7084,6 +7136,7 @@ export class WorkflowStore {
             attempt.state === "waiting" ? [this.sessionActionState(attempt)?.wait] : [])
           .find((wait) => wait !== undefined) ?? null,
         maxRepairRounds: run.maxRepairRounds,
+        ...this.runActivity(run, attempts),
         activePersonaNames: activePersonaAttempts.map((attempt) => attempt.persona!.name),
         // Exact source ids beside the legacy names. Names stay for the existing human-facing
         // summaries; ids are what make a same-named built-in and operator Persona unambiguous.

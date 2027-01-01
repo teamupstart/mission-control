@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scrubSecrets } from "../src/server/util/scrub-secrets.ts";
+import { scrubCodeSecrets } from "../src/server/util/scrub-secrets.ts";
 
 // Leak-defence layer 5, and the one written on the assumption that the other four
 // failed.
@@ -29,7 +29,7 @@ const CASES: [name: string, input: string][] = [
 
 for (const [name, input] of CASES) {
   test(`${name} never reaches the page`, () => {
-    const out = scrubSecrets(input);
+    const out = scrubCodeSecrets(input);
     assert.match(out, /\[redacted\]/, `${name} should be redacted`);
     // The specific secret substring must be gone, not merely annotated.
     const secret = input.match(/\S{20,}/)![0];
@@ -46,7 +46,7 @@ test("a private key block is redacted whole, not chopped into surviving pieces",
     "-----END RSA PRIVATE KEY-----",
     "in src/config.ts.",
   ].join("\n");
-  const out = scrubSecrets(pem);
+  const out = scrubCodeSecrets(pem);
   assert.ok(!out.includes("MIIEowIBAAKCAQEA"), "no key material may survive");
   assert.ok(!out.includes("AoGBAJ7yqK2Q4Z1m"), "not even the middle of the block");
   assert.match(out, /\[redacted\]/);
@@ -54,13 +54,13 @@ test("a private key block is redacted whole, not chopped into surviving pieces",
 });
 
 test("a quoted or long assignment is redacted, keeping the key name", () => {
-  const out = scrubSecrets('api_key = "sk-live-0123456789abcdef" in the constructor');
+  const out = scrubCodeSecrets('api_key = "sk-live-0123456789abcdef" in the constructor');
   assert.ok(!out.includes("sk-live-0123456789abcdef"));
   assert.match(out, /api_key = \[redacted\]/, "the NAME should survive so the note still makes sense");
 });
 
 test("credentials embedded in a URL are stripped, the host is not", () => {
-  const out = scrubSecrets("connects to postgres://admin:hunter2hunter2@db.internal:5432/app");
+  const out = scrubCodeSecrets("connects to postgres://admin:hunter2hunter2@db.internal:5432/app");
   assert.ok(!out.includes("hunter2hunter2"));
   assert.match(out, /db\.internal:5432\/app/, "the host is the useful half of the finding");
 });
@@ -78,11 +78,11 @@ test("ordinary talk about credentials is left completely alone", () => {
     "This calls process.env.GITHUB_TOKEN without checking it is set.",
     "secret = null;",
   ]) {
-    assert.equal(scrubSecrets(ok), ok, `should be untouched: ${ok}`);
+    assert.equal(scrubCodeSecrets(ok), ok, `should be untouched: ${ok}`);
   }
 });
 
 test("scrubbing is idempotent, so a body can pass through twice safely", () => {
-  const once = scrubSecrets("key ghp_AbCdEf0123456789AbCdEf0123456789abcd here");
-  assert.equal(scrubSecrets(once), once);
+  const once = scrubCodeSecrets("key ghp_AbCdEf0123456789AbCdEf0123456789abcd here");
+  assert.equal(scrubCodeSecrets(once), once);
 });

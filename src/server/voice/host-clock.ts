@@ -7,3 +7,6 @@ export function voiceHostTimeUs(): number {
   readHostClock ??= loadVoiceHostClock(nativeStateLockAddonPath());
   return readHostClock();
 }
+
+/** Allow a final Core Audio tap, its 20 ms VAD frame and a loopback POST to arrive. */
+export const ONSET_TRANSIT_MS = 250;

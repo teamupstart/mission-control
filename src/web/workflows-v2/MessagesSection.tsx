@@ -1,17 +1,20 @@
 import type { V2MessageView } from "@shared/workflow-v2/details.ts";
+import { askedAfterEnd } from "@shared/workflow-v2/lists.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useCopyFeedback } from "../lib/clipboard.ts";
 import type { V2SectionProps } from "./section.ts";
 
 const WHY: Partial<Record<V2MessageView["state"], string>> = {
   preview: "Nothing is typed into this session. Copy the text to it yourself.",
-  unsure: "This text may not have reached the session. Check the session, and copy the text to it if it isn't there.",
+  unsure: "This text may not have reached the session. It is sent again if the session stays idle, or you can copy it there yourself.",
 };
 
 /** The text you have to pass on yourself: preview delivery, or a message that may be lost. */
 export function MessagesSection({ details }: V2SectionProps): React.JSX.Element | null {
   const newest = details.messages.at(-1);
-  if (details.state !== "working" || !newest || !WHY[newest.state]) return null;
+  if (!newest || !WHY[newest.state]) return null;
+  // After the end only a step you asked for again is still worth passing on.
+  if (details.state !== "working" && details.state !== "step" && !askedAfterEnd(details, newest)) return null;
   return <PassOn message={newest} />;
 }
 

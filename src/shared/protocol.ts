@@ -3657,6 +3657,9 @@ export const InspectorInspectionSchema = z.object({
   lastError: z.string().nullable(),
   failCount: z.number().int(),
   lastFailKind: z.enum(INSPECTOR_FAIL_KINDS).nullable(),
+  emptyReviewBytes: z.number().int().nonnegative().nullable().optional(),
+  emptyReviewCount: z.number().int().nonnegative().optional(),
+  geminiSerial: z.boolean().optional(),
   nextAttemptAt: z.number().nullable(),
   lastAttemptSha: z.string().nullable(),
   mergedAt: z.number().nullable(),
@@ -8991,6 +8994,9 @@ export const SubmitWorkflowSchema = z.object({
 export type SubmitWorkflow = z.input<typeof SubmitWorkflowSchema>;
 export const ManualWorkflowSubmitSchema = SubmitWorkflowSchema;
 
+/** **Ship it**. `engine` is the one the dialog named, so another one is refused and not started. */
+export const ShipReviewSchema = SubmitWorkflowSchema.extend({ engine: z.enum(WORKFLOW_ENGINES).optional() });
+
 export const ResubmitWorkflowSchema = z.object({
   requestId: z.string().min(1).max(200),
   captureSubmissionId: WorkflowIdSchema.optional(),
@@ -9067,6 +9073,12 @@ export const RecoverStaleInspectorGrantSchema = z.object({
   currentHeadSha: z.string().min(1).max(100),
 }).strict();
 export type RecoverStaleInspectorGrant = z.infer<typeof RecoverStaleInspectorGrantSchema>;
+export const WaiveWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
+  prKey: z.string().min(1).max(1000),
+  head: z.string().regex(/^[0-9a-f]{40,64}$/),
+  confirmed: z.literal(true),
+}).strict();
+
 export const RecheckWorkflowInspectorSchema = WorkflowRunActionSchema.extend({
   recoverStaleGrant: RecoverStaleInspectorGrantSchema.optional(),
   retryHead: z.string().min(1).max(100).optional(),
@@ -9158,6 +9170,7 @@ export const WorkflowInspectorGateStateSchema = z.object({
     verifiedAt: z.number().int().nonnegative(),
     ciChecks: z.enum(["passing", "failing", "pending", "none"]),
   }).optional(),
+  waivedHeadSha: z.string().min(1).max(100).optional(),
 });
 
 /**
@@ -9283,6 +9296,8 @@ export const WorkflowPolicySchema = z.object({
   repoAllowlist: z.array(z.string().min(1).max(4_096)).max(500).default([]),
   kindWorkflowDefaults: KindWorkflowDefaultsSchema
     .default(DEFAULT_WORKFLOW_POLICY.kindWorkflowDefaults),
+  // No default: missing means "never chosen", and a full save mustn't write a choice down.
+  useV2ByDefault: z.boolean().optional(),
   retention: z.object({
     rawEvidenceDays: z.number().int().min(1).max(365)
       .default(DEFAULT_WORKFLOW_POLICY.retention.rawEvidenceDays),
@@ -9447,6 +9462,7 @@ function readStoredPolicyWith<Retention>(retentionSchema: z.ZodType<Retention>) 
   // authorization pair above, so it must not drag the allowlist back to defaults with it.
   const preferences = WorkflowPolicySchema.omit({ retention: true }).extend({
     checkConcurrency: WorkflowPolicySchema.shape.checkConcurrency.unwrap().catch(DEFAULT_WORKFLOW_POLICY.checkConcurrency),
+    useV2ByDefault: WorkflowPolicySchema.shape.useV2ByDefault.catch(undefined),
   });
   const readPreferences = z.preprocess(migrateLegacyDefaultWorkflowId, preferences).catch(() => preferences.parse({}));
   const container = z.object({ retention: z.unknown().optional() });

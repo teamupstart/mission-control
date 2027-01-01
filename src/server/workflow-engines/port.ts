@@ -1,5 +1,7 @@
 import type { z } from "zod";
+import type { HomeDispatchReviewer, HomeDispatchWorkflowCheck } from "@shared/home-dispatch.ts";
 import type { SessionIntentRun } from "@shared/intent.ts";
+import type { PlanIdentity } from "@shared/managed-plans.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import type { PullRequestEdit } from "@shared/pr-command.mjs";
 import type {
@@ -12,6 +14,7 @@ import type {
 } from "@shared/pull-request-writing.ts";
 import type { WorkflowGateStanding } from "@shared/shipping.ts";
 import type { AgentType, Session, SessionGoal } from "@shared/types.ts";
+import type { WorkflowV2RunDetails } from "@shared/workflow-v2/details.ts";
 import type {
   WorkflowAgentCommandEvidenceLocator,
   WorkflowAgentEvidenceLocator,
@@ -150,18 +153,37 @@ export interface WorkflowPullRequestPort {
   editProblem(session: Session, edit: PullRequestEdit): Promise<string | null>;
 }
 
-/** Store reads used by local plan validation until V2 local plans land. */
-export interface LocalPlanValidationStore {
+/** The definitions a local plan's workflow is checked against, whichever engine runs it. */
+export interface LocalPlanDefinitions {
   getWorkflow(id: string): { name?: string; currentVersionId: string | null } | null;
   getWorkflowVersionById(id: string): WorkflowVersion | null;
+}
+
+/** Whether judges had one exact revision: the round that did, or why there isn't one, in a sentence. */
+export type LocalPlanReview = { submissionId: string; passed: boolean } | { waiting: string };
+
+/** An engine that gives its judges the saved plan by itself, and knows which revision they had. */
+export interface ReviewedLocalPlans extends LocalPlanDefinitions {
+  activeBindingForNote(noteKey: string): WorkflowBinding | null;
+  review(bindingId: string, plan: PlanIdentity): LocalPlanReview;
+}
+
+/** An engine whose submissions pin an approved revision before they are captured. */
+export interface PinnedLocalPlans extends LocalPlanDefinitions {
+  review?: undefined;
   activeBindingForNote(noteKey: string): WorkflowBinding | null;
   latestRunForBinding(bindingId: string): { id: string; status: string } | null;
   latestSubmission(runId: string): { id: string; status: string; evidenceFingerprint: string | null } | null;
   listSubmissionTextArtifacts(submissionId: string): WorkflowEvidenceTextArtifact[];
 }
 
+/** What publishing a local plan reads of the workflow that validates it. */
+export type LocalPlanValidationStore = PinnedLocalPlans | ReviewedLocalPlans;
+
 /** Narrow external-orchestrator handoff surface (e.g., Ensembles). */
 export interface EnsembleExternalWorkflowPort {
+  /** Its workflows review a bound session by themselves, also when they only show their findings. */
+  readonly reviewsWithoutDelivery?: boolean;
   acceptedExternalReceipt(
     bindingId: string,
     sourceKey: string,
@@ -180,6 +202,8 @@ export interface EnsembleExternalWorkflowPort {
       source: { kind: "ensemble"; sourceId: string; resultId: string };
       expectation: { expectedHeadSha: string; requireCleanWorktree: true };
       retryFailedCapture?: boolean;
+      /** What the first round is told about the work, for an engine whose rounds start with a summary. */
+      summary?: string;
     },
   ): Promise<WorkflowRuntimeMutation<{ run: { id: string }; submission: { id: string } }>>;
   externalRestoreIssue(bindingId: string, session: Session, expectedHeadSha: string): string | null;
@@ -190,6 +214,12 @@ export interface EnsembleExternalWorkflowPort {
     agents: AgentType[],
   ): string | null;
   workflowName(workflowId: string): string | null;
+}
+
+/** One run's reviewers and Commands of the round it is in, as the lists outside the dashboard draw them. */
+export interface WorkflowRunRows {
+  reviewers: HomeDispatchReviewer[];
+  checks: HomeDispatchWorkflowCheck[];
 }
 
 export interface WorkflowEnginePort {
@@ -205,6 +235,12 @@ export interface WorkflowEnginePort {
   // by workflow
   facts(workflowId: string): WorkflowFacts | null;
   launchBlock(workflowId: string, launch?: WorkflowLaunchTarget): WorkflowLaunchBlock | null;
+  /**
+   * What a session launched with this workflow is told about handing its work in, when it does
+   * that itself with `submit_work`. Absent for an engine whose reviews Foreman starts. A task whose
+   * plan stays out of Git leaves its checkout alone.
+   */
+  launchInstructions?(workflowId: string, localPlan?: boolean): string | null;
 
   // by binding
   bind(input: CreateWorkflowBinding): WorkflowRuntimeMutation<WorkflowBinding>;
@@ -242,6 +278,12 @@ export interface WorkflowEnginePort {
   localPlanStore?(): LocalPlanValidationStore | null;
   /** Optional external-orchestrator handoff capability (Ensembles). */
   readonly externalHandoff?: EnsembleExternalWorkflowPort;
+  /** A run's reviewers and Commands, for the lists outside the dashboard. */
+  runRows?(runId: string): WorkflowRunRows;
+  /** What a V2 run's own page shows. V1's runs have a detail of another shape. */
+  runDetails?(runId: string): WorkflowV2RunDetails | null;
+  /** Whether a run ended because its session was bound to another workflow. */
+  runReplaced?(runId: string): boolean;
   /** Completion wrap-up recovery for an unbound conversation. */
   unboundWrapup?(session: Session): { hold: boolean; notAfter: number } | null;
   /** Local Inspector review match for a pull request head, if this engine provides one. */
@@ -251,6 +293,9 @@ export interface WorkflowEnginePort {
   ): Promise<WorkflowLocalReviewMatch | "publication_pending" | null>;
   readonly move: WorkflowMovePort;
   readonly pullRequests: WorkflowPullRequestPort;
+
+  /** Bind No-Mistakes Review if need be and review the work now, for **Ship it**. V1's route does its own. */
+  shipReview?(session: Session, requestId: string): WorkflowRuntimeMutation<{ run: { id: string } }>;
 
   // by run or pull request
   /**

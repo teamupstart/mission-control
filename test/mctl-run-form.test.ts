@@ -3,6 +3,7 @@
 // fetch seam against a fake daemon that answers catalogs and the task list from the real builders
 // and `POST /dispatch/run` with the real planner (`planRun`), so the refusals under test are the
 // daemon's own words, not a copy.
+import { BUILTIN_WORKFLOW_DEFAULTS } from "../src/shared/task.ts";
 import assert from "node:assert/strict";
 import { RunWatchLineSchema } from "../src/shared/home-dispatch-run-watch.ts";
 import { readFileSync } from "node:fs";
@@ -32,6 +33,7 @@ const FACTS: RunFacts = {
   conductorEnabled: false,
   workflows: [],
   configured: {},
+  builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1,
   planStorage: "repository",
   modelChoices: (agent) => modelsCatalog().providers.find((provider) => provider.slug === agent)!.models.map((model) => ({ id: model.slug, label: model.name })),
   defaultAgent: () => "claude",
@@ -86,7 +88,7 @@ function fetcher(state: Daemon): NonNullable<CliIo["fetch"]> {
     const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
     const catalog = /^\/dispatch\/catalog\/(.+)$/.exec(parsed.pathname)?.[1];
     if (catalog === "kinds") return json(kindsCatalog());
-    if (catalog === "workflows") return json(workflowsCatalog({ workflows: [], configured: {}, planStorage: "repository" }));
+    if (catalog === "workflows") return json(workflowsCatalog({ workflows: [], configured: {}, builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1, planStorage: "repository" }));
     if (catalog === "models") return json(modelsCatalog());
     if (catalog === "personas") return json(personasCatalog(PERSONAS));
     if (catalog === "repos") {

@@ -67,8 +67,15 @@ const REPLY_FORMAT = [
   "Leave out an optional field (marked ?) when you have nothing for it.",
 ].join("\n");
 
-export function judgePrompt(input: PromptInput): { text: string; leftOut: string[] } {
+/** `halved` is how often the model has already said that the prompt was too long for it. */
+export function judgePrompt(input: PromptInput, halved = 0): { text: string; leftOut: string[]; evidenceLeftOut: PromptEvidence[] } {
+  const share = (chars: number): number => Math.floor(chars / 2 ** halved);
+  const limits = {
+    prompt: share(V2_PROMPT_LIMITS.prompt), section: share(V2_PROMPT_LIMITS.section), evidence: share(V2_PROMPT_LIMITS.evidence),
+    messages: share(V2_PROMPT_LIMITS.messages), standards: share(V2_PROMPT_LIMITS.standards),
+  };
   const leftOut: string[] = [];
+  const evidenceLeftOut: PromptEvidence[] = [];
   const opens = input.repos.some((repo) => repo.folder !== null);
 
   const head = [
@@ -79,8 +86,9 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
       evidenceLabel: "text from the session, the evidence, the Commands and the repository",
     }),
     `This is round ${input.round}. Every change you ask for goes back to the session, and the work is reviewed again after it. Ask only for changes the work needs to meet the request and your guidance. Say exactly what is wrong and what would settle it.`,
+    "Your guidance decides what fails the work. When you find something it fails work for, send the work back, however small the repair is. Never pass the work and only mention such a problem in your summary.",
     "Nothing else checks the evidence. If something the request needs isn't shown to work, ask for that proof and say what would show it. Don't ask for proof of something the diff already settles.",
-    "Work that belongs to a later step, such as opening the pull request or its checks, isn't missing yet.",
+    "Work that belongs to a later step, such as opening the pull request or its checks, isn't missing yet. A test or check that is known to fail on this work is a problem now, wherever it ran.",
     "Never fail the work because you couldn't read something here. Say so in your summary instead.",
     ...(opens ? [
       "You may also read files in the folders named below. They are the session's own checkout, which can already be ahead of the copy you are reviewing. Where they differ, the copy counts. Never open anything outside those folders.",
@@ -98,10 +106,10 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
       "",
     ] : []),
     "# The request",
-    boundedSection(input.request, 60_000),
+    boundedSection(input.request, share(60_000)),
     "",
     "# What the session says it did",
-    ...untrustedBlock("session-summary", input.summary || "(no summary)", 20_000),
+    ...untrustedBlock("session-summary", input.summary || "(no summary)", share(20_000)),
   ].join("\n");
 
   const earlier = [
@@ -111,11 +119,11 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
       ...untrustedBlock("earlier-findings", input.earlier.map((item) => [
         `Round ${item.round}: ${item.outcome}. ${item.summary}`,
         ...item.findings.map((finding) => `- ${finding.title}: ${finding.detail}`),
-      ].join("\n")).join("\n\n"), 60_000),
+      ].join("\n")).join("\n\n"), share(60_000)),
     ].join("\n"),
   ].join("\n");
 
-  let room = V2_PROMPT_LIMITS.prompt - head.length - earlier.length - 2_000;
+  let room = limits.prompt - head.length - earlier.length - 2_000;
   /** Take a section's text from what is left. */
   const take = (text: string): string => {
     room -= text.length + 1;
@@ -125,22 +133,27 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
   const messages = take(section(
     "# The session's recent messages",
     untrustedBlock("session-messages", newestThatFit(
-      input.messages.map((message) => `${message.role}: ${message.text}`), Math.min(room, V2_PROMPT_LIMITS.messages), leftOut, "earlier messages",
+      input.messages.map((message) => `${message.role}: ${message.text}`), Math.min(room, limits.messages), leftOut, "earlier messages",
     ).join("\n\n") || "(none)", Infinity),
   ));
 
-  const evidence = take(evidenceSection(input, Math.min(room, V2_PROMPT_LIMITS.evidence), leftOut));
+  // Work without a diff, such as a plan that stays out of Git, has all its text here.
+  const noDiff = input.repos.length > 0 && input.repos.every((repo) => repo.patches.length === 0);
+  const most = noDiff ? Math.max(limits.evidence, room - limits.standards - share(60_000)) : limits.evidence;
+  const evidence = take(evidenceSection(input, Math.min(room, most), evidenceLeftOut));
+
+  leftOut.push(...evidenceLeftOut.map((item) => `the evidence ${item.label}`));
 
   const commands = take(section("# This round's Commands", input.commands.length === 0 ? ["(none)"] : untrustedBlock(
     "commands", input.commands.map((item) =>
       `${item.name}: ${item.outcome}${item.exitCode === null ? "" : `, exit code ${item.exitCode}`}\n${item.text}`).join("\n\n"),
-    Math.min(Math.max(0, room), 60_000),
+    Math.min(Math.max(0, room), share(60_000)),
   )));
 
   const standards = take(section("# The repository's instructions for agents", input.repos.flatMap((repo) => {
     const docs = wholeThatFit(
       repo.standards.map((doc) => ({ path: doc.path, text: `== ${named(input, repo, doc.path)}\n${doc.text}` })),
-      Math.min(room, V2_PROMPT_LIMITS.standards), leftOut, (path) => named(input, repo, path),
+      Math.min(room, limits.standards), leftOut, (path) => named(input, repo, path),
     );
     return docs.length ? untrustedBlock("repository-instructions", docs.join("\n\n"), Infinity) : [];
   })));
@@ -153,10 +166,10 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
       ...(repo.note ? [repo.note] : []),
       ...(repo.omittedBytes > 0 ? [`The last ${repo.omittedBytes} bytes of this diff are too much to keep, so its last files are named here only.`] : []),
       `Every changed file (${repo.files.length}):`,
-      ...untrustedBlock("changed-files", names.join("\n") || "(nothing changed)", 60_000),
+      ...untrustedBlock("changed-files", names.join("\n") || "(nothing changed)", share(60_000)),
     ])));
     const patches = wholeThatFit(
-      repo.patches, Math.min(room, V2_PROMPT_LIMITS.section), leftOut, (path) => `the diff of ${named(input, repo, path)}`,
+      repo.patches, Math.min(room, limits.section), leftOut, (path) => `the diff of ${named(input, repo, path)}`,
     );
     changes.push(take(section("Diff:", untrustedBlock("diff", patches.join("") || "(empty)", Infinity))));
   }
@@ -165,7 +178,7 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
   for (const repo of input.repos) {
     const whole = wholeThatFit(
       repo.texts.map((file) => ({ path: file.path, text: `== ${named(input, repo, file.path)}\n${file.text}` })),
-      Math.min(room, V2_PROMPT_LIMITS.section), [], (path) => path,
+      Math.min(room, limits.section), [], (path) => path,
     );
     if (whole.length > 0) texts.push(take(section(`# Current text of changed documents and small files in ${repo.name}`,
       untrustedBlock("changed-file-texts", whole.join("\n\n"), Infinity))));
@@ -177,7 +190,7 @@ export function judgePrompt(input: PromptInput): { text: string; leftOut: string
     boundedSection(leftOut.map((item) => `- ${item}`).join("\n"), 1_500),
   ];
   const text = [head, messages, evidence, commands, ...changes, ...texts, standards, earlier, ...left].join("\n\n");
-  return { text, leftOut };
+  return { text, leftOut, evidenceLeftOut };
 }
 
 const section = (title: string, lines: readonly string[]): string => [title, ...(lines.length ? lines : ["(none)"])].join("\n");
@@ -213,7 +226,7 @@ function newestThatFit(texts: readonly string[], room: number, leftOut: string[]
   return texts.slice(start);
 }
 
-function evidenceSection(input: PromptInput, room: number, leftOut: string[]): string {
+function evidenceSection(input: PromptInput, room: number, leftOut: PromptEvidence[]): string {
   const title = "# Evidence the session attached";
   if (input.evidence.length === 0) return section(title, ["(none)", ...input.evidenceNotes]);
   let image = 0;
@@ -225,13 +238,13 @@ function evidenceSection(input: PromptInput, room: number, leftOut: string[]): s
       `Caption: ${item.caption || "(none)"}`,
       ...(item.text === null ? ["Attached to this message, in this order."] : [item.text]),
     ];
-    return { label: item.label, text: untrustedBlock("evidence", lines.join("\n"), Infinity).join("\n") };
+    return { item, text: untrustedBlock("evidence", lines.join("\n"), Infinity).join("\n") };
   });
   // Newest first, so what a repair added is what stays. Shown in the order it was attached.
   // Kept by the block itself: two repositories can each attach a file of the same name.
   const kept = new Set<(typeof blocks)[number]>();
   for (const block of [...blocks].reverse()) {
-    if (block.text.length + 40 > room) leftOut.push(`the evidence ${block.label}`);
+    if (block.text.length + 40 > room) leftOut.push(block.item);
     else {
       room -= block.text.length + 40;
       kept.add(block);

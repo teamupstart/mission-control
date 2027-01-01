@@ -14,7 +14,9 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { pullRequestRefreshProblem } from "../skills/pull-request-policy.ts";
 import { versionSupportsWorkflowEvidence, type WorkflowManager } from "../workflows/manager.ts";
 import { PullRequestPublicationError } from "../workflows/pull-request-writing.ts";
+import { reviewerRowsFor, runChecksFor } from "../workflows/round-rows.ts";
 import { WorkflowStore } from "../workflows/store.ts";
+import { createWorkflowLibraryStore } from "./catalog.ts";
 import {
   decodeV1PinnedBindings,
   encodeV1PinnedBinding,
@@ -24,6 +26,7 @@ import type {
   ConversationRef,
   DeliveredPromptRef,
   EnsembleExternalWorkflowPort,
+  LocalPlanDefinitions,
   LocalPlanValidationStore,
   PinnedBinding,
   WorkflowEnginePort,
@@ -31,6 +34,7 @@ import type {
   WorkflowLaunchTarget,
   WorkflowMovePort,
   WorkflowOwnership,
+  WorkflowRunRows,
   WorkflowPullRequestPort,
   WorkflowRuntimeMutation,
 } from "./port.ts";
@@ -171,6 +175,14 @@ export class V1WorkflowEngineAdapter implements WorkflowEnginePort {
 
   localPlanStore(): LocalPlanValidationStore {
     return this.manager.store;
+  }
+
+  runRows(runId: string): WorkflowRunRows {
+    return { reviewers: reviewerRowsFor(runId), checks: runChecksFor(runId) };
+  }
+
+  runReplaced(runId: string): boolean {
+    return this.manager.runEndedReason(runId) === "replaced";
   }
 
   unboundWrapup(session: Parameters<NonNullable<WorkflowEnginePort["unboundWrapup"]>>[0]) {
@@ -490,10 +502,8 @@ export function localPlanStoreForConversation(noteKey: string): LocalPlanValidat
   return workflowOwnerEngine(noteKey) === "v1" ? new WorkflowStore() : null;
 }
 
-/** DB-backed local plan validation store for a workflow id when V1 owns it, else null. */
-export function localPlanStoreForWorkflow(workflowId: string): LocalPlanValidationStore | null {
-  const store = new WorkflowStore();
-  const workflow = store.getWorkflow(workflowId);
-  if (!workflow) return null;
-  return workflowEngineOf(workflow) === "v1" ? store : null;
+/** DB-backed definitions for a local plan's workflow, of either engine, with what ships for both. */
+export function localPlanStoreForWorkflow(workflowId: string): LocalPlanDefinitions | null {
+  const store = createWorkflowLibraryStore();
+  return store.getWorkflow(workflowId) ? store : null;
 }

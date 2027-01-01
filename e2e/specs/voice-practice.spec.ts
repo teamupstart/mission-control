@@ -625,7 +625,7 @@ async function expectLongRuleWraps(page: Page): Promise<void> {
   const table = page.getByRole("region", { name: "Recently heard" }).getByRole("table", { name: "Recently heard utterances" });
   const cells = table.getByRole("row").filter({ hasText: "check the build" }).getByRole("cell");
   const rule = cells.nth(3);
-  await expect(rule).toHaveText("push-to-talk without a clear recipient · operator selection");
+  await expect(rule).toHaveText("no clear recipient · operator selection");
   const [scroll, client] = await rule.evaluate((cell) => [cell.scrollWidth, cell.clientWidth]);
   expect(scroll, "Decided by keeps its label inside its column").toBeLessThanOrEqual(client + 1);
   // The label's own text: how many lines it takes, and where its rightmost glyph ends.

@@ -92,6 +92,7 @@ export interface CopyRepo {
   slot: string;
   name: string;
   root: string;
+  /** Empty when nothing of this repository could be read. */
   commit: string;
   base: string | null;
   note: string | null;
@@ -124,7 +125,8 @@ export interface RoundRow {
   id: string;
   runId: string;
   round: number;
-  startedBy: V2RoundStarter;
+  /** Who started it, or the key of the ensemble's result it was started for. */
+  startedBy: V2RoundStarter | `ensemble:${string}`;
   summary: string;
   requestText: string;
   requestVersion: string | null;
@@ -302,6 +304,17 @@ export function typedByWorkflowV2(noteKey: string, fingerprints: readonly string
   ).get(noteKey, ...fingerprints) !== undefined;
 }
 
+/** Whether a V2 run of a workflow the operator made finished, outside the sessions `exceptSql` selects. */
+export function authoredV2RunCompleted(db: DatabaseSync, exceptSql: string): boolean {
+  return db.prepare(`SELECT 1 FROM workflow2_runs r
+    JOIN workflow_versions v ON v.id = r.workflow_version_id
+    JOIN workflow_definitions w ON w.id = v.workflow_id
+    LEFT JOIN workflow2_bindings b ON b.id = r.binding_id
+    WHERE w.id NOT LIKE 'builtin-workflow%' AND r.state = 'finished'
+      AND (b.session_id IS NULL OR b.session_id NOT IN (${exceptSql}))
+    LIMIT 1`).get() !== undefined;
+}
+
 export const newV2Id = (): string => `${V2_ID_PREFIX}${randomUUID()}`;
 
 const OPEN = "state NOT IN ('finished', 'stopped')";
@@ -386,6 +399,12 @@ export class V2Store {
   }
   event(bindingId: string, runId: string | null, kind: string, text: string, at: number, data: unknown = null): void {
     this.events.insert({ id: randomUUID(), bindingId, runId, kind, text, data, createdAt: at });
+  }
+
+  /** When the run's open card was opened. The run itself moves on under it while judges are tried. */
+  askedAt(run: RunRow): number {
+    if (run.state !== "asking") return run.updatedAt;
+    return this.events.first("run_id = ? AND kind = 'card_opened' ORDER BY created_at DESC", run.id)?.createdAt ?? run.updatedAt;
   }
 
   /** Remember an operator's request, so the same one sent twice does its work once. */

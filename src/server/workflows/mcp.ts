@@ -14,7 +14,7 @@ import {
   WorkflowMcpActionSchema,
   type WorkflowActionRequestSchema, workflowActionPath,
 } from "@shared/workflow-mcp.ts";
-import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
+import type { WorkflowBinding, WorkflowRunDetail, WorkflowRunPage, WorkflowRunSummary } from "@shared/workflow.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { isRecoveryRequestOfRun, recoveryChoicesFor, recoveryOfferIsStale, workflowAttentionMoves, type WorkflowAttentionMove } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -22,12 +22,13 @@ import { checkToken } from "../auth.ts";
 import { logEvent } from "../db.ts";
 import { parseBody } from "../http-body.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
-import { sessionControlCaller } from "../session-control.ts";
-import type { WorkflowCommandManager } from "./commands.ts";
+import type { SessionGrantScope } from "@shared/residents.ts";
+import { sessionControlCaller, sessionControlRequestHint } from "../session-control.ts";
+import type { ConfigureRepositoryCommandInput, WorkflowCommandManager } from "./commands.ts";
 import type { ReviewManager } from "../reviews.ts";
 import { GRANT_OPERATOR_ONLY_ERROR, grantRecorded, operatorChoseGrant } from "./grant-authority.ts";
 import type { WorkflowManager } from "./manager.ts";
-import { decodeWorkflowRunCursor } from "./store.ts";
+import { decodeWorkflowRunCursor, encodeWorkflowRunCursor } from "./store.ts";
 
 /**
  * Signed identity is mandatory for self-control too; caller IDs never come from arguments.
@@ -103,16 +104,59 @@ async function withRecoveryChoices(response: Response, mayAct: boolean, control:
   }
 }
 
-const denied = (c: Context) => c.json({
-  error: "Enable Control other sessions on the calling session to access another session's workflow",
-}, 403);
+const denied = (
+  c: Context,
+  caller: string | null = null,
+  menuScope: (sessionId: string) => SessionGrantScope | null = () => "control",
+) => {
+  const hint = sessionControlRequestHint(caller, menuScope);
+  return c.json({
+    error: `Enable Control other sessions on the calling session to access another session's workflow${hint ? `.${hint}` : ""}`,
+  }, 403);
+};
+
+/** What `list_workflow_runs` may ask for. `noteKey` keeps it to one conversation's runs. */
+export type WorkflowRunFilter = Pick<z.infer<typeof ListWorkflowRunsSchema>, "status" | "workflowId" | "session"> & { noteKey?: string };
+
+type RunPosition = { updatedAt: number; id: string };
+/** Whether `a` comes before `b` in the list. */
+const listedBefore = (a: RunPosition, b: RunPosition) => a.updatedAt > b.updatedAt || (a.updatedAt === b.updatedAt && a.id > b.id);
+
+/** One page out of this engine's page and the other engine's runs. */
+export function mergedPage(page: WorkflowRunPage, others: readonly WorkflowRunSummary[], cursor: RunPosition | null, limit: number): WorkflowRunPage {
+  // This engine has more runs after `end`, so a run of the other engine from there on waits for the next page.
+  const end = page.nextCursor ? decodeWorkflowRunCursor(page.nextCursor) : null;
+  const here = others.filter((run) => (!cursor || listedBefore(cursor, run)) && (!end || listedBefore(run, end)));
+  const all = [...page.items, ...here].sort((a, b) => listedBefore(a, b) ? -1 : 1);
+  const items = all.slice(0, limit);
+  const last = items.at(-1);
+  return { items, nextCursor: all.length > limit && last ? encodeWorkflowRunCursor({ updatedAt: last.updatedAt, id: last.id }) : page.nextCursor };
+}
+
+/** The other engine's runs, behind the same tools. Each answers null for a run it doesn't have. */
+export interface WorkflowRunsElsewhere {
+  /** Its runs that match, newest change first, then by id: the order `list_workflow_runs` pages in. */
+  matching(filter: WorkflowRunFilter): WorkflowRunSummary[];
+  /** The conversation behind a run, a binding or a session this engine has. */
+  ownerOf(named: { runId?: string; bindingId?: string; sessionId?: string; deliveryId?: string }): string | null;
+  readForSession(runId: string): { noteKey: string; run: object } | null;
+  commandOutput(input: z.infer<typeof ReadWorkflowCommandOutputMcpSchema>): { noteKey: string; page: object | null } | null;
+  configurable(runId: string): { noteKey: string; target: Pick<ConfigureRepositoryCommandInput, "runs" | "run" | "binding"> } | null;
+  configured(runId: string): void;
+}
+
+const V2_NEEDS_NO_ACTION = "This is a V2 workflow, and trigger_workflow_action isn't needed for it. "
+  + "When your work is ready, or ready again, call submit_work: that starts the next round. "
+  + "Mission Control retries what failed by itself and asks the operator about the rest.";
 
 export function registerWorkflowMcpRoutes(
   app: Hono, registry: Registry, getManager: () => WorkflowManager | null,
   getCommands: () => WorkflowCommandManager | null = () => null,
   getReviews: () => ReviewManager | null = () => null,
   /** A run that isn't in this store, from the engine that has it, with the conversation it belongs to. */
-  readElsewhere: (runId: string) => { noteKey: string; run: object } | null = () => null,
+  getElsewhere: () => WorkflowRunsElsewhere | null = () => null,
+  /** Session-control scope for the calling session, used to tailor 403 guidance. */
+  menuScope: (sessionId: string) => SessionGrantScope | null = () => "control",
 ): void {
   app.post("/mcp/workflows/list", async (c) => {
     const auth = callerFor(c, registry);
@@ -123,7 +167,8 @@ export function registerWorkflowMcpRoutes(
     const current = callerFor(c, registry);
     if (current.response) return current.response;
     const manager = getManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const elsewhere = getElsewhere();
+    if (!manager && !elsewhere) return c.json({ error: "Workflow manager unavailable" }, 503);
     const cursor = parsed.data.cursor ? decodeWorkflowRunCursor(parsed.data.cursor) : null;
     if (parsed.data.cursor && !cursor) return c.json({ error: "cursor is invalid" }, 400);
     const caller = current.caller!;
@@ -131,18 +176,22 @@ export function registerWorkflowMcpRoutes(
       : { sessionId: caller, noteKey: noteKeyFor(registry.getSession(caller)!) };
     // Apply ownership in SQL before LIMIT/cursor selection. Recheck the
     // signed caller and current access after the worker releases its snapshot.
-    const page = await manager.runPage({ ...parsed.data, limit: parsed.data.limit ?? 50, cursor, owner });
+    const limit = parsed.data.limit ?? 50;
+    const page: WorkflowRunPage = await manager?.runPage({ ...parsed.data, limit, cursor, owner }) ?? { items: [], nextCursor: null };
     const stillCurrent = callerFor(c, registry);
     if (stillCurrent.response) return stillCurrent.response;
     if (!registry.sessionControlEnabled(caller, "read")
       && (!owner || owner.noteKey !== noteKeyFor(registry.getSession(caller)!)
-        || page.items.some(item => !ownsBinding(registry, caller, manager.store.getBinding(item.bindingId))))) {
-      return denied(c);
+        || page.items.some(item => !ownsBinding(registry, caller, manager!.store.getBinding(item.bindingId))))) {
+      return denied(c, caller, menuScope);
     }
-    if (checkControlsEnabled() && registry.sessionControlEnabled(caller)) {
+    if (manager && checkControlsEnabled() && registry.sessionControlEnabled(caller)) {
       for (const item of page.items) item.recovery = offerCheckToggle(manager, item);
     }
-    return c.json(redactUnverifiedForSession(page));
+    if (!elsewhere) return c.json(redactUnverifiedForSession(page));
+    const { status, workflowId, session } = parsed.data;
+    const others = elsewhere.matching({ status, workflowId, session, noteKey: owner?.noteKey });
+    return c.json(redactUnverifiedForSession(mergedPage(page, others, cursor, limit)));
   });
 
   app.post("/mcp/workflows/read", async (c) => {
@@ -152,16 +201,16 @@ export function registerWorkflowMcpRoutes(
     if (!parsed.ok) return parsed.res;
     const current = callerFor(c, registry);
     if (current.response) return current.response;
-    const elsewhere = readElsewhere(parsed.data.runId);
+    const elsewhere = getElsewhere()?.readForSession(parsed.data.runId);
     if (elsewhere) {
       const own = elsewhere.noteKey === noteKeyFor(registry.getSession(current.caller!)!);
-      return own || registry.sessionControlEnabled(current.caller!, "read") ? c.json(elsewhere.run) : denied(c);
+      return own || registry.sessionControlEnabled(current.caller!, "read") ? c.json(elsewhere.run) : denied(c, current.caller!, menuScope);
     }
     const manager = getManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const allowed = () => registry.sessionControlEnabled(current.caller!, "read") || ownsBinding(registry, current.caller!,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""));
-    if (!allowed()) return denied(c);
+    if (!allowed()) return denied(c, current.caller!, menuScope);
     if (parsed.data.view === "compact") {
       if (!checkControlsEnabled()) return c.json({ code: "feature_disabled", error: "Enable Workflow check controls." }, 409);
       const compact = compactWorkflowRun(manager, parsed.data.runId, registry.sessionControlEnabled(current.caller!));
@@ -170,7 +219,7 @@ export function registerWorkflowMcpRoutes(
     const response = await app.request(`http://localhost/api/workflow-runs/${encodeURIComponent(parsed.data.runId)}`, { headers: { host: "localhost" } });
     const stillCurrent = callerFor(c, registry);
     if (stillCurrent.response) return stillCurrent.response;
-    if (!allowed()) return denied(c);
+    if (!allowed()) return denied(c, current.caller!, menuScope);
     const caller = current.caller!;
     const mayAct = ownsBinding(registry, caller,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
@@ -185,6 +234,13 @@ export function registerWorkflowMcpRoutes(
     if (!parsed.ok) return parsed.res;
     const current = callerFor(c, registry);
     if (current.response) return current.response;
+    const elsewhere = getElsewhere()?.commandOutput(parsed.data);
+    if (elsewhere) {
+      const own = elsewhere.noteKey === noteKeyFor(registry.getSession(current.caller!)!);
+      if (!own && !registry.sessionControlEnabled(current.caller!, "read")) return denied(c, current.caller!, menuScope);
+      return elsewhere.page ? c.json(elsewhere.page)
+        : c.json({ code: "command_output_not_found", error: "No such retained Command output" }, 404);
+    }
     const manager = getManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const allowed = () => registry.sessionControlEnabled(current.caller!, "read") || ownsBinding(
@@ -192,7 +248,7 @@ export function registerWorkflowMcpRoutes(
       current.caller!,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""),
     );
-    if (!allowed()) return denied(c);
+    if (!allowed()) return denied(c, current.caller!, menuScope);
     const query = new URLSearchParams({ audience: "session" });
     if (parsed.data.cursor) query.set("cursor", parsed.data.cursor);
     if (parsed.data.limit) query.set("limit", String(parsed.data.limit));
@@ -205,7 +261,7 @@ export function registerWorkflowMcpRoutes(
     );
     const stillCurrent = callerFor(c, registry);
     if (stillCurrent.response) return stillCurrent.response;
-    return allowed() ? response : denied(c);
+    return allowed() ? response : denied(c, current.caller!, menuScope);
   });
 
   /**
@@ -226,17 +282,20 @@ export function registerWorkflowMcpRoutes(
     if (current.response) return current.response;
     const manager = getManager();
     const commands = getCommands();
-    if (!manager || !commands) return c.json({ error: "Workflow Command catalog unavailable" }, 503);
+    const elsewhere = getElsewhere()?.configurable(parsed.data.runId);
+    if (!commands || (!manager && !elsewhere)) return c.json({ error: "Workflow Command catalog unavailable" }, 503);
     const caller = current.caller!;
     const { runId, slot, command } = parsed.data;
-    const run = manager.store.getRun(runId);
-    const binding = run ? manager.store.getBinding(run.bindingId) : null;
-    if (!run || !binding || !ownsBinding(registry, caller, binding)) {
+    const run = elsewhere ? null : manager?.store.getRun(runId);
+    const binding = run ? manager!.store.getBinding(run.bindingId) : null;
+    const target = elsewhere ? elsewhere.target : run && binding ? { runs: manager!.store, run, binding } : null;
+    const owned = elsewhere ? elsewhere.noteKey === noteKeyFor(registry.getSession(caller)!) : ownsBinding(registry, caller, binding);
+    if (!target || !owned) {
       return c.json({ error: "Only the session that owns this workflow run can configure its Command" }, 403);
     }
     const reviews = getReviews();
     const result = commands.configureRepositoryCommand({
-      runs: manager.store, run, binding, slot, command, sessionId: caller, reviews: registry.reviewsFor(caller),
+      ...target, slot, command, sessionId: caller, reviews: registry.reviewsFor(caller),
       requestConfirmation: reviews
         ? (card) => reviews.create(caller, "input", card.title, card.question, [card.decision]).id
         : undefined,
@@ -250,7 +309,8 @@ export function registerWorkflowMcpRoutes(
         ...(result.confirmationReviewId ? { confirmationReviewId: result.confirmationReviewId } : {}),
       }, status);
     }
-    logEvent(caller, Date.now(), "workflow_mcp_command_configured", { runId: run.id, slot, repoRoot: result.repoRoot });
+    logEvent(caller, Date.now(), "workflow_mcp_command_configured", { runId, slot, repoRoot: result.repoRoot });
+    if (elsewhere) getElsewhere()?.configured(runId);
     return c.json({
       slot,
       repoRoot: result.repoRoot,
@@ -259,7 +319,8 @@ export function registerWorkflowMcpRoutes(
       forgivenRuns: result.forgiven,
       restoredRuns: result.restored,
       confirmationReviewId: result.confirmationReviewId,
-      next: "Resubmit the run with trigger_workflow_action resubmit; pass resubmitUnchanged: true when no files changed.",
+      next: elsewhere ? "Call submit_work again, also when no files changed. The Command then runs in the next round."
+        : "Resubmit the run with trigger_workflow_action resubmit; pass resubmitUnchanged: true when no files changed.",
     });
   });
 
@@ -270,12 +331,17 @@ export function registerWorkflowMcpRoutes(
     if (!parsed.ok) return parsed.res;
     const current = callerFor(c, registry);
     if (current.response) return current.response;
-    const manager = getManager();
-    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const { request } = parsed.data;
     const caller = current.caller!;
+    const elsewhere = getElsewhere()?.ownerOf(request);
+    if (elsewhere) {
+      if (elsewhere !== noteKeyFor(registry.getSession(caller)!) && !registry.sessionControlEnabled(caller)) return denied(c, caller, menuScope);
+      return c.json({ code: "not_for_v2", error: V2_NEEDS_NO_ACTION }, 409);
+    }
+    const manager = getManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const own = actionIsOwned(manager, registry, caller, request);
-    if (!own && !registry.sessionControlEnabled(caller)) return denied(c);
+    if (!own && !registry.sessionControlEnabled(caller)) return denied(c, caller, menuScope);
     // A recovery request names the offer it was made under. If the run now offers something else
     // (a push changed the Inspector verdict), it is refused rather than run on a stale reading.
     const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
@@ -303,7 +369,7 @@ export function registerWorkflowMcpRoutes(
       return c.json({ code: "recovery_not_offered", error }, 409);
     }
     if (request.action === "retry" && request.parameters.moveToFront) {
-      if (!registry.sessionControlEnabled(caller)) return denied(c);
+      if (!registry.sessionControlEnabled(caller)) return denied(c, caller, menuScope);
       if (!checkControlsEnabled()) return c.json({ code: "feature_disabled", error: "Enable Workflow check controls." }, 409);
       const { requestId, nodeAttemptId } = request.parameters;
       const result = nodeAttemptId && !requestId.startsWith("recovery-")

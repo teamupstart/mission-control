@@ -66,6 +66,7 @@ const note = z.string().trim().max(V2_SUBMIT_LIMITS.noteChars);
 
 export const V2SubmitActionSchema = z.object({ requestId }).strict();
 export const V2StopActionSchema = z.object({ requestId }).strict();
+export const V2SkipStepActionSchema = z.object({ requestId }).strict();
 export const V2StartActionSchema = z.object({ requestId }).strict();
 export const V2RoundsActionSchema = z.object({
   requestId,

@@ -252,8 +252,9 @@ unreadable (`list-cut`), never clear.
 
 **Filing.** The `repo_setup_tasks` row is written first, under a new task id, and the task is then
 created under that id as a backlog task, so no setup task exists without its row. Its workflow is
-the operator's `ship` default when that workflow's current version has a Pull Request action, and
-otherwise the built-in No-Mistakes Review. Start then dispatches it. A launch the dispatch door
+the operator's `ship` default, V1 or [V2](workflows-v2.md), when that workflow's current version has
+a Pull Request action, and otherwise the built-in No-Mistakes Review, V1's or, once you
+[chose V2](workflows-v2.md#make-v2-the-default), V2's. Start then dispatches it. A launch the dispatch door
 holds (the launch hold, the setup skill gate) leaves the task in the backlog, and Start still
 answers 200 `filed` with a receipt naming the hold.
 

@@ -3,9 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { after, test } from "node:test";
 import { Hono } from "hono";
-import type { Session } from "../src/shared/types.ts";
 import type { WorkflowV2RunDetails } from "../src/shared/workflow-v2/details.ts";
-import { V2_DOORS } from "../src/shared/workflow-v2/doors.ts";
 import { createV2Fixture, type V2Fixture } from "./helpers/workflow-v2.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -22,8 +20,6 @@ const { withOperatorInputTools } = await import("../src/server/mission-mcp.ts");
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { WORKFLOWS_V2_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-const { SessionTransferCoordinator } = await import("../src/server/session-transfers/coordinator.ts");
-const { HibernationManager } = await import("../src/server/hibernation/manager.ts");
 
 after(async () => {
   await (await createV2Fixture()).stop();
@@ -78,7 +74,7 @@ test("the page's actions: submit, stop, rounds, members, feedback and Review aga
   const binding = f.bind();
   const { act, request } = served(f);
   const started = await act(`/api/workflows-v2/bindings/${binding.id}/start`);
-  assert.deepEqual([started.status, started.body.state, started.body.actions], [200, "judging", ["stop", "rounds", "members", "feedback"]]);
+  assert.deepEqual([started.status, started.body.state, started.body.actions], [200, "judging", ["stop", "rounds", "members", "feedback", "download"]]);
   const run = `/api/workflows-v2/runs/${f.run().id}`;
   const early = await act(`${run}/submit`);
   assert.deepEqual([early.status, early.body.code], [409, "workflow_v2_not_now"]);
@@ -89,6 +85,7 @@ test("the page's actions: submit, stop, rounds, members, feedback and Review aga
   await act(`${run}/rounds`, { requestId, rounds: 7, note: "Keep going." });
   const again = await act(`${run}/rounds`, { requestId, rounds: 7, note: "Keep going." });
   assert.equal(again.body.limits.extraRounds, 7);
+  assert.deepEqual(again.body.events.filter((event) => event.kind === "rounds_added").map((event) => event.text), ["You gave it 7 more rounds. You wrote: Keep going."]);
   assert.equal((await act(`${run}/rounds`, { rounds: 41 })).status, 400);
 
   const { nodeId } = started.body.stages[0]![1]!;
@@ -108,7 +105,7 @@ test("the page's actions: submit, stop, rounds, members, feedback and Review aga
 
   assert.equal((await act(`${run}/submit`)).body.summary.round, 2);
   const stopped = await act(`${run}/stop`);
-  assert.deepEqual([stopped.body.state, stopped.body.actions], ["stopped", ["review-again"]]);
+  assert.deepEqual([stopped.body.state, stopped.body.actions], ["stopped", ["review-again", "download"]]);
   assert.equal((await act(`${run}/stop`)).status, 409);
 
   const next = await act(`/api/workflows-v2/bindings/${binding.id}/start`);
@@ -142,29 +139,14 @@ test("with the flag on a session starts and resumes with submit_work approved, a
   const binding = f.bind();
   flag(false);
   try {
-    assert.ok(!resumed().includes("submit_work"));
-    // A binding made while the flag was on carries on.
+    // A binding made while the flag was on carries on, so its session still needs the tool.
+    assert.ok(resumed().includes("submit_work"));
     await f.submit();
     assert.equal(f.run().state, "judging");
     f.v2.unbind(binding.id);
+    assert.ok(!resumed().includes("submit_work"));
     assert.throws(() => f.bind(), /Turn on Workflows V2/);
   } finally {
     flag(true);
   }
-});
-
-test("a session with a V2 workflow can't be moved to a terminal or put to sleep yet", async () => {
-  const f = await createV2Fixture();
-  f.bind();
-  const workflows = createTestWorkflowRouter({ move: { ...f.v2.move } });
-  const session: Session = { ...f.session(), state: "idle", runtime: "sdk", task: { id: "t", status: "running", kind: "ship", ensemble: null } as unknown as Session["task"] };
-  const moved = await new SessionTransferCoordinator(f.registry, { workflows, settleTask: () => {} }).run(session, null, {} as never);
-  assert.deepEqual(moved, { ok: false, error: V2_DOORS.move });
-
-  const registry = Object.create(f.registry, {
-    getSession: { value: () => session },
-    getTask: { value: () => mkTask({ id: "t", status: "running", sessionId: session.id }) },
-  }) as typeof f.registry;
-  const slept = await new HibernationManager(registry, null, { workflows }).hibernate(session.id);
-  assert.deepEqual(slept, { ok: false, status: 409, error: V2_DOORS.sleep });
 });

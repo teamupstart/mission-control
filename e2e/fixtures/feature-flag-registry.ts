@@ -22,10 +22,12 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; the private builds that substitute it keep the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
+export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
 export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
+export const TOP_BAR_WORKFLOWS_FLAG_ID = "top-bar-workflows" as const;
 export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;

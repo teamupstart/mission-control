@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { useContext, useId } from "react";
+import { WakeWordHintContext } from "../lib/agent-names.ts";
 import {
   SPOKEN_NAME_MAX,
   SPOKEN_NAME_METER_STEPS,
@@ -9,6 +10,7 @@ import {
   validateSpokenName,
   type SpokenName,
 } from "@shared/voice-names.ts";
+import { wakeWordNameRefusal } from "@shared/voice-wake-word.ts";
 
 /** The sentence a name is previewed in: what the operator would say to the agent. */
 export const SPOKEN_NAME_EXAMPLE = "check the build";
@@ -22,10 +24,18 @@ function MicGlyph(): React.JSX.Element {
   );
 }
 
+/** Every warning by its short label, a clash with the wake word first. Empty for a distinctive name. */
+function verdictLabels(said: string, roster: readonly Pick<SpokenName, "name" | "isReferenceName">[], wakeWord: string | undefined): string[] {
+  const labels = validateSpokenName(said, roster).map(spokenNameWarningLabel);
+  return wakeWordNameRefusal(said, wakeWord, "call sign") ? ["Sounds like the wake word", ...labels] : labels;
+}
+
 /**
  * The heard-as preview under a spoken-name field (the adopted call sign design): the sentence
  * the operator would say, a four-step distinctiveness meter that loses a step per warning, and
- * one line per warning saying why. Every warning is advice: nothing here blocks a save.
+ * one line per warning saying why. Every warning is advice: nothing here blocks a save. The one
+ * exception is a name that sounds like the wake word, which the daemon refuses: it empties the meter
+ * and shows the daemon's own reason.
  */
 export function SpokenNamePreview({
   name,
@@ -39,6 +49,7 @@ export function SpokenNamePreview({
   referenceName?: boolean;
   example?: string;
 }): React.JSX.Element {
+  const wakeWord = useContext(WakeWordHintContext);
   const said = name.trim().replace(/\s+/g, " ");
   if (!said) {
     return (
@@ -48,14 +59,16 @@ export function SpokenNamePreview({
       </span>
     );
   }
+  const refusal = wakeWordNameRefusal(said, wakeWord, referenceName ? "reference name" : "call sign");
   const warnings = validateSpokenName(said, roster);
-  const lit = spokenNameMeter(warnings);
-  const first = warnings[0];
+  const labels = verdictLabels(said, roster, wakeWord);
+  const lit = refusal ? 0 : spokenNameMeter(warnings);
+  const first = labels[0];
   return (
     <>
       <span className="voice-heard">
         <MicGlyph />
-        <span><b>{referenceName ? quotedReferenceName(said) : said},</b> {example}</span>
+        <span>{wakeWord !== undefined && `${wakeWord}, `}<b>{referenceName ? quotedReferenceName(said) : said},</b> {example}</span>
       </span>
       <span className="voice-meter-row">
         <span
@@ -65,16 +78,17 @@ export function SpokenNamePreview({
           aria-valuemin={0}
           aria-valuemax={SPOKEN_NAME_METER_STEPS}
           aria-valuenow={lit}
-          aria-valuetext={first ? `${lit} of ${SPOKEN_NAME_METER_STEPS}: ${warnings.map(spokenNameWarningLabel).join(", ")}` : "Distinctive"}
+          aria-valuetext={first ? `${lit} of ${SPOKEN_NAME_METER_STEPS}: ${labels.join(", ")}` : "Distinctive"}
         >
           {Array.from({ length: SPOKEN_NAME_METER_STEPS }, (_, step) => (
             <i key={step} className={step < lit ? "on" : undefined} />
           ))}
         </span>
         <span className={first ? "voice-meter-bad" : "voice-meter-good"}>
-          {first ? spokenNameWarningLabel(first) : "Distinctive"}
+          {first ?? "Distinctive"}
         </span>
       </span>
+      {refusal && <span className="voice-name-warning">{refusal}</span>}
       {warnings.map((warning) => (
         <span key={warning.kind} className="voice-name-warning">{spokenNameWarningText(warning, said, referenceName)}</span>
       ))}
@@ -87,11 +101,10 @@ export function SpokenNamePreview({
  * its short label, or nothing while the field is blank. Only the verdict, so typing a letter that
  * changes no warning announces nothing.
  */
-export function spokenNameVerdict(name: string, roster: readonly Pick<SpokenName, "name" | "isReferenceName">[]): string {
+export function spokenNameVerdict(name: string, roster: readonly Pick<SpokenName, "name" | "isReferenceName">[], wakeWord?: string): string {
   const said = name.trim().replace(/\s+/g, " ");
   if (!said) return "";
-  const warnings = validateSpokenName(said, roster);
-  return warnings.length === 0 ? "Distinctive" : warnings.map(spokenNameWarningLabel).join(", ");
+  return verdictLabels(said, roster, wakeWord).join(", ") || "Distinctive";
 }
 
 /**
@@ -123,6 +136,7 @@ export function SpokenNameField({
   className?: string;
 }): React.JSX.Element {
   const id = useId();
+  const wakeWord = useContext(WakeWordHintContext);
   return (
     <div className={`field spoken-name-field ${className}`.trim()}>
       <label className="field-label" htmlFor={id}>
@@ -141,7 +155,7 @@ export function SpokenNameField({
         onChange={(event) => onChange(event.target.value)}
       />
       <SpokenNamePreview referenceName={referenceName} name={value} roster={roster} example={example} />
-      <span role="status" aria-live="polite" className="sr-only">{spokenNameVerdict(value, roster)}</span>
+      <span role="status" aria-live="polite" className="sr-only">{spokenNameVerdict(value, roster, wakeWord)}</span>
     </div>
   );
 }

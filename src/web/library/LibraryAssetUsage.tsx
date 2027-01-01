@@ -4,6 +4,7 @@ import type {
   WorkflowRunSummary,
   WorkflowSummary,
 } from "@shared/workflow.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
 
@@ -145,7 +146,7 @@ export function LibraryAssetUsage({
         <ul className="lib-asset-usage-list">
           {view.rows.map((row) => (
             <li key={row.workflow.id}>
-              <Tooltip label={`Open ${row.workflow.name} workflow`}>
+              <Tooltip label={`Open ${workflowDisplayName(row.workflow)} workflow`}>
                 <a
                   className="lib-asset-usage-workflow"
                   href={missionRouteHash({
@@ -154,7 +155,7 @@ export function LibraryAssetUsage({
                     assetId: row.workflow.id,
                   })}
                 >
-                  {row.workflow.name}
+                  {workflowDisplayName(row.workflow)}
                 </a>
               </Tooltip>
               <span className="lib-asset-usage-scopes" aria-label="Reference graphs">
@@ -166,7 +167,7 @@ export function LibraryAssetUsage({
                 {row.workflow.archivedAt !== null && <span>Archived</span>}
               </span>
               {row.liveRuns.length > 0 && (
-                <Tooltip label={`Open ${row.workflow.name} live ${row.liveRuns.length === 1 ? "run" : "runs"}`}>
+                <Tooltip label={`Open ${workflowDisplayName(row.workflow)} live ${row.liveRuns.length === 1 ? "run" : "runs"}`}>
                   <a className="lib-asset-usage-run" href={runLink(row)}>
                     {row.liveRuns.length} {row.liveRuns.length === 1 ? "run" : "runs"} gating now
                   </a>

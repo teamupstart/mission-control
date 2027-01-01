@@ -221,6 +221,8 @@ struct Directive: Decodable {
     let roster: [String]
     /// The Always-on separator word. Absent for held capture and from older daemons.
     let separator: String?
+    /// The wake word Always-on speech needs. Absent while none is required, for held capture and from older daemons.
+    let wakeWord: String?
     /// The voiced audio, in milliseconds, an Always-on phrase must hold before its first live preview
     /// is shown. Present only while the daemon's first-preview hold preview is on; absent, every
     /// preview shows as it always has. It never changes what is decoded or delivered as the final.
@@ -1193,7 +1195,7 @@ protocol HoldTranscript: Encodable, Sendable {
 protocol SegmentTranscriber {
     associatedtype Boosting
     associatedtype Transcript: HoldTranscript
-    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, deferInboxRewrite: Bool) async throws -> Transcript?
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, wakeWord: String?, deferInboxRewrite: Bool) async throws -> Transcript?
 }
 
 @MainActor final class Capture {
@@ -1308,6 +1310,8 @@ protocol SegmentTranscriber {
     var onInputClosed: (() -> Void)?
     /// Follows live directive edits, like the end-of-speech delay.
     var separator: String?
+    /// The wake word in force, or nil while none is required. Follows live edits.
+    var wakeWord: String?
     /// The first-preview hold in force for this Always-on capture, or nil for none. Follows live edits.
     var firstPreviewVoicedMs: Int?
     /// The custom words in force. Follows live edits: the next decode primes the new list.
@@ -1371,11 +1375,11 @@ protocol SegmentTranscriber {
     }
 
     /// Applies a directive edit to this open Always-on capture without closing the microphone, when
-    /// the directive still authorizes it: the new end-of-speech delay and separator word take
+    /// the directive still authorizes it: the new end-of-speech delay, separator word and wake word take
     /// effect for speech that has not been decoded yet, and the first-preview hold from the next
     /// preview pass. Returns false when the capture must reopen.
     func applyLiveEdit(captureRevision: String?, held: Bool, endOfSpeechMs: Int, separator: String?,
-                       firstPreviewVoicedMs: Int?, vocabulary: [VocabularyWord]? = nil, conversation next: ConversationDirective? = nil) -> Bool {
+                       wakeWord: String? = nil, firstPreviewVoicedMs: Int?, vocabulary: [VocabularyWord]? = nil, conversation next: ConversationDirective? = nil) -> Bool {
         guard !held, let captureRevision, captureRevision == revision, let mic, mic.isRunning,
               next?.overlap == nil, conversation?.generation == next?.generation else { return false }
         conversation = next
@@ -1385,6 +1389,7 @@ protocol SegmentTranscriber {
         waitingForGrant = nil
         mic.updateEndOfSpeechMs(endOfSpeechMs)
         self.separator = separator
+        self.wakeWord = wakeWord
         self.firstPreviewVoicedMs = firstPreviewVoicedMs
         self.vocabulary = vocabulary ?? []
         return true
@@ -1396,12 +1401,12 @@ protocol SegmentTranscriber {
         return phrase.voicedSamples >= hold * 16
     }
 
-    /// Decodes with the current separator. A hold keeps both versions for the daemon's check on the joined text.
+    /// Decodes with the current separator and wake word. A hold keeps both versions for the daemon's check on the joined text.
     func transcribe<T: SegmentTranscriber>(_ segment: Segment, using recognizer: T,
                                            boosting: T.Boosting?) async throws -> T.Transcript? {
-        let (separator, held) = (separator, held)
+        let (separator, wakeWord, held) = (separator, wakeWord, held)
         return try await atSpeechDecodePriority {
-            try await recognizer.transcribe(segment, boosting: boosting, separator: separator, deferInboxRewrite: held)
+            try await recognizer.transcribe(segment, boosting: boosting, separator: separator, wakeWord: wakeWord, deferInboxRewrite: held)
         }
     }
 
@@ -2298,7 +2303,7 @@ struct HelloRetryPolicy {
             if capture {
                 guard (1...30_000).contains(duration) else { throw CaptureError.format }
                 if current?.applyLiveEdit(captureRevision: next.captureRevision, held: held, endOfSpeechMs: duration,
-                                          separator: next.separator, firstPreviewVoicedMs: next.firstPreviewVoicedMs,
+                                          separator: next.separator, wakeWord: next.wakeWord, firstPreviewVoicedMs: next.firstPreviewVoicedMs,
                                           vocabulary: next.vocabulary, conversation: next.conversation) == true {
                     revision = next.revision
                     return true
@@ -2349,6 +2354,7 @@ struct HelloRetryPolicy {
                              holdEdge: HoldEdge? = nil) throws {
         let batch = Capture(captureRevision, daemon: daemon, direct: direct, held: held, openedAtUs: openedAtUs, holdEdge: holdEdge)
         batch.separator = held ? nil : next.separator
+        batch.wakeWord = held ? nil : next.wakeWord
         // Push-to-talk previews are never held: a hold shows its words as before.
         batch.firstPreviewVoicedMs = held ? nil : next.firstPreviewVoicedMs
         batch.vocabulary = next.vocabulary ?? []

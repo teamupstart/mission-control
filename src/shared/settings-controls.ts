@@ -1,5 +1,5 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -23,9 +23,11 @@ import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, typ
 import { settingsCategoryAvailable, settingsCategoryInBuild, type SettingsCategoryId } from "./settings-registry.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { ACTIONS } from "./keyboard-settings.ts";
+import { HEADLESS_ROWS } from "./headless-shortcut-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "./voice-wake-word.ts";
 import { VOICE_CONVERSATION_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -259,6 +261,19 @@ const KEYBOARD_CONTROLS: SettingsControl[] = ACTIONS.map((a) => ({
   kind: "jump",
   backup: backupDomains("ui"),
   ...(a.featureFlag ? { featureFlag: a.featureFlag } : {}),
+}));
+
+/** Settings > Keyboard's Headless mode shortcuts, one per row (`HEADLESS_ROWS`), stored in Claude Code's keybindings file. */
+const HEADLESS_SHORTCUT_CONTROLS: SettingsControl[] = HEADLESS_ROWS.map((row) => ({
+  id: `headless-shortcut-${row.id}`,
+  label: `Headless ${row.label} shortcut`,
+  description: row.description,
+  category: "keyboard",
+  anchor: `keyboard/headless-${row.id}`,
+  keywords: ["shortcut", "keybinding", "chord", "hotkey", "rebind", "headless", "claude code", "keybindings.json"],
+  kind: "jump",
+  backup: backupNotApplicable("machine-local"),
+  featureFlag: HEADLESS_MODE_FLAG_ID,
 }));
 
 export const VOICE_SPEECH_SPEED_CONTROL = {
@@ -618,6 +633,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("ui"),
   },
   ...KEYBOARD_CONTROLS,
+  ...HEADLESS_SHORTCUT_CONTROLS,
   {
     id: "headless-idle-band",
     label: "Hide the idle Mission Control row",
@@ -957,6 +973,28 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["bagel", "split", "next message", "utterance", "always-on", "word"],
     kind: "jump",
     backup: backupDomains("voice"),
+  },
+  {
+    id: "voice-wake-word-required",
+    label: "Require a wake word",
+    description: "Always-on listening ignores speech that does not start with your wake word.",
+    category: "voice",
+    anchor: "voice/wake-word",
+    keywords: ["houston", "wake word", "hotword", "always-on", "listening", "background talk"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+    featureFlag: VOICE_WAKE_WORD_FLAG,
+  },
+  {
+    id: "voice-wake-word",
+    label: "Wake word",
+    description: "The word that starts a message in Always-on listening. Houston unless you change it.",
+    category: "voice",
+    anchor: "voice/wake-word",
+    keywords: ["houston", "hotword", "always-on", "listening", "word"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+    featureFlag: VOICE_WAKE_WORD_FLAG,
   },
   {
     id: "voice-hotkey",
@@ -1596,6 +1634,28 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     // from a search row would arm a paste into somebody's live session with the consent copy
     // off screen. It always jumps to the panel.
     risky: true,
+  },
+  {
+    id: "workflow-default-engine",
+    label: "Default workflows",
+    description: "Whether new tasks use Mission Control's V1 or V2 workflows when you didn't choose one.",
+    category: "workflows",
+    anchor: "workflows/default-engine",
+    keywords: ["v1", "v2", "default", "engine", "built-in", "workflows v2", "switch", "ship it"],
+    kind: "jump",
+    backup: backupDomains("workflow-policy"),
+    featureFlag: WORKFLOWS_V2_FLAG_ID,
+  },
+  {
+    id: "workflow-v2-next-to-v1",
+    label: "V2 next to V1",
+    description: "How the runs of each engine went: finished, needed you, time to the pull request, rounds and judges.",
+    category: "workflows",
+    anchor: "workflows/engines",
+    keywords: ["v1", "v2", "compare", "comparison", "runs", "rounds", "pull request", "judges", "history"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+    featureFlag: WORKFLOWS_V2_FLAG_ID,
   },
   {
     id: "workflow-judge-passes",

@@ -4,16 +4,27 @@ import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VO
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "./voice-wake-word.ts";
 import { REPO_SETUP_FLAG_ID } from "./repo-setup.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
+
+/**
+ * The one owner of the One-press shortcuts preview's id: one combination per headless screen, and the
+ * right pane renamed Sessions. It does nothing without Headless mode.
+ * See `docs/headless-mode.md#one-press-shortcuts-preview`.
+ */
+export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
 /** Preview for the Scouts reader's prompt divider and full reader view. */
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
 export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
+
+/** Preview for the top bar's figure of workflow runs with something running. */
+export const TOP_BAR_WORKFLOWS_FLAG_ID = "top-bar-workflows" as const;
 
 /** Default-on flag for the fenced code block Copy button. */
 export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
@@ -50,7 +61,8 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 /**
  * The one owner of the guidance matching preview's id. Setup review of repository membership,
  * saved choices and the evidence collector run only while it is on and a selector's manifest has
- * opted in (`guidanceMatching.enabled`). Saved choices are not applied at launch while it is off.
+ * opted in (`guidanceMatching.enabled`), and so does cached dispatch, which applies the saved choices
+ * at launch (`src/server/shaping/guidance/dispatch.ts`). Saved choices are not applied while it is off.
  * See `docs/task-shaping.md#guidance-matching`.
  */
 export const GUIDANCE_MATCHING_FLAG_ID = "guidance-matching" as const;
@@ -636,6 +648,14 @@ export const FEATURE_FLAGS = [
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod", "background service", "launchd", "foreman"],
   },
   {
+    id: ONE_PRESS_SHORTCUTS_FLAG_ID,
+    label: "One-press shortcuts",
+    description: "One key per screen; needs Headless, mctl setup.",
+    stage: "preview",
+    sessionSetting: "Changes which keys Claude Code gives Mission Control, once mctl setup runs.",
+    keywords: ["shortcut", "keybinding", "ctrl+s", "ctrl+q", "headless", "claude code", "sessions", "inbox", "mctl setup"],
+  },
+  {
     id: TASK_SHAPING_FLAG_ID,
     label: "Task shaping",
     description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
@@ -654,10 +674,10 @@ export const FEATURE_FLAGS = [
   {
     id: GUIDANCE_MATCHING_FLAG_ID,
     label: "Guidance matching",
-    description: "Review in setup which shared guidance a repository matches. Saved choices are not applied while off.",
+    description: "Review in setup which shared guidance a repository matches, applied at launch with a three-day cache.",
     stage: "preview",
-    sessionSetting: "Lets setup read a repository's tracked files to propose matches and save choices in it.",
-    keywords: ["guidance", "matching", "catalog", "setup", "decisions"],
+    sessionSetting: "Lets setup read a repository's tracked files to propose and save choices, which launches send to the opted-in selector.",
+    keywords: ["guidance", "matching", "catalog", "setup", "decisions", "cache", "dispatch"],
   },
   {
     id: VOICE_FLAG,
@@ -731,12 +751,19 @@ export const FEATURE_FLAGS = [
     id: VOICE_CUSTOM_WORDS_FLAG,
     label: "Voice custom words",
     description:
-      "Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead " +
-      "(starts with \"Sidekick: Side Kick\", Strong boost), applied to dictation, routed messages and the live preview. " +
-      "Exact whole words only, never sound-alikes; stays on this machine.",
+      "In Settings > Voice > Names & routing, list words voice mishears and what it wrote instead, for dictation, " +
+      "messages and the live preview. Exact whole words only; stays on this machine.",
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
+  },
+  {
+    id: VOICE_WAKE_WORD_FLAG,
+    label: "Voice wake word",
+    description: "Let Always-on ignore speech until you say \"Houston\" or your own word. Turn it on in Voice settings.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "wake word", "houston", "hotword", "always-on", "listening", "background talk", "microphone"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,
@@ -964,6 +991,14 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Operator only: it changes who reviews a session's work.",
     keywords: ["workflow", "workflows", "v2", "engine", "judges", "review", "submit work", "preview"],
+  },
+  {
+    id: TOP_BAR_WORKFLOWS_FLAG_ID,
+    label: "Workflows in the top bar",
+    description: "Show how many workflow runs have a reviewer or a Command running, beside the working count.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["top bar", "topbar", "title bar", "workflow", "workflows", "count", "running", "reviewers", "commands", "inspector"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

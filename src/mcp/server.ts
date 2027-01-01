@@ -446,7 +446,7 @@ const server = new McpServer(
 }
 
 server.registerTool("list_workflow_runs", {
-  description: "List your own Mission Control workflow runs, with optional status, workflowId and session filters. Reading other sessions' runs requires a read-only inspection or session-control grant. Follow nextCursor for more results. Use get_workflow_run before changing a run.",
+  description: "List your own Mission Control workflow runs, V1 and V2 (`engine` says which), with optional status, workflowId and session filters. Reading other sessions' runs requires a read-only inspection or session-control grant. Follow nextCursor for more results. Use get_workflow_run before changing a run.",
   inputSchema: ListWorkflowRunsSchema,
 }, async (input) => {
   try {
@@ -472,7 +472,7 @@ server.registerTool("cost_report", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. The optional stageLedger includes redacted progress and failure evidence. attentionMoves lists the current stop’s ordered moves and describes scoped reruns for operator selection. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. With Workflow check controls enabled, pass view=compact for latest unfinished attempts, disabled nodes, queue depth and position without run history. Use this for oversized runs.",
+  description: "Inspect your own workflow run. For a V2 run you get where it stands, the findings in full, its Commands and its evidence. For a V1 run it includes its binding, submissions, deliveries and recovery actions. The optional stageLedger includes redacted progress and failure evidence. attentionMoves lists the current stop’s ordered moves and describes scoped reruns for operator selection. Only session moves accept trigger_workflow_action. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. When ask is null, follow recoveryChoices.instructions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. With Workflow check controls enabled, pass view=compact for latest unfinished attempts, disabled nodes, queue depth and position without run history. Use this for oversized runs.",
   inputSchema: GetWorkflowRunSchema,
 }, async (input) => {
   try {
@@ -501,7 +501,7 @@ server.registerTool("read_workflow_command_output", {
 });
 
 server.registerTool("configure_workflow_command", {
-  description: "Set the Command one workflow slot (test, lint, typecheck, build, documentation) runs for the repository of YOUR OWN workflow run, as an override in Library > Commands. Use it when a repair packet says the configured Command does not apply to this repository - for example the machine-wide default is `make test` and there is no Makefile - instead of adding files to make that command pass. First inspect how the repository runs that slot and pass the argv you found. This tool then has Mission Control raise a request_input card on your session - naming this run, the slot, the repository and the exact argv - and BLOCKS until the operator answers. Nothing is configured unless they choose Configure this Command. The machine-wide default is never changed. Executions in which the repository did not provide a different argv are returned to the run budget so the corrected command runs on resubmission; then resubmit with trigger_workflow_action (resubmitUnchanged: true when no files changed).",
+  description: "Set the Command one workflow slot (test, lint, typecheck, build, documentation) runs for the repository of YOUR OWN workflow run, as an override in Library > Commands. Use it when a repair packet says the configured Command does not apply to this repository - for example the machine-wide default is `make test` and there is no Makefile - instead of adding files to make that command pass. First inspect how the repository runs that slot and pass the argv you found. This tool then has Mission Control raise a request_input card on your session - naming this run, the slot, the repository and the exact argv - and BLOCKS until the operator answers. Nothing is configured unless they choose Configure this Command. The machine-wide default is never changed. Executions in which the repository did not provide a different argv are returned to the run budget so the corrected command runs on resubmission; then resubmit the way the answer's `next` says: submit_work for a V2 run, trigger_workflow_action otherwise (resubmitUnchanged: true when no files changed).",
   inputSchema: ConfigureWorkflowCommandSchema,
 }, async (input, extra) => {
   try {
@@ -534,7 +534,7 @@ server.registerTool("configure_workflow_command", {
 });
 
 server.registerTool("trigger_workflow_action", {
-  description: "Execute your own workflow's dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. With Workflow check controls and a control grant, use set-nodes-disabled on listed commandNodeIds or retry with nodeAttemptId and moveToFront: true when compact status shows canPrioritize. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
+  description: "Not needed for a V2 workflow: call submit_work when your work is ready, and Mission Control does the rest. For a V1 workflow, execute its dashboard controls: grant repair rounds, cancel, cancel-and-publish (preview, detaches this binding and asks the session to push and open or update its PR when work exists, publish: false only to opt out), retry, resubmit (resubmitUnchanged explicitly reviews unchanged work), restart, prepare PR, recheck Inspector, toggle nodes, set/remove Persona feedback, recover/retry/override evidence readiness, retry/resolve delivery, submit a binding (also Run again), reattach, or start a session review. Controlling another session's workflows requires the operator's Control other sessions opt-in on YOUR session. Inspect get_workflow_run first. With Workflow check controls and a control grant, use set-nodes-disabled on listed commandNodeIds or retry with nodeAttemptId and moveToFront: true when compact status shows canPrioritize. Reuse the same requestId when retrying the same intent after a lost response; use a new id for a new intent. Confirmations, acknowledgedRisk, delivery target identity, limits and dashboard state checks remain enforced. Failures return without automatic retry or fallback.",
   inputSchema: WorkflowMcpActionSchema,
 }, async ({ request }) => {
   try {
@@ -1573,6 +1573,11 @@ server.registerTool(
       "question, or different options, never withdraws an earlier one. " +
       "Pass `options` whenever the answer is a choice between discrete alternatives. Omit " +
       "`options` only for open-ended asks. " +
+      (missionMcpToolOffered(ALLOWED_CALLS, "request_session_control")
+        ? "Never use request_input to ask for permission to inspect or steer other sessions: answering a " +
+          "question cannot grant it; call request_session_control instead. "
+        : "Never use request_input to ask for permission to inspect or steer other sessions: answering a " +
+          "question cannot grant it. ") +
       DECISION_CONTEXT_RULE + " " +
       EXTERNAL_LINK_RULE,
     inputSchema: {
@@ -2811,7 +2816,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("get_pull_request_writing", {
-  description: "Read version 1 pull request writing instructions. Use draft for standalone writing or publish for a delivered workflow handoff and its evidence inventory. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
+  description: "Read version 1 pull request writing instructions. Use draft for standalone writing or publish for a delivered workflow handoff and its evidence inventory. Before editing an existing workflow PR, include its pullRequestUrl to verify the repository, base and head. After the final action, use the same open PR URL to refresh the review note.",
   inputSchema: PullRequestWritingReadSchema.shape,
   annotations: { readOnlyHint: false },
 }, async (input) => {

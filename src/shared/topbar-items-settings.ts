@@ -1,5 +1,5 @@
 import { achievementsShown } from "./achievements.ts";
-import { ACHIEVEMENTS_FLAG_ID } from "./feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID } from "./feature-flag-registry.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { ActionId } from "./keyboard-settings.ts";
 /**
@@ -116,6 +116,13 @@ const OPTIONAL_ITEMS = [
     kind: "optional",
     label: "Working",
     description: "How many sessions are working right now.",
+  },
+  {
+    id: "workflows",
+    kind: "optional",
+    label: "In workflows",
+    description: "How many workflow runs have a reviewer or a Command running right now. Runs still lists them.",
+    available: ({ flagOn }) => flagOn(TOP_BAR_WORKFLOWS_FLAG_ID),
   },
   {
     id: "search",

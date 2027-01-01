@@ -76,3 +76,10 @@ export function useAgentName(session: NamedSession): AgentNameView {
  * `SpokenHint` reads it, so turning it on is one provider.
  */
 export const VoiceHintsContext = createContext(false);
+
+/**
+ * The wake word Always-on speech needs, from the voice state, or undefined. It is there while voice is
+ * muted too. Every example of speech that names an agent reads it, so a hint never teaches a phrase that
+ * would not be heard once voice listens.
+ */
+export const WakeWordHintContext = createContext<string | undefined>(undefined);

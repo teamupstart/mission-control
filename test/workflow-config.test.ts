@@ -8,7 +8,7 @@ import { repoAllowlisted } from "../src/shared/allowlist.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN_VALIDATION_WORKFLOW_ID, BUG_FIX_REVIEW_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import { DEFAULT_WORKFLOW_CONFIG, DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
 import { WorkflowConfigSchema } from "../src/shared/protocol.ts";
-import { taskDefaultWorkflowId } from "../src/shared/task.ts";
+import { taskDefaultWorkflowId, BUILTIN_WORKFLOW_DEFAULTS } from "../src/shared/task.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -26,7 +26,7 @@ const { resolveRepoRoot } = await import("../src/server/repos.ts");
 
 test("workflow live consent defaults ON with an empty allowlist, which authorises nothing", () => {
   assert.deepEqual(DEFAULT_WORKFLOW_CONFIG.kindWorkflowDefaults, {});
-  assert.equal(taskDefaultWorkflowId("ship", DEFAULT_WORKFLOW_CONFIG.kindWorkflowDefaults), NO_MISTAKES_REVIEW_WORKFLOW_ID);
+  assert.equal(taskDefaultWorkflowId("ship", DEFAULT_WORKFLOW_CONFIG.kindWorkflowDefaults, BUILTIN_WORKFLOW_DEFAULTS.v1), NO_MISTAKES_REVIEW_WORKFLOW_ID);
   assert.deepEqual(getWorkflowPolicy(), DEFAULT_WORKFLOW_POLICY);
 
   // The pair that makes the flipped default safe, asserted together rather than separately:
@@ -70,12 +70,12 @@ test("per-kind dispatch defaults are durable, explicit None sticks, and unset fo
   });
   assert.deepEqual(selected.kindWorkflowDefaults, { ship: "workflow-review", bugfix: "workflow-bugs", scout: null });
   const stored = getWorkflowPolicy().kindWorkflowDefaults;
-  assert.equal(taskDefaultWorkflowId("ship", stored), "workflow-review");
-  assert.equal(taskDefaultWorkflowId("bugfix", stored), "workflow-bugs");
-  assert.equal(taskDefaultWorkflowId("scout", stored), null);
-  assert.equal(taskDefaultWorkflowId("plan", stored), PLAN_VALIDATION_WORKFLOW_ID, "an unset row follows the built-in");
-  assert.equal(taskDefaultWorkflowId("chat", stored), null);
-  assert.equal(taskDefaultWorkflowId("pipeline", { ship: "workflow-review" }), null, "pipeline never inherits a row");
+  assert.equal(taskDefaultWorkflowId("ship", stored, BUILTIN_WORKFLOW_DEFAULTS.v1), "workflow-review");
+  assert.equal(taskDefaultWorkflowId("bugfix", stored, BUILTIN_WORKFLOW_DEFAULTS.v1), "workflow-bugs");
+  assert.equal(taskDefaultWorkflowId("scout", stored, BUILTIN_WORKFLOW_DEFAULTS.v1), null);
+  assert.equal(taskDefaultWorkflowId("plan", stored, BUILTIN_WORKFLOW_DEFAULTS.v1), PLAN_VALIDATION_WORKFLOW_ID, "an unset row follows the built-in");
+  assert.equal(taskDefaultWorkflowId("chat", stored, BUILTIN_WORKFLOW_DEFAULTS.v1), null);
+  assert.equal(taskDefaultWorkflowId("pipeline", { ship: "workflow-review" }, BUILTIN_WORKFLOW_DEFAULTS.v1), null, "pipeline never inherits a row");
   const cleared = setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [], kindWorkflowDefaults: {} });
   assert.deepEqual(cleared.kindWorkflowDefaults, {});
 });

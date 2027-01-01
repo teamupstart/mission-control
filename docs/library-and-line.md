@@ -65,6 +65,19 @@ Commands is the one surface whose ids are a closed set. `#/library/commands/test
 segment, or `new` typed out of habit from the other shelves - opens the surface on its default
 rather than on a blank pane.
 
+### V1 and V2 workflows
+
+With the [Workflows V2](workflows-v2.md) preview on, or once you have a V2 workflow, every workflow
+card says **V1** or **V2**, and **All / V1 / V2** filters the Workflows shelf and the builder's list.
+While the preview is on, **New workflow** asks which engine to use, because that can't be changed
+later, and a V1 workflow has [**Copy to V2**](workflows-v2.md#copy-a-workflow-to-v2), or **Open V2
+version** for a built-in. Some Commands never block in V2. When one of them is set to block, the
+builder says so. With the preview off and no V2 workflow, the Library shows none of this.
+
+**Export** in the builder saves a V2 workflow as a file. **Import**, on the Workflows shelf and above
+the builder's list while the preview is on, shows what is in such a file and adds it. See
+[Share a workflow as a file](workflows-v2.md#share-a-workflow-as-a-file).
+
 ### Commands
 
 A workflow's Command node names a portable slot and never an argv, so the same workflow runs
@@ -95,7 +108,7 @@ session to find the repository's own command and set it with `configure_workflow
 tool shows you a `request_input` card naming the run, the slot, the repository and the exact argv,
 and the daemon stores the command only when you choose **Configure this Command** on it. The result is an ordinary override for that repository,
 listed here, which you can edit or remove like any other. [Workflows](workflows.md#command-nodes)
-describes the repair.
+describes the repair, and [Workflows V2](workflows-v2.md#commands) uses the same Commands.
 
 Saving replaces a slot's default, complete override list, run budget, timeout, and both
 skip-or-block policies in one compare-and-swap, so the parts can never be stored apart, and a second window's save is refused
@@ -118,7 +131,7 @@ surfaces as sibling tabs is retired:
 
 | Hash | Surface |
 | --- | --- |
-| `#/runs` | Every workflow run, its rail and reader. `?status=`, `?workflowId=` and `?session=` filter the list |
+| `#/runs` | Every workflow run, its rail and reader. `?status=`, `?workflowId=`, `?session=` and `?engine=` (`v1` or `v2`) filter the list |
 | `#/runs/:id` | That run's reader - verdicts, deliveries, timeline, exports |
 | `#/ensembles` | Every ensemble run |
 | `#/ensembles/:id` | That run's full dossier and its one-shot decision |
@@ -128,12 +141,11 @@ Every `#/workflows/*` spelling redirects permanently, and the address bar is rew
 new one so a kept bookmark stops being a legacy link: `#/workflows` → `#/library`,
 `#/workflows/personas` → `#/library/personas`, `#/workflows/actions` → `#/library/actions`,
 `#/workflows/runs[/:id]` → `#/runs[/:id]`, `#/workflows/ensembles[/:id]` →
-`#/ensembles[/:id]`. The runs page's three filters - `status`, `workflowId` and `session` -
+`#/ensembles[/:id]`. The runs page's four filters - `status`, `workflowId`, `session` and `engine` -
 survive the redirect, so a saved `#/workflows/runs?status=completed` lands on the same filtered
 list it always did.
 
-Those three are the only query parameters any route has ever had, and **anything else in a
-query string is dropped**. That is a property of the router rather than of redirecting: a route
+**Anything else in a query string is dropped** on these pages. That is a property of the router rather than of redirecting: a route
 is a typed value serialized back out of its own fields, so `#/runs?source=x` loses `source`
 exactly as `#/workflows/runs?source=x` does, and always has.
 

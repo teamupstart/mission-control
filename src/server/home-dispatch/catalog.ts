@@ -2,7 +2,7 @@ import type { Handler } from "hono";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { kindAfterWork } from "@shared/after-work.ts";
 import { HOME_DISPATCH_KIND_ORDER } from "@shared/dispatch-options.ts";
-import { BUILTIN_WORKFLOW_ID_PREFIX } from "@shared/builtin-workflow.ts";
+import { BUILTIN_WORKFLOW_ID_PREFIX, isBuiltinWorkflowId, v1TwinOf } from "@shared/builtin-workflow.ts";
 import {
   AFTER_WORK_DEFAULT,
   AFTER_WORK_NONE,
@@ -15,13 +15,14 @@ import {
 import { effortPickerLevels } from "@shared/harness-capabilities.ts";
 import { HARNESS_MODEL_CATALOG, modelLabel } from "@shared/model.ts";
 import { BUILTIN_RESIDENT_PROFILE_ID_PREFIX } from "@shared/residents.ts";
-import { TASK_KIND_INFO } from "@shared/task.ts";
+import { TASK_KIND_INFO, type BuiltinWorkflowDefaults } from "@shared/task.ts";
+import type { WorkflowEngine } from "@shared/workflow.ts";
 import { AGENT_TYPES, DEFAULT_TASK_KIND, type AgentType, type TaskKind } from "@shared/types.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
 import { resolveDispatchModel } from "../harnesses.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
-import { getWorkflowPolicy } from "../workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy } from "../workflows/config.ts";
 import { repoNameOf, sameRepo } from "./inbox.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -34,6 +35,12 @@ import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 /** The id of a built-in item is `<prefix><slug>`; the slug is what the owner states. */
 function statedSlug(id: string, prefix: string): string | null {
   return id.startsWith(prefix) ? id.slice(prefix.length) : null;
+}
+
+/** The slug of a built-in workflow. V2's is its V1 twin's with `-v2` behind it. */
+function builtinSlug(id: string): string | null {
+  const twin = v1TwinOf(id);
+  return twin ? `${statedSlug(twin, BUILTIN_WORKFLOW_ID_PREFIX)}-v2` : statedSlug(id, BUILTIN_WORKFLOW_ID_PREFIX);
 }
 
 /** Slugs `After work` keeps for itself, so no workflow can take them. */
@@ -52,21 +59,26 @@ export function kindsCatalog(): CatalogByName["kinds"] {
 
 /** What the workflows catalog reads: the published workflows and the operator's After work rows. */
 export interface WorkflowsFacts {
-  workflows: ReadonlyArray<{ id: string; name: string }>;
+  workflows: ReadonlyArray<{ id: string; name: string; engine?: WorkflowEngine }>;
   configured: ReturnType<typeof getWorkflowPolicy>["kindWorkflowDefaults"];
+  builtinDefaults: BuiltinWorkflowDefaults;
   planStorage: "repository" | "local";
 }
 
 export function workflowsCatalog(facts: WorkflowsFacts, ledger: Record<string, string> = {}): CatalogByName["workflows"] {
   const slugs = assignSlugs(
     facts.workflows,
-    (workflow) => ({ stated: statedSlug(workflow.id, BUILTIN_WORKFLOW_ID_PREFIX), name: workflow.name, identity: workflow.id }),
+    // V2's name is "Name (V2)", so its slug ends in `-v2` like that, also when it needs a tag.
+    (workflow) => ({
+      stated: builtinSlug(workflow.id), name: workflow.name, identity: workflow.id,
+      ...(workflow.engine === "v2" ? { suffix: "-v2" } : {}),
+    }),
     AFTER_WORK_RESERVED,
     ledger,
   );
   const defaults = new Map<string, TaskKind[]>();
   for (const kind of HOME_DISPATCH_KIND_ORDER) {
-    const id = kindAfterWork(kind, facts.configured, facts.planStorage);
+    const id = kindAfterWork(kind, facts.configured, facts.builtinDefaults, facts.planStorage);
     if (id) defaults.set(id, [...(defaults.get(id) ?? []), kind]);
   }
   return {
@@ -74,7 +86,7 @@ export function workflowsCatalog(facts: WorkflowsFacts, ledger: Record<string, s
       slug: slugs[index]!,
       name: workflow.name,
       id: workflow.id,
-      builtin: workflow.id.startsWith(BUILTIN_WORKFLOW_ID_PREFIX),
+      builtin: isBuiltinWorkflowId(workflow.id),
       defaultForKinds: defaults.get(workflow.id) ?? [],
     })),
   };
@@ -241,6 +253,7 @@ async function gather(
       const facts = {
         workflows: publishedWorkflows(deps),
         configured: getWorkflowPolicy().kindWorkflowDefaults,
+        builtinDefaults: builtinWorkflowDefaults(),
         planStorage: defaultPlanStorage(),
       };
       return (ledger) => workflowsCatalog(facts, ledger);

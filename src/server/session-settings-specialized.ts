@@ -1,7 +1,7 @@
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO, taskDefaultWorkflowId, type HarnessLaunchedTaskKind, type KindWorkflowDefaults } from "@shared/task.ts";
 import type { PipelineLaunchRuntime } from "@shared/pipeline.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
-import { getWorkflowPolicy } from "./workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy, v2ByDefault } from "./workflows/config.ts";
 import type { WorkflowFacts } from "./workflow-engines/index.ts";
 import { conductorIntegrationEnabled } from "./pipelines/availability.ts";
 import { getPipelinesConfig } from "./pipelines/config.ts";
@@ -24,6 +24,7 @@ import { SpeechVoiceSchema, type VoiceSpeechVoice } from "@shared/voice-speech.t
 import { SPEAKER_OVERLAY_FLAGS, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
+import { VOICE_WAKE_WORD_FLAG } from "@shared/voice-wake-word.ts";
 import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
 import { settingsCategory, settingsCategoryAvailable } from "@shared/settings-registry.ts";
@@ -32,12 +33,12 @@ import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig } from ".
 import { getAwayConfig } from "./away/config.ts";
 import { launcherPromptEnabled, setLauncherPrompt } from "./home-dispatch/config.ts";
 import { getRepoIndexConfig, repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
-import { InvalidSettingValue, ProtectedSettingValue, type SettingDescriptor, type SettingScalar } from "./settings-dispatcher.ts";
+import { InvalidSettingValue, ProtectedSettingValue, RefusedSettingValue, type SettingDescriptor, type SettingScalar } from "./settings-dispatcher.ts";
 import { applyShapingIntent, getShapingConfig } from "./shaping/index.ts";
 import { getSkillsDeliveryConfig } from "./skills/config.ts";
 import { bindTypedSettings, choices, field } from "./typed-settings.ts";
 import { setVoiceConfirmation, setVoiceIndicator, setVoicePlacements, storedVoiceUi, voiceSurfacePlacementActive } from "./ui-config.ts";
-import { getVoiceConfig, setVoiceConfig } from "./voice/config.ts";
+import { getVoiceConfig, setVoiceConfig, wakeWordConfigProblem } from "./voice/config.ts";
 import { voiceStateStore } from "./voice/state.ts";
 
 const controls = new Map(ALL_SETTINGS_CONTROLS.map(control => [control.id, control]));
@@ -134,6 +135,7 @@ function shapingSettings(): SettingDescriptor[] {
 const REPLY_SETTING_IDS = ["replyFiling", "replyScope", "replyRetentionDays"] as const;
 const voiceRepliesAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_INBOX_REPLIES_FLAG);
 const overlayAvailable = () => SPEAKER_OVERLAY_FLAGS.every(featureEnabled);
+const wakeWordAvailable = () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_WAKE_WORD_FLAG);
 /** Spoken answer length: readable and writable by sessions; it stores nothing and only shapes what is said. */
 const answerLengthAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_ANSWER_LENGTH_FLAG);
 
@@ -197,6 +199,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         if (REPLY_SETTING_IDS.some(id => patch.spokenReplies?.[id] !== undefined)) {
           throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
+        const wakeWord = wakeWordConfigProblem(patch, voiceStateStore.state().roster);
+        if (wakeWord) throw new RefusedSettingValue(wakeWord);
         return setVoiceConfig(patch);
       },
     }, [
@@ -213,6 +217,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       }),
       field("voice", "endOfSpeechMs", "voice-end-of-speech"),
       field("voice", "separatorWord", "voice-separator"),
+      field("voice", "wakeWordRequired", "voice-wake-word-required", { available: wakeWordAvailable }),
+      field("voice", "wakeWord", "voice-wake-word", { available: wakeWordAvailable }),
       field("voice", "cancelWindow.enabled", "voice-cancel-window", { label: "Enable voice cancel window" }),
       field("voice", "cancelWindow.seconds", "voice-cancel-window", { label: "Voice cancel window in seconds" }),
       field("voice", "whenUnsure", "voice-when-unsure", { choices: choices(VOICE_WHEN_UNSURE) }),
@@ -325,7 +331,7 @@ export function specializedSettings(owners: {
 }
 
 function effectiveWorkflowDefault(kind: HarnessLaunchedTaskKind, defaults: KindWorkflowDefaults): string | null {
-  return taskDefaultWorkflowId(kind, defaults, kind === "plan" ? getSkillsDeliveryConfig().planStorage : undefined);
+  return taskDefaultWorkflowId(kind, defaults, builtinWorkflowDefaults(), kind === "plan" ? getSkillsDeliveryConfig().planStorage : undefined);
 }
 
 export interface WorkflowDefaultSettingsCatalog {
@@ -338,7 +344,16 @@ export function workflowDefaultSettings(
   apply: (patch: WorkflowPolicyPatch) => ReturnType<typeof getWorkflowPolicy>,
   changed: (key: string) => void,
 ): SettingDescriptor[] {
-  return HARNESS_LAUNCHED_TASK_KINDS.map(kind => scalarIntent(
+  return [scalarIntent("workflows.useV2ByDefault", "workflow-default-engine", z.boolean(), {
+    label: "Use V2 workflows by default",
+    read: v2ByDefault,
+    readStored: () => getWorkflowPolicy().useV2ByDefault,
+    apply(useV2ByDefault) {
+      apply({ useV2ByDefault });
+      changed("workflows.useV2ByDefault");
+      return v2ByDefault();
+    },
+  }), ...HARNESS_LAUNCHED_TASK_KINDS.map(kind => scalarIntent(
     `workflows.kindWorkflowDefaults.${kind}`, "task-kind-workflow-defaults", z.string().min(1).max(500).nullable(),
     {
       label: `${TASK_KIND_INFO[kind].label} after-work workflow`,
@@ -370,7 +385,7 @@ export function workflowDefaultSettings(
         return effectiveWorkflowDefault(kind, saved.kindWorkflowDefaults);
       },
     },
-  ));
+  ))];
 }
 
 export function pipelineRuntimeSetting(

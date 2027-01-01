@@ -91,7 +91,8 @@ function generationOf(task: Task, repos: ReturnType<typeof taskCheckoutIdentitie
  * keeping one - see `taskHoldsCleanupResources`.
  */
 export function isRetentionCandidate(task: Task): boolean {
-  return isTerminalTask(task.status) && taskHasWorktrees(task);
+  // Closing without resuming keeps every checkout until separate, explicit cleanup.
+  return !task.closedHibernation && isTerminalTask(task.status) && taskHasWorktrees(task);
 }
 
 
@@ -105,7 +106,7 @@ export function isRetentionCandidate(task: Task): boolean {
  * what would delete the retry while a live resource is still recorded.
  */
 export function isRetentionRetryable(task: Task): boolean {
-  return isTerminalTask(task.status) && taskHoldsCleanupResources(task);
+  return !task.closedHibernation && isTerminalTask(task.status) && taskHoldsCleanupResources(task);
 }
 
 // The keeping rule lives in shared because the dashboard gates its controls on it too.

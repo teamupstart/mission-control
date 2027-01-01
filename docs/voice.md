@@ -752,6 +752,9 @@ For automatic capture the directive's `separator` names the Always-on separator 
 also preserves an opening separator, so “Bagel.” or “bagel Carol, check the build” reaches the
 daemon intact, unless the suggested name is a call sign spelled the same way. A separator edit
 issues a new directive revision with the same capture grant, so the open microphone keeps listening.
+While a [wake word](#wake-word-preview) is required, automatic capture's directive names it in `wakeWord`,
+and an edit to it is live in the same way. The helper then corrects a name right after that word
+instead of at the start of the phrase. A listener too old to know the field ignores it.
 The rest of the decoder transcript, including its punctuation, passes through verbatim.
 Word timings come from the decoder. When a CTC correction changes the word count, the listener
 divides the measured span evenly among the corrected words. Interior boundaries are estimates.
@@ -1023,7 +1026,7 @@ Voice displays **Not sent** with the transcript instead when no recipient is run
 unsure cards are already open or when all 50 delivery slots are taken. A bare name with no message
 (“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. A click on a notice hides it, and a
 drag across its words selects them without hiding it. Recently heard keeps the words and records the rule
-`unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
+`unaddressed-hold` (“no clear recipient”). The same words in Always-on are
 ignored, as before.
 
 A hold of only one or two known fillers or openers (“Um.”, “Hmm, uh”, “Mm-hmm.”) is the exception:
@@ -1041,6 +1044,124 @@ route. It marks the name and shows the dropped words beneath the transcript, for
 Steve”). Its unsure card strikes through the dropped words and says “Not sent: something came
 before the name.” A recovered Cancel keeps the rule `cancel`, and a bare name keeps `no-message`.
 Both still show their dropped words.
+
+### Wake word (preview)
+
+With the `voice-wake-word` [preview flag](feature-flags.md) on, **Settings > Voice > Listening >
+Wake word** offers **Require a wake word** (`wakeWordRequired`, off by default) and the word itself
+(`wakeWord`, default **Houston**). With the switch on, Always-on listening starts a message to an agent
+only when the word is heard in the first three words of a phrase. “Houston, Steve, check the build”
+reaches Steve. “Steve, check the build” does nothing: no routing, card, typing, live transcript or
+record. Push-to-talk is unaffected, because the key says the words are meant for voice. Turning the
+switch or the flag off restores the rules above at once and keeps the saved word.
+
+**What counts as the word.** The same spelling in any letter case, or any word that sounds the same:
+“Hewston” counts, “history” and “host” do not. “Houston’s” and “tell Houston” talk about the word and
+do not count. After other talk with no pause, the word is not looked for: “so we drove all day Houston,
+Steve, check the build” does nothing. If voice keeps writing the word as something else, add that
+spelling in [Custom words](#custom-words-preview). They are applied first.
+
+**After the word.** The rest of the phrase is routed as if it had been said on its own, and no row, card
+or transcript shows the word.
+
+- With no agent name, **Who is this for?** opens, as it does for a held key.
+- A focused text field takes everything after the word, even when it opens with an agent’s name.
+  “Inbox”, a focus command for a running agent, and “cancel” during a countdown still act.
+- One wake word covers every message in a phrase split by the separator word. A wake word that opens a
+  later message is dropped.
+- The word alone, or with only “um” after it, does nothing.
+- The next phrase needs the word again.
+- On macOS, a misheard agent name right after the word is corrected, as it is when the name comes first.
+  The listener looks only for the word's exact spelling. When it wrote the word another way it corrects
+  no name in that phrase, and the daemon still matches names by sound. The word itself is never
+  rewritten into a name or a custom word.
+
+**Pausing after the word.** While a message counts down, the listener ends a phrase after half a second
+of silence so that “cancel” is quick. A breath after “Houston” would then split your message in two. So
+a phrase that ends with only the word, or the word and a name, waits for the rest. “Houston”, a breath,
+“Steve, check the build” is one message, and so is “Houston, Steve”, a breath, “check the build”.
+
+- The rest must start within your **End-of-speech delay**, counted from the last word. You can pause more
+  than once, and a cough does not end the wait.
+- “Houston”, a breath, “cancel” stops the countdown.
+- In a text field, a name waits where it was typed, and the rest takes its place there. If the caret moves to
+  another field first, the name moves there with the rest. If it leaves for no field, the name stays where it
+  is and nothing is sent.
+- If the next phrase has the word itself, it is a message of its own.
+- If nothing follows in time, the phrase ends as it does without a countdown: nothing for “Houston”, and
+  “Not sent. Say a message after the name.” for “Houston, Steve”.
+- Muting or turning voice off, turning the wake word off, choosing Push-to-talk or another microphone,
+  or a listener restart drops the waiting phrase with no trace.
+
+With no countdown nothing waits this way, because the listener already allows the whole delay.
+
+**What works without the word.** None of these can start a message to another agent.
+
+| When | What works |
+| --- | --- |
+| A message or answer is counting down | “cancel” |
+| **Who is this for?** is open | A name that answers it |
+| You are in a conversation you started | Everything you say |
+| An inbox question or plan is focused, or is the only one open | Speech that is not addressed to an agent answers it |
+| Any time | “Inbox”, and “focus Steve” for a running agent |
+| No text field is focused | “Dispatch ...” and “Settings ...” |
+| You opened a form by voice | Everything, until the form closes or voice filling ends |
+
+**Recently heard** lists two kinds of phrase that did nothing, so you can see what voice wrote. A word
+one letter away from the wake word records the rule `near-wake-word` (“near miss of the wake word”),
+and “Houston, send that to Luna” sends the words after it. A phrase that had the word while you
+were speaking but lost it in the finished text records `wake-word-unconfirmed` (“wake word not in the
+finished text”), and anything it typed is taken back. Any other phrase without the word leaves no row,
+no log entry and no words in the daemon’s output. That includes speech cut off by a spoken reply and
+talk that runs past the capture limit.
+
+**What you see.** While Always-on waits, every indicator reads **Waiting for "Houston"** and is drawn
+quieter, with dashes where it has only an icon or a line. Hearing the word lights it as **Listening**
+until the phrase ends, or for 15 seconds if its end never arrives. It stays lit through a breath during
+a countdown, while the rest needs no word. Speech without the word never lights it, and it lights with
+the live transcript off. The menu bar reads **Voice: waiting for “Houston”** throughout. Speaking hints
+put the word in front wherever a phrase needs it, such as “Houston, Will, …” in the message box. They
+keep the word while voice is muted or cannot listen, since it is needed again as soon as voice listens.
+They stay plain in Push-to-talk and in a conversation.
+
+**Practice.** [Voice practice](#voice-practice) shows the word in front of each line that names an agent.
+A typed line needs it too, even while voice cannot hear you: “Echo, hello” is answered with “Start the
+line with “Houston”.”
+
+**New names.** While the word is required, in either listening mode, a new call sign or reference name is
+refused when it or its first word sounds like the wake word. In Always-on, the name field shows why
+as you type. An [automatic call sign](#automatic-call-signs) skips such a name. A name saved earlier
+stays, and the word wins.
+
+**Choosing a word.** Use one word, in the same form as the separator word. The page and the daemon
+refuse fillers and openers, a word that ends in an apostrophe and s, and any word that sounds the same
+as a voice command, the separator word, or an agent’s name or its first word. While the word is
+required, a separator word that sounds the same is refused too. An everyday word is allowed with a
+caution. Clear the field to restore “Houston”. A session can read and change both settings with
+`mission_settings` (`voice.wakeWordRequired`, `voice.wakeWord`) and gets the same refusals.
+
+A clash that arrives another way, such as a restored backup, does not turn the wake word off. The word
+is matched before any name.
+
+Known gap in this preview: nobody has measured it with a real voice in a real room. [The microphone
+check](#wake-word-microphone-check) is needed before the feature leaves preview.
+
+`VoiceState.wakeWord` carries the word and whether it has been heard, and is absent while none is needed.
+`VoiceState.alwaysOnWakeWord` carries only the word, also while voice cannot listen, for the hints.
+
+Three functions read the settings. Use the one that fits the question:
+
+| Function | What it decides |
+| --- | --- |
+| `VoiceStateStore.wakeWordGate()` | Whether a spoken phrase needs the word. The only check that gates speech. By default it answers for a phrase still being spoken. `wakeWordGate("finished")` answers for one that has ended, which needs the word even if the mode changed while it waited |
+| `VoiceStateStore.alwaysOnWakeWord()` | The word Always-on needs with the saved settings, whatever voice is doing now. For typed practice lines, notices that say what to say next, and the published `VoiceState.alwaysOnWakeWord` and `VoiceState.wakeWord`. Both are absent in a conversation, and `wakeWord` also needs voice to be listening. `wakeWordGate()` builds on it |
+| `requiredWakeWord()` in `src/server/voice/config.ts` | The word while its flag and switch are on, in either listening mode. For refusing and skipping agent names |
+
+`matchWakeWord` in `src/shared/voice-wake-word.ts` is the only matching rule. `WakePhrases` holds which
+unfinished phrases have had the word, and the one finished phrase that waits for its message.
+[`test/voice-wake-word-pauses.test.ts`](../test/voice-wake-word-pauses.test.ts) covers the wait.
+[`test/voice-wake-word-http.test.ts`](../test/voice-wake-word-http.test.ts) sends each phrase through
+the listener’s routes without the word and records every event, then sends it again with the word.
 
 ## The model step
 
@@ -2024,13 +2145,13 @@ search result opens the tab that holds its control before highlighting it.
 
 | Tab | Groups and rows |
 | --- | --- |
-| **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
+| **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Wake word** (while [its flag](#wake-word-preview) is on): Require a wake word, Wake word. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
 | **Names & routing** | Four section tabs, described in [Names & routing sections](#names--routing-sections): **Routing**, **Addressable names**, **Custom words** (while [its flag](#custom-words-preview) is on) and **Decision model** |
 | **Spoken replies** | Five section tabs, described in [Spoken replies sections](#spoken-replies-sections): **Playback**, **Answers**, **Announcements**, **Inbox replies** and **Names & captions** |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 
-In Push-to-talk, End-of-speech delay, Separator word and Ask aloud are
+In Push-to-talk, the wake word rows, End-of-speech delay, Separator word and Ask aloud are
 disabled and keep their saved values, and each says why: End-of-speech delay reads “Applies to
 Always-on listening. Push-to-talk ends on key release.”, Separator word reads “Applies to Always-on
 listening. In Push-to-talk the word is ordinary speech.”, and Ask aloud reads “Ask aloud requires
@@ -2068,6 +2189,8 @@ range). Turning Cancel window **Off** keeps the saved duration so re-enabling it
 | --- | --- | --- | --- |
 | Mute hotkey / Push-to-talk hotkey | Listening | `hotkey` | Control+Command+Option+V |
 | Auto-mute on calls | Listening | `autoMuteDuringCalls` | on |
+| Require a wake word (preview) | Listening | `wakeWordRequired` | off |
+| Wake word (preview) | Listening | `wakeWord` | `Houston` |
 | Separator word | Listening | `separatorWord` | `bagel` |
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing > Routing | `whenUnsure` | `show` |
@@ -2164,8 +2287,8 @@ field, in routed messages, and in the live preview.
 - A correction that would create or erase a whole-utterance Inbox command is skipped. Custom
   words can still correct “inbox” as part of an ordinary message.
 - **Check** warns, without blocking a save, when a form is how an agent is addressed, when the
-  word is already a name in Who you can address, when a word or form is the separator word, when
-  a form is an everyday word (`src/shared/voice-common-words.ts`), and when another word already
+  word is already a name in Who you can address, when a word or form is the separator word, when a
+  form is the required [wake word](#wake-word-preview), when a form is an everyday word (`src/shared/voice-common-words.ts`), and when another word already
   claims the form.
 - **Import or export** shows the list as text, one word per line, as `Word: heard as, heard as`.
   Copy it out, or paste lines and press **Import**: a line naming a listed word replaces its forms
@@ -2322,6 +2445,8 @@ never wrote needs no migration.
 | `hotkey` | `cmd+ctrl+alt+v` | The shared desktop shortcut in the format the Keyboard panel records, or null for none |
 | `autoMuteDuringCalls` | `true` | Stop listening while another app uses the microphone |
 | `endOfSpeechMs` | `2000` | Silence before automatic submission, in milliseconds (500, 800, 1000, 1500, 2000, 3000 or 5000) |
+| `wakeWordRequired` | `false` | Always-on speech needs the [wake word](#wake-word-preview). Read only while `voice-wake-word` is on |
+| `wakeWord` | `Houston` | The wake word. A stored word this build cannot use reads back as `Houston` |
 | `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" before delivery, or a pending voice answer waits before submission (0.5 to 30 seconds in 0.5-second steps) |
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
 | `speech` | `voice: null`, `playback: true`, and the [speech speed default](#speech-speed) | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent. `speedIncrease` controls the pace of Mission Control voices |
@@ -4329,6 +4454,61 @@ What these runs did not establish:
 - The holdout is small: 66 cases, of which 17 are addresses after a spoken prefix.
 - The listener's roster correction still starts only at the first word, so a misheard name after a
   prefix asks rather than routes; that adjacent change from the scout was not made.
+
+### Wake word measurements
+
+[`e2e/specs/voice-wake-word-recorded.spec.ts`](../e2e/specs/voice-wake-word-recorded.spec.ts) plays
+synthesized speech through the release Swift listener and its speech model into an isolated daemon. It
+records every live transcript, card and Recently heard row, not only the last. Five macOS voices
+speak: Samantha, Daniel, Karen, Moira and Rishi. **These are synthetic voices with no room, microphone or
+other people talking.** The spec needs `MISSION_LONG_VOICE_MODELS` and skips without it.
+
+On December 30, 2026, on a Mac with an Apple M4 Pro and the installed
+`parakeet-v2-ee09c569-ctc110m-accdafd8` models, both tests passed. An earlier run the same day gave the
+same outcome for every clip. Nothing was heard, shown or sent outside a clip.
+
+| What was played | Clips | Did what was expected |
+| --- | --- | --- |
+| Speech without the word, 7 of them opening with an agent's name | 10 | 10 did nothing |
+| “And so we drove all day Houston, Steve, check the logs”, with no pause | 5 | 5 did nothing |
+| The word, an agent's name and a message | 10 | 9 reached the agent |
+| A message with a 0.7-second breath after the word, or after the name, during a countdown | 10 | 10 arrived as one message, to the right agent |
+| The same countdown, without the word | 1 | 1 did nothing |
+
+“Did nothing” means no transcript, card or Recently heard row. No message went to a wrong agent. The
+miss was Rishi's “Houston, Quinn, check the build”, written as “to win, check the bill”, which opened **Who
+is this for?**. One joined message kept its agent but had a word misheard: “logs” as “loves”. For the
+breaths, the listener's own log shows 22 phrases for the 12 clips, so it did cut each of the 10 in two.
+
+`WakeWordTests.testCorrectsNamesAfterTheWakeWordInSynthesizedSpeech` decodes “Houston, Steve, check the
+build” with eight names in the same five voices, with and without the wake word in the directive. The
+name was right in 38 of 40 clips without it and 39 with it (“Rouan” became “Rowan”), and no other word
+changed. “Quinn” as “Kivin” was not corrected. This is one repaired name, so it shows that the correction
+works on audio, not how often it helps. To repeat it, run that test with `MISSION_WAKE_WORD_SPEECH=1`
+and `MISSION_VOICE_MODEL_DIR` set to the model directory.
+
+The [microphone check](#wake-word-microphone-check) covers what this cannot.
+
+#### Wake word microphone check
+
+This is for a person to do, on their own Mac with their own microphone. **It has not been done.** The
+feature needs these results before it leaves preview.
+
+1. Turn on `voice-wake-word` in **Settings > Feature flags > Advanced**.
+2. In **Settings > Voice > Listening**, choose Always-on, turn on **Require a wake word** and keep
+   “Houston”. Start two or more agents with call signs.
+3. In **Settings > Voice > Recently heard**, clear the list. Then leave the dashboard open.
+4. **Talk that is not for voice.** Play 30 minutes of talk radio or a podcast through speakers, at the
+   volume you would normally use. Watch for live transcripts and cards, then read Recently heard. Pass:
+   no message, no card and no transcript. Note any row, near misses included.
+5. **Commands.** From where you normally sit, say 20 commands, such as “Houston, Steve, check the build”.
+   Use every agent, and wait for each card before the next command. Count a command as heard when its
+   card names the right agent. Pass: at least 19 of 20.
+6. Fill in the table, with what voice wrote for every miss.
+
+| Date | Mac and microphone | Talk played | Messages, cards and transcripts (pass: 0) | Commands heard of 20 (pass: 19) | Misses, as voice wrote them |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |
 
 ### Focus command measurements
 

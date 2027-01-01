@@ -4,6 +4,7 @@ import {
   LOCAL_PLAN_VALIDATION_WORKFLOW_ID,
   NO_MISTAKES_REVIEW_WORKFLOW_ID,
   PLAN_VALIDATION_WORKFLOW_ID,
+  v2TwinOf,
 } from "./builtin-workflow.ts";
 // Kind, priority and label vocabulary for dispatched tasks, shared by the server (route
 // validation, the roundup report, task sources) and the web app (the dispatch form,
@@ -18,6 +19,7 @@ import {
 
 import { TASK_KINDS } from "./types.ts";
 import type { Session, Task, TaskKind, TaskPriority } from "./types.ts";
+import type { WorkflowEngine } from "./workflow.ts";
 
 /**
  * How many SECONDARY repositories one request may attach.
@@ -858,7 +860,7 @@ export function isShippingTaskKind(kind: TaskKind | null | undefined): boolean {
  * unset there keeps following this record, so a later build can change a built-in and reach
  * everyone who never chose.
  */
-export const BUILTIN_KIND_WORKFLOW_DEFAULTS: Readonly<Record<HarnessLaunchedTaskKind, string | null>> = {
+const BUILTIN_KIND_WORKFLOW_DEFAULTS: Readonly<Record<HarnessLaunchedTaskKind, string | null>> = {
   document: DOCUMENTATION_REVIEW_WORKFLOW_ID,
   ship: NO_MISTAKES_REVIEW_WORKFLOW_ID,
   scout: null,
@@ -867,8 +869,29 @@ export const BUILTIN_KIND_WORKFLOW_DEFAULTS: Readonly<Record<HarnessLaunchedTask
   bugfix: BUG_FIX_REVIEW_WORKFLOW_ID,
 };
 
+/** Mission Control's own answers: what a kind arms when no row was set for it. */
+export interface BuiltinWorkflowDefaults {
+  kinds: Readonly<Record<HarnessLaunchedTaskKind, string | null>>;
+  /** What a plan arms that is kept on this machine, whatever its row says. */
+  localPlan: string;
+}
+
 /**
- * The operator's per-kind choices. An absent kind follows `BUILTIN_KIND_WORKFLOW_DEFAULTS`;
+ * The two sets of them, by engine. Which one counts is the daemon's to say: V2's only while the
+ * `workflows-v2` flag is on and `WorkflowPolicy.useV2ByDefault` was chosen
+ * (`builtinWorkflowDefaults` in `src/server/workflows/config.ts`). It sends its answer to the
+ * browser as `WorkflowConfig.builtinDefaults`, so the two can't disagree.
+ */
+export const BUILTIN_WORKFLOW_DEFAULTS: Readonly<Record<WorkflowEngine, BuiltinWorkflowDefaults>> = {
+  v1: { kinds: BUILTIN_KIND_WORKFLOW_DEFAULTS, localPlan: LOCAL_PLAN_VALIDATION_WORKFLOW_ID },
+  v2: {
+    kinds: Object.fromEntries(Object.entries(BUILTIN_KIND_WORKFLOW_DEFAULTS).map(([kind, id]) => [kind, id && v2TwinOf(id)])) as BuiltinWorkflowDefaults["kinds"],
+    localPlan: v2TwinOf(LOCAL_PLAN_VALIDATION_WORKFLOW_ID)!,
+  },
+};
+
+/**
+ * The operator's per-kind choices. An absent kind follows `BuiltinWorkflowDefaults`;
  * `null` is an explicit None; a string is a workflow identity, resolved to its newest
  * published version when the session is bound.
  */
@@ -884,14 +907,38 @@ export type KindWorkflowDefaults = Partial<Record<HarnessLaunchedTaskKind, strin
 export function taskDefaultWorkflowId(
   kind: TaskKind,
   configured: KindWorkflowDefaults,
+  builtins: BuiltinWorkflowDefaults,
   storage: "repository" | "local" = "repository",
 ): string | null {
   if (!taskKindLaunchesHarness(kind)) return null;
   // A locally stored plan has no checkout files and no planning PR, so the repository Plan
   // Validation (and any row aimed at it) cannot review it.
-  if (kind === "plan" && storage === "local") return LOCAL_PLAN_VALIDATION_WORKFLOW_ID;
+  if (kind === "plan" && storage === "local") return builtins.localPlan;
   const chosen = configured[kind];
-  return chosen === undefined ? BUILTIN_KIND_WORKFLOW_DEFAULTS[kind] : chosen;
+  return chosen === undefined ? builtins.kinds[kind] : chosen;
+}
+
+/**
+ * Whose default a task of this kind sits on: `current`'s, or else that of either engine. Undefined
+ * when its workflow is a choice of its own.
+ *
+ * A task keeps the engine it was filed with, so after the default moves to the other engine an
+ * older task still sits on what used to be the default. A row of your own names the same workflow
+ * under either engine's defaults, so there `engine`, the workflow's own, decides. `null` is None,
+ * which nobody follows.
+ */
+export function followedDefaults(
+  workflowId: string | null,
+  engine: WorkflowEngine | null,
+  kind: TaskKind,
+  configured: KindWorkflowDefaults,
+  current: BuiltinWorkflowDefaults,
+  storage: "repository" | "local" = "repository",
+): BuiltinWorkflowDefaults | undefined {
+  if (workflowId === null) return undefined;
+  const followed = [current, ...Object.values(BUILTIN_WORKFLOW_DEFAULTS)]
+    .find((builtins) => workflowId === taskDefaultWorkflowId(kind, configured, builtins, storage));
+  return followed && engine ? BUILTIN_WORKFLOW_DEFAULTS[engine] : followed;
 }
 
 /**

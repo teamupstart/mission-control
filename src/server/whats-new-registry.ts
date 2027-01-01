@@ -7,12 +7,31 @@ import {
   INBOX_TITLE_BAR_FLAG_ID,
   RESIDENT_STANDING_INSTRUCTIONS_FLAG_ID,
   WORKFLOW_MCP_AUTHORING_FLAG_ID,
+  WORKFLOWS_V2_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { VOICE_WAKE_WORD_FLAG } from "@shared/voice-wake-word.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "workflows-v2-preview",
+    introducedIn: "2.11.0",
+    featureFlag: WORKFLOWS_V2_FLAG_ID,
+    title: "Try Workflows V2",
+    body: "Sessions hand in their own work, judges send findings back in one message, and a run asks you only when it can't go on. Choose V2 under Settings > Workflows to move your tasks over, or copy any workflow of yours to V2 in the Library.",
+    illustration: "review",
+    action: { label: "Open Workflows settings", target: "settings/workflows" },
+  },
+  {
+    id: "voice-wake-word-preview",
+    introducedIn: "2.11.0",
+    featureFlag: VOICE_WAKE_WORD_FLAG,
+    title: "Say a word before voice acts",
+    body: "Turn on Require a wake word under Settings > Voice > Listening, and Always-on listening sends a message only when you open with it: “Houston, Steve, check the build.” That keeps everyday talk from starting one by mistake.",
+    action: { label: "Open Voice settings", target: "settings/voice" },
+  },
   {
     id: "cost-dashboard-preview",
     introducedIn: "2.9.0",

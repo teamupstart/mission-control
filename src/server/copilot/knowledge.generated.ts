@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44948 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44958 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -101,8 +101,8 @@ status evidence, runtime options, and terminal integration.
 #### [Hibernated task](docs/sessions.md#hibernate-a-task-and-resume-it-later)
 
 A hibernated task's agent was stopped by the operator to free its memory. The task keeps its
-conversation, worktree and blocker in the Backlog until the operator resumes it, which reopens
-the same conversation in the same worktree.
+conversation, worktree and blocker in the Backlog. Resume reopens the conversation in the same
+worktree. Mark done and Cancel task close it without resuming and leave cleanup to the operator.
 
 #### [GitHub Inspector](docs/inspector-and-shipping.md#inspector-automated-pr-review)
 
@@ -1360,6 +1360,7 @@ Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
 automatic resumption, subject to the existing trust and execution settings. See
 [Built-in repair settings](docs/workflows.md#built-in-repair-settings) for the default limits and overrides.
+[Workflows V2](docs/workflows-v2.md#built-in-workflows) has the same six workflows.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -1419,90 +1420,93 @@ Each category is a page at \`#/settings/<id>\`. Search the individual settings w
 
 ## Feature flags
 
-Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes apply in all windows immediately. Previews default off. **Enable all** enables previews. Opt-in previews require their own switch.
+Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes apply in all windows immediately. Stage \`on\` is on by default, previews are off. **Enable all** enables previews. Opt-in previews require their own switch.
 
 |Flag|Label|Stage|What it does|
 |---|---|---|---|
-|\`achievements\`|Achievements|default-on|Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.|
-|\`automatic-worktree-cleanup\`|Automatic worktree cleanup|default-on|Clean up finished checkouts, idle leases, check residue and leftovers in the background, holding them for a few days.|
-|\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|default-on|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
+|\`achievements\`|Achievements|on|Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.|
+|\`automatic-worktree-cleanup\`|Automatic worktree cleanup|on|Clean up finished checkouts, idle leases, check residue and leftovers in the background, holding them for a few days.|
+|\`backlog-delete-close-source\`|Close source item when deleting backlog tasks|on|When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.|
 |\`bug-fix-inspector\`|Bug Fix Inspector|preview|Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.|
-|\`code-block-copy\`|Copy button on code blocks|default-on|Add a Copy button to fenced code blocks in conversations, plans and reports. Files preview is unchanged.|
-|\`copilot\`|Copilot|default-on|Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.|
+|\`code-block-copy\`|Copy button on code blocks|on|Add a Copy button to fenced code blocks in conversations, plans and reports. Files preview is unchanged.|
+|\`copilot\`|Copilot|on|Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.|
 |\`cost-dashboard\`|Cost dashboard|preview|Open Settings > Cost on what a merged pull request costs, with filters and breakdowns. Off, cost is still recorded.|
-|\`display-settings-hub\`|Display settings hub|default-on|Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.|
-|\`editable-intent\`|Editable intent|default-on|Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.|
-|\`ensemble-live-review\`|Live review for ensemble winners|default-on|Start a Live workflow on the winning session after you confirm the winner in Ensemble.|
+|\`display-settings-hub\`|Display settings hub|on|Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.|
+|\`editable-intent\`|Editable intent|on|Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.|
+|\`ensemble-live-review\`|Live review for ensemble winners|on|Start a Live workflow on the winning session after you confirm the winner in Ensemble.|
 |\`enterprise-packages\`|Enterprise package recommendations|preview|Show your organization’s recommended packages and installation guides under each coding agent in Setup.|
 |\`factory-droid-preview\`|Factory Droid preview|opt-in preview|Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.|
-|\`focused-inbox\`|Focused Inbox|default-on|Inbox volume and written detail in one place, with previews of Replies and Reports and matching Report guidance.|
+|\`focused-inbox\`|Focused Inbox|on|Inbox volume and written detail in one place, with previews of Replies and Reports and matching Report guidance.|
 |\`foreman-workflow-auto-submit\`|Unstarted workflow notices|preview|When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click.|
-|\`gemini-integration\`|Gemini via Antigravity CLI|default-on|Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.|
-|\`github-kind-mapping-editor\`|GitHub task kind mapping editor|default-on|Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.|
-|\`guidance-matching\`|Guidance matching|preview|Review in setup which shared guidance a repository matches. Saved choices are not applied while off.|
+|\`gemini-integration\`|Gemini via Antigravity CLI|on|Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.|
+|\`github-kind-mapping-editor\`|GitHub task kind mapping editor|on|Show the Advanced editor for GitHub issue label rules in Task sources. Each source keeps using its saved mapping when the editor is hidden.|
+|\`guidance-matching\`|Guidance matching|preview|Review in setup which shared guidance a repository matches, applied at launch with a three-day cache.|
 |\`headless-mode\`|Headless mode|preview|Dispatch from a terminal and optionally install the background service. Turning this off removes both login jobs.|
 |\`herdr-desktop\`|Herdr Desktop|opt-in preview|Use Herdr Desktop as a terminal backend: discover its panes, dispatch into a space you choose, and focus them.|
-|\`inbox-direct-answers\`|Direct decision answers|default-on|Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.|
-|\`inbox-file-previews\`|Inbox file previews|default-on|Open linked checkout files over the inbox so you can return to your unfinished answer.|
-|\`inbox-launch-failures\`|Did not start in the inbox|default-on|List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.|
-|\`inbox-scout-reports\`|Scout reports in Inbox|default-on|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
-|\`inbox-settings-hub\`|Inbox settings hub|default-on|Split Settings > Inbox into overview cards and pages.|
-|\`inbox-title-bar\`|Inbox in the title bar|default-on|Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.|
-|\`inspector-review-recovery\`|Inspector review recovery|default-on|Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.|
-|\`leftover-checkouts\`|Leftover checkouts|default-on|Review and remove unowned worktree folders, orphans and dead Git registrations.|
+|\`inbox-direct-answers\`|Direct decision answers|on|Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.|
+|\`inbox-file-previews\`|Inbox file previews|on|Open linked checkout files over the inbox so you can return to your unfinished answer.|
+|\`inbox-launch-failures\`|Did not start in the inbox|on|List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.|
+|\`inbox-scout-reports\`|Scout reports in Inbox|on|Let sessions send archived scouts to Reports. Read scout evidence and attached documents inline or expand them for more space.|
+|\`inbox-settings-hub\`|Inbox settings hub|on|Split Settings > Inbox into overview cards and pages.|
+|\`inbox-title-bar\`|Inbox in the title bar|on|Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.|
+|\`inspector-review-recovery\`|Inspector review recovery|on|Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.|
+|\`leftover-checkouts\`|Leftover checkouts|on|Review and remove unowned worktree folders, orphans and dead Git registrations.|
 |\`local-inspector-opt-in\`|Local Inspector|opt-in preview|Review the submitted checkout in a workflow before opening a pull request.|
 |\`local-inspector-recovery\`|Automatic Local Inspector recovery|opt-in preview|Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.|
-|\`managed-session-completion\`|Managed session completion|default-on|Keep managed conversations recoverable until you explicitly complete them.|
+|\`managed-session-completion\`|Managed session completion|on|Keep managed conversations recoverable until you explicitly complete them.|
+|\`one-press-shortcuts\`|One-press shortcuts|preview|One key per screen; needs Headless, mctl setup.|
 |\`outcome-ledger\`|Outcome ledger|preview|Record a learning outcome for every finished task, for headless mode and other harnesses to read.|
-|\`persona-repository-access\`|Persona repository access|default-on|Give selected workflow reviewers read-only access to the submitted checkout.|
-|\`pull-request-writing\`|Pull request writing instructions|default-on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
-|\`relayed-goal-amendments\`|Relayed Goal amendments|default-on|Confirm a change to an implementation session's Goal from the attention inbox.|
+|\`persona-repository-access\`|Persona repository access|on|Give selected workflow reviewers read-only access to the submitted checkout.|
+|\`pull-request-writing\`|Pull request writing instructions|on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
+|\`relayed-goal-amendments\`|Relayed Goal amendments|on|Confirm a change to an implementation session's Goal from the attention inbox.|
 |\`remote-control\`|Remote Control|preview|Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.|
-|\`reply-briefs\`|Reply briefs|default-on|Long Replies open on their agent's brief. Needs Focused Inbox.|
+|\`reply-briefs\`|Reply briefs|on|Long Replies open on their agent's brief. Needs Focused Inbox.|
 |\`repo-setup\`|Agent setup prompts|preview|Turn on agent setup prompts: a check for each repository's AGENTS.md and memory index, offered in the new-task form and above the Claude Code prompt, with Start (which files the setup task), Not now and Never.|
-|\`report-briefs\`|Report briefs|default-on|Reports open on a brief their agent writes; Replies show as written. Needs Focused Inbox.|
-|\`repository-clone\`|Clone repositories from GitHub|default-on|Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.|
-|\`resident-card-names\`|Resident names on cards|default-on|Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.|
-|\`resident-loop-settings\`|Resident loop settings|default-on|Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.|
-|\`resident-model-fallback\`|Resident model fallback|default-on|Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.|
-|\`resident-standing-instructions\`|Resident standing instructions|default-on|Write shared launch instructions for residents in Settings > Standing instructions.|
+|\`report-briefs\`|Report briefs|on|Reports open on a brief their agent writes; Replies show as written. Needs Focused Inbox.|
+|\`repository-clone\`|Clone repositories from GitHub|on|Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.|
+|\`resident-card-names\`|Resident names on cards|on|Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.|
+|\`resident-loop-settings\`|Resident loop settings|on|Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.|
+|\`resident-model-fallback\`|Resident model fallback|on|Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.|
+|\`resident-standing-instructions\`|Resident standing instructions|on|Write shared launch instructions for residents in Settings > Standing instructions.|
 |\`scout-reader-layout\`|Scout reader layout|preview|Size a scout's prompt or open a full reader.|
-|\`session-scoped-skills\`|Session-scoped skills|default-on|Give each Claude, Codex, Pi and Gemini session Mission Control starts or resumes its enabled skills from a private folder of its own. Mission Control stops installing them for every session on this machine unless Settings > Skills keeps them installed.|
+|\`session-scoped-skills\`|Session-scoped skills|on|Give each Claude, Codex, Pi and Gemini session Mission Control starts or resumes its enabled skills from a private folder of its own. Mission Control stops installing them for every session on this machine unless Settings > Skills keeps them installed.|
 |\`sessionless-failed-task-history\`|Failed task history in Sitrep|preview|Find and delete failed tasks without a session from Recent outcomes.|
-|\`setup-tours\`|Guided tours in Setup|default-on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
+|\`setup-tours\`|Guided tours in Setup|on|Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.|
 |\`shaper-sign-in\`|Shaper sign-in|preview|Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.|
-|\`storage-ledger\`|Storage usage ledger|default-on|Restore the last known storage usage and full-check schedule after restarting.|
+|\`storage-ledger\`|Storage usage ledger|on|Restore the last known storage usage and full-check schedule after restarting.|
 |\`system-notifications\`|System alerts|preview|Daemon errors, including failed database backups.|
 |\`task-shaping\`|Task shaping|preview|Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.|
-|\`task-source-sync-review\`|Task source sync review|default-on|Resolve reviews in bulk.|
-|\`trusted-folders\`|Trusted folders|default-on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
-|\`voice\`|Voice addressing|default-on|Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices.|
-|\`voice-answer-length\`|Spoken answer length|default-on|Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). Say "in detail" to hear a longer answer to one message. Pressing the talk key stops it. Requires Spoken inbox announcements.|
-|\`voice-card-fill\`|Voice card fill without a name|default-on|With a question or plan card focused in the inbox, say your answer without a call sign: "first one A, second one B", "option two", "pick B" or "Postgres" fills that card, and "submit" sends a focused plan. Starting with a call sign still sends a message to that agent.|
+|\`task-source-sync-review\`|Task source sync review|on|Resolve reviews in bulk.|
+|\`top-bar-workflows\`|Workflows in the top bar|preview|Show how many workflow runs have a reviewer or a Command running, beside the working count.|
+|\`trusted-folders\`|Trusted folders|on|Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.|
+|\`voice\`|Voice addressing|on|Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices.|
+|\`voice-answer-length\`|Spoken answer length|on|Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). Say "in detail" to hear a longer answer to one message. Pressing the talk key stops it. Requires Spoken inbox announcements.|
+|\`voice-card-fill\`|Voice card fill without a name|on|With a question or plan card focused in the inbox, say your answer without a call sign: "first one A, second one B", "option two", "pick B" or "Postgres" fills that card, and "submit" sends a focused plan. Starting with a call sign still sends a message to that agent.|
 |\`voice-conversation\`|Push-to-talk conversations|preview|Say “talk to Sidekick” or “Sidekick, let’s talk” using the agent’s call sign, or use Conversation on a session. On release, ordinary speech goes straight to the connected session, even with a text field focused. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.|
-|\`voice-custom-words\`|Voice custom words|default-on|Teach voice words it mishears. In Settings > Voice > Names & routing, list each word and what voice wrote instead (starts with "Sidekick: Side Kick", Strong boost), applied to dictation, routed messages and the live preview. Exact whole words only, never sound-alikes; stays on this machine.|
-|\`voice-first-preview-hold\`|Voice first-preview hold|default-on|In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, so room noise and typing stop flashing words like "Okay" or "Mm-hmm". What is sent, and to whom, is unchanged. Applies to the macOS listener.|
+|\`voice-custom-words\`|Voice custom words|on|In Settings > Voice > Names & routing, list words voice mishears and what it wrote instead, for dictation, messages and the live preview. Exact whole words only; stays on this machine.|
+|\`voice-first-preview-hold\`|Voice first-preview hold|on|In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, so room noise and typing stop flashing words like "Okay" or "Mm-hmm". What is sent, and to whom, is unchanged. Applies to the macOS listener.|
 |\`voice-form-fill\`|Voice form fill|opt-in preview|Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, options, draft answers and visible setting names. Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. Inferred sends show a two-second countdown you can stop.|
-|\`voice-inbox-replies\`|Voice replies in the inbox|default-on|File a voice request's written reply in the inbox when it was not fully spoken. Play it, mark it read, mute its agent, answer it or start a follow-up task. Its text is deleted after the retention you choose. Requires Spoken inbox announcements.|
-|\`voice-local-holds\`|Direct push-to-talk|default-on|Open and close the macOS microphone directly from the desktop shortcut while Push-to-talk is armed.|
-|\`voice-prefix-recovery\`|Voice prefix recovery|default-on|Look for the call sign in the first five words, not only the first: "Yeah. Sidekick, check the build." goes to Sidekick and the stray "Yeah." is dropped. A name that only sounds close asks who it is for. A push-to-talk hold with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first five words can be sent to it; the cancel countdown still applies.|
-|\`voice-speaker-overlay\`|Speaker overlay|default-on|Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.|
-|\`voice-spoken-replies\`|Spoken inbox announcements|default-on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
+|\`voice-inbox-replies\`|Voice replies in the inbox|on|File a voice request's written reply in the inbox when it was not fully spoken. Play it, mark it read, mute its agent, answer it or start a follow-up task. Its text is deleted after the retention you choose. Requires Spoken inbox announcements.|
+|\`voice-local-holds\`|Direct push-to-talk|on|Open and close the macOS microphone directly from the desktop shortcut while Push-to-talk is armed.|
+|\`voice-prefix-recovery\`|Voice prefix recovery|on|Look for the call sign in the first five words, not only the first: "Yeah. Sidekick, check the build." goes to Sidekick and the stray "Yeah." is dropped. A name that only sounds close asks who it is for. A push-to-talk hold with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first five words can be sent to it; the cancel countdown still applies.|
+|\`voice-speaker-overlay\`|Speaker overlay|on|Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.|
+|\`voice-spoken-replies\`|Spoken inbox announcements|on|Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.|
 |\`voice-surface-placement\`|Independent voice surface placement|opt-in preview|Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.|
-|\`work-streams\`|Work streams|default-on|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
+|\`voice-wake-word\`|Voice wake word|preview|Let Always-on ignore speech until you say "Houston" or your own word. Turn it on in Voice settings.|
+|\`work-streams\`|Work streams|on|Group tasks and sessions across repositories into named streams, filter the fleet, and archive finished work. Switching this off keeps saved memberships and returns to an undivided fleet.|
 |\`workflow-check-controls\`|Workflow check controls|preview|Set binding defaults, inspect the check queue and let controllers disable or prioritize pending Commands.|
-|\`workflow-decision-recording\`|Workflow decision recording|default-on|Record a decision directly on a live workflow run from the desktop app.|
-|\`workflow-history-retention\`|Workflow history retention|default-on|Expire finished history by age and automatically cancel stale blocked runs.|
+|\`workflow-decision-recording\`|Workflow decision recording|on|Record a decision directly on a live workflow run from the desktop app.|
+|\`workflow-history-retention\`|Workflow history retention|on|Expire finished history by age and automatically cancel stale blocked runs.|
 |\`workflow-inbox-cards\`|Workflow attention|preview|Count live workflow blocks, failures and overdue waits under Needs you on the Line.|
 |\`workflow-inbox-stage-ledger\`|Workflow Inbox stage ledger|preview|Stage progress, redacted errors and scoped reruns. Needs Workflow attention.|
 |\`workflow-infrastructure-auto-retry\`|Workflow infrastructure auto-retry|preview|Retry Persona timeouts and connection failures after a cool-off.|
-|\`workflow-mcp-authoring\`|Workflow authoring through MCP|default-on|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
-|\`workflow-persona-model-fallback\`|Workflow Persona model fallback|default-on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
-|\`workflow-session-recovery\`|Workflow recovery from sessions|default-on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
+|\`workflow-mcp-authoring\`|Workflow authoring through MCP|on|Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.|
+|\`workflow-persona-model-fallback\`|Workflow Persona model fallback|on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
+|\`workflow-session-recovery\`|Workflow recovery from sessions|on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
 |\`workflows-v2\`|Workflows V2|opt-in preview|Create and bind workflows that run on the new, simpler engine.|
 |\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Delete finished worktrees or save their files from Inbox, dismiss cases, and reopen them in Worktrees.|
 |\`worktree-evidence-cleanup\`|Worktree evidence cleanup|preview|Clean up removed worktrees' ignored files.|
-|\`worktrees-split-view\`|Simpler Worktrees settings|default-on|Tabs, search and plain-language actions in Settings > Worktrees.|
+|\`worktrees-split-view\`|Simpler Worktrees settings|on|Tabs, search and plain-language actions in Settings > Worktrees.|
 
 ## How do I: recipes
 
@@ -1916,4 +1920,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "6d70b5c1047ec1106618c8f450e291d6bc5c1774e2e4edae32ebc4057f3a1d7c";
+export const COPILOT_DIGEST_HASH = "86dfa4e0b9fd2a9c4286fc3a251e030519f36c5b5de7d578ff31e466d328db35";

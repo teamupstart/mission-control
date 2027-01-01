@@ -1,4 +1,4 @@
-import { BUILTIN_WORKFLOW_ID_PREFIX, builtinWorkflowVersionId, parseBuiltinWorkflowVersionId } from "@shared/builtin-workflow.ts";
+import { parseBuiltinWorkflowVersionId } from "@shared/builtin-workflow.ts";
 import { WORKFLOW_LIMITS } from "@shared/workflow.ts";
 import type {
   WorkflowBinding,
@@ -100,8 +100,9 @@ function segment(label: string, value: string): string {
 function versionSegment(id: string): string {
   const builtin = parseBuiltinWorkflowVersionId(id);
   if (builtin && id.length <= WORKFLOW_LIMITS.externalSourceSegment) {
-    const slug = segment("workflow slug", builtin.workflowId.slice(BUILTIN_WORKFLOW_ID_PREFIX.length));
-    if (builtinWorkflowVersionId(slug, builtin.version) === id) return id;
+    // Checked for a separator, and against how the id is written, so two ids can't spell one key.
+    segment("workflow slug", builtin.workflowId.slice(builtin.workflowId.indexOf(":") + 1));
+    if (`${builtin.workflowId}@${builtin.version}` === id) return id;
   }
   return segment("workflow version id", id);
 }

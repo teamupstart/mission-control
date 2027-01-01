@@ -46,6 +46,8 @@ export interface WorkflowBandFrame {
   maxRows: number;
   /** Whether the ring is on one of the band's rows, so its own keys (`r`, Esc) answer. */
   isFocused: boolean;
+  /** The band's one-press combination as a keycap, shown in its title; absent while the preview is off. */
+  chord?: string;
 }
 
 /** What one drawing shows: the band for the chosen run, every run with a tab, and how the last poll went. */
@@ -96,6 +98,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     flexDirection: "column",
     children: [
       t("rule", "─".repeat(Math.max(1, frame.columns)), { color: "suggestion" }),
+      ...(frame.chord ? [t("title", ` Workflows ${frame.chord}`, { bold: true })] : []),
       ui.Box({ key: `${KEY}:body`, flexDirection: "column", paddingX: 1,
         children: [...body, ...(footerGap ? [t("gap:hint", " ")] : []), ...footer] }),
     ],
@@ -144,11 +147,12 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   });
 
   const repo = plain(tab.repoRoot?.split("/").filter(Boolean).at(-1) ?? "");
-  const status = plain(tab.run?.status ?? "").replaceAll("_", " ");
+  // V2 says where a run stands in its own words, such as "Reviewing round 2".
+  const status = plain(tab.run?.label ?? tab.run?.status.replaceAll("_", " ") ?? "");
   const about = [
     repo,
     tab.session ? plain(tab.session.state) : null,
-    status && (tab.session ? `run ${status}` : status),
+    status && (tab.session && !tab.run?.label ? `run ${status}` : status),
     tab.group === "gone" ? "session gone" : null,
     tab.group === "history" ? "finished" : null,
     problem ? "stale" : null,
@@ -273,7 +277,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   // Keep the keyboard hints and stage captions. Give the selected members' statuses room
   // before the glyph legend, and fill any space left with details and decorative gaps.
   const stageRows = stages.map((_, i) => stageRow(i));
-  const available = frame.maxRows - 3 - stageRows.reduce((count, row) => count + row.length, 0);
+  const available = frame.maxRows - 3 - (frame.chord ? 1 : 0) - stageRows.reduce((count, row) => count + row.length, 0);
   const footer = available - hint.length < headings.size ? keys : hint;
   const remaining = Math.max(0, available - footer.length);
   const gaps = Math.min(3, Math.max(0, remaining - Math.min(Math.max(2, headings.size), lines.length)));

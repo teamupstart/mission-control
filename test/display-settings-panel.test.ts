@@ -97,7 +97,7 @@ test("unknown jumpAnchor leaves DisplaySettingsPanel on the overview hub", () =>
 });
 
 test("summarizeDisplaySections covers zero, one, and multiple pause controls, topbar modes, placement, and conversation branches", () => {
-  const optionalCount = TOPBAR_ITEMS.filter((item) => item.kind === "optional" && item.id !== "achievements").length;
+  const optionalCount = TOPBAR_ITEMS.filter((item) => item.kind === "optional" && !item.available).length;
   const baseContext = { flagOn: () => false, achievementsEnabled: false };
 
   const zeroPauseAndMinimizedTopbar = summarizeDisplaySections({
@@ -205,7 +205,7 @@ test("summarizeDisplaySections covers zero, one, and multiple pause controls, to
 
 test("Top bar summary counts Achievements only when available", () => {
   const withoutAchievements = TOPBAR_ITEMS.filter(
-    (item) => item.kind === "optional" && item.id !== "achievements",
+    (item) => item.kind === "optional" && !item.available,
   ).length;
   const baseInput = {
     config: UI_CONFIG_DEFAULTS,
@@ -222,16 +222,16 @@ test("Top bar summary counts Achievements only when available", () => {
   });
   const flagOnly = summarizeDisplaySections({
     ...baseInput,
-    topbarContext: { flagOn: () => true, achievementsEnabled: false },
+    topbarContext: { flagOn: (id) => id === "achievements", achievementsEnabled: false },
   });
   const available = summarizeDisplaySections({
     ...baseInput,
-    topbarContext: { flagOn: () => true, achievementsEnabled: true },
+    topbarContext: { flagOn: (id) => id === "achievements", achievementsEnabled: true },
   });
   const availableAndHidden = summarizeDisplaySections({
     ...baseInput,
     topbarLayout: { hidden: ["search", "achievements"], compact: [] },
-    topbarContext: { flagOn: () => true, achievementsEnabled: true },
+    topbarContext: { flagOn: (id) => id === "achievements", achievementsEnabled: true },
   });
 
   assert.equal(unavailable.topbar[0]!.text, `${withoutAchievements - 1} of ${withoutAchievements} shown`);

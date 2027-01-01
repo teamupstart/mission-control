@@ -30,7 +30,7 @@ import { planDispatchBlock } from "../plans/skills.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
 import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError, TaskWorkStreamError } from "../tasks.ts";
-import { getWorkflowPolicy } from "../workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy } from "../workflows/config.ts";
 import { launchPick } from "./launch-choices.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
@@ -198,7 +198,7 @@ async function resolveRepoSelector(selector: string, session: HomeSessionRow): P
  */
 function summarize(deps: HomeDispatchDeps, draft: Draft): HomeDispatchDraftSummary {
   const effective = draft.workflowId === undefined
-    ? kindAfterWork(draft.kind, getWorkflowPolicy().kindWorkflowDefaults, defaultPlanStorage())
+    ? kindAfterWork(draft.kind, getWorkflowPolicy().kindWorkflowDefaults, builtinWorkflowDefaults(), defaultPlanStorage())
     : draft.workflowId;
   const applies = hasReviewableDiff(draft.kind);
   const named = effective ? publishedWorkflows(deps).find((workflow) => workflow.id === effective)?.name : undefined;

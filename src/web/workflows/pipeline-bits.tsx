@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Flag, Play, Sparkles } from "lucide-react";
+import { ArrowRight, Check, Circle, CircleDot, Flag, Play, Sparkles, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { WorkflowCompletionPolicy } from "@shared/workflow.ts";
 import type { PipelineStatus } from "@shared/workflow-stage-status.ts";
@@ -133,6 +133,15 @@ export function rungState(status: PipelineStatus, pending = false): string {
   if (status.tone === "running") return "is-running";
   if (status.tone === "failed") return "is-failed";
   return pending ? "is-pending" : "is-waiting";
+}
+
+/** A member's state as a mark, beside the word that says it. */
+export function StatusGlyph({ status }: { status: PipelineStatus }): React.JSX.Element {
+  if (status.degraded) return <Icon icon={Circle} size="xs" />;
+  if (status.tone === "passed") return <Icon icon={Check} size="xs" />;
+  if (status.tone === "failed") return <Icon icon={X} size="xs" />;
+  if (status.tone === "running") return <Icon icon={CircleDot} size="xs" />;
+  return <Icon icon={Circle} size="xs" />;
 }
 
 /**

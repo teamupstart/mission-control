@@ -20,6 +20,8 @@ export const ShellVoiceStateSchema = z.object({
   /** Spoken replies held during a call: the tray shows how many wait, and whether a call holds them. */
   callHold: z.object({ active: z.boolean(), unread: z.number().int().nonnegative() }).optional(),
   muted: z.boolean().optional(),
+  /** The wake word speech needs while voice listens. The tray names it. */
+  wakeWord: z.object({ word: z.string(), heard: z.boolean() }).optional(),
   model: z.object({
     status: z.enum(VOICE_MODEL_STATUSES),
     backend: z.enum(VOICE_BACKENDS).nullable(),

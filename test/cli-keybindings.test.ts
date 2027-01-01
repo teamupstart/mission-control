@@ -35,7 +35,7 @@ test("a first merge binds every chord in the Chat context under Claude Code's ow
   assert.equal(blocks[0]!.bindings["ctrl+x i"], "command:mission-key-inbox");
   assert.equal(blocks[0]!.bindings["ctrl+x r 9"], "command:mission-resident-9");
   assert.equal(Object.keys(blocks[0]!.bindings).length, HEADLESS_SHORTCUTS.length);
-  assert.deepEqual(mergeShortcuts(next), { next: null, added: [], moved: [], skipped: [] }, "a second merge changes nothing");
+  assert.deepEqual(mergeShortcuts(next), { next: null, added: [], moved: [], removed: [], skipped: [] }, "a second merge changes nothing");
 });
 
 test("an earlier build's Global and Pane entries move to Chat, the pane chord onto its own command", () => {
@@ -127,7 +127,11 @@ test("reading tells a missing or empty file from one that is not JSON, and a wri
 
 function keysRig() {
   const home = tempDir("mission-keys-step-");
-  const deps = resolveDeps({ env: { HOME: home }, home, stateDir: join(home, "state"), modSource: join(home, "mod") });
+  // No daemon: the flag read must never reach one running on this machine.
+  const fetch = async () => {
+    throw new Error("connection refused");
+  };
+  const deps = resolveDeps({ env: { HOME: home }, home, stateDir: join(home, "state"), modSource: join(home, "mod"), fetch });
   const path = join(home, ".claude", "keybindings.json");
   const read = () => JSON.parse(readFileSync(path, "utf8")) as unknown;
   const write = (file: unknown) => {

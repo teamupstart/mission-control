@@ -12,8 +12,12 @@ export type FormCaptureUpdate = {
   phase: VoiceFormActivity["phase"] | "final";
   speech: "speaking" | "paused" | "ended";
   text?: string;
+  /** Whether the words so far had the wake word, which `text` leaves out. Absent when none is needed. */
+  wake?: FormWake;
   replacement: boolean;
 };
+
+export type FormWake = "heard" | "none";
 
 export type FormCaptureSubscriber = (update: FormCaptureUpdate) => boolean | void;
 export type FormDeadlineResult = { kind: "confirmed"; captureIds: string[] } | { kind: "unavailable" };
@@ -117,7 +121,7 @@ export class FormCaptures {
     this.emit(capture.update);
   }
 
-  report(owner: string, revision: string, id: string, held: boolean, sample: VoiceFormActivity) {
+  report(owner: string, revision: string, id: string, held: boolean, sample: VoiceFormActivity, wake?: FormWake) {
     if (this.stream !== sample.stream || sample.atUs < sample.onsetUs || !this.subscription) return false;
     let capture = this.captures.get(id);
     if (sample.phase === "invalidated") {
@@ -170,9 +174,10 @@ export class FormCaptures {
     } else capture.wordsThroughUs = sample.atUs;
     capture.wireSequence = sample.sequence;
     const text = sample.phase === "words" ? sample.text : previous.text;
-    if (sample.phase === "words" && previous.text === text) return true;
+    if (sample.phase === "words" && previous.text === text && previous.wake === wake) return true;
     capture.update = { ...previous, atUs: Math.max(sample.atUs, previous.atUs), sequence: previous.sequence + 1,
       phase: sample.phase, speech: capture.speaking ? "speaking" : "paused", text,
+      ...(sample.phase === "words" && (wake || previous.wake) && { wake }),
       replacement: sample.phase === "words" && replacesWords(previous.text, text) };
     if (sample.phase === "start") {
       for (const check of this.checks.values()) {
@@ -186,12 +191,12 @@ export class FormCaptures {
   }
 
   final(owner: string, revision: string | undefined, id: string, onsetUs: number | undefined,
-    text: string, held: boolean, activityCapable: boolean) {
+    text: string, held: boolean, activityCapable: boolean, wake?: FormWake) {
     if (!this.subscription) return false;
     const previous = this.captures.get(id);
     if (previous?.update.phase === "final") return previous.claimed === true;
     if (previous?.update.phase === "invalidated" && previous.update.sequence > 0) return false;
-    const update: FormCaptureUpdate = { id, onsetUs, atUs: this.now(), text,
+    const update: FormCaptureUpdate = { id, onsetUs, atUs: this.now(), text, ...(wake && { wake }),
       phase: "final", speech: "ended", sequence: (previous?.update.sequence ?? 0) + 1, held, releaseVerified: held,
       capability: activityCapable && previous && previous.update.sequence > 0 ? "activity" : "final-only",
       replacement: replacesWords(previous?.update.text, text) };

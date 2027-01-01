@@ -27,6 +27,7 @@ import {
   TASK_KIND_INFO,
   hasReviewableDiff,
   normalizeLabels,
+  type BuiltinWorkflowDefaults,
   type KindWorkflowDefaults,
 } from "@shared/task.ts";
 import { AGENT_TYPES, DEFAULT_TASK_KIND, type AgentType, type Task, type TaskKind } from "@shared/types.ts";
@@ -35,7 +36,7 @@ import { resolveWorkStreamSelector } from "../work-streams/store.ts";
 import { resolveDispatchEffort, resolveDispatchModel, resolveTaskAgent } from "../harnesses.ts";
 import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { parseBody } from "../http-body.ts";
-import { getWorkflowPolicy } from "../workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy } from "../workflows/config.ts";
 import { stampTaskOrigin } from "./drafts.ts";
 import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
 import { catalogModelLabel, liveModelChoices, type ModelChoice } from "./catalog.ts";
@@ -54,6 +55,7 @@ export interface RunFacts {
   conductorEnabled: boolean;
   workflows: ReadonlyArray<{ id: string; name: string }>;
   configured: KindWorkflowDefaults;
+  builtinDefaults: BuiltinWorkflowDefaults;
   planStorage: "repository" | "local";
   /** The models each provider offers a dispatch now: the dashboard's catalog, discovered rows included. */
   modelChoices: (agent: AgentType) => readonly ModelChoice[];
@@ -196,7 +198,7 @@ export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & P
   const named = (id: string | null | undefined) => (id ? facts.workflows.find((workflow) => workflow.id === id)?.name : undefined);
   let afterWork: RunPlan["afterWork"];
   if (request.workflowId === undefined) {
-    const id = kindAfterWork(kind, facts.configured, facts.planStorage);
+    const id = kindAfterWork(kind, facts.configured, facts.builtinDefaults, facts.planStorage);
     afterWork = { value: id, label: id ? (named(id) ?? UNAVAILABLE_WORKFLOW_LABEL) : applies ? "None" : "None (no diff)", default: true };
   } else if (request.workflowId === null) {
     afterWork = { value: null, label: "None", default: false };
@@ -259,6 +261,7 @@ export async function liveRunFacts(deps: HomeDispatchDeps): Promise<RunFacts> {
     conductorEnabled: conductorIntegrationEnabled(),
     workflows: publishedWorkflows(deps),
     configured: getWorkflowPolicy().kindWorkflowDefaults,
+    builtinDefaults: builtinWorkflowDefaults(),
     planStorage: defaultPlanStorage(),
     defaultAgent: (kind) => resolveTaskAgent(kind),
     defaultModel: (agent, kind) => resolveDispatchModel(agent, null, null, kind),

@@ -8,13 +8,13 @@ import { WorkflowLibrary } from "../src/web/workflows/WorkflowLibrary.tsx";
 import { WorkflowProperties } from "../src/web/workflows/WorkflowProperties.tsx";
 import { WorkflowVersionDetail, WorkflowVersionHistory } from "../src/web/workflows/WorkflowVersionHistory.tsx";
 import {
-  nextWorkflowName,
   WORKFLOW_REMOVED_UNSAVED_ERROR,
   WorkflowLoadError,
   workflowLifecycleError,
   workflowSelectionAfterRemoval,
   workflowSelectionRestore,
 } from "../src/web/workflows/WorkflowLibrary.tsx";
+import { nextWorkflowName } from "../src/shared/workflow-names.ts";
 import { WorkflowApiError } from "../src/web/workflows/workflowApi.ts";
 import { PAGE_SEGMENTS } from "../src/shared/topbar-items-settings.ts";
 import {
@@ -118,7 +118,7 @@ test("version history names immutable source revisions and never offers update-v
   }));
   assert.match(bindableDetail, /Bind this version/);
   const source = readFileSync(fileURLToPath(new URL("../src/web/workflows/WorkflowLibrary.tsx", import.meta.url)), "utf8");
-  assert.match(source, /onBindVersion=\{workflow\.archivedAt === null \? onBindVersion : undefined\}/);
+  assert.match(source, /onBindVersion=\{workflow\.archivedAt === null && !v2Off \? onBindVersion : undefined\}/);
   // BOTH doors into the bind flow, not just the one. Version history was gated first and the
   // pipeline-mode button was left open, so an archived workflow still offered a bind whose
   // only ending is the server's 409. A gate on one of two entry points is not a gate.
@@ -315,7 +315,7 @@ test("leaving a tombstoned dirty draft takes an explicit discard", () => {
   assert.match(source, /if \(!selectedWorkflowRemoved \|\| !draft\.dirty\) return false;/);
   // Both doors, not one. Each returns early when the confirmation takes over.
   assert.match(source, /if \(requireTombstoneDiscard\(\(\) => void selectNow\(id\)\)\) return;/);
-  assert.match(source, /if \(requireTombstoneDiscard\(\(\) => void createNow\(\)\)\) return;/);
+  assert.match(source, /if \(requireTombstoneDiscard\(proceed\)\) return;\n    proceed\(\);/);
   // A confirmation, not a block: refusing to navigate would strand the operator on a
   // workflow that no longer exists.
   assert.match(source, /confirmLabel: "Discard and continue"/);

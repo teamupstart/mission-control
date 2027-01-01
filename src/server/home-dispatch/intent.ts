@@ -1,11 +1,13 @@
 import type { Context, Handler } from "hono";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "@shared/protocol.ts";
+import { INTENT_ADOPT_ERRORS } from "@shared/intent.ts";
 import { disabledFeatureResponse } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { editIntent } from "../intent/edit.ts";
 import { readSessionIntent } from "../intent/read.ts";
 import { setIntentStopAsking } from "../intent/stop-asking.ts";
+import { noteKeyFor } from "../registry.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
 import { reach } from "./chat.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
@@ -79,6 +81,10 @@ export const intentAdoptHandler = (deps: HomeDispatchDeps): Handler => async (c)
   if (!gate.ok) return gate.res;
   const parsed = await parseBody(c, DispatchIntentAdoptSchema);
   if (!parsed.ok) return parsed.res;
+  const session = deps.registry.getSession(gate.sessionId);
+  if (session && deps.workflowRouter?.ownership(noteKeyFor(session))?.engine === "v2") {
+    return c.json({ error: INTENT_ADOPT_ERRORS.v2 }, 409);
+  }
   if (!deps.workflows) return c.json({ error: "Workflow manager unavailable" }, 503);
   const result = deps.workflows.adoptIntentForSession(gate.sessionId, parsed.data.expectedObjectiveVersion,
     { actor: "mctl", surface: "mctl" });

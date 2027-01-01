@@ -8,11 +8,12 @@ import { checkoutRegistration, directoryId, folderIdentity } from "./worktrees/r
 import { removeTree } from "./util/remove-tree.ts";
 import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
 import { absentSlotIdentity } from "./worktrees/marker.ts";
+import { CLOSED_WITHOUT_RESUMING, type CloseHibernatedTask } from "@shared/hibernation.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, settleAbandonedManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
-import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
+import { getSdkSession, listSdkSessions, sdkSessionIsLive, setSdkSessionStatus } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
 import { checkoutUseBlocker } from "./worktrees/checkout-use.ts";
 import {
@@ -35,9 +36,9 @@ import {
 import { parsePrUrl } from "./inspector/github.ts";
 import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
-import { v1DeliveredActionOwnsPrompt, type DeliveredPromptRef } from "./workflow-engines/index.ts";
+import { v1DeliveredActionOwnsPrompt, workflowEngineOfId, type DeliveredPromptRef } from "./workflow-engines/index.ts";
 import { heldBySnoozedPlan, questionsAwaitingOperator } from "@shared/async-input.ts";
-import { taskDefaultWorkflowId } from "@shared/task.ts";
+import { followedDefaults, taskDefaultWorkflowId } from "@shared/task.ts";
 import type { PauseRelease } from "./pause/release.ts";
 import { newPlanPolicy, taskPlanStorageLocked, planRevisionRecord, readPlanRevision, reserveTaskPlans, PlanStoreError } from "./plans/store.ts";
 import { publicationReceipt, validatePlanInputs, validatePlanInputDependencies, taskPlanInputProblem, taskPlanDiscovery } from "./plans/inputs.ts";
@@ -111,6 +112,11 @@ import {
 } from "./work-streams/store.ts";
 import type { WorkStreamManager } from "./work-streams/manager.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import {
+  hibernatedTaskOwningAny,
+  hibernatedWorktreeRefusal,
+  taskOwnedCheckoutPaths,
+} from "./hibernation/worktree-guard.ts";
 import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
@@ -334,6 +340,8 @@ import { StackReadiness, UNSTACKED } from "./stacking/readiness.ts";
 import { defaultStackGitHub, type StackGitHub } from "./stacking/github.ts";
 import { stackStartEdge, withoutStackStamp } from "@shared/stacking.ts";
 import { normalizeSpokenName, RESIDENT_CALL_SIGN_REFUSAL, taskKindTakesCallSign } from "@shared/voice-names.ts";
+import { wakeWordNameRefusal } from "@shared/voice-wake-word.ts";
+import { requiredWakeWord } from "./voice/config.ts";
 import { unref } from "./util/timers.ts";
 import { homeAbsenceEstablished, homeAlive, killHome } from "./terminal/home.ts";
 import { configuredTerminalDeps } from "./terminals-config.ts";
@@ -342,7 +350,7 @@ import { stopSession } from "./sdk/control.ts";
 import { renameDriverSession } from "./sdk/rename.ts";
 import { noteTaskDeparture, sessionTraceContext } from "./telemetry/index.ts";
 import { summariseTaskTitle } from "./task-title.ts";
-import { getWorkflowPolicy, resolveTaskWorkflowId } from "./workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy, resolveTaskWorkflowId } from "./workflows/config.ts";
 import { canonicalWorktreePath } from "./worktrees/path.ts";
 import { isTourDemoTask } from "./achievements/exclusions.ts";
 import { noteAchievementSignal } from "./achievements/signals.ts";
@@ -867,6 +875,7 @@ function pendingTerminalLaunch(task: Task | undefined): PendingTerminalLaunch | 
 }
 
 function needsStartupReconcile(task: Task): boolean {
+  if (task.closedHibernation) return false;
   return (
     task.status === "dispatching" ||
     // `taskHasWorktrees` rather than the primary path alone. A multi-repo teardown clears each
@@ -898,6 +907,7 @@ export class ScoutArchiveNotReadyError extends Error {
 
 /** One completion request, as the owner's serialized path takes it. */
 interface CompletionInput {
+  closedHibernation?: Task["closedHibernation"];
   outcome: string;
   outcomeUrl?: string;
   satisfyDependents: boolean;
@@ -1453,6 +1463,7 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
+  private submitWorkTextFor: (task: Pick<Task, "workflowId" | "kind" | "planPolicy">) => string | null = () => null;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -1523,6 +1534,7 @@ export class TaskManager {
     this.dispatcher = new Dispatcher(registry, undefined, {
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
+      submitWorkText: (task) => this.submitWorkTextFor(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
       worktrees: this.worktrees,
       legacy: this.legacyWorktrees,
@@ -2115,6 +2127,11 @@ export class TaskManager {
     this.workflowEvidenceEnabledForTask = resolve;
   }
 
+  /** Install what a workflow tells the session that hands in its own work with `submit_work`. */
+  registerSubmitWorkText(resolve: (task: Pick<Task, "workflowId" | "kind" | "planPolicy">) => string | null): void {
+    this.submitWorkTextFor = resolve;
+  }
+
   /**
    * A task's pull request merged. Settle it if its episode appears finished, and end its
    * agent if the operator asked for that.
@@ -2587,6 +2604,8 @@ export class TaskManager {
     const current = this.registry.getSession(episode.sessionId);
     if ((current && current.managedEpisode?.id !== id) || transferForSource(episode.sessionId))
       return {ok: false, reason: "conflict", error: "The session binding changed or is transferring"};
+    const hibernated = hibernatedTaskOwningAny({ taskId: episode.taskId, paths: episode.checkouts });
+    if (hibernated) return { ok: false, reason: "conflict", error: hibernatedWorktreeRefusal(hibernated) };
 
     const change = endManagedEpisode(episode.id, reason);
     if (episode.taskId) this.autoCompleted.delete(episode.taskId);
@@ -4105,7 +4124,8 @@ export class TaskManager {
     if (!this.creatingVoicePracticeAgent && isVoicePracticeTask(identity)) {
       throw new TaskCallSignReservedError(VOICE_PRACTICE_IDENTITY_REFUSAL);
     }
-    const reserved = callSignReservationRefusal(identity, input.callSign);
+    const reserved = callSignReservationRefusal(identity, input.callSign) ??
+      (input.callSign && !this.creatingVoicePracticeAgent ? wakeWordNameRefusal(input.callSign, requiredWakeWord(), "call sign") : null);
     if (reserved) throw new TaskCallSignReservedError(reserved);
     const now = Date.now();
     const explicitTitle = input.title?.trim();
@@ -5491,7 +5511,8 @@ export class TaskManager {
     // Giving a task a reserved call sign is refused; a task that already held one from before
     // the names were kept may still be saved with it, so an unrelated edit never forces a rename.
     if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "")) {
-      const refusal = callSignReservationRefusal(identity, patch.callSign);
+      const refusal = callSignReservationRefusal(identity, patch.callSign) ??
+        wakeWordNameRefusal(patch.callSign, requiredWakeWord(), "call sign");
       if (refusal) return { ok: false, error: refusal };
     }
     const agent = patch.agent ?? t.agent;
@@ -5584,11 +5605,11 @@ export class TaskManager {
     if (
       (patch.agent !== undefined || patch.kind !== undefined || patch.workflowId !== undefined
         || patch.grillFirst !== undefined) &&
-      kindMissionMcpRequirement(
+      (kindMissionMcpRequirement(
         missionToolsTask,
         null,
         this.workflowEvidenceEnabledForTask(missionToolsTask),
-      )
+      ) || (this.submitWorkTextFor(missionToolsTask) !== null && capabilitiesFor(agent).missionTools !== null))
     ) {
       const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(agent);
       if (!tools.available) return { ok: false, error: tools.reason! };
@@ -5617,13 +5638,13 @@ export class TaskManager {
           if (await taskPlanStorageLocked(t)) throw new PlanStoreError("Plan storage is locked after planning starts; existing plans cannot be moved");
         }
         const rows = getWorkflowPolicy().kindWorkflowDefaults;
-        if (patch.workflowId === undefined && (becomesPlan
-          || (planPolicy.storage !== (t.planPolicy?.storage ?? "repository")
+        const builtins = builtinWorkflowDefaults();
+        const storedAs = t.planPolicy?.storage ?? "repository";
+        const followed = becomesPlan ? builtins
+          : planPolicy.storage === storedAs ? undefined
             // A None plan row makes a stored null look like the default; it is an opt-out.
-            && t.workflowId !== null
-            && t.workflowId === taskDefaultWorkflowId("plan", rows, t.planPolicy?.storage ?? "repository")))) {
-          workflowId = taskDefaultWorkflowId("plan", rows, planPolicy.storage);
-        }
+            : followedDefaults(t.workflowId, t.workflowId ? workflowEngineOfId(t.workflowId) : null, "plan", rows, builtins, storedAs);
+        if (patch.workflowId === undefined && followed) workflowId = taskDefaultWorkflowId("plan", rows, followed, planPolicy.storage);
       }
       const roots = [patch.repoRoot ?? t.repoRoot, ...(patch.extraRepoRoots ?? t.extraRepos.map((r) => r.repoRoot))];
       validatePlanInputs(patch.planInputs ?? t.planInputs ?? [], roots);
@@ -6356,9 +6377,12 @@ export class TaskManager {
     // agent's own submission failure is the backstop for the remaining case, and it happens
     // with the checkout intact rather than after it was reset.
     const workflowEvidence = this.workflowEvidenceEnabledForTask(t);
+    const submitWork = this.submitWorkTextFor(t);
+    // A harness without Mission tools can still run the task: its work is submitted when it stops.
+    const submits = submitWork !== null && capabilitiesFor(s.agent).missionTools !== null;
     const grillsFirst = taskGrillsFirst(t);
     const kindTools = assignmentKindMissionMcpTools(t.kind);
-    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
+    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || submits || !!t.planInputs?.length || grillsFirst;
     const usesInstalledExtension = capabilitiesFor(s.agent).missionTools?.mechanism === "installed-extension";
     if (requiresSubmissionTool && usesInstalledExtension) {
       const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(s.agent);
@@ -6387,6 +6411,7 @@ export class TaskManager {
             ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
               + "and Mission Control's MCP server is not built on this machine, so the agent could not "
               + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
+          : submits ? "this task's workflow takes the work through submit_work, but Mission Control's MCP server is not built on this machine"
           : "this workflow accepts image evidence, but Mission Control's MCP server is not built on this machine",
         scope: "task",
       };
@@ -6420,6 +6445,7 @@ export class TaskManager {
             ...kindTools,
             ...(t.planInputs?.length ? ["read_plan" as const] : []),
             ...(workflowEvidence ? [SUBMIT_WORKFLOW_EVIDENCE_TOOL] : []),
+            ...(submits ? ["submit_work" as const] : []),
             ...grillFirstMissionMcpTools(t),
           ],
           s.startedAt,
@@ -6442,6 +6468,7 @@ export class TaskManager {
               ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
                 + `and ${published.reason}, so the agent could not `
                 + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
+              : submits ? `this task's workflow takes the work through submit_work, and ${published.reason}`
               : `this workflow accepts image evidence, and ${published.reason}`,
           scope: published.cause === "stale-session" ? "session" : "task",
         };
@@ -6681,6 +6708,7 @@ export class TaskManager {
       planSkills: planSkills?.ok ? planSkills.commands : null,
       grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
       workflowEvidence,
+      submitWork,
     });
     // Task shaping on the handover, the second call site beside `Dispatcher.dispatch`: the same
     // input builder and section helper, awaited before the turn is typed. The repository is the
@@ -7070,6 +7098,8 @@ export class TaskManager {
     // after it ages out, through the same reservation and archive checks as live tasks.
     const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (t.status === "hibernated") return { ok: false, error: "Close this task from its hibernated card." };
+    if (t.closedHibernation && t.status === "cancelled") return { ok: true };
     if (t.status === "done") {
       return { ok: false, error: "task is done and cannot be cancelled" };
     }
@@ -7244,7 +7274,14 @@ export class TaskManager {
       // created during the stop/capture awaits. teardownWorktree also closes the terminal
       // home if it survived the direct stop above.
       const teardownTarget = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
-      await this.teardownWorktree(teardownTarget);
+      await this.teardownWorktree(
+        teardownTarget,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        teardownTarget.status === "hibernated" ? { allowHibernatedTaskId: teardownTarget.id } : undefined,
+      );
     } catch (error) {
       teardownError = error instanceof Error ? error.message : String(error);
       reclaimed = reclaimedFrom(error);
@@ -7257,6 +7294,7 @@ export class TaskManager {
     this.registry.upsertTask({
       ...cur,
       status: "cancelled",
+      hibernation: null,
       // Per TREE, not per teardown. `teardownWorktree` attempts every one of a task's trees
       // even after an earlier one fails, so "the teardown failed" no longer means "nothing
       // came back": clearing the whole collection would have the row forget trees that are
@@ -7275,6 +7313,49 @@ export class TaskManager {
     return cancellationWarnings.length === 0
       ? { ok: true }
       : { ok: false, error: `task cancelled, but ${cancellationWarnings.join("; ")}` };
+  }
+
+  /** Called under HibernationManager's per-task lock. Ordinary Cancel tears down every
+   * checkout. Here both outcomes keep them, including attached repos and native leases. */
+  async closeHibernated(task: Task, input: CloseHibernatedTask): Promise<Task | null> {
+    const record = task.hibernation ?? null;
+    const current = () => {
+      const latest = this.registry.getTask(task.id);
+      return latest?.status === "hibernated" && !latest.sessionId &&
+        (latest.hibernation ?? null) === record && !this.cleanupReservations.has(task.id);
+    };
+    if (!current() || transferForTask(task.id) || isTaskSourceCloseInFlight(task.id)) return null;
+    const closedHibernation = { record };
+    const outcome = CLOSED_WITHOUT_RESUMING;
+    // Retire the sleeping driver in the same transaction. Keep its transcript pointer,
+    // and never change a row which has since been reused for another conversation.
+    const persist = () => {
+      if (record?.runtime !== "sdk") return;
+      const row = getSdkSession(record.sessionId);
+      if (row?.status === "hibernated" && row.agentSessionId === record.agentSessionId) {
+        setSdkSessionStatus(record.sessionId, "exited");
+      }
+    };
+    if (input.status === "done") {
+      return this.runCompletion(task.id, {
+        outcome, closedHibernation, inferredFrom: null, resolvesStackedPrs: true,
+        satisfyDependents: false, requireStopped: false, confirmIncompleteScout: !!input.confirmIncompleteScout,
+        finishGuard: { verify: async () => current(), current },
+        joinCompletion: { persist, publish: () => {} },
+      });
+    }
+    const now = Date.now();
+    const updated: Task = {
+      ...task, status: "cancelled", hibernation: null, closedHibernation,
+      outcome, outcomeUrl: null, error: null, completedAt: now, updatedAt: now,
+    };
+    const displaced = inTransaction(() => {
+      persist();
+      return dbUpsertTask(updated);
+    });
+    this.autoCompleted.delete(task.id);
+    this.registry.publishPersistedTask(updated, displaced);
+    return updated;
   }
 
   /** A resident without worktrees still owes a durable stop of this exact SDK session. */
@@ -7533,6 +7614,9 @@ export class TaskManager {
     this.assertCompletable(id, input.requireStopped);
     const t = this.registry.getTask(id);
     if (!t) return null;
+    if (t.status === "hibernated" && !input.closedHibernation) {
+      throw new TaskStatusConflictError("Close this task from its hibernated card.");
+    }
     const episode = episodeForTask(t);
     if (episode && t.status === "done") {
       if (episode.disposition) return null;
@@ -7556,6 +7640,7 @@ export class TaskManager {
     const updated: Task = {
       ...t,
       status: "done",
+      ...(input.closedHibernation ? { hibernation: null, closedHibernation: input.closedHibernation } : {}),
       outcome: input.outcome,
       outcomeUrl: input.outcomeUrl ?? null,
       error: null,
@@ -8049,6 +8134,7 @@ export class TaskManager {
     this.registry.upsertTask({
       ...cur,
       status: "backlog",
+      closedHibernation: null,
       // Publish the scheduling permission with the backlog transition, never afterward:
       // Foreman must not see a runnable row while Return to backlog is parking it.
       enabled,
@@ -8162,10 +8248,7 @@ export class TaskManager {
   }
 
   private taskReservedPaths(task: Task): string[] {
-    const paths = this.cleanupPaths(task);
-    const hibernatedPath = task.hibernation?.checkout?.path;
-    if (hibernatedPath) paths.push(canonicalWorktreePath(hibernatedPath));
-    return paths;
+    return taskOwnedCheckoutPaths(task);
   }
 
   private sessionCheckoutPaths(session: Session): string[] {
@@ -8237,8 +8320,9 @@ export class TaskManager {
         await this.rebuildDeletedTaskSlot(slot, owner.taskId);
         continue;
       }
-      const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
-        ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null);
+      const settled = (task: Task) => !task.closedHibernation && (
+        (task.status === "done" && task.completedAt !== null) ||
+        ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null));
       if (!settled(original) || new ArchiveCaptureStore().heldForTask(original.id)) continue;
       const generation = taskResourceGeneration(original);
       const current = () => {
@@ -9418,6 +9502,8 @@ export class TaskManager {
     // that aged out of the in-memory list can still be reclaimed through SQLite.
     const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    const hibernated = hibernatedTaskOwningAny({ taskId: t.id, paths: taskOwnedCheckoutPaths(t) });
+    if (hibernated) return { ok: false, error: hibernatedWorktreeRefusal(hibernated) };
     // Reserved for the same reason the automatic path is, and against the same set of
     // callers - including that automatic path. Two teardowns of one tree is a double
     // `git worktree remove` and a lease handed back twice; an operator who clicks while a
@@ -9446,8 +9532,10 @@ export class TaskManager {
     const archived = await this.settleArchivesBeforeTeardown(id);
     if (!archived.ok) return archived;
     this.autoCompleted.delete(id);
+    const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
+    const hibernatedNow = hibernatedTaskOwningAny({ taskId: current.id, paths: taskOwnedCheckoutPaths(current) });
+    if (hibernatedNow) return { ok: false, error: hibernatedWorktreeRefusal(hibernatedNow) };
     try {
-      const current = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
       await this.teardownWorktree(current);
     } catch (error) {
       // A partial reclaim still releases what came back. The refusal stands - the operator
@@ -9529,7 +9617,15 @@ export class TaskManager {
     // leaks the tree and its lease with no record left that could ever reclaim them.
     if (taskHasWorktrees(t) || t.homeName) {
       try {
-        await this.teardownWorktree(t);
+        const teardownTarget = this.registry.getTask(id) ?? getDurableTask(id) ?? t;
+        await this.teardownWorktree(
+          teardownTarget,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          teardownTarget.status === "hibernated" ? { allowHibernatedTaskId: teardownTarget.id } : undefined,
+        );
       } catch (error) {
         // The row survives a failed remove, so the same partial-release rule applies to it.
         const partial = this.registry.getTask(id) ?? t;

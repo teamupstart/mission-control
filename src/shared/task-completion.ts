@@ -60,6 +60,10 @@ export interface TaskCompletionContract {
   deferred: readonly DeferredCompletionAction[];
 }
 
+const EVIDENCE_REGISTRATION = "workflow evidence registration the task asked for is done when an active Persona workflow accepts it";
+const PLAN_EVIDENCE_REGISTRATION = `${EVIDENCE_REGISTRATION}, including the current plan text and required cross-file context`;
+const DOCUMENT_EVIDENCE_REGISTRATION = "current documentation and comparison context are registered as workflow evidence when an active Persona workflow accepts it";
+
 const SHIP_CONTRACT: TaskCompletionContract = {
   kind: "ship",
   owner: "Mission Control",
@@ -68,7 +72,7 @@ const SHIP_CONTRACT: TaskCompletionContract = {
     "the requested implementation is done",
     "repository documentation the change requires is updated",
     "the focused tests and verification the change requires have been run",
-    "workflow evidence registration the task asked for is done when an active Persona workflow accepts it",
+    EVIDENCE_REGISTRATION,
   ],
   deferred: [
     { id: "commit", imperative: "commit", noun: "committing the work" },
@@ -100,7 +104,7 @@ const PLAN_CONTRACT: TaskCompletionContract = {
     "when requested, phase files, the audited dependency graph, and the phase-to-task-id map are complete; declined phasing requires no phase tasks",
     "Markdown artifacts referenced by phase tasks and policy-included HTML are committed and pushed, with exact paths verified before scheduling; policy-excluded HTML is verified in its retained revision, and every phase task depends on the planning session",
     "the verification the planning work requires has been run",
-    "workflow evidence registration the task asked for is done when an active Persona workflow accepts it, including the current plan text and required cross-file context",
+    PLAN_EVIDENCE_REGISTRATION,
   ],
   // Plans need durable artifacts before scheduling. Commit/push are deliberately retained.
   //
@@ -119,6 +123,8 @@ const PLAN_CONTRACT: TaskCompletionContract = {
   ],
 };
 
+const LOCAL_PLAN_EVIDENCE_REGISTRATION = "applicable focused validation and final plan text evidence are registered for the selected workflow";
+
 const LOCAL_PLAN_CONTRACT: TaskCompletionContract = {
   ...PLAN_CONTRACT,
   boundary: "the local plan publication handoff",
@@ -127,7 +133,7 @@ const LOCAL_PLAN_CONTRACT: TaskCompletionContract = {
     "the complete final Markdown and HTML bundle is saved as an immutable local revision",
     "the human explicitly approved that exact final bundle through a managed plan review; dismissal is not approval",
     "requested phases carry exact structured Markdown inputs, local artifact prerequisites, and direct implementation merge dependencies",
-    "applicable focused validation and final plan text evidence are registered for the selected workflow",
+    LOCAL_PLAN_EVIDENCE_REGISTRATION,
     "the task contains only local plan artifacts; code and mixed tasks keep their normal shipping workflow",
     "when no workflow is selected, publish_plan has verified and published the approved local revision",
   ],
@@ -152,7 +158,7 @@ const KIND_COMPLETION_CONTRACT: Record<TaskKind, TaskCompletionContract | null> 
       "the requested repository documentation is complete in its authoritative owner documents",
       "changed documentation is accurate, consistent with relevant current references, and concise without duplicating maintained contracts",
       "the focused documentation checks and verification the change requires have been run",
-      "current documentation and comparison context are registered as workflow evidence when an active Persona workflow accepts it",
+      DOCUMENT_EVIDENCE_REGISTRATION,
     ],
   },
   ship: SHIP_CONTRACT,
@@ -167,7 +173,7 @@ const KIND_COMPLETION_CONTRACT: Record<TaskKind, TaskCompletionContract | null> 
       "the chosen path is implemented",
       "repository documentation the change requires is updated",
       "the focused tests and verification the change requires have been run",
-      "workflow evidence registration the task asked for is done when an active Persona workflow accepts it",
+      EVIDENCE_REGISTRATION,
     ],
   },
   scout: null,
@@ -193,6 +199,24 @@ export function taskCompletionContract(
   if (kind === "plan" && workflowBound) return PLAN_CONTRACT;
   return kind ? KIND_COMPLETION_CONTRACT[kind] ?? null : null;
 }
+
+/**
+ * The same boundary for a session that hands its work in with `submit_work`: evidence goes with it
+ * instead of being registered before, and commits are its own business.
+ */
+export function submitWorkContract(contract: TaskCompletionContract): TaskCompletionContract {
+  const registration = [EVIDENCE_REGISTRATION, PLAN_EVIDENCE_REGISTRATION, DOCUMENT_EVIDENCE_REGISTRATION, LOCAL_PLAN_EVIDENCE_REGISTRATION];
+  return {
+    ...contract,
+    complete: contract.complete.filter((requirement) => !registration.includes(requirement)),
+    // A local plan is published only when nothing in its checkout changed.
+    deferred: contract === LOCAL_PLAN_CONTRACT ? contract.deferred : contract.deferred.filter((action) => action.id !== "commit"),
+  };
+}
+
+/** What a session that submits its own work does next, in place of the handoff to Foreman. */
+export const SUBMIT_WORK_HANDOFF =
+  "Submitting the work starts the review. Only a message from Mission Control after that starts push, pull-request, and CI follow-through.";
 
 /** Current daemon authority overrides an evidence demand retained in an older prompt or gap. */
 export function workflowEvidenceRegistrationRequired(eligible: boolean, artifactAggregateBlocked = false): boolean {

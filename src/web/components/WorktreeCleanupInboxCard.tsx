@@ -148,7 +148,11 @@ export function WorktreeCleanupInboxCard({
   const [cleaningCount, setCleaningCount] = useState(0);
   const [feedback, setFeedback] = useState<CleanupFeedback | null>(null);
 
-  const cleanableIssues = useMemo(() => state.issues.filter(isIssueSelectable), [state.issues]);
+  const visibleIssues = useMemo(
+    () => state.issues.filter((issue) => !(issue.ownership.kind === "task" && issue.ownership.taskStatus === "hibernated")),
+    [state.issues],
+  );
+  const cleanableIssues = useMemo(() => visibleIssues.filter(isIssueSelectable), [visibleIssues]);
   const cleanableIds = useMemo(() => cleanableIssues.map((issue) => issue.id), [cleanableIssues]);
   const completedIds = useMemo(
     () => cleanableIssues
@@ -161,22 +165,23 @@ export function WorktreeCleanupInboxCard({
     [cleanableIds, selected],
   );
 
-  const activeCount = state.issues.length - cleanableIssues.length;
-  const hasUnknownRepo = state.issues.some((issue) => issue.targetKind === "unknown-repository");
-  const groups = useMemo(() => cleanupGroups(state.issues, inspect), [state.issues, inspect]);
-  const totalSize = diskSize(state.issues);
+  const activeCount = visibleIssues.length - cleanableIssues.length;
+  const hasUnknownRepo = visibleIssues.some((issue) => issue.targetKind === "unknown-repository");
+  const groups = useMemo(() => cleanupGroups(visibleIssues, inspect), [visibleIssues, inspect]);
+  const totalSize = diskSize(visibleIssues);
   const reclaimableSize = diskSize(cleanableIssues);
   const selectedSize = diskSize(cleanableIssues.filter((issue) => selected.has(issue.id)));
-  const visibleCases = Math.max(state.visibleCases ?? 0, state.issues.length);
+  const hiddenHibernated = state.issues.length - visibleIssues.length;
+  const visibleCases = Math.max((state.visibleCases ?? 0) - hiddenHibernated, visibleIssues.length);
   const noun = inspect ? ["worktree", "worktrees"] : ["case", "cases"];
-  const caseCount = visibleCases > state.issues.length ? `${state.issues.length} of ${visibleCases} ${noun[1]}`
+  const caseCount = visibleCases > visibleIssues.length ? `${visibleIssues.length} of ${visibleCases} ${noun[1]}`
     : `${visibleCases} ${noun[visibleCases === 1 ? 0 : 1]}`;
   const checks = useCleanupChecks(state, inspect, busy !== null, checking => setBusy(checking ? "cleaning" : null));
   const { snoozeCleanup } = useContext(CleanupSnoozesContext);
   const deletion = useDeletionResults();
   const failureOf = rowFailures(deletion.failures, state.issues);
   const locked = busy !== null || checks.pending || checks.deleting;
-  const deletable = state.issues.filter(isIssueDeletable);
+  const deletable = visibleIssues.filter(isIssueDeletable);
   const selectedDeletable = deletable.filter((issue) => selected.has(issue.id));
   const allSelected = cleanableIds.length > 0 && selectedCleanableIds.length === cleanableIds.length;
   const skips = (count: number) => (count > 0 ? ` Leaves ${count} in use or waiting on recovery.` : "");
@@ -184,7 +189,7 @@ export function WorktreeCleanupInboxCard({
     void checks.deleteCheckouts(issues.map((issue) => issue.id));
   const selectedWaiting = checks.waitingTip(selectedCleanableIds);
 
-  const canAsk = question.trim().length > 0 && !locked && state.issues.length > 0;
+  const canAsk = question.trim().length > 0 && !locked && visibleIssues.length > 0;
   const latestQa = state.qaHistory.at(-1) ?? null;
   const priorQa = state.qaHistory.length > 1 ? state.qaHistory.slice(0, -1).reverse() : [];
 
@@ -201,7 +206,7 @@ export function WorktreeCleanupInboxCard({
   const snooze = async (target: "card" | readonly string[], delay: CleanupSnoozeDelayId) => {
     setFeedback(null);
     const caseIds = target === "card" ? target
-      : state.issues.flatMap((issue) => (issue.recovery && target.includes(issue.id) ? [issue.recovery.caseId] : []));
+      : visibleIssues.flatMap((issue) => (issue.recovery && target.includes(issue.id) ? [issue.recovery.caseId] : []));
     const error = await snoozeCleanup(caseIds, delay);
     if (error) setFeedback({ cleanedCount: 0, failed: [], error });
   };
@@ -242,13 +247,13 @@ export function WorktreeCleanupInboxCard({
 
   const submitQuestion = async () => {
     const trimmed = question.trim();
-    if (!trimmed || locked || state.issues.length === 0) return;
+    if (!trimmed || locked || visibleIssues.length === 0) return;
     setBusy("asking");
     setFeedback(null);
     try {
       const res = await askInboxWorktreeQuestion({
         question: trimmed,
-        itemIds: state.issues.map((issue) => issue.id),
+        itemIds: visibleIssues.map((issue) => issue.id),
         selectedIds: selectedCleanableIds,
       });
       if (!res.ok) {
@@ -290,7 +295,7 @@ export function WorktreeCleanupInboxCard({
               </button>
             </Tooltip>
             <Tooltip label={deletable.length
-              ? `Delete every finished worktree listed here, with its local files, right away. No undo.${skips(state.issues.length - deletable.length)}`
+              ? `Delete every finished worktree listed here, with its local files, right away. No undo.${skips(visibleIssues.length - deletable.length)}`
               : "Nothing here can be deleted right now"}>
               <button className="btn btn-danger-outline" type="button" disabled={locked || !deletable.length}
                 onClick={() => deleteCases(deletable)}>Delete all ({deletable.length})</button>
@@ -442,7 +447,7 @@ export function WorktreeCleanupInboxCard({
         </tbody>
       </table>
       <div className="wt-list-foot">
-        {visibleCases > state.issues.length && <span>Showing {state.issues.length} of {visibleCases}. See all cases in Worktrees.</span>}
+        {visibleCases > visibleIssues.length && <span>Showing {visibleIssues.length} of {visibleCases}. See all cases in Worktrees.</span>}
         {onOpenWorktreeSettings && (
           <Tooltip label="Open Settings > Worktrees to inspect pools, holding area, and leftovers">
             <button type="button" className="btn btn-ghost" onClick={onOpenWorktreeSettings}>

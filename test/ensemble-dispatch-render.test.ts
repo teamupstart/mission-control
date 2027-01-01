@@ -390,6 +390,11 @@ test("workflow placement gates Live and explains unsupported Preview with Forema
     }).reason ?? "",
     /Preview and Manual/,
   );
+  for (const triggerMode of ["manual", "foreman_complete"] as const) for (const deliveryMode of ["preview", "live"] as const) {
+    assert.deepEqual(compatibilityForWorkflowVersion({
+      ...version, bindingDefaults: { triggerMode, deliveryMode, maxRepairRounds: 5 },
+    }, false, "v2"), { supported: true, reason: null }, `V2 ${triggerMode} ${deliveryMode}`);
+  }
 });
 
 test("workflow compatibility loads selected metadata by pinned version", () => {

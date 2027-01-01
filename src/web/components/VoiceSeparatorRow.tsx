@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { VOICE_CONFIG_DEFAULTS } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import { normalizeSeparatorWord, separatorWordProblem, VOICE_SEPARATOR_DEFAULT } from "@shared/voice-separator.ts";
+import { VOICE_WAKE_WORD_FLAG, wakeWordChangeProblem, withWakeWord } from "@shared/voice-wake-word.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -14,6 +16,7 @@ export function SeparatorWordRow({ state, dedicated, roster = [] }: {
   dedicated: boolean;
   roster?: readonly SpokenName[];
 }) {
+  const wakeWordOn = useFeatureFlag(VOICE_WAKE_WORD_FLAG);
   const saved = state.config?.separatorWord ?? VOICE_CONFIG_DEFAULTS.separatorWord;
   const [draft, setDraft] = useState(saved);
   const [editing, setEditing] = useState(false);
@@ -37,7 +40,8 @@ export function SeparatorWordRow({ state, dedicated, roster = [] }: {
     }
     // An empty field restores the default rather than turning the separator off.
     const word = draft.trim() || VOICE_SEPARATOR_DEFAULT;
-    const issue = separatorWordProblem(word);
+    const issue = separatorWordProblem(word) ?? (wakeWordOn && state.config
+      ? wakeWordChangeProblem(state.config, { separatorWord: word }, []) : null);
     if (issue) {
       latestEdit.current++;
       setProblem(issue);
@@ -60,7 +64,7 @@ export function SeparatorWordRow({ state, dedicated, roster = [] }: {
         <label className="kb-row-label" htmlFor="voice-separator">Separator word</label>
         <span className="kb-row-desc">{dedicated
           ? "Applies to Always-on listening. In Push-to-talk the word is ordinary speech."
-          : <>Say it between two messages to send both without pausing. Example: “Steve, check the build, {saved}, Carol, report status.”</>}
+          : <>Say it between two messages to send both without pausing. Example: “{withWakeWord("Steve, check the build", wakeWordOn && state.config?.wakeWordRequired ? state.config.wakeWord : undefined)}, {saved}, Carol, report status.”</>}
         {!dedicated && callSign && <> “{callSign.name}” is also a call sign, so a capture that starts with it addresses that agent.</>}</span>
         {problem && <span className="settings-error voice-separator-error" role="alert">{problem}</span>}
       </div>

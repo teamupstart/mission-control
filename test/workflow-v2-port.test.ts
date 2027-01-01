@@ -14,8 +14,7 @@ after(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-// The same contract V1's adapter answers to. Launching a task comes with phase 5, and moving a
-// conversation with phase 6.
+// The same contract V1's adapter answers to.
 defineWorkflowEnginePortTests("WorkflowsV2", async () => {
   const f = await createV2Fixture();
   const other = f.publish([["Cat"]], `Other ${f.workflow.workflowId}`);
@@ -28,8 +27,8 @@ defineWorkflowEnginePortTests("WorkflowsV2", async () => {
     otherWorkflowId: other.workflowId,
     session,
     noteKey: f.noteKey,
-    transferTarget: session,
-    wakeTarget: session,
+    transferTarget: { ...session, id: "continued" },
+    wakeTarget: { ...session, id: "woken" },
     bindingInput: (over) => ({ sessionId: session.id, workflowVersionId: f.workflow.versionId, triggerMode: "manual", deliveryMode: "live", maxRepairRounds: 3, ...over }),
     seedOpenRun: (bindingId) => f.v2.run.startRound(f.store.bindings.get(bindingId)!, "operator", "Done.").id,
     // The one thing that holds a reset up: a message is being typed right now.
@@ -52,4 +51,4 @@ defineWorkflowEnginePortTests("WorkflowsV2", async () => {
     },
     cleanup: () => f.stop(),
   };
-}, { launching: true, moving: true });
+});

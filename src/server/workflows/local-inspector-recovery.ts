@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { InspectorProgress } from "@shared/workflow.ts";
 import { INSPECTOR_UNIT_SATURATION, type InspectorUnit } from "@shared/inspector-review.ts";
 import type { RepositoryQueryAuditMetadata } from "@shared/repository-access.ts";
+import type { Assignment } from "./local-inspector-assignment.ts";
 import type { assignedSources, MissingConsumer } from "./local-inspector-evidence.ts";
 import { isContextExhaustion, ProviderFailure } from "../llm/provider-failure.ts";
 import { sha256 } from "./repository-artifact/format.ts";
@@ -44,25 +45,39 @@ export interface FollowUp {
 }
 
 export function nextStep(error: unknown, code: string, missing: readonly MissingConsumer[], audits: RepositoryQueryAuditMetadata[],
-  raw: InspectorUnit | undefined, expired: boolean, sources: ReturnType<typeof assignedSources>, reviewer = false): FollowUp | undefined {
+  raw: InspectorUnit | undefined, expired: boolean, sources: ReturnType<typeof assignedSources>,
+  items: Assignment[], changed: ReadonlySet<string>, reviewer: boolean): FollowUp | string {
   let kind: FollowUp["kind"];
   const gaps = raw?.gaps ?? [];
   // Resolution is checked last, after assignment, queries, gaps and links.
   // Recheck only this reviewer. No evidence handle can cross to its replacement.
-  const resolution = reviewer && code === "resolution" && raw?.resolved.length && !expired;
+  const resolution = (reviewer && code === "resolution" && raw?.resolved.length) || code === "resolution_conflict";
   if (expired || (error instanceof ProviderFailure && isContextExhaustion(error.message)) || code === "saturation") kind = "split";
   else if (code === "invalid_verdict" || code === "assignment" || resolution) kind = "correct";
   else if (["missing_consumer", "uncertain", "conflict", "anchor", "disagreement", "requested", "unclarified", "search"].includes(code)) {
     // The driver resolves exact names in the cited source tree before
     // deciding whether this request needs a clarification.
     kind = "focus";
-  } else return;
+  } else return "not_recoverable";
   // A refused answer must never silently lose a finding, a failed query or
   // a discovered interaction on the way to a later clean answer.
-  if (!resolution && (raw?.findings.length || raw?.resolved.length || raw?.interactions.some(i => i.disposition === "defect"))) return;
-  if (missing.length >= INSPECTOR_UNIT_SATURATION) return;
+  if (kind === "correct" && raw) {
+    // Assignment validation may have failed before any of these checks.
+    // Only verified paths and top-level requests can survive a replacement.
+    if (raw.saturated || [raw.findings, raw.resolved, raw.interactions].some(list => list.length >= INSPECTOR_UNIT_SATURATION))
+      return "saturation";
+    if (raw.findings.some(f => !changed.has(f.path))) return "finding_path";
+    if (gaps.some(g => !items.some(item => item.id === g.item))) return "gap_item";
+    if (raw.interactions.some(i => i.disposition === "defect")) return "defect";
+    if (raw.interactions.some(i => !audits.some(a => a.handles.some(h => h.evidenceHandleId === i.consumer))))
+      return "interaction_evidence";
+    if (raw.resolved.length && !resolution) return "unverified_resolution";
+  } else if (raw?.findings.length || raw?.resolved.length || raw?.interactions.some(i => i.disposition === "defect")) {
+    return "unverified_obligations";
+  }
+  if (missing.length >= INSPECTOR_UNIT_SATURATION) return "consumer_limit";
   const targets: FollowUp["targets"] = [];
-  for (const audit of reviewer && !resolution ? [] : audits) for (const handle of audit.handles) {
+  for (const audit of reviewer && kind !== "correct" ? [] : audits) for (const handle of audit.handles) {
     const links = raw?.interactions.filter(i => i.consumer === handle.evidenceHandleId) ?? [];
     const owed = missing.filter(m => m.handle === handle.evidenceHandleId);
     const preserveUntruncatedSearch = !reviewer && audit.operation === "search" && !audit.truncated && !audit.hasNextPage
@@ -78,10 +93,11 @@ export function nextStep(error: unknown, code: string, missing: readonly Missing
       targets.push({ source: leaf ? source : undefined, edit: leaf && edit !== undefined && leaf.edits.has(edit) ? edit : undefined,
         path: handle.path, range: handle.range });
     }
-    if (targets.length >= INSPECTOR_UNIT_SATURATION || kind === "split") return;
+    if (targets.length >= INSPECTOR_UNIT_SATURATION) return "target_limit";
+    if (kind === "split") return "split_targets";
   }
-  if (resolution) return { kind, code, gaps, targets, findings: raw.findings };
-  if ((kind === "correct" || kind === "split") && gaps.length) return;
+  if (kind === "correct" && raw?.findings.length) return { kind, code, gaps, targets, findings: raw.findings };
+  if (kind === "split" && gaps.length) return "split_gaps";
   return { kind, code, gaps, targets };
 }
 

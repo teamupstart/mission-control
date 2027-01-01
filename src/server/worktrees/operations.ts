@@ -3,6 +3,12 @@ import { discardCase, type CaseDiscardDeps } from "./case-discard.ts";
 import { absentSlotIdentity } from "./marker.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { getTask, getTaskWorktreeRetention, taskWorkEpisodeForTask } from "../db.ts";
+import {
+  hibernatedTaskById,
+  hibernatedTaskOwningAny,
+  hibernatedTaskOwningSlot,
+  hibernatedWorktreeRefusal,
+} from "../hibernation/worktree-guard.ts";
 import { LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { isRetentionCandidate, taskResourceGeneration } from "../task-resource-generation.ts";
@@ -320,9 +326,15 @@ function ownerView(
     const parsed = taskIdentity(key);
     const row = parsed ? task.get(parsed.id) : null;
     const retainedTask = parsed ? getTask(parsed.id) : null;
-    const retention = retainedTask && isRetentionCandidate(retainedTask) ? getTaskWorktreeRetention(retainedTask.id) : null;
+    const hibernated = status.hibernatedOwner !== undefined
+      ? Boolean(status.hibernatedOwner)
+      : Boolean((parsed && hibernatedTaskById(parsed.id)) || hibernatedTaskOwningSlot(status.slot));
+    const retention = !hibernated && retainedTask && isRetentionCandidate(retainedTask)
+      ? getTaskWorktreeRetention(retainedTask.id)
+      : null;
     return {
       kind, key, label: row?.title ?? `Task ${parsed?.id ?? key}`,
+      ...(hibernated ? { hibernated: true } : {}),
       ...(retainedTask && retention && retention.cleanupDueAt > 0 && retention.generation === taskResourceGeneration(retainedTask)
         ? { cleanupDueAt: retention.cleanupDueAt } : {}),
     };
@@ -590,6 +602,14 @@ export class WorktreeOperationsService {
     }
     const ownerTaskId = slotOwnerTaskId(slot);
     const ownerTask = ownerTaskId ? getTask(ownerTaskId) : null;
+    const hibernated = hibernatedTaskOwningSlot(slot);
+    if (hibernated) {
+      return {
+        ok: false,
+        code: "active-task",
+        error: hibernatedWorktreeRefusal(hibernated),
+      };
+    }
     if (ownerTask && !isInboxCleanableTaskStatus(ownerTask.status)) {
       return {
         ok: false,
@@ -619,6 +639,14 @@ export class WorktreeOperationsService {
     > => {
       const current = this.manager.store.slot(slotId);
       if (!current) return { ok: true };
+      const hibernatedNow = hibernatedTaskOwningSlot(current);
+      if (hibernatedNow) {
+        return {
+          ok: false,
+          code: "active-task",
+          error: hibernatedWorktreeRefusal(hibernatedNow),
+        };
+      }
       if (current.activeLeaseId !== null && current.activeOwnerKind && current.activeOwnerKey) {
         if (current.activeOwnerKind === "task") {
           const liveOwnerId = slotOwnerTaskId(current);
@@ -864,25 +892,28 @@ export class WorktreeOperationsService {
           // Git cannot speak for an orphaned slot, so `exact` never holds for one. Destroy is
           // the one way out, and the preview names exactly what it cannot verify.
           const orphaned = provenOrphan(pool, entry);
+          const hibernated = Boolean(entry.hibernatedOwner ?? hibernatedTaskOwningSlot(entry.slot));
+          const preparedLayer = entry.slot.preparedLayer;
           const actions: Array<"return" | "destroy" | "recover" | "rebuildLayer"> = [];
           // A `warm` lease belongs to a maintenance operation, which returns it the moment it
-          // ends. Nothing an operator could do to it here would be safer than that.
-          if (entry.slot.state === "leased") {
-            if (entry.slot.activeOwnerKind !== "warm") actions.push("return", "destroy");
-          }
-          else if (exact && legacyReturnAwaitingVerification(entry.slot) && owner && owner.kind !== "warm") {
-            actions.push("return");
-          }
-          else if ((entry.slot.state === "available" || entry.slot.state === "quarantined") && (exact || orphaned)) {
-            if (orphanReturnable(pool, entry)) actions.push("return");
-            actions.push("destroy");
-          }
-          // Recovery re-proves the slot through Git, which an orphaned slot can never pass.
-          if (entry.slot.state === "quarantined" && !orphaned && entry.slot.activeLeaseId === null &&
-            entry.slot.activeOwnerKind === null && entry.slot.activeOwnerKey === null) actions.push("recover");
-          const preparedLayer = entry.slot.preparedLayer;
-          if (preparedLayer?.length && entry.slot.state === "available" && entry.slot.activeLeaseId === null && exact) {
-            actions.push("rebuildLayer");
+          // ends. A hibernated task's worktree is kept for Resume and never offered for cleanup.
+          if (!hibernated) {
+            if (entry.slot.state === "leased") {
+              if (entry.slot.activeOwnerKind !== "warm") actions.push("return", "destroy");
+            }
+            else if (exact && legacyReturnAwaitingVerification(entry.slot) && owner && owner.kind !== "warm") {
+              actions.push("return");
+            }
+            else if ((entry.slot.state === "available" || entry.slot.state === "quarantined") && (exact || orphaned)) {
+              if (orphanReturnable(pool, entry)) actions.push("return");
+              actions.push("destroy");
+            }
+            // Recovery re-proves the slot through Git, which an orphaned slot can never pass.
+            if (entry.slot.state === "quarantined" && !orphaned && entry.slot.activeLeaseId === null &&
+              entry.slot.activeOwnerKind === null && entry.slot.activeOwnerKey === null) actions.push("recover");
+            if (preparedLayer?.length && entry.slot.state === "available" && entry.slot.activeLeaseId === null && exact) {
+              actions.push("rebuildLayer");
+            }
           }
           return {
             id: entry.slot.id,
@@ -970,6 +1001,11 @@ export class WorktreeOperationsService {
     }
     const legacyItems = legacy.slice(0, WORKTREE_INVENTORY_LIMITS.legacyItems).map((item) => {
       const owner = item.owners[0] ?? null;
+      const hibernated = hibernatedTaskOwningAny({
+        taskId: owner?.kind === "task" ? owner.id : null,
+        leaseId: item.leaseId,
+        paths: [item.path],
+      }) !== null;
       return {
         id: digest({ path: item.path, leaseId: item.leaseId, owner }).slice(0, 24),
         classification: item.classification,
@@ -983,7 +1019,7 @@ export class WorktreeOperationsService {
           ? { state: "known" as const, count: item.occupancy.occupants.length, reason: null }
           : { state: "unknown" as const, count: null, reason: compact(item.occupancy.reason) },
         dirty: item.dirty,
-        canReturn: item.canConditionalReturn && owner !== null,
+        canReturn: !hibernated && item.canConditionalReturn && owner !== null,
         diagnostic: compact(item.diagnostic),
       };
     });
@@ -1407,6 +1443,10 @@ export class WorktreeOperationsService {
     if (observed.pending.has(slot.slot.path)) {
       blockers.push(`Slot ${slot.slot.ordinal} already has a cleanup queued; wait for it to finish or leave it out of this action.`);
     }
+    const hibernated = slot.hibernatedOwner ?? hibernatedTaskOwningSlot(slot.slot);
+    if (hibernated) {
+      blockers.push(hibernatedWorktreeRefusal(hibernated));
+    }
     if (slot.slot.state === "quarantined") risks.push(risk("quarantined", "A target slot is quarantined", false));
     if (action === "return" && slot.slot.state !== "leased" && !legacyReturn && !orphanReturnable(pool, slot)) {
       blockers.push(`Slot ${slot.slot.ordinal} is ${slot.slot.state}, not leased.`);
@@ -1456,6 +1496,8 @@ export class WorktreeOperationsService {
       const proof = await this.manager.previewQuarantineRecovery(request.slotId);
       if (!proof) throw new WorktreeOperationError(404, "native worktree target was not found", "not-found");
       const { slot, checks } = proof;
+      const hibernated = hibernatedTaskOwningSlot(slot);
+      if (hibernated) blockers.push(hibernatedWorktreeRefusal(hibernated));
       if (observed.pending.has(slot.path)) blockers.push("A cleanup for this slot is already queued.");
       for (const check of checks) {
         if (check.status !== "passed") blockers.push(`${check.label}: ${check.detail}`);
@@ -1472,6 +1514,8 @@ export class WorktreeOperationsService {
       const target = this.nativeTargets(observed).find(({ slot }) => slot.slot.id === request.slotId);
       if (!target) throw new WorktreeOperationError(404, "native worktree target was not found", "not-found");
       const { slot, occupancy } = target.slot;
+      const hibernated = target.slot.hibernatedOwner ?? hibernatedTaskOwningSlot(slot);
+      if (hibernated) blockers.push(hibernatedWorktreeRefusal(hibernated));
       const layer = slot.preparedLayer ?? [];
       if (slot.state !== "available" || slot.activeLeaseId !== null) blockers.push("Only an available slot holding no lease can rebuild its layer.");
       if (occupancy.status !== "known") blockers.push(`Slot processes are unknown: ${occupancy.reason}`);
@@ -1491,6 +1535,12 @@ export class WorktreeOperationsService {
         owner.kind === ref.kind && owner.id === ref.id &&
         (owner.kind !== "task" || owner.position === (ref.position ?? 0)))) ?? null;
       if (!item) throw new WorktreeOperationError(404, "legacy owner was not found", "not-found");
+      const hibernated = hibernatedTaskOwningAny({
+        taskId: request.owner.kind === "task" ? request.owner.id : null,
+        leaseId: item.leaseId,
+        paths: [item.path],
+      });
+      if (hibernated) blockers.push(hibernatedWorktreeRefusal(hibernated));
       if (request.owner.kind === "task") {
         const task = this.deps.tasks.get(request.owner.id);
         if (!task) {
@@ -1981,6 +2031,11 @@ export class WorktreeOperationsService {
     }
     const recoveredOwners = new Set<string>();
     for (const target of preview.affected) {
+      const hibernated = hibernatedTaskOwningAny({
+        taskId: target.owner?.kind === "task" ? taskIdentity(target.owner.key)?.id ?? null : null,
+        paths: [target.path],
+      });
+      if (hibernated) throw new WorktreeOperationError(409, hibernatedWorktreeRefusal(hibernated), "changed");
       const owner = target.owner;
       const parsedTask = owner?.kind === "task" ? taskIdentity(owner.key) : null;
       const ownerIdentity = owner

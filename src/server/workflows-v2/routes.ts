@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { v2RunIsOpen } from "@shared/workflow-v2/lists.ts";
 import {
   McpSubmitWorkSchema, V2_SUBMIT_LIMITS, V2FeedbackActionSchema, V2MembersActionSchema, V2RoundsActionSchema,
-  V2StartActionSchema, V2StopActionSchema, V2SubmitActionSchema,
+  V2SkipStepActionSchema, V2StartActionSchema, V2StopActionSchema, V2SubmitActionSchema,
 } from "@shared/workflow-v2/requests.ts";
 import { parseBody } from "../http-body.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
@@ -95,6 +95,13 @@ export function registerWorkflowV2Routes(app: Hono, deps: V2RouteDeps): void {
       engine.run.stopRun(run.id, "You stopped it.");
       return null;
     });
+  });
+
+  app.post("/api/workflows-v2/runs/:id/skip-step", async (c) => {
+    const parsed = await parseBody(c, V2SkipStepActionSchema);
+    if (!parsed.ok) return parsed.res;
+    return onRun(c, parsed.data.requestId, (engine, run) =>
+      engine.run.skipStep(run) ? null : "This run isn't at a step, so there is nothing to skip.");
   });
 
   app.post("/api/workflows-v2/runs/:id/rounds", async (c) => {

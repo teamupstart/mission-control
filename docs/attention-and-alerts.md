@@ -6,9 +6,7 @@ everything that is waiting on a person, so nothing depends on catching a toast o
 card. Its sections are fixed and never interleave, because they are different kinds of
 obligation:
 
-1. **Decisions** - an ensemble run parked at `awaiting_decision`, with its progress dots and
-   **Open dossier**. Nothing else in that run moves until it is answered.
-2. **Questions from agents** - every pending [review](sessions.md#review-channel-mcp), grouped by the
+1. **Questions from agents** - every pending [review](sessions.md#review-channel-mcp), grouped by the
    session that raised it and **answered right here**: the same card the per-session review
    modal draws, diff/plan/question and option menus included.
    **Inbox file previews** (`inbox-file-previews`, on by default, under **Settings > Feature flags >
@@ -21,68 +19,78 @@ obligation:
    A member of an ensemble carries
    its run context on the header line - *Best of N "Fix the parser" - candidate 3 of 5* - so
    whoever answers can tell they are steering one competitor of a comparison.
-3. **Session control requests** - each request shows who asked and why.
+2. **Session control requests** - a live session or resident asking for **Control other sessions**,
+   directly below questions from agents. Each request shows who asked and why.
    **Accept** grants control from the desktop app. **Decline** answers the session from any dashboard.
-4. **Permission requests** and **Parked on a menu** - choose the action directly in the
+3. **Workflow cards** - workflow authoring approvals or V2 workflow run cards whose requesting
+   session is settling or gone (when the requester is live, they stay inside **Questions from
+   agents**).
+4. **Workflow runs** - waiting or stalled runs under [Workflow runs (preview)](#workflow-runs-preview).
+5. **Permission requests** and **Parked on a menu** - choose the action directly in the
    inbox. Clicking a permission notification selects the session's live prompt, even if
    another inbox tab is open. **Open session** is available for more context.
    The [session menu](sessions.md#answer-a-sessions-menu-from-the-dashboard) uses the same
    checks in both places. A notification alone, without a live request or a verified
    terminal menu, provides no safe choices to send.
-5. **Pipeline lifecycle** - a [Pipeline](pipelines.md) commission whose provider lifecycle needs
+6. **Decisions** - an ensemble run parked at `awaiting_decision`, with its progress dots and
+   **Open dossier**. Nothing else in that run moves until it is answered. In the split inbox,
+   rows settled on another page (Decisions, Pipeline lifecycle, Waiting on you and Stuck
+   finalizations) are grouped under **Opens elsewhere**.
+7. **Pipeline lifecycle** - a [Pipeline](pipelines.md) commission whose provider lifecycle needs
    you: a launch blocked on readiness, a failure, lifecycle evidence that conflicts with the task,
    a missing workspace, or a held Engineer. **Open Pipeline** opens the commission.
-6. **Pipeline halts** - a [pipeline](pipelines.md) an external SDLC engine stopped and will not
+8. **Pipeline halts** - a [pipeline](pipelines.md) an external SDLC engine stopped and will not
    resume on its own. Each row names the feature, the [halt class](pipelines.md#a-halted-pipeline-in-the-inbox)
    and what the engine said stopped it, points at the provider's runbook section for that class,
    and links to the run's own detail. This is the only section with no session behind it: the
    engine stops dispatching at a halt, so the agent that hit the gate has usually exited by the
    time anybody looks. Nothing here clears a halt: that stays with the engine's own CLI. The
    row's **Dismiss** only takes it out of the inbox, and the pipeline stays halted.
-7. **Waiting on you** - the backstop: a session the fleet paints amber that no section above
+9. **Waiting on you** - the backstop: a session the fleet paints amber that no section above
    already accounts for. It deep-links to the session detail, because the answer goes to the agent.
-8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
-   the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
-9. **Did not fit** - a session whose latest refusal, a turn the model's provider refused because the
-   request was larger than the model's context window, has not yet been followed by a turn that
-   ended cleanly. A turn that failed for another reason in between does not end it. The row carries Mission Control's own explanation:
-   how large the request was, what part of it is large (the conversation, or which MCP servers'
-   tool definitions) and what to change. Every refused turn replaces it, so it never falls back to
-   the provider's bare "Prompt is too long". A turn that ends cleanly removes it; one that fails for
-   another reason, such as capacity or any other provider error, leaves it. It belongs to no
-   [category](#inbox-categories), because the session cannot take another turn until someone
-   changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
-10. **Stuck finalizations** - a promotion that stopped on an error.
-11. **Worktree cleanup** - one live table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
-   skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
-   ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
-   **to answer** while issues remain and no read-only Q&A investigation is in flight, and
-   auto-withdraws as soon as the last item is resolved.
-   With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
-   each worktree is one line with its pull request and what deleting it would cost, grouped by
-   whether the code shipped. **Select all** ticks them. **Check selected** looks again and changes
-   nothing. **Delete all**, **Delete selected** and each group's Delete remove finished worktrees at
-   once, ignored files included, without confirmation, backup or undo. One that could not be
-   removed says why on its line, with **Try again**. **Dismiss** hides the whole card and **Dismiss selected** a subset, for 1 day,
-   3 days, 1 week or 1 month whatever changes, or until something changes. The Inbox and desktop count one ask while any case is visible and zero when
-   all are hidden. Settings > Worktrees > Cleanup cases reverses a dismissal. The Inbox
-   category can still hide the whole group.
-   Open a line for **Save files & free slot**
-   (or **Save files & remove worktree** for one-off Git), where Save can keep every file, and **Delete worktree**.
-   **Force remove selected…** appears only where the storage can guarantee a safe removal, which
-   no current storage does. A restart or a lost response never triggers a force retry.
-   Temporary checks show the next time, remaining attempts, **Retry now** and
-   **Stop retries**. Receipt changes refresh the existing case across windows.
-   Countdown ticks create no events. Dismissal stops future checks and keeps
-   results in Cleanup history. Reopening never replenishes the budget.
-12. **System alerts** - a background service of Mission Control's own that failed or needs your
-   help, while the `system-notifications` preview is on. See
-   [System alerts](#system-alerts-preview).
-13. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
-   See [Did not start](#did-not-start). These rows are counted by the top bar's
-   **did not start**, never in **to answer**.
-14. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
-   in the **to answer** count.
+10. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
+    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
+11. **Did not fit** - a session whose latest refusal, a turn the model's provider refused because the
+    request was larger than the model's context window, has not yet been followed by a turn that
+    ended cleanly. A turn that failed for another reason in between does not end it. The row carries Mission Control's own explanation:
+    how large the request was, what part of it is large (the conversation, or which MCP servers'
+    tool definitions) and what to change. Every refused turn replaces it, so it never falls back to
+    the provider's bare "Prompt is too long". A turn that ends cleanly removes it; one that fails for
+    another reason, such as capacity or any other provider error, leaves it. It belongs to no
+    [category](#inbox-categories), because the session cannot take another turn until someone
+    changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
+12. **Stuck finalizations** - a promotion that stopped on an error.
+13. **Worktree cleanup** - one live table covering every worktree [automatic worktree cleanup](worktrees-and-checks.md#operator-attention)
+    skipped because only you can decide (dirty checkouts, unpushed commits, quarantined slots,
+    ownerless leftovers, unknown-repository folders, or stuck holding entries). Counts `1` in
+    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
+    auto-withdraws as soon as the last item is resolved.
+    With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
+    each worktree is one line with its pull request and what deleting it would cost, grouped by
+    whether the code shipped. **Select all** ticks them. **Check selected** looks again and changes
+    nothing. **Delete all**, **Delete selected** and each group's Delete remove finished worktrees at
+    once, ignored files included, without confirmation, backup or undo. One that could not be
+    removed says why on its line, with **Try again**. **Dismiss** hides the whole card and **Dismiss selected** a subset, for 1 day,
+    3 days, 1 week or 1 month whatever changes, or until something changes. The Inbox and desktop count one ask while any case is visible and zero when
+    all are hidden. Settings > Worktrees > Cleanup cases reverses a dismissal. The Inbox
+    category can still hide the whole group.
+    Open a line for **Save files & free slot**
+    (or **Save files & remove worktree** for one-off Git), where Save can keep every file, and **Delete worktree**.
+    **Force remove selected…** appears only where the storage can guarantee a safe removal, which
+    no current storage does. A restart or a lost response never triggers a force retry.
+    Temporary checks show the next time, remaining attempts, **Retry now** and
+    **Stop retries**. Receipt changes refresh the existing case across windows.
+    Countdown ticks create no events. Dismissal stops future checks and keeps
+    results in Cleanup history. Reopening never replenishes the budget.
+14. **System alerts** - a background service of Mission Control's own that failed or needs your
+    help, while the `system-notifications` preview is on. See
+    [System alerts](#system-alerts-preview).
+15. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
+    See [Did not start](#did-not-start). These rows are counted by the top bar's
+    **did not start**, never in **to answer**.
+16. **Replies** - filed voice replies waiting to be read. See [Replies (preview)](#replies-preview).
+17. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
 questions is one row and three. A row you dismissed is not in it, even while what it reports is
@@ -699,7 +707,7 @@ dismissal already hides the row there, there is nothing left to show and no mess
 ### Workflow runs (preview)
 
 Enable **Workflow attention** under Feature flags to see one card per run that needs you.
-**Workflow runs** follows questions from agents. Blocks, owed actions and failures come first,
+**Workflow runs** follows questions from agents, session control requests and workflow cards. Blocks, owed actions and failures come first,
 then stalled runs, oldest first within each group. A run whose session has gone leaves the list.
 The Inbox, Need you, tray and dock count each visible run once, even when several repositories
 share one session. If the session was already in Needs you, its first run takes that place.

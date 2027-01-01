@@ -51,6 +51,7 @@ export type V2Wait = (typeof V2_WAITS)[number];
 /** Who started a round. */
 export const V2_ROUND_STARTERS = ["session", "operator", "mission_control"] as const;
 export type V2RoundStarter = (typeof V2_ROUND_STARTERS)[number];
+export const isRoundStarter = (by: string): by is V2RoundStarter => (V2_ROUND_STARTERS as readonly string[]).includes(by);
 
 /** The kinds of member a stage holds, and what a member's row can say. */
 export const V2_MEMBER_KINDS = ["judge", "command", "step"] as const;
@@ -74,6 +75,11 @@ export type V2EvidenceKind = (typeof V2_EVIDENCE_KINDS)[number];
 
 export function v2RunIsOpen(state: V2RunState): boolean {
   return state !== "finished" && state !== "stopped";
+}
+
+/** You asked a finished run's session for its pull request again. The run stays finished. */
+export function askedAfterEnd(run: { state: V2RunState; endedAt: number | null }, message: { kind: V2MessageKind; createdAt: number }): boolean {
+  return message.kind === "step" && run.state === "finished" && run.endedAt !== null && message.createdAt >= run.endedAt;
 }
 
 /** V2 binding and run ids carry their engine, so a link alone says which page it opens. */

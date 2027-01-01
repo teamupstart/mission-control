@@ -1,3 +1,4 @@
+import type { CloseHibernatedTask } from "@shared/hibernation.ts";
 import type { SkillsConfigPatch } from "@shared/skills-config.ts";
 import type {
   WorkStreamBacklogCompletionChoice,
@@ -58,6 +59,7 @@ import type {
   TrustedRepositoryWriteResult,
 } from "@shared/trusted-folders.ts";
 import { BACKGROUND_SERVICE_ROUTES, type BackgroundServiceRead } from "@shared/background-service.ts";
+import { HEADLESS_KEYBINDINGS_ROUTE, type HeadlessKeybindingsView, type HeadlessKeybindingWrite } from "@shared/headless-shortcut-settings.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
@@ -84,7 +86,6 @@ import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import type { SessionPauseMode } from "@shared/pause.ts";
 import type { SessionTransferPage, SessionTransferSummary } from "@shared/session-transfer.ts";
 import { actionFetch } from "./experience.ts";
-import type { KindWorkflowDefaults } from "@shared/task.ts";
 import type { DatabaseBackupsSaveRequest } from "@shared/database-backups.ts";
 import type { IdleCachePlan, StorageView } from "@shared/storage-health.ts";
 import type { StorageLimitsConfigPatch } from "@shared/storage-limits.ts";
@@ -287,8 +288,10 @@ import type { AwayBufferSummary, AwayDigest } from "@shared/away-buffer.ts";
 import type { Stall } from "@shared/stall.ts";
 import type {
   PersonaDefaultsView,
+  WorkflowConfig,
   WorkflowLaunchFix,
   WorkflowUploadEvidenceLocator,
+  WorkflowEngine,
 } from "@shared/workflow.ts";
 import {
   REPO_INDEX_IDENTITY_HEADER,
@@ -691,6 +694,8 @@ export const installBackgroundService = (replaceLegacy: boolean) =>
 export const restartBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.restart, {});
 export const uninstallBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.uninstall, {});
 /** Write the `mctl` command shim. */
+export const fetchHeadlessKeybindings = (signal?: AbortSignal) => fetchJsonWithSignal<HeadlessKeybindingsView>(HEADLESS_KEYBINDINGS_ROUTE, signal);
+export const saveHeadlessKeybinding = (body: HeadlessKeybindingWrite) => put(HEADLESS_KEYBINDINGS_ROUTE, body);
 export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
 /** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
 export const runHeadlessSetupStep = (id: SetupStepId) =>
@@ -1978,19 +1983,23 @@ export async function fetchWorkflowRepoAllowlist(): Promise<string[]> {
   }
 }
 
+/** What decides the after-work workflow of a task nobody chose one for. */
+export type WorkflowDefaults = Pick<WorkflowConfig, "kindWorkflowDefaults" | "builtinDefaults">;
+
 /**
- * The per-kind dispatch defaults from Settings, or null when the config cannot be read.
+ * The per-kind dispatch defaults from Settings and the built-ins behind them, or null when the
+ * config cannot be read.
  *
  * The one read of these rows for surfaces that need nothing else from the workflow config.
  * Null is "not known", never "none configured": a caller must not resolve a kind against it
  * as though it were `{}`, which would pass a built-in off as the operator's choice.
  */
-export async function fetchKindWorkflowDefaults(): Promise<KindWorkflowDefaults | null> {
+export async function fetchKindWorkflowDefaults(): Promise<WorkflowDefaults | null> {
   try {
     const res = await actionFetch("/api/workflows/config");
     if (!res.ok) return null;
-    const data = (await res.json()) as { kindWorkflowDefaults?: KindWorkflowDefaults };
-    return data.kindWorkflowDefaults ?? null;
+    const { kindWorkflowDefaults, builtinDefaults } = (await res.json()) as Partial<WorkflowDefaults>;
+    return kindWorkflowDefaults && builtinDefaults ? { kindWorkflowDefaults, builtinDefaults } : null;
   } catch {
     return null;
   }
@@ -3205,6 +3214,8 @@ export const api = {
   resumeSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/resume`),
   /** Hibernate a task's session: stop its agent and keep its conversation for Resume. */
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
+  closeHibernatedTask: (taskId: string, input: CloseHibernatedTask) =>
+    post<CompleteTaskResult>(`/api/tasks/${encodeURIComponent(taskId)}/close-hibernated`, input),
   /** Reopen a hibernated task's conversation in its worktree. */
   resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
   /**
@@ -4183,11 +4194,12 @@ export const api = {
   startBuiltinReview: (
     id: string,
     requestId: string,
+    engine: WorkflowEngine,
     evidence: WorkflowUploadEvidenceLocator[] = [],
   ) =>
     post<{ run?: { id: string } } & ActionResult>(
       `/api/sessions/${encodeURIComponent(id)}/workflow-review`,
-      { requestId, evidence },
+      { requestId, engine, evidence },
     ),
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),

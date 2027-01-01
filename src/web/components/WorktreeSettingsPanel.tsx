@@ -369,7 +369,8 @@ function SlotCard({
       </dl>
       {slot.owner && <p className="wt-owner"><span>{slot.owner.kind}</span> {slot.owner.label}</p>}
       <PreparedLayer slot={slot} />
-      {slot.owner?.cleanupDueAt != null && <p className="wt-diagnostic">Automatic cleanup due: <time dateTime={new Date(slot.owner.cleanupDueAt).toISOString()}>{new Date(slot.owner.cleanupDueAt).toLocaleString()}</time></p>}
+      {slot.owner?.hibernated && <p className="wt-diagnostic">Hibernated task. Kept until resumed, cancelled, or deleted.</p>}
+      {!slot.owner?.hibernated && slot.owner?.cleanupDueAt != null && <p className="wt-diagnostic">Automatic cleanup due: <time dateTime={new Date(slot.owner.cleanupDueAt).toISOString()}>{new Date(slot.owner.cleanupDueAt).toLocaleString()}</time></p>}
       {slot.processes.reason && <p className="wt-diagnostic">{slot.processes.reason}</p>}
       {slot.quarantineReason
         ? <QuarantineDetail slot={slot} reason={slot.quarantineReason} />
@@ -590,7 +591,7 @@ function PoolRow({
                 </button>
               </Tooltip>
             )}
-            {repo.slots.length > 0 && (
+            {repo.slots.length > 0 && !repo.slots.some((slot) => slot.owner?.hibernated === true) && (
               <Tooltip label="Preview destroying the fixed set of slots currently in this pool">
                 <button className="btn btn-danger" type="button" onClick={(event) => onAction({ action: "destroy", target: { kind: "pool", poolId: repo.id } }, event.currentTarget)}>Destroy fixed pool set</button>
               </Tooltip>

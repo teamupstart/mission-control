@@ -1551,6 +1551,9 @@ have reviewed every foreign lease. Settings no longer shows these rows. `MISSION
 
 ### Task worktree retention
 
+A task [closed from Hibernated](sessions.md#hibernate-a-task-and-resume-it-later) keeps its
+checkouts until explicit cleanup. No retention clock starts and no pool slot returns early.
+
 Final completion records the outcome and closes the owned session. Kill requests a stop, and
 the normal exit handling settles a task whose session disappears. All three paths leave the
 checkout for background retention. A task that holds only native pool slots can leave sooner,

@@ -102,6 +102,9 @@ const PERSONA_PROVIDER_REFUSAL = {
   type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "api_error",
   errors: ["Provider configuration is missing"],
 };
+/** One marker is always refused. The other only while the spec keeps the record dir's `provider-down` file. */
+const providerIsDown = (prompt) => prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")
+  || (prompt.includes("E2E_DOWN_WHILE_TOLD") && existsSync(join(process.env.MC_E2E_RECORD_DIR, "provider-down")));
 
 /**
  * A process-scoped snapshot of the operator's Claude authentication.
@@ -510,6 +513,14 @@ if (process.env.MC_E2E_RESUME_TOOLS === "1" && RESUME_ID && !process.argv.includ
     sdkIdentity: process.env.MISSION_SESSION_ID ?? null,
     tools: listed.result.tools.map((tool) => tool.name), result: result.result, evidenceResult: evidenceResult?.result ?? null, scopeRefusal: scopeRefusal?.result ?? null,
   }));
+  // A session with a V2 workflow makes its repair in the terminal, once the spec has seen the
+  // findings typed there, and hands it in with the tool this resume brought along.
+  if (process.env.MC_E2E_RESUME_SUBMITS === "1") {
+    while (!existsSync(join(recordDir, "resume-submit"))) await new Promise((resolve) => setTimeout(resolve, 50));
+    writeFileSync(join(process.cwd(), "work.txt"), `${REPAIRED_TEXT} in the terminal\n`);
+    const submitted = await request("tools/call", { name: "submit_work", arguments: { summary: "I made the changes in the terminal." } });
+    writeFileSync(join(recordDir, "resume-submitted.json"), JSON.stringify(submitted.result ?? submitted.error));
+  }
   child.stdin.end();
   await new Promise((resolve) => child.once("exit", resolve));
   await new Promise((resolve) => {
@@ -697,7 +708,7 @@ if (process.argv.includes("--setting-sources=")) {
           errors: [TOKEN_REFUSAL_DIAGNOSTIC] }));
         process.exit(1);
       }
-      if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
+      if (providerIsDown(prompt)) {
         process.stdout.write(JSON.stringify(PERSONA_PROVIDER_REFUSAL));
         process.exit(0);
       }
@@ -1066,6 +1077,17 @@ function headlessAnswer(prompt) {
     }
     return JSON.stringify({ verdict: "fail", summary: "Registration objection", requestedChanges: [{ basis: "coverage_registration", title: "Register coverage", rationale: "Missing coverage declaration", evidence: [{ kind: "goal", quote: "E2E coverage" }] }], confidence: 1 });
   }
+  // Local Inspector in a V2 run, recognised by the daemon's own words. It has a finding until the
+  // repair is in the diff, and then says by its fingerprint that the finding is gone.
+  if (prompt.includes("Reply with only one JSON object. It takes these fields:")) {
+    if (!prompt.includes(REPAIRED_TEXT)) {
+      return JSON.stringify({ summary: "One thing to fix", resolved: [], findings: [
+        { path: "work.txt", line: 1, severity: "major", title: "The file is only a first try", body: "It says so itself." },
+      ] });
+    }
+    const open = [...prompt.matchAll(/^- ([a-f0-9]+) - work\.txt:/gm)].map((match) => match[1]);
+    return JSON.stringify({ summary: "The finding is gone", findings: [], resolved: open });
+  }
   // Passes once the session's repair is in the work it is shown, so a spec that sees it pass has
   // seen a copy of the repaired checkout reach the judge.
   if (prompt.includes("E2E_PASS_WHEN_REPAIRED") && prompt.includes(REPAIRED_TEXT)) {
@@ -1074,7 +1096,14 @@ function headlessAnswer(prompt) {
       approvalDetails: { reason: "The file says it was repaired", evidence: [] }, confidence: 0.9,
     });
   }
-  if (prompt.includes("E2E_FAIL_VERDICT") || prompt.includes("E2E_PASS_WHEN_REPAIRED")) {
+  // The same, for the repair that a session makes after it moved to a terminal.
+  if (prompt.includes("E2E_PASS_ONCE_IN_TERMINAL") && prompt.includes(`${REPAIRED_TEXT} in the terminal`)) {
+    return JSON.stringify({
+      verdict: "pass", summary: "The terminal's repair is in the work",
+      approvalDetails: { reason: "The file says where it was repaired", evidence: [] }, confidence: 0.9,
+    });
+  }
+  if (["E2E_FAIL_VERDICT", "E2E_PASS_WHEN_REPAIRED", "E2E_PASS_ONCE_IN_TERMINAL"].some((marker) => prompt.includes(marker))) {
     return JSON.stringify({
       verdict: "fail",
       summary: "Deterministic e2e objection",
@@ -1088,7 +1117,7 @@ function headlessAnswer(prompt) {
       confidence: 0.9,
     });
   }
-  if (prompt.includes("E2E_PASS_VERDICT")) {
+  if (prompt.includes("E2E_PASS_VERDICT") || prompt.includes("E2E_DOWN_WHILE_TOLD")) {
     return JSON.stringify({
       verdict: "pass",
       summary: "Deterministic e2e approval",
@@ -1276,7 +1305,7 @@ function runHeadlessSdk() {
         errors: [TOKEN_REFUSAL_DIAGNOSTIC] });
       process.exit(0);
     }
-    if (prompt.includes("E2E_PERSONA_PROVIDER_REFUSAL")) {
+    if (providerIsDown(prompt)) {
       emit({ ...PERSONA_PROVIDER_REFUSAL, session_id: SESSION_ID });
       process.exit(0);
     }
@@ -2458,7 +2487,38 @@ const REPORT_BUG_MARKER = "The operator pressed Report bug on a Mission Control 
 
 /** The turn that hands work in for the first time, and the first line of the findings that follow. */
 const SUBMIT_WORK_TURN = "E2E_SUBMIT_WORK";
+/** With it, the first hand-in also attaches a picture of the page. */
+const SCREENSHOT_TURN = "E2E_WITH_SCREENSHOT";
+const SCREENSHOT = "iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAIAAACwpMoFAAAArElEQVR42u3RMQ0AIAwAwYqqHMShjakjEqqCgeaSV/AXubYGFxYAFmABFmABFmABBizAAizAAizAAgxYgPUh8KmrwQEGLMACLMACLMACDFiABViABViABRiwAAuwAAuwAAuwAAMWYAEWYAEWYAEGLMACLMACLMACDFiABViABViABViAAQuwAAuwAAuwAAMWYAEWYAEWYAEGbAFgARZgARZgARZgwAIswAKsxzWktRX5WOCPhwAAAABJRU5ErkJggg==";
 const V2_FINDINGS = /^\[Mission Control review \S+, round (\d+)\]/;
+/** Changes a file and ends its turn without a word about it, and ignores the reminder too. */
+const FORGET_TO_SUBMIT_TURN = "E2E_FORGETS_TO_SUBMIT";
+/** The turn that gets the next findings fails. The work is done when somebody says to go on. */
+const FAIL_ON_FINDINGS_TURN = "E2E_FAILS_ON_FINDINGS";
+const V2_CONTINUE = /^\[Mission Control continue \S+\]/;
+const FAILED_TURN_ERROR = "API Error: 500 Internal server error";
+/** The daemon asks for the pull request. The session commits, pushes and opens one in every repository it names. */
+const V2_STEP = /^(?:\/\S+\s+)?\[Mission Control step \S+\]/;
+const V2_STEP_REPOSITORY = /^- repo-\d+: \S+, branch (\S+), in (.+)$/gm;
+/** The first turn changes every repository the task attached, and not only its own. */
+const CHANGE_EVERY_REPOSITORY = "E2E_CHANGE_EVERY_REPOSITORY";
+/** The step's turn ends without a pull request, however often it is asked. */
+const WITHOUT_PULL_REQUEST_TURN = "E2E_WITHOUT_PULL_REQUEST";
+/** The step's turn never ends. */
+const HOLD_STEP_TURN = "E2E_HOLDS_ITS_STEP";
+/** The session saves a local plan and submits it, and saves a new revision for the findings. It changes no file. */
+const SUBMIT_PLAN_TURN = "E2E_SUBMIT_PLAN";
+let savedPlan = null;
+let atStep = null;
+let failsOnFindings = false;
+let failedFindings = null;
+
+function answerFailedTurn() {
+  appendTurn("assistant", [{ type: "text", text: FAILED_TURN_ERROR }]);
+  emit({
+    type: "result", subtype: "error_during_execution", is_error: true, errors: [FAILED_TURN_ERROR], session_id: SESSION_ID, ...turnUsage(),
+  });
+}
 
 /** This session's Mission Control MCP descriptor: inline JSON from the SDK, a file path from a terminal. */
 function missionMcpDescriptor() {
@@ -2641,14 +2701,61 @@ async function runSubmitWork(prompt) {
   const round = V2_FINDINGS.exec(prompt)?.[1];
   const file = join(process.cwd(), "work.txt");
   writeFileSync(file, round ? `${REPAIRED_TEXT} after round ${round}\n` : "first try\n");
+  const picture = prompt.includes(SCREENSHOT_TURN) ? [{ path: "page.png", caption: "The page as it looks now" }] : [];
+  if (picture.length > 0) writeFileSync(join(process.cwd(), "page.png"), Buffer.from(SCREENSHOT, "base64"));
+  if (prompt.includes(CHANGE_EVERY_REPOSITORY)) {
+    const roots = process.argv.flatMap((value, index) => (value.startsWith("--add-dir=") ? [value.slice(10)] : value === "--add-dir" ? [process.argv[index + 1]] : []));
+    for (const root of roots) {
+      if (existsSync(join(root, ".git"))) writeFileSync(join(root, "work.txt"), "first try\n");
+    }
+  }
   return withMissionMcp(async (request) => {
     const called = await request("tools/call", { name: "submit_work", arguments: {
       summary: round ? `I made the changes round ${round} asked for.` : "I wrote work.txt.",
-      evidence: [{ command: "cat work.txt", exitCode: 0, output: readFileSync(file, "utf8"), caption: "What the file says now" }],
+      evidence: [{ command: "cat work.txt", exitCode: 0, output: readFileSync(file, "utf8"), caption: "What the file says now" }, ...picture],
     } });
     const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
     return `submit_work answered: ${text}`;
   });
+}
+
+/** Save the next revision of this session's plan with the real `save_plan`, and submit without attaching it. */
+async function runSubmitPlan() {
+  const text = savedPlan ? `# Documentation plan\n\n${REPAIRED_TEXT}\n` : "# Documentation plan\n\nA first try.\n";
+  return withMissionMcp(async (request) => {
+    const said = (called) => called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    const saved = await request("tools/call", { name: "save_plan", arguments: {
+      repoSlot: "repo-01", requestId: randomUUID(), slug: "documentation", expectedRevision: savedPlan?.revision ?? 0,
+      ...(savedPlan ? { planId: savedPlan.planId } : {}),
+      files: [{ name: "plan.md", content: text }, { name: "plan.html", content: "<h1>Documentation plan</h1>" }],
+    } });
+    if (saved.error || saved.result?.isError) return `save_plan failed: ${said(saved)}`;
+    savedPlan = JSON.parse(said(saved)).manifest;
+    const called = await request("tools/call", { name: "submit_work", arguments: { summary: `I saved revision ${savedPlan.revision} of the plan.` } });
+    return `submit_work answered: ${said(called)}`;
+  });
+}
+
+/** Commit and push each repository the step names, and open its pull request at the fake GitHub this daemon asks. */
+function runPullRequestStep(prompt) {
+  const listed = [...prompt.matchAll(V2_STEP_REPOSITORY)].map(([, branch, root]) => ({ branch, root }));
+  const path = process.env.MC_E2E_GH_PRS;
+  const prs = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
+  const opened = listed.map(({ branch, root }) => {
+    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    git("add", "-A");
+    git("-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "commit", "-qm", "the work");
+    git("push", "-qu", "origin", branch);
+    const repository = git("config", "--get", "remote.origin.url").replace(/\.git$/, "");
+    const pr = {
+      cwd: root, headRefName: branch, url: `${repository}/pull/${prs.length + 41}`, number: prs.length + 41, state: "OPEN",
+      createdAt: new Date().toISOString(), mergedAt: null, headRefOid: git("rev-parse", "HEAD"),
+    };
+    prs.push(pr);
+    return pr.url;
+  });
+  writeFileSync(path, JSON.stringify(prs));
+  return `Opened ${opened.join(" and ")}`;
 }
 
 /** A resident records its pacing, then waits inside the real review tool. */
@@ -3355,6 +3462,31 @@ rl.on("line", (line) => {
       return;
     }
 
+    if (prompt.includes(FAIL_ON_FINDINGS_TURN)) failsOnFindings = true;
+    if (failsOnFindings && V2_FINDINGS.test(prompt)) {
+      failsOnFindings = false;
+      failedFindings = prompt;
+      answerFailedTurn();
+      return;
+    }
+    if (failedFindings !== null && V2_CONTINUE.test(prompt)) {
+      beginHeldTurn(runSubmitWork(failedFindings));
+      failedFindings = null;
+      return;
+    }
+    if (prompt.includes(WITHOUT_PULL_REQUEST_TURN)) atStep = "nothing";
+    if (prompt.includes(HOLD_STEP_TURN)) atStep = "hold";
+    if (V2_STEP.test(prompt)) {
+      if (atStep !== "nothing") {
+        beginHeldTurn(atStep === "hold" ? new Promise(() => {}) : Promise.resolve(runPullRequestStep(prompt)));
+        return;
+      }
+    }
+    if (prompt.includes(FORGET_TO_SUBMIT_TURN)) writeFileSync(join(process.cwd(), "work.txt"), "never handed in\n");
+    if (prompt.includes(SUBMIT_PLAN_TURN) || (savedPlan && V2_FINDINGS.test(prompt))) {
+      beginHeldTurn(runSubmitPlan());
+      return;
+    }
     if (prompt.includes(SUBMIT_WORK_TURN) || V2_FINDINGS.test(prompt)) {
       beginHeldTurn(runSubmitWork(prompt));
       return;

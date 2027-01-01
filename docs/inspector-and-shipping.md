@@ -55,6 +55,9 @@ For these changes, the gate requires all of the following before completion.
   and every Inspector finding is resolved. Live mode also requires a confirmed clean review.
   A human can resolve individual threads on GitHub while other findings remain open.
 
+The [large-review waiver](#when-the-same-gemini-review-keeps-failing) can excuse the missing
+Inspector review and clean publication for one head. It leaves the other requirements in place.
+
 The explicit `restart_workflow` policy retains its fresh-review requirement for changed content.
 With no completion policy the workflow ends at publication. Shipping still considers the live PR.
 
@@ -282,7 +285,9 @@ Five things stand in the way of that:
 4. **Every finding must name a file the PR changed.** One that doesn't is discarded - so
    "read a secret and repeat it" produces a comment with nowhere to land.
 5. **A secret scrubber** on every outbound string, including the review summary, which is
-   the one output rule 4 does not constrain.
+   the one output rule 4 does not constrain. It uses `scrubCodeSecrets` from the shared
+   [credential redaction](security.md#credential-redaction) module so code-review prose about
+   auth stays readable while credentials are stripped.
 
 **Codex and Gemini GitHub reviews use the supplied diff only.** They receive no repository
 tools and cannot check a caller in another file. The separate [Local Inspector](#local-inspector-preview)
@@ -456,17 +461,65 @@ Gemini headless reviews run in an empty workspace. The prompt asks for a verdict
 supplied diff and context alone. A request to use a tool can end the turn without a message
 when the runner denies permission. Inspector keeps that denial in place and retries an empty
 answer once in a fresh session. Both calls can consume quota. Two empty answers count as one
-failed attempt. The wait starts at one poll interval (normally 90 seconds), doubles up to 15
-minutes, and ends when Inspector observes a new head. A missing checkout or a GitHub
-permission refusal keeps the usual backoff up to six hours.
+failed attempt. The first wait is one poll interval (normally 90 seconds). Later waits
+double up to 15 minutes. A new head resets the empty-answer count. A missing checkout
+or a GitHub permission refusal keeps the usual backoff up to six hours.
 
-**Runs** shows the failure, count and next retry time. **Retry now** makes this head due
+During backoff, **Runs** shows the failure, count and next retry time. **Retry now** makes this head due
 on the next Inspector poll. It leaves the review requirement in force. **Settings → GitHub
 Inspector** shows the same failure in the ledger. Each failed attempt writes one line to
 `daemon.log` with the PR key, count, next attempt time and reason. For an empty agy turn,
 the diagnostic includes the stop reason, thought and tool activity, permission denial, prompt
 size in bytes, model and effort. It omits the prompt, reply, tool arguments and raw stderr.
 An explicit quota or account refusal calls for waiting for quota or restoring access.
+
+#### When the same Gemini review keeps failing
+
+A new PR starts with a whole prompt. After three consecutive empty review attempts
+on the same head with the same prompt byte count, Inspector switches to serial review.
+Changing the head or byte count resets that streak. Follow-ups and GitHub errors do
+not count toward it.
+
+For prompts over 128,000 UTF-8 bytes, two other failures trigger a serial pass in
+the same sweep. A follow-up can return no text even after the fresh session, or
+Gemini can return an answer that fails JSON or schema validation for either step.
+Inspector skips the oversized correction in that case. Once either large prompt
+needs a serial pass, Inspector remembers the choice for that PR across successful
+rounds, pushes and daemon restarts. Later reviews and replies over the budget go
+straight to sections. Smaller prompts keep their normal behavior. The budget is a
+packing rule, not a known Gemini failure threshold.
+
+Inspector keeps the configured Gemini runner and tool restrictions. It groups the
+entire diff into up to 32 sections, splitting large files between lines. Each serial
+request must fit within 128,000 UTF-8 bytes, including context, the agy response
+schema and any correction. Inspector reads sections in order and combines up to
+four results at a time. Each section and synthesis has its own timeout. A correction
+or fresh session uses the time remaining for that step.
+
+- **Review** retains earlier findings through cross-file synthesis. Only a complete
+  verdict can advance the round or publish findings.
+- **Reply** gives each section the original finding and thread. These calls collect
+  evidence only. After every section succeeds, Inspector asks for one reply using
+  the combined evidence and checks the head and base again before posting. A reply
+  does not count as a review. Failure leaves the question unanswered.
+
+For large prompts, `daemon.log` records the PR key, whole or serial mode, the step
+(`review` or `reply`), the original `promptBytes` including the schema, and `chunks`.
+Zero chunks means Inspector could not start safely. These decisions omit prompt text,
+reply content and tool arguments. Quota and account refusals, runner or connection
+failures and timeouts keep the normal retry backoff. Interrupted serial work restarts
+from the first section.
+
+If the Gemini diff was truncated, a request cannot fit, or a section or synthesis
+ends without usable evidence, a verdict or a reply after its allowed retries,
+automatic review stops. **Runs** and the workflow **Inbox** show **too large for the Inspector**.
+Push a smaller change, or review the change yourself and choose **Waive Inspector for this head**
+in Runs. Check the pull request and commit in the confirmation and select **Waive review**.
+Mission Control checks GitHub again and refuses a stale head or unresolved feedback.
+Resolve outstanding findings separately. A waiver never posts a reply or marks a question answered.
+It applies only to that run and commit. It records **Waived**, leaves other workflow
+checks in force and supplies no clean review for automatic merge. A push releases the size
+block. The new head needs its own review and may require a fresh workflow submission.
 
 ### Whether a finding reached GitHub
 
@@ -1277,6 +1330,9 @@ not upgrade a failed or cancelled chat to done.
 For other task kinds, a task whose pull request merged ends as **done**, with that pull request
 as its outcome, instead of as `failed`. This is **not tied to YOLO mode** - a pull request you merged
 yourself on GitHub lands its task exactly the same way.
+
+A task whose [Workflows V2](workflows-v2.md) run is still open completes when that run is over. A merge
+before its judges passed the work ends the run as **Not reviewed**, so this takes seconds.
 
 Everything in this section is written about the task's pull request, singular, which is what
 a task attached to one repository has. A

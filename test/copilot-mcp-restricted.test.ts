@@ -83,7 +83,8 @@ async function call(name: string, args: Record<string, unknown> = {}) {
 }
 
 test("only the tools Copilot's calls name are offered", async () => {
-  const names = new Set((await client.listTools()).tools.map((tool) => tool.name));
+  const tools = (await client.listTools()).tools;
+  const names = new Set(tools.map((tool) => tool.name));
   const offered = new Set(COPILOT_MISSION_MCP_TOOLS.map((entry) => entry.split(":")[0]!));
   assert.deepEqual([...names].sort(), [...offered].sort());
   // The Act tools are Copilot's since Phase 5; session control and session reads never are.
@@ -93,6 +94,9 @@ test("only the tools Copilot's calls name are offered", async () => {
   for (const name of ["control_session", "request_session_control", "read_sessions", "report_status", "publish_plan"]) {
     assert.equal(names.has(name), false, `${name} must not be offered`);
   }
+  const askDesc = tools.find((tool) => tool.name === "request_input")?.description ?? "";
+  assert.match(askDesc, /Never use request_input to ask for permission to inspect or steer other sessions/);
+  assert.equal(askDesc.includes("request_session_control"), false, "Copilot's restricted server must not advertise request_session_control");
 });
 
 test("without a readable credential an allowed call sends nothing to the daemon", async () => {
@@ -192,7 +196,7 @@ test("copilot_get_daemon_environment sends a tagged, signed POST and adds the da
   assert.equal(refused.text, "Not read (403): a wake only suggests");
 });
 
-test("an ordinary unrestricted server never offers copilot_get_daemon_environment", async () => {
+test("an ordinary unrestricted server never offers copilot_get_daemon_environment and advertises request_session_control in request_input", async () => {
   const unrestricted = new Client({ name: "unrestricted-mcp", version: "1" });
   const env = { ...process.env, TMPDIR: childTmp, MISSION_HOME: home, HARNESS_HOME: home } as Record<string, string>;
   delete env[MISSION_MCP_ALLOWED_CALLS_ENV];
@@ -204,8 +208,13 @@ test("an ordinary unrestricted server never offers copilot_get_daemon_environmen
     stderr: "pipe",
   }));
   try {
-    const names = new Set((await unrestricted.listTools()).tools.map((tool) => tool.name));
+    const tools = (await unrestricted.listTools()).tools;
+    const names = new Set(tools.map((tool) => tool.name));
     assert.equal(names.has("copilot_get_daemon_environment"), false);
+    assert.equal(names.has("request_session_control"), true, "unrestricted server offers request_session_control");
+    const askDesc = tools.find((tool) => tool.name === "request_input")?.description ?? "";
+    assert.match(askDesc, /Never use request_input to ask for permission to inspect or steer other sessions/);
+    assert.ok(askDesc.includes("call request_session_control instead"), "unrestricted request_input points to request_session_control");
   } finally {
     await unrestricted.close();
   }

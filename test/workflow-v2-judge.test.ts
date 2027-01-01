@@ -143,6 +143,16 @@ test("evidence of the same name from two repositories is trimmed one by one", ()
   assert.ok(!text.includes("q".repeat(1_000)), "the one that didn't fit isn't shown");
 });
 
+test("a judge may not pass work and only mention what its guidance fails, nor wave through a check that fails", () => {
+  const { text } = judgePrompt({
+    persona: { name: "Judge", guidanceMarkdown: "Fail when a comment is wrong." }, feedback: null, round: 1, request: "", summary: "",
+    messages: [], evidence: [], evidenceNotes: [], commands: [], repos: [], earlier: [],
+  });
+  // Both rules come from judging 30 V1 reviews again: without them V2 passed work that V1 rightly failed.
+  assert.match(text, /send the work back, however small the repair is\. Never pass the work and only mention such a problem/);
+  assert.match(text, /isn't missing yet\. A test or check that is known to fail on this work is a problem now/);
+});
+
 test("a reply that isn't a verdict is asked for once more, and a judge that can't run never passes", async () => {
   const again = await withJudge(["I think it is fine", pass]);
   await again.f.submit();

@@ -48,6 +48,8 @@ export function isWorktreeOwnerKind(value: unknown): value is WorktreeOwnerKind 
 export interface WorktreeOwnerView {
   /** Persisted task retention deadline, when a matching activity clock exists. */
   cleanupDueAt?: number;
+  /** True when the owning task is hibernated and its worktree is protected for resume. */
+  hibernated?: boolean;
   kind: WorktreeOwnerKind;
   key: string;
   label: string;

@@ -63,7 +63,7 @@ import { voiceReviewEligible } from "@shared/voice-form-inbox.ts";
 import { useVoiceNavigation } from "./components/VoiceNavigation.tsx";
 import { useVoiceForms } from "./lib/voice-forms.ts";
 import { useConversationQuestions, useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
-import { VoiceHintsContext } from "./lib/agent-names.ts";
+import { VoiceHintsContext, WakeWordHintContext } from "./lib/agent-names.ts";
 import { NO_SPOKEN_NAMES, VoiceRosterContext } from "./lib/voice-roster.ts";
 import { sessionCallSign, withCurrentReferenceNames } from "@shared/display-name.ts";
 
@@ -93,7 +93,7 @@ import {
 import { subagentActivityLine } from "@shared/subagents.ts";
 import { agentLaunchAction } from "@shared/session-launch.ts";
 import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
-import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
+import { api, acknowledgeTelemetryOrganizationNotice, fetchKindWorkflowDefaults, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
 import { reportPairSnapshotToken } from "@shared/inbox/report-pairs.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
@@ -104,7 +104,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKFLOWS_V2_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
@@ -219,8 +219,11 @@ import { useAlertSettings } from "./lib/alertSettings.ts";
 import { useAwayMode } from "./lib/awayMode.ts";
 import { workflowNeedYou } from "@shared/inbox/figures.ts";
 import { workflowInboxRows } from "@shared/inbox/fold.ts";
-import { workflowRunParkedOnSession } from "@shared/workflow.ts";
+import { sessionActionFitsEngine, workflowRunParkedOnSession } from "@shared/workflow.ts";
+import { workflowActivityTotals } from "@shared/workflow-activity.ts";
 import { useStalls } from "./lib/stalls.ts";
+import { workflowOffered } from "@shared/workflow-v2/doors.ts";
+import { enginesShown } from "./workflows/pickable.ts";
 import { inboxStalls, NO_STALLED_DRAWN, stalledSessions } from "./lib/stalled.ts";
 import { detailLayer, useLayoutMode, type LayoutMode } from "./lib/layout.ts";
 import { lineChoice, toggleLineDensity, useLineDensity } from "./lib/line-density.ts";
@@ -552,7 +555,7 @@ export function App(): React.JSX.Element {
     inboxReplySummaryReasons,
     tasks: streamTasks,
     personas,
-    sessionActions,
+    sessionActions: streamSessionActions,
     workflowCommands,
     workflowSummaries,
     workflowRunSummaries: workflowRuns,
@@ -638,6 +641,29 @@ export function App(): React.JSX.Element {
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
+  const workflowsV2On = resolveFeatureFlag(WORKFLOWS_V2_FLAG_ID, featureFlags);
+  // An action only V2 workflows can run says nothing to somebody who doesn't have them.
+  const showsV2 = enginesShown(workflowsV2On, workflowSummaries);
+  const openedAssetId = requestedRoute.page === "library" ? requestedRoute.assetId : undefined;
+  // With the preview off, a V2 built-in that a kind of task uses stays listed, as the daemon lists it.
+  const [kindWorkflowIds, setKindWorkflowIds] = useState<readonly (string | null | undefined)[]>([]);
+  const readsKindWorkflows = requestedRoute.page === "library" && hasSnapshot && !workflowsV2On;
+  useEffect(() => {
+    if (!readsKindWorkflows) return;
+    let current = true;
+    void fetchKindWorkflowDefaults().then((defaults) => {
+      if (current && defaults) setKindWorkflowIds(Object.values(defaults.kindWorkflowDefaults));
+    });
+    return () => { current = false; };
+  }, [readsKindWorkflows]);
+  const libraryWorkflows = useMemo(
+    () => workflowSummaries.filter((workflow) => workflowOffered(workflow, workflowsV2On, [openedAssetId, ...kindWorkflowIds])),
+    [kindWorkflowIds, openedAssetId, workflowSummaries, workflowsV2On],
+  );
+  const sessionActions = useMemo(
+    () => showsV2 ? streamSessionActions : streamSessionActions.filter((action) => sessionActionFitsEngine(action, "v1")),
+    [streamSessionActions, showsV2],
+  );
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
   const worktreesSplitView = resolveFeatureFlag(WORKTREES_SPLIT_VIEW_FLAG_ID, featureFlags);
   const workStreamsOn = resolveFeatureFlag(WORK_STREAMS_FLAG_ID, featureFlags);
@@ -4265,30 +4291,26 @@ export function App(): React.JSX.Element {
   voiceFocusFleet.current = visible;
   // The sessions Idle's Stalled section draws, which are the only stalls the inbox leaves out
   // (`inboxStalls`). Read off the ordering itself rather than re-derived from the stall kinds, so
-  // a stalled session the fleet does not hold - a resident in the residents drawer, or a session
-  // outside the active work-stream filter - keeps its Stuck row in fleet-wide attention instead of
-  // disappearing. Ordered over the stream-scoped fleet WITHOUT the text search filter so search
-  // behavior stays unchanged.
+  // a stalled session the fleet does not hold - a resident in the residents drawer - keeps its
+  // Stuck row instead of being shown nowhere. Ordered over the placed fleet WITHOUT either the
+  // text search filter or the work-stream filter, matching `src/server/inbox-figures.ts`: a card
+  // hidden by a filter is still in Idle, so filtering or clearing a filter to open a session
+  // never moves sibling stalls into or out of the inbox.
   const stalledDrawn = useMemo(() => {
     if (stalledById.size === 0) return NO_STALLED_DRAWN;
     const drawnStalls = (groups: typeof fleet.groups) => {
       const drawn = stalledInOrder(groups);
       return workflowInboxLinks.size ? new Set([...drawn].filter(id => stalledById.has(id))) : drawn;
     };
-    if (!fleetQuery) return drawnStalls(fleet.groups);
+    if (!fleetQuery && activeWorkStreamFilter === "all") return drawnStalls(fleet.groups);
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
       : sessions;
-    const streamScoped = activeWorkStreamFilter === "all"
-      ? placed
-      : placed.filter((s) =>
-          sessionMatchesWorkStreamFilter(s, tasksById, activeWorkStreamFilter, residentBySession.has(s.id)),
-        );
     return drawnStalls(orderSessions(
-      streamScoped, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
+      placed, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
       awaitingIds, stalledById, workflowInboxLinks,
     ).groups);
-  }, [stalledById, workflowInboxLinks, fleetQuery, activeWorkStreamFilter, tasksById, residentBySession, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
+  }, [stalledById, workflowInboxLinks, fleetQuery, activeWorkStreamFilter, fleet, placement, sessions, heldIds, groupByRepo, pipelineCommissionById,
     pipelineRunByKey, pinnedResidents, blockedPlacement, awaitingIds]);
   /**
    * The session whose detail is open: the fleet list first, then - in Drawer placement - the
@@ -4676,6 +4698,12 @@ export function App(): React.JSX.Element {
       : null),
     [inboxRules, sessions, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents,
       blockedPlacement, awaitingIds, stalledById, workflowInboxLinks],
+  );
+  // What the engines say is at work, over every run the stream holds.
+  const topBarWorkflows = resolveFeatureFlag(TOP_BAR_WORKFLOWS_FLAG_ID, featureFlags);
+  const workflowsAtWork = useMemo(
+    () => (topBarWorkflows ? workflowActivityTotals(workflowRuns.values()) : null),
+    [topBarWorkflows, workflowRuns],
   );
   // The `need you` tooltip: what it counts, and why a Needs you session adds no ask, from the
   // fold's own inputs. While the inbox is held the hold is the one cause it names.
@@ -6526,7 +6554,7 @@ export function App(): React.JSX.Element {
     ? (
       <main className="lib-surface">
         <WorkflowLibrary
-          summaries={workflowSummaries}
+          summaries={libraryWorkflows}
           personas={personas}
           providers={llm.status?.runners ?? []}
           sessionActions={sessionActions}
@@ -6574,7 +6602,7 @@ export function App(): React.JSX.Element {
         <main className="lib-surface">
           <PersonaLibrary
             personas={personas}
-            workflowSummaries={workflowSummaries}
+            workflowSummaries={libraryWorkflows}
             workflowRuns={workflowRuns}
             hasSnapshot={hasSnapshot}
             providers={llm.status?.runners ?? []}
@@ -6604,7 +6632,7 @@ export function App(): React.JSX.Element {
           <main className="lib-surface">
             <SessionActionLibrary
               sessionActions={sessionActions}
-              workflowSummaries={workflowSummaries}
+              workflowSummaries={libraryWorkflows}
               workflowRuns={workflowRuns}
               hasSnapshot={hasSnapshot}
               initialActionId={libraryAssetId}
@@ -6619,7 +6647,7 @@ export function App(): React.JSX.Element {
         : (
           <LibraryPage
             filter={filter}
-            workflowSummaries={workflowSummaries}
+            workflowSummaries={libraryWorkflows}
             personas={personas}
             foremanSummary={{
               runner: foreman.status?.runner ?? null,
@@ -6845,6 +6873,7 @@ export function App(): React.JSX.Element {
         onMuteFailureChange={setVoiceMuteFailure}
       >
       <VoiceAnswersContext.Provider value={voiceHints ? { conversation: voice?.conversation, questionFor, planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
+      <WakeWordHintContext.Provider value={spokenNames ? voice?.alwaysOnWakeWord : undefined}>
       <VoiceRosterContext.Provider value={voiceRoster}>
       <InboxReplyBoxesContext.Provider value={inboxReplyBoxes}>
       <LaunchFailureProvider value={launchFailureControls}>
@@ -6886,6 +6915,12 @@ export function App(): React.JSX.Element {
           sessions={sessions.length}
           attention={needYou}
           working={titleBarCounts ? titleBarCounts.working : counts.working}
+          {...(workflowsAtWork
+            ? {
+                workflows: workflowsAtWork,
+                onOpenWorkflows: () => navigate({ page: "runs", filters: { status: "running" } }),
+              }
+            : {})}
           {...(needYouTip !== undefined ? { needYouTip } : {})}
           {...(titleBarFigures
             ? {
@@ -8138,6 +8173,7 @@ export function App(): React.JSX.Element {
       </LaunchFailureProvider>
       </InboxReplyBoxesContext.Provider>
       </VoiceRosterContext.Provider>
+      </WakeWordHintContext.Provider>
       </VoiceAnswersContext.Provider>
       </VoiceWindowProvider>
       </LiveSessionsContext.Provider>

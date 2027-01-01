@@ -17,7 +17,8 @@ export function createRequestReader(registry: Registry): ReadRequest {
   return (session, noteKey, typed) => {
     // The two fields it reads. V2 has no V1 binding to give it.
     const intent = readWorkflowIntentSnapshot(registry, { sessionId: session.id, noteKey } as WorkflowBinding);
-    const ours = typed.map((message) => firstLine(message.text));
+    // What a task was launched with holds V2's instructions, and is still the request.
+    const ours = typed.filter((message) => message.kind !== "instructions").map((message) => ownLine(message.text));
     const isOurs = (text: string) => ours.some((line) => text.includes(line));
     const goal = intent?.rawGoal.trim() ?? "";
     const parts: string[] = [goal && !isOurs(goal) ? goal : "(No request was recorded for this session.)"];
@@ -53,5 +54,5 @@ function recentMessages(session: Session, isOurs: (text: string) => boolean): Ro
   }
 }
 
-/** Every V2 message starts with a line that names its run and round, so it stands for the whole. */
-export const firstLine = (text: string): string => text.slice(0, (text.indexOf("\n") + 1 || text.length + 1) - 1);
+/** The line that only this message has, so it stands for the whole. A step's skill comes before it. */
+export const ownLine = (text: string): string => /^\[Mission Control [^\n]*$/m.exec(text)?.[0] ?? text.split("\n", 1)[0]!;

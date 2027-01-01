@@ -6,10 +6,12 @@ import { KIND_CAN_BE_JUDGED } from "./mission-mcp.ts";
 import type { Task, TaskKind } from "@shared/types.ts";
 import {
   deferredImperativeList,
+  SUBMIT_WORK_HANDOFF,
+  submitWorkContract,
   taskCompletionContract,
   type TaskCompletionContract,
 } from "@shared/task-completion.ts";
-import { planContractAppendix, planWorkflowEvidenceAppendix, type PlanSkillInvocations } from "./plans/prompt.ts";
+import { planContractAppendix, planSubmitWorkAppendix, planWorkflowEvidenceAppendix, type PlanSkillInvocations } from "./plans/prompt.ts";
 import { scoutReportAppendix } from "./scouts/prompt.ts";
 import { scoutRepoSlots } from "./scouts/repos.ts";
 import { executionAuthorizationContract } from "./execution-authorization.ts";
@@ -77,6 +79,12 @@ export interface TaskContractInputs {
   grillFirst?: GrillFirstDelivery | null;
   /** The server resolved a Persona node in the selected immutable workflow graph. */
   workflowEvidence?: boolean;
+  /**
+   * What the selected workflow tells its session about handing the work in, for a workflow whose
+   * sessions do that themselves with `submit_work`. Null for every other task, whose text is then
+   * exactly what it was. Never together with `workflowEvidence`.
+   */
+  submitWork?: string | null;
   planDiscovery?: string;
   /**
    * The task's requested or stacked pull request base, resolved by the caller with
@@ -117,6 +125,14 @@ const SHIP_COMPLETION_HANDOFF = [
   "Mission Control owns what happens after this completion. Foreman will either start the task's selected workflow or send a later instruction for the direct pull-request path. Only an instruction delivered after this handoff, from Foreman or the workflow, starts commit, push, pull-request, and CI follow-through.",
 ].join("\n");
 
+/** The same for a workflow the session hands its work to itself, with nothing for Foreman to start. */
+const SHIP_SUBMIT_HANDOFF = [
+  "## Ship task completion handoff",
+  "Implement and verify the requested change, then submit it and end this turn.",
+  `During this initial task turn, do not ${deferredImperativeList(submitWorkContract(SHIP_COMPLETION_CONTRACT))}, even if the task request or repository instructions normally include those steps.`,
+  SUBMIT_WORK_HANDOFF,
+].join("\n");
+
 /** The kind's contract, or a loud failure - `ship` has one and this file depends on it. */
 function requireCompletionContract(kind: TaskKind): TaskCompletionContract {
   const contract = taskCompletionContract(kind);
@@ -124,14 +140,17 @@ function requireCompletionContract(kind: TaskKind): TaskCompletionContract {
   return contract;
 }
 
+const submits = (inputs: TaskContractInputs): boolean => Boolean(inputs.submitWork);
+
 const KIND_CONTRACT: Record<TaskKind, (task: Task, inputs: TaskContractInputs) => string | null> = {
-  document: (_task, inputs) => documentTaskAppendix(inputs.workflowEvidence === true),
-  ship: () => SHIP_COMPLETION_HANDOFF,
-  bugfix: () => bugfixTaskAppendix(),
+  document: (_task, inputs) => documentTaskAppendix(inputs.workflowEvidence === true, submits(inputs)),
+  ship: (_task, inputs) => submits(inputs) ? SHIP_SUBMIT_HANDOFF : SHIP_COMPLETION_HANDOFF,
+  bugfix: (_task, inputs) => bugfixTaskAppendix(submits(inputs)),
   scout: (task, inputs) => scoutReportAppendix(scoutRepoSlots(task, inputs.fallbackRoot ?? null)),
   plan: (task, inputs) => [
-    planContractAppendix(requirePlanSkills(task, inputs), task.workflowId !== null, task.planPolicy?.storage),
+    planContractAppendix(requirePlanSkills(task, inputs), task.workflowId !== null, task.planPolicy?.storage, submits(inputs)),
     ...(inputs.workflowEvidence ? [planWorkflowEvidenceAppendix()] : []),
+    ...(submits(inputs) && task.planPolicy?.storage !== "local" ? [planSubmitWorkAppendix()] : []),
   ].join("\n\n"),
   pipeline: () => null,
   chat: () => null,
@@ -200,6 +219,7 @@ export function withTaskKindContract(
     // order: handing over the report is what its kind means, and registering proof is what
     // the workflow waiting behind it needs.
     inputs.workflowEvidence ? workflowEvidenceContractAppendix() : null,
+    inputs.submitWork ?? null,
     // A session something can judge is told when to propose an intent change itself, only while
     // `editable-intent` is on at launch, so every prompt is unchanged with the preview off.
     (inputs.editableIntent ?? featureEnabled(EDITABLE_INTENT_FLAG_ID)) && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_PROPOSAL_GUIDANCE : null,

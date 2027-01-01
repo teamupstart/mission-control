@@ -57,6 +57,7 @@ export class RepositoryWorkloadFailure extends Error {
     readonly code: Extract<PersonaWorkloadResult, { status: "failed" }>["code"],
     message: string,
     readonly capabilityReason?: RepositoryCapabilityReason,
+    readonly unverifiedObligations = false,
   ) {
     super(message);
   }
@@ -319,7 +320,6 @@ export class RepositoryReview {
     // and whether a provider return is among the recorded events.
     let recorded = cursor.fork();
     let returnRecorded = false;
-    let hasUnitAudit = false;
     let queriedRepository = false;
     let providerStarted = false;
     const inspectedPaths = new Set<string>();
@@ -353,7 +353,6 @@ export class RepositoryReview {
             // Consume the whole journal. Only the serial verifier can tell
             // whether a later query discharged an earlier refusal.
             if (audit.code === "audit_unavailable") throw new Error("Repository query failed: audit_unavailable");
-            hasUnitAudit = true;
             continue;
           }
           // The provider can issue a replacement on the same reader. Keep the
@@ -392,7 +391,7 @@ export class RepositoryReview {
         throw new RepositoryWorkloadFailure(
           errorCode,
           `Repository workload failed: ${errorCode}${detail ? ": " + detail : ""}`,
-          capabilityReason,
+          capabilityReason, terminal.result.unverifiedObligations,
         );
       }
       const result = terminal.result.result;
@@ -401,7 +400,8 @@ export class RepositoryReview {
         throw new RepositoryWorkloadFailure(errorCode, "Unexpected repository verdict kind");
       }
       if (result.kind === "inspector_unit_v1") {
-        if (!hasUnitAudit) throw new Error("Unverified Inspector unit");
+        // Let the serial verifier retain any obligations before refusing a
+        // missing query. The daemon's prior reads do not count as reviewer work.
         verdictJson = JSON.stringify(result.verdict);
       } else if (result.kind === "inspector_verdict") {
         if (!queriedRepository) {

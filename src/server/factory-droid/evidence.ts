@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { holdsSecretShape, PRIVATE_KEY_HEADER } from "@shared/secret-shapes.ts";
 import type { ToolActivity, ToolCall, TranscriptMessage } from "@shared/types.ts";
+import {
+  containsCredential,
+  createStreamingRedactor,
+  CREDENTIAL_ASSIGNMENT_PREFIX,
+  type StreamingRedactor,
+  type StreamRedactionPolicy,
+} from "../util/scrub-secrets.ts";
 
 const MAX_MESSAGES = 16;
 const MAX_BLOCKS = 8;
@@ -26,60 +32,62 @@ const object = z.object({}).loose();
 
 // Only fixed family names are copied; a custom tool name can itself contain private data.
 const BUILTIN_NAMES = new Set(["Execute", "Read", "LS", "Glob", "Grep", "Edit", "Create", "ApplyPatch", "WebSearch", "FetchUrl", "Task", "TaskOutput", "TodoWrite"]);
-const CREDENTIAL_LINE = /(?:\b(?:api[-_ ]?key|(?:access|refresh|auth)[-_ ]?token|password|secret|authorization)\s*["']?\s*[:=]|\bBearer\s|\b[a-z][\w+.-]{0,20}:\/\/[^\s/]+@)/i;
-
-// A quoted key ending in "token" (including a bare "token") followed by : or =.
-const TOKEN_FIELD = /["'][\w-]*token["']\s*[:=]/i;
-// Case-sensitive so prose like "basic usage" is untouched.
-const BASIC_PAYLOAD = /\bBasic\s+([A-Za-z0-9+/_-]{3,}={0,2})(?![\w+/=-])/g;
-
-// A Basic credential is base64("user:password") (RFC 7617: UTF-8, empty user allowed), so decode
-// the payload instead of guessing from its length or capitals: "YTpi" is a credential, while
-// "HTTPS" and "XMLHttpRequest" decode to bytes that are not text with a colon.
-const UTF8 = new TextDecoder("utf-8", { fatal: true });
-function isBasicCredential(payload: string): boolean {
-  let decoded: string;
-  try { decoded = UTF8.decode(Buffer.from(payload, "base64")); } catch { return false; }
-  return decoded.includes(":") && !/[\p{Cc}\p{Cs}\u{FFFD}]/u.test(decoded);
-}
-
-function holdsBasicCredential(line: string): boolean {
-  for (const match of line.matchAll(BASIC_PAYLOAD)) if (isBasicCredential(match[1]!)) return true;
-  return false;
-}
-
-function holdsCredentialLine(line: string): boolean {
-  return CREDENTIAL_LINE.test(line) || TOKEN_FIELD.test(line) || holdsBasicCredential(line);
-}
+const FACTORY_REDACTED = "[Factory output redacted]";
 
 function visible(value: Record<string, unknown>): boolean {
   return !value.hidden && !value.private && !value.hiddenFromUserViews && !value.modelOnly &&
     (value.visibility === undefined || value.visibility === "both" || value.visibility === "user_only");
 }
 
-function holdLastWord(text: string): string {
-  // The incomplete word could become a credential after the next delta.
-  // Anchor at a word boundary to avoid retrying the entire remainder on long tokens.
-  return text.replace(/(?<!\S)\S+$/u, "");
-}
-
-/** Discard recognizable credential lines, not just the last token in a split stream. */
-export function factoryProse(text: string, key: string, partial = false): string {
-  const clean = Array.from(partial ? holdLastWord(text) : text, (char) => {
+function stripControlChars(text: string): string {
+  return Array.from(text, (char) => {
     const code = char.codePointAt(0)!;
     return (code < 32 && char !== "\n" && char !== "\t") || (code >= 127 && code <= 159) ||
       (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) ? "" : char;
   }).join("");
-  // Suppress the whole snapshot for key armour, including any multiline body.
-  if (PRIVATE_KEY_HEADER.test(clean)) return "[Factory output redacted]";
-  return clean.split("\n").map((line) => {
-    // Also mask an echoed prefix if Droid disconnects or we hit the display limit mid-key.
-    const possibleKey = key && (line.includes(key) || (key.length > 8 && line.includes(key.slice(0, 8))));
-    return possibleKey || holdsSecretShape(line) || holdsCredentialLine(line) ? "[Factory output redacted]" : line;
-  }).join("\n");
 }
 
-interface Block { text: string; complete: boolean; clipped: boolean }
+function echoesFactoryKey(line: string, key: string): boolean {
+  // Also mask an echoed prefix if Droid disconnects or we hit the display limit mid-key.
+  return Boolean(key && (line.includes(key) || (key.length > 8 && line.includes(key.slice(0, 8)))));
+}
+
+// Mid-stream, holdback can strip the token after `Bearer ` / `Basic `, leaving the open scheme
+// at the tail; mask the line early so a partial line never turns from visible to redacted later.
+const PARTIAL_SCHEME_TAIL = /\b(?:Bearer|Basic)\s+$/i;
+
+function isFactorySensitiveLine(line: string, key: string, partial: boolean): boolean {
+  return (
+    echoesFactoryKey(line, key) ||
+    CREDENTIAL_ASSIGNMENT_PREFIX.test(line) ||
+    (partial && PARTIAL_SCHEME_TAIL.test(line)) ||
+    containsCredential(line)
+  );
+}
+
+/**
+ * Factory's per-line streaming policy injected into the shared `createStreamingRedactor`:
+ * strips control/bidi bytes, drops any line echoing the live key or matching shared credential
+ * detection, and chooses whole-snapshot suppression when the shared PEM detector triggers.
+ */
+function factoryStreamPolicy(key: string): StreamRedactionPolicy {
+  return {
+    prepareChunk: stripControlChars,
+    privateKey: { suppressWith: FACTORY_REDACTED },
+    redactLine(line, { partial }) {
+      return isFactorySensitiveLine(line, key, partial) ? FACTORY_REDACTED : line;
+    },
+  };
+}
+
+/** Discard recognizable credential lines, not just the last token in a split stream. */
+export function factoryProse(text: string, key: string, partial = false): string {
+  const redactor = createStreamingRedactor(factoryStreamPolicy(key));
+  redactor.push(text);
+  return redactor.snapshot(!partial);
+}
+
+interface Block { length: number; redactor: StreamingRedactor; complete: boolean; clipped: boolean }
 interface NativeMessage { blocks: Map<number, Block>; toolIds?: Set<string>; sealed?: true; hidden?: true }
 interface NativeTool { name: string; display: ToolCall; exitCode?: number; signalled?: true; terminal?: true; hidden?: true }
 
@@ -110,7 +118,9 @@ export class FactoryEvidence {
         if (!entry || entry.sealed || entry.hidden) return;
         const block = entry.blocks.get(blockIndex);
         if (block?.complete || block?.clipped || !delta) return;
-        entry.blocks.set(blockIndex, boundedBlock((block?.text ?? "") + delta, false));
+        const target = block ?? this.newBlock(false);
+        this.appendDelta(target, delta);
+        entry.blocks.set(blockIndex, target);
         this.dirty = true;
         return;
       }
@@ -123,7 +133,9 @@ export class FactoryEvidence {
         if (!entry || entry.sealed || entry.hidden) return;
         const block = entry.blocks.get(blockIndex);
         if (!block?.complete) {
-          entry.blocks.set(blockIndex, { text: block?.text ?? "", clipped: block?.clipped ?? false, complete: true });
+          const target = block ?? this.newBlock(true);
+          target.complete = true;
+          entry.blocks.set(blockIndex, target);
           this.dirty = true;
         }
         return;
@@ -159,7 +171,9 @@ export class FactoryEvidence {
           const block = parsed.data;
           if (!visible(block)) this.hideTool(block);
           else if (block.type === "text" && typeof block.text === "string" && index < MAX_BLOCKS) {
-            entry.blocks.set(index, boundedBlock(block.text, true));
+            const target = this.newBlock(true);
+            this.appendDelta(target, block.text);
+            entry.blocks.set(index, target);
           } else if (block.type === "tool_use") {
             const parsedTool = toolUse.safeParse(block);
             if (!parsedTool.success) continue;
@@ -215,15 +229,22 @@ export class FactoryEvidence {
     if (!final && !this.dirty) return this.snapshot;
     const chunks: string[] = [];
     let clipped = false;
+    let sawPrivateKey = false;
     for (const entry of this.messages.values()) {
       if (entry.hidden) continue;
       for (const [, block] of [...entry.blocks].sort(([a], [b]) => a - b)) {
-        const text = (!final && !block.complete) || block.clipped ? holdLastWord(block.text) : block.text;
+        const settled = (final || block.complete) && !block.clipped;
+        const text = block.redactor.snapshot(settled);
         clipped ||= block.clipped;
+        if (block.redactor.suppressed) {
+          sawPrivateKey = true;
+          break;
+        }
         if (text) chunks.push(text);
       }
+      if (sawPrivateKey) break;
     }
-    const prose = factoryProse(chunks.join("\n\n"), this.key);
+    const prose = sawPrivateKey ? FACTORY_REDACTED : chunks.join("\n\n");
     const text = clipped || prose.length > MAX_FACTORY_PROSE ? prose.slice(0, MAX_FACTORY_PROSE - TRUNCATED.length) + TRUNCATED : prose;
     const tools = [...this.tools.values()].filter((tool) => !tool.hidden).map((tool) => final && !tool.terminal
       ? { ...tool.display, activity: { state: "unconfirmed" as const } } : tool.display);
@@ -233,6 +254,30 @@ export class FactoryEvidence {
       this.snapshot = projected;
     }
     return projected;
+  }
+
+  private newBlock(complete: boolean): Block {
+    return {
+      length: 0,
+      complete,
+      clipped: false,
+      redactor: createStreamingRedactor(factoryStreamPolicy(this.key)),
+    };
+  }
+
+  private appendDelta(block: Block, delta: string): void {
+    if (!delta || block.clipped) return;
+    const remaining = MAX_BLOCK_CHARS - block.length;
+    if (delta.length <= remaining) {
+      block.redactor.push(delta);
+      block.length += delta.length;
+      return;
+    }
+    // Copy the head so a string slice cannot retain a large wire frame.
+    const head = Buffer.from(delta.slice(0, remaining)).toString("utf8");
+    block.redactor.push(head);
+    block.length = MAX_BLOCK_CHARS;
+    block.clipped = true;
   }
 
   private entry(messageId: string): NativeMessage | undefined {
@@ -305,8 +350,4 @@ export class FactoryEvidence {
   }
 }
 
-function boundedBlock(text: string, complete: boolean): Block {
-  if (text.length <= MAX_BLOCK_CHARS) return { text, complete, clipped: false };
-  // Copy the head so a string slice cannot retain a large wire frame.
-  return { text: Buffer.from(text.slice(0, MAX_BLOCK_CHARS)).toString("utf8"), complete, clipped: true };
-}
+

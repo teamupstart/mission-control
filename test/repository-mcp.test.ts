@@ -34,6 +34,7 @@ test("repository MCP bundle dependency graph has no Mission API, Registry or cre
     "src/repository-mcp/server.ts",
     "src/server/platform/background-qos.ts",
     "src/server/util/scrub-secrets.ts",
+    "src/server/util/secretlint-engine.ts",
     "src/server/workflows/persona-workload/git.ts",
     "src/server/workflows/persona-workload/policy.ts",
     "src/server/workflows/persona-workload/reader.ts",

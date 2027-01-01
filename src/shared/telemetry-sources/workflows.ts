@@ -3,7 +3,7 @@ import { AUDIENCE_ALL } from "../telemetry.ts";
 import type { TelemetryEnvelope } from "../telemetry.ts";
 import type { TelemetryEventDefinition, TelemetryMetricDefinition } from "../telemetry-catalog.ts";
 import { WORKFLOW_FINDING_REASONS } from "../workflow-reasons.ts";
-import { WORKFLOW_BINDING_STATES, WORKFLOW_RUN_STATUSES, WORKFLOW_DELIVERY_KINDS, WORKFLOW_DELIVERY_STATES } from "../workflow.ts";
+import { WORKFLOW_BINDING_STATES, WORKFLOW_ENGINES, WORKFLOW_RUN_STATUSES, WORKFLOW_DELIVERY_KINDS, WORKFLOW_DELIVERY_STATES } from "../workflow.ts";
 import { THINKING_LEVELS } from "../types.ts";
 import { MODEL_CATALOG } from "../model.ts";
 import { WORK_UNIT_SPAN_ATTRIBUTE } from "../work-unit.ts";
@@ -18,6 +18,8 @@ export const WORKFLOW_AUTHOR_SCHEMA = z.object({
 });
 const common = {
   workflow: z.enum(["builtin", "custom", "unknown"]),
+  /** Which engine ran it. V1's observations leave it out. */
+  engine: z.enum(WORKFLOW_ENGINES).default("v1"),
   ...WORKFLOW_AUTHOR_SCHEMA.shape,
 };
 const refs = ["workflow_id", "version_id", "binding_id", "run_id", "submission_id", "node_id",
@@ -28,7 +30,7 @@ const unscopedRefs = [WORK_UNIT_SPAN_ATTRIBUTE];
 function event<S extends z.ZodRawShape>(name: string, group: TelemetryEventDefinition["group"],
   question: string, shape: S, duration: string | null = null): TelemetryEventDefinition<z.ZodObject<S & typeof common, z.core.$strict>> {
   const facts = z.object({ ...common, ...shape }).strict();
-  return { name: `mission.workflow.${name}`, version: 1, group, priority: "core", question,
+  return { name: `mission.workflow.${name}`, version: 2, group, priority: "core", question,
     owner: "src/server/telemetry/workflows.ts", audience: AUDIENCE_ALL, facts, refKeys: [...refs, ...unscopedRefs],
     ingress: null, span: { name: `mission.workflow.${name}`, kind: "internal", durationFactKey: duration,
       attributes: Object.keys(facts.shape), refAttributes: refs, unscopedRefAttributes: unscopedRefs, errorWhen: null } };

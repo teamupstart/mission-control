@@ -12,7 +12,7 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { tempDir } from "./temp-root.mjs";
-import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { NEW_WORKFLOW_DRAFT } from "../src/shared/protocol.ts";
 import { DEFAULT_WORKFLOW_BINDING_DEFAULTS, WORKFLOW_BODY_MAX_BYTES, type WorkflowDraftGraph } from "../src/shared/workflow.ts";
 import { compileStages } from "../src/shared/workflow-stages.ts";
@@ -400,4 +400,60 @@ test("a result larger than the stdio budget is library_result_too_large, and an 
     body: JSON.stringify({ operation: "describe", input: { operation: "x".repeat(WORKFLOW_BODY_MAX_BYTES) } }) });
   assert.equal(oversized.status, 400);
   assert.equal(((await oversized.json()) as Reply).code, "invalid_input");
+});
+
+test("reads say which engine a workflow has, and a V2 one shows none of V1's settings", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  overrideFeatureFlag(t, WORKFLOWS_V2_FLAG_ID, true);
+  const f = await fixture(t);
+  const persona = seedPersona(f);
+  const name = `Twin ${randomUUID().slice(0, 8)}`;
+  const { workflow: v1 } = seedWorkflow(f, persona.id, name);
+  const draft: WorkflowDraftGraph = compileStages({ sessionId: "session", endId: "end", endOutcome: "Complete",
+    stages: [{ kind: "evaluation", joinId: null, members: [{ nodeId: "reviewer", kind: "persona", personaId: persona.id }] }] }, NEW_WORKFLOW_DRAFT);
+  const created = f.workflows.create({ name, description: "", draft, completionPolicy: { kind: "none" },
+    bindingDefaults: DEFAULT_WORKFLOW_BINDING_DEFAULTS, engine: "v2" });
+  assert.ok(created.ok, "V1 and V2 may share a name");
+  const published = f.workflows.publish(created.workflow.id, created.workflow.draftRevision);
+  assert.ok(published.ok);
+  const v2 = published.workflow;
+
+  // Reads go on when the preview is off: a workflow you made stays yours.
+  for (const on of [true, false]) {
+    overrideFeatureFlag(t, WORKFLOWS_V2_FLAG_ID, on);
+    const listed = await f.library("list_workflows", { query: name });
+    assert.deepEqual(Object.fromEntries(listed.workflows.map((entry: { id: string; engine: string }) => [entry.id, entry.engine])),
+      { [v1.id]: "v1", [v2.id]: "v2" });
+    const read = await f.library("get_workflow", { workflowId: v2.id });
+    assert.equal(read.workflow.engine, "v2");
+    const version = await f.library("get_version", { workflowId: v2.id, version: 1 });
+    assert.equal(version.version.engine, "v2");
+    for (const setting of ["completionPolicy", "resumptionPolicy", "evidenceReadinessPolicy"]) {
+      assert.equal(setting in read.workflow, false, setting);
+      assert.equal(setting in version.version, false, setting);
+    }
+  }
+  const old = await f.library("get_workflow", { workflowId: v1.id });
+  assert.deepEqual([old.workflow.engine, old.workflow.completionPolicy.kind], ["v1", "none"]);
+
+  // A binding of a V2 workflow is V2's, so it is counted from what the engine reports.
+  f.registry.upsertWorkflowBinding({ id: "v2-binding", workflowVersionId: published.version.id, workflowId: v2.id, workflowName: name,
+    workflowVersion: 1, noteKey: "n", sessionId: null, repoRoot: null, triggerMode: "manual", deliveryMode: "preview", state: "active", updatedAt: 1 }, "v2");
+  assert.deepEqual((await f.library("get_workflow", { workflowId: v2.id })).usage.bindingsByVersion, [{ version: 1, bindings: 1 }]);
+});
+
+test("validate checks a V2 candidate by V2's rules", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  const f = await fixture(t);
+  const persona = seedPersona(f);
+  const stages = [{ members: [{ persona: persona.id }] }];
+  assert.equal((await f.library("validate", { candidate: { stages, engine: "v2" } })).valid, true);
+  const gated = await f.library("validate", { candidate: { stages, engine: "v2", completionPolicy: { kind: "none" } } });
+  assert.deepEqual([gated.code, gated.message, gated.issues![0]!.path],
+    ["invalid_input", "A V2 workflow doesn't have a final gate, so leave out completionPolicy.", "input.candidate.completionPolicy"]);
+  const { v2DraftDiagnostics } = await import("../src/shared/workflow-v2/doors.ts");
+  const withCommand = compileStages({ sessionId: "session", endId: "end", endOutcome: "Complete",
+    stages: [{ kind: "evaluation", joinId: null, members: [{ nodeId: "tests", kind: "check", slot: "test" }] }] }, NEW_WORKFLOW_DRAFT);
+  const checked = await f.library("validate", { candidate: { stages: [{ members: [{ check: "test" }] }], engine: "v2" } });
+  assert.equal(checked.valid, v2DraftDiagnostics(withCommand).length === 0, "a member V2 can't run yet is an error here, as it is in the builder");
 });

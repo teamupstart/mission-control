@@ -74,7 +74,8 @@ registered text and the relevant unchanged comparison material.
 Task workflow defaults resolve through `taskDefaultWorkflowId` in `src/shared/task.ts`, used by
 the dispatch form, the Recurring Mission editor, and server task creation. It reads the
 operator's per-kind rows (`WorkflowPolicy.kindWorkflowDefaults`, edited in each kind's After
-work row under Settings → Tasks) and falls back to `BUILTIN_KIND_WORKFLOW_DEFAULTS`: Ship defaults to
+work row under Settings → Tasks) and falls back to `BUILTIN_WORKFLOW_DEFAULTS`, V1's set or V2's, as `builtinWorkflowDefaults` in
+`src/server/workflows/config.ts` [decides](workflows-v2.md#make-v2-the-default): Ship defaults to
 No-Mistakes Review, Bugfix to Bug Fix Review, Document to Documentation Review, Plan to Plan
 Validation, and Scout and Chat to None. A plan pinned to local storage always resolves to Local
 Plan Validation. Pipeline always resolves to None. Explicit IDs and null opt-outs win. The map

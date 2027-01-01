@@ -253,6 +253,9 @@ export const geminiTranscript: TranscriptSpec = {
   locate: (session) => locateAgyTranscript(session),
   locateByConversation: (session) => locateAgyTranscript({ agentSessionId: session.agentSessionId, transcriptPath: null }),
   passiveRead: agyPassiveRead,
+  // An `ERROR_MESSAGE` step appears in the middle of a turn that then goes on, so it says nothing
+  // about how the turn ended.
+  turnEnd: null,
   messages: agyMessages,
   // The path is computed from the conversation id, so there is no cache to keep.
   retain: null,

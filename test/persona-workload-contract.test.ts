@@ -36,6 +36,7 @@ import {
   type RepositoryProviderLaunch,
 } from "../src/server/workflows/persona-workload/providers.ts";
 import { providerJsonSchema } from "../src/server/llm/json-schema.ts";
+import { hasInspectorObligations } from "../src/shared/inspector-review.ts";
 import { WORKFLOW_COMMAND_TIMEOUT_MAX_MS } from "../src/shared/workflow.ts";
 import { tempDirAsync } from "./temp-root.mjs";
 
@@ -140,6 +141,26 @@ const pass = {
   approvalDetails: { reason: "Checked", evidence: [] },
   confidence: 1,
 };
+test("Inspector refusal preserves malformed obligations but allows compatible-only interactions", () => {
+  const compatible = { interactions: [{ disposition: "compatible" }, { disposition: "compatible" }] };
+  for (const value of [null, undefined, "invalid", 42, {}, { interactions: [] }, compatible,
+    { ...compatible, findings: [], gaps: [], resolved: [] }]) {
+    assert.equal(hasInspectorObligations(value), false, JSON.stringify(value));
+  }
+  for (const field of ["findings", "gaps", "resolved", "interactions"]) {
+    for (const value of ["", "  \t\n"]) assert.equal(hasInspectorObligations({ [field]: value }), false, field);
+    for (const value of [" issue ", "[]", false, 0, {}, [null]]) assert.equal(hasInspectorObligations({ [field]: value }), true, field);
+  }
+  for (const interactions of [{ disposition: "compatible" }, [null], [{}], [{ disposition: "uncertain" }],
+    [...compatible.interactions, { disposition: "defect" }]]) {
+    assert.equal(hasInspectorObligations({ interactions }), true, JSON.stringify(interactions));
+  }
+  for (const field of ["findings", "gaps", "resolved"]) {
+    assert.equal(hasInspectorObligations({ ...compatible, [field]: [{}] }), true, field);
+    assert.equal(hasInspectorObligations({ ...compatible, [field]: {} }), true, field);
+  }
+});
+
 test("one result contract per request governs the provider schema, worker verdict and expected kind", () => {
   const persona = request();
   const inspector = PersonaWorkloadRequestSchema.parse({
@@ -149,6 +170,8 @@ test("one result contract per request governs the provider schema, worker verdic
   const unit = PersonaWorkloadRequestSchema.parse({ ...inspector,
     inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: "3".repeat(64), unitId, generation: 1, role: "single" },
   });
+  const refused = repositoryWorkerResult(unit, { verdict: { findings: [{ title: "private" }] }, usage: {} });
+  assert.deepEqual(refused, { status: "failed", code: "invalid_verdict", unverifiedObligations: true, usage: {} });
   const cases = [
     [persona, PersonaWorkloadProviderResultSchema, "persona_verdict", pass],
     [inspector, InspectorWorkloadProviderResultSchema, "inspector_verdict", { summary: "Reviewed", findings: [], resolved: [] }],

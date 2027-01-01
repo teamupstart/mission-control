@@ -87,7 +87,7 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import type { WorkflowGateStanding } from "@shared/shipping.ts";
 import { samePlanPublicationContext, type PlanPublicationContext } from "@shared/plan-publication.ts";
-import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
+import { NO_MISTAKES_REVIEW_WORKFLOW_ID, v2TwinOf } from "@shared/builtin-workflow.ts";
 import { continuationSource, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import type { AgentType, Session, SessionRuntime, Task } from "@shared/types.ts";
@@ -216,7 +216,6 @@ import {
 } from "@shared/workflow-lifecycle.ts";
 import {
   PersonaVerdictSchema,
-  SessionActionCompletedOutputSchema,
   WorkflowCaptureExpectationSchema,
   WorkflowContextSnapshotSchema,
   WorkflowInspectorOnlyContextSchema,
@@ -1745,7 +1744,7 @@ export class WorkflowManager {
 
   create(
     input: Omit<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy"> &
-      Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">>,
+      Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">> & { copiedFrom?: string },
     now = Date.now(),
   ): WorkflowMutation {
     if (input.engine === "v2" && !featureEnabled(WORKFLOWS_V2_FLAG_ID)) {
@@ -1776,7 +1775,15 @@ export class WorkflowManager {
     now = Date.now(),
     judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null,
   ): WorkflowMutation {
-    return this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now, judgeRepairPolicy));
+    const result = this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now, judgeRepairPolicy));
+    // Its V2 version starts from the same limit, so what the Library shows of that changed too.
+    const twin = result.ok ? v2TwinOf(id) : null;
+    const follower = twin ? this.store.getWorkflow(twin) : null;
+    if (follower) {
+      const summary = this.store.summary(follower);
+      afterCommit(() => this.registry.upsertWorkflow(summary));
+    }
+    return result;
   }
 
   archive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {
@@ -4466,34 +4473,14 @@ export class WorkflowManager {
     return null;
   }
 
-  private completedPullRequestAction(submission: WorkflowSubmission) {
-    const action = submission.continuationNodeAttemptId
-      ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
-    if (action?.state !== "completed" || action.sessionAction?.completion.kind !== "pull_request"
-      || action.submissionId !== submission.parentSubmissionId) return null;
-    const completed = SessionActionCompletedOutputSchema.safeParse(action.output);
-    return completed.success && completed.data.continuationSubmissionId === submission.id
-      ? completed.data.expectation : null;
-  }
-
   private pendingPublicationKey(runId: string): string | null {
     const submission = this.store.latestSubmission(runId);
-    const publication = submission ? this.completedPullRequestAction(submission) : null;
+    const publication = submission ? this.pullRequestWriting.completedPullRequestAction(submission) : null;
     return publication?.kind === "pull_request" ? publication.pullRequestKey : null;
   }
 
-  /** Only a receipt for this delivery and PR proves a final action's original tree.
-   * Old gated receipts recorded a base alone, sometimes after an attributed repair. */
   private verifiedOpening(submission: WorkflowSubmission, prKey: string) {
-    const publication = this.completedPullRequestAction(submission);
-    if (publication?.kind !== "pull_request" || publication.pullRequestKey !== prKey
-      || !publication.expectedHeadOid || !publication.acceptedContentTreeOid
-      || !submission.continuationNodeAttemptId) return null;
-    const delivery = this.store.listDeliveriesForAttempt(submission.continuationNodeAttemptId)
-      .find(item => item.state === "delivered" && item.deliveredAt !== null);
-    if (!delivery) return null;
-    const receipt = this.pullRequestWriting.verifiedAdoption(submission.runId, delivery.id, prKey, true);
-    return receipt?.headSha === publication.expectedHeadOid ? publication : null;
+    return this.pullRequestWriting.verifiedPublication(submission, prKey)?.publication ?? null;
   }
 
   /** Recover a head to locate the completed action's own PR before gate verification. */
@@ -4544,7 +4531,7 @@ export class WorkflowManager {
       this.publishRun(run.id);
       return true;
     }
-    const publication = this.completedPullRequestAction(submission);
+    const publication = this.pullRequestWriting.completedPullRequestAction(submission);
     try {
       this.pullRequestWriting.reviewedPublicationCheckout(binding, submission);
       if (this.pullRequestWriting.reviewed(run, binding, submission).kind === "unchanged") {
@@ -5246,6 +5233,37 @@ export class WorkflowManager {
       this.scheduleGateEvaluation(runId, null, { recoveryRequestId: requestId });
     }
     return { ok: true, value: recovered.run, idempotent: recovered.idempotent };
+  }
+
+  // Only a dashboard confirmation can supply this one-evaluation exception.
+  // No change to the PR ledger, Shipping provenance or any other run.
+  async waiveInspector(runId: string, requestId: string, prKey: string, head: string): Promise<WorkflowRuntimeMutation<WorkflowRun>> {
+    return this.withGateLock<WorkflowRuntimeMutation<WorkflowRun>>(runId, async () => {
+      const run = this.store.getRun(runId);
+      const gate = run && this.gateState(run);
+      const refusal: WorkflowRuntimeRefusal = { ok: false, reason: "conflict",
+        message: "Cannot waive this review. Verify the open head, outstanding findings and other workflow requirements." };
+      if (!run || !gate) return refusal;
+      if (run.status === "completed" && gate.waivedHeadSha === head && gate.prKey === prKey) {
+        return { ok: true, value: run, idempotent: true };
+      }
+      const matches = (pr: InspectorPr | null) => pr?.lastFailKind === "too-large" && pr.lastAttemptSha === head
+        && pr.observedHeadSha === head && pr.observedState === "OPEN" && pr.state === "open";
+      const before = getInspectorPr(prKey);
+      if (run.status !== "blocked" || run.currentPhase !== "inspector_review_too_large"
+          || gate.waitReason !== "review_too_large" || gate.prKey !== prKey || gate.targetHeadSha !== head
+          || gate.observedHeadSha !== head || !matches(before) || !this.options.reobservePullRequest) return refusal;
+      const fresh = await this.options.reobservePullRequest(prKey).catch(() => null);
+      const ledger = loadInspectorInspection(prKey);
+      if (!fresh?.ok || fresh.state !== "OPEN" || fresh.reviewHold || !ledger || !matches(ledger)
+          || ledger.observedAt === null || ledger.baseRefName !== before?.baseRefName
+          || loadInspectorComments(prKey).some(row => row.status !== "resolved")) return refusal;
+      await this.evaluateInspectorGate(runId, { prKey, observedHeadSha: head, observedAt: ledger.observedAt,
+        observedState: "OPEN", ledger }, undefined, { prKey, head, requestId });
+      const updated = this.store.getRun(runId);
+      return updated?.status === "completed" && this.gateState(updated)?.waivedHeadSha === head
+        ? { ok: true, value: updated } : refusal;
+    });
   }
 
   recheckInspector(
@@ -7906,7 +7924,7 @@ export class WorkflowManager {
     publishedSubmission: WorkflowSubmission,
     prKey: string,
   ): string | null {
-    const expectation = this.completedPullRequestAction(publishedSubmission);
+    const expectation = this.pullRequestWriting.completedPullRequestAction(publishedSubmission);
     if (expectation?.kind !== "pull_request") return null;
     if (expectation.verifiedBaseSha && FULL_SHA.test(expectation.verifiedBaseSha)) {
       return expectation.verifiedBaseSha;
@@ -8185,6 +8203,7 @@ export class WorkflowManager {
     runId: string,
     observation: InspectionUpdated | null,
     recoveryCheck?: PendingInspectorRecoveryCheck,
+    waiver?: { prKey: string; head: string; requestId: string },
   ): Promise<void> {
     let run = this.store.getRun(runId);
     if (run?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return;
@@ -8303,7 +8322,7 @@ export class WorkflowManager {
     // recover that same adoption, even if the original session is gone.
     if (!state.prKey && (state.waitReason === "missing_pr" || state.waitReason === "unadopted_pr") && binding.state === "active") {
       const submission = this.store.latestSubmission(run.id);
-      const publication = submission ? this.completedPullRequestAction(submission) : null;
+      const publication = submission ? this.pullRequestWriting.completedPullRequestAction(submission) : null;
       const original = publication?.kind === "pull_request" ? getInspectorPr(publication.pullRequestKey) : null;
       if (submission && publication?.kind === "pull_request" && original?.repoRoot
         && (!candidate || candidate.key === original.key) && inspectorPrSeenOpen(original, null)) {
@@ -8549,6 +8568,11 @@ export class WorkflowManager {
     const baseAtReadback = ledger.baseRefName ?? null;
     const showReviewFailure = (gateRun: WorkflowRun, gate: WorkflowInspectorGateState, inspection: InspectorPr) => {
       if (!gate.targetHeadSha || inspection.lastAttemptSha !== gate.targetHeadSha || !inspection.lastError) return false;
+      if (inspection.lastFailKind === "too-large") {
+        this.transitionInspectorGate(gateRun, gate, { ...gate, waitReason: "review_too_large" },
+          "blocked", "inspector_review_too_large", null, null, now);
+        return true;
+      }
       const backedOff = inspection.nextAttemptAt !== null && inspection.nextAttemptAt > now;
       this.transitionInspectorGate(gateRun, gate,
         { ...gate, reviewPosture: inspection.reviewPosture, waitReason: backedOff ? "review_backoff" : "review_error" },
@@ -8846,7 +8870,7 @@ export class WorkflowManager {
     const shippingOnlyContinuation = submission.refinementReason === "session_action"
       && submission.continuationNodeId !== null
       && sessionActionContinuationReachesOnlyEnd(version.graph, submission.continuationNodeId);
-    const publication = shippingOnlyContinuation ? this.completedPullRequestAction(submission) : null;
+    const publication = shippingOnlyContinuation ? this.pullRequestWriting.completedPullRequestAction(submission) : null;
     // The verified commit can be absent from this checkout. Its exact GitHub tree still
     // has to match both the continuation and the parent review before the gate pins it.
     const remotePublication = verifiedPublication && verifiedPublication.headOid !== submissionHead
@@ -8969,7 +8993,12 @@ export class WorkflowManager {
               : "GitHub Inspector review of changes after verified publication",
             expectedState: state,
             state: nextState,
-            allowedStatuses: ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
+            // Accepted proof clears the old head's size block only. The store
+            // also matches expectedState before pinning the new review.
+            allowedStatuses: latestRun.status === "blocked" && latestRun.currentPhase === "inspector_review_too_large"
+              && state.waitReason === "review_too_large"
+              ? ["blocked"]
+              : ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
             expectedAdoptionSequence: latestRun.intentAdoption?.sequence ?? null,
             now,
           });
@@ -9194,7 +9223,7 @@ export class WorkflowManager {
     }
 
     if (state.postReviewRepair && !verifiedPostReviewRepair && state.prKey && state.prUrl && state.targetHeadSha
-      && !(submission.mode === "inspector_only" && ledger.headSha !== state.targetHeadSha)) {
+      && (waiver || !(submission.mode === "inspector_only" && ledger.headSha !== state.targetHeadSha))) {
       let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
       try {
         check = await this.verifyGatePostReviewRepair({
@@ -9267,8 +9296,10 @@ export class WorkflowManager {
       }
     }
 
-    if (showReviewFailure(run, state, ledger)) return;
-    if (ledger.headSha !== state.targetHeadSha
+    const waived = waiver && waiver.prKey === state.prKey && waiver.head === state.targetHeadSha
+      && ledger.lastAttemptSha === waiver.head && ledger.lastFailKind === "too-large";
+    if (!waived && showReviewFailure(run, state, ledger)) return;
+    if ((!waived && ledger.headSha !== state.targetHeadSha)
       || stackReviewPending(ledger, verifiedPostReviewRepair ?? verifiedPublication)
       || (verifiedPostReviewRepair && ledger.reviewedBaseRef && ledger.reviewedBaseRef !== verifiedPostReviewRepair.baseRefName)) {
       this.transitionInspectorGate(
@@ -9292,7 +9323,7 @@ export class WorkflowManager {
       await this.handleInspectorFindings(run, submission, binding, version, state, ledger.round, findings, now);
       return;
     }
-    if (ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== state.targetHeadSha) {
+    if (!waived && ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== state.targetHeadSha) {
       this.transitionInspectorGate(run, state,
         { ...state, reviewPosture: ledger.reviewPosture, waitReason: "clean_review_pending" },
         "waiting_for_inspector", "inspector_clean_review", null, null, now);
@@ -9311,7 +9342,7 @@ export class WorkflowManager {
         waitForReadback(run, state, threadProblem);
         return;
       }
-      if (ledger.reviewPosture === "live" && !verifiedPostReviewRepair.inspectorStatus.cleanReviewOnHead) {
+      if (!waived && ledger.reviewPosture === "live" && !verifiedPostReviewRepair.inspectorStatus.cleanReviewOnHead) {
         waitForReadback(run, state, "Fresh GitHub proof did not confirm an Inspector clean review on the repaired pull request head.");
         return;
       }
@@ -9366,11 +9397,15 @@ export class WorkflowManager {
       return;
     }
     if (workflowInspectorGateNeedsFreshReview(state)) return;
+    if (waived && (latestInspection.lastFailKind !== "too-large" || latestInspection.lastAttemptSha !== waiver.head
+        || latestInspection.observedHeadSha !== waiver.head || latestInspection.observedState !== "OPEN"
+        || loadInspectorComments(waiver.prKey).some(row => row.status !== "resolved"))) return;
     const cleanState: WorkflowInspectorGateState = {
       ...state,
       reviewPosture: ledger.reviewPosture,
       waitReason: null,
       findingFingerprints: [],
+      ...(waived ? { waivedHeadSha: waiver.head } : {}),
     };
     this.transitionInspectorGate(
       run,
@@ -9378,12 +9413,13 @@ export class WorkflowManager {
       cleanState,
       "completed",
       "complete",
-      "inspector_gate_clean",
+      waived ? "inspector_gate_waived" : "inspector_gate_clean",
       {
         prKey: state.prKey,
         targetHeadSha: state.targetHeadSha,
         reviewPosture: ledger.reviewPosture,
-        path: "github",
+        path: waived ? "operator" : "github",
+        ...(waived ? { requestId: waiver.requestId } : {}),
         ...(state.postReviewRepair ? { postReviewRepair: state.postReviewRepair } : {}),
       },
       now,
@@ -9920,7 +9956,7 @@ export class WorkflowManager {
         || !submission
         || gate?.waitReason !== "missing_pr"
       ) continue;
-      this.recoverMissingPr(run.id, submission.id, this.completedPullRequestAction(submission)?.kind === "pull_request", true);
+      this.recoverMissingPr(run.id, submission.id, this.pullRequestWriting.completedPullRequestAction(submission)?.kind === "pull_request", true);
     }
     // Only the newest snapshot of a live run. A superseded round or a finished run's round
     // keeps its waiting status as history, and delivering its packet now would be stale.

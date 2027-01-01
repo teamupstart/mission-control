@@ -445,7 +445,7 @@ test("callback: an unknown state, an error parameter, a missing code and an over
 
 test("callback: every other failure the service answers is the 400 page with its own fixed sentence, and shows no value", async () => {
   const seen = seenBy();
-  const codes = ["wrong_issuer", "cancelled", "flag_off", "client_rejected", "sign_in_again", "refused", "retry", "failed"] as const;
+  const codes = ["wrong_issuer", "cancelled", "not_kept", "flag_off", "client_rejected", "sign_in_again", "refused", "retry", "failed"] as const;
   const sentences = new Set<string>();
   for (const code of codes) {
     const calls: unknown[] = [];

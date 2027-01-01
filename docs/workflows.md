@@ -17,6 +17,8 @@ agent or directory alone never establishes ownership.
 
 `list_workflow_runs` accepts optional `status`, `workflowId`, `session`, `limit`
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
+It lists V1 and [V2](workflows-v2.md) runs together, newest first. `trigger_workflow_action` is for V1:
+for a V2 run it answers 409 with the code `not_for_v2` and names what to do instead.
 `get_workflow_run({runId})` returns the dashboard's run detail, including the binding,
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
 For [compact status and queue controls](#workflow-check-controls-preview), use
@@ -143,6 +145,13 @@ summary, then `describe` with `{"operation": name}` for that operation's input s
 and the result shape. The schema is rendered from the same Zod schema the daemon validates with,
 so it cannot drift from what is enforced.
 
+Every workflow the tool returns names its `engine`, `v1` or `v2`. `create_workflow` and a `validate`
+candidate take `engine`, and leaving it out means `v1`. `v2` needs the
+[Workflows V2](workflows-v2.md) preview. A workflow never changes engine, so `update_workflow`
+accepts `engine` only when it is the one the workflow has. V2 has no `completionPolicy`,
+`resumptionPolicy` or `evidenceReadinessPolicy`: they are left out of its results, and a write that
+sets one is refused.
+
 | Operation | Input | Result |
 | --- | --- | --- |
 | `describe` | `operation?` | The operation index, or one operation's schema, example and result |
@@ -151,7 +160,7 @@ so it cannot drift from what is enforced.
 | `get_version` | `workflowId`, `version`, `detail?` | The frozen version's stages and its Persona and Session Action snapshots, each marked outdated when its source has changed since |
 | `validate` | `workflowId` and `expectedDraftRevision`, or a `candidate` | `valid`, `errors`, `warnings`, `pipelineView {available, blockers}` and the stage list. Nothing is saved |
 | `list_personas`, `get_persona` | filters, or `personaId` and `includeGuidance?` | Identity, revision, routing, repository access and `inUse`; `get_persona` adds the residents and open tasks that use it, and the guidance on request |
-| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, and the instruction on request |
+| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, `workflowEngine` when only one engine can run it, and the instruction on request |
 | `list_commands` | none | Each Command slot: interpreter, whether this build offers it, the default command, override repository roots and limits |
 | `get_proposal` | `reviewId` | One of your own approval requests: `pending`, or its outcome once answered. Another session's request reads as `not_found` |
 
@@ -526,6 +535,7 @@ Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
 automatic resumption, subject to the existing trust and execution settings. See
 [Built-in repair settings](#built-in-repair-settings) for the default limits and overrides.
+[Workflows V2](workflows-v2.md#built-in-workflows) has the same six workflows.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -1229,6 +1239,19 @@ reads the requirements with the PR URL, puts the same review boundary in the PR 
 updates the latest commit after a push and verifies the note on GitHub. For example, “Changes after `abc123456789` through `def123456789`
 are unreviewed by Personas.” That distinction remains visible after Inspector clears the PR.
 
+The publishing session can refresh the note after the final Pull Request action finishes,
+including during Inspector review and after a restart. Call `get_pull_request_writing` with
+`operation: publish`, the issued `repoSlot` and the same open PR's `pullRequestUrl`. This works
+for both draft and ready PRs. Mission Control checks the latest run's saved opening commit
+and reads the current head from GitHub. It keeps the original review attached to the work
+the Personas saw. Reading the note does not reopen the action or authorize a new PR.
+
+If the read returns HTTP 409, check the reason in the tool response. A session or repository
+binding mismatch requires the original session and checkout for that review. Check the PR URL,
+source repository and target branch for a GitHub mismatch. Retry a temporary read failure
+once GitHub is available. A superseded review or a missing opening commit requires fresh
+review. Restarting the app cannot restore missing proof.
+
 | What follows Pull Request | How later pushes affect the run |
 |---|---|
 | End with no completion policy, as in Bug Fix Review | The run finishes on the verified publication. |
@@ -1311,6 +1334,10 @@ call through its atomic task-completion path. Assigned-agent completions remain 
 work resumes, and dependency edges still require their own bound episode's merge.
 
 ### Command nodes
+
+This section describes V1. In a [Workflows V2](workflows-v2.md#commands) workflow a Command uses the same
+settings, but runs in the session's own checkout, and a timeout or a crash goes back to the session
+instead of stopping the run.
 
 A **Command** represents a deterministic command gate instead of a model review. **A
 configured, authorized Command runs its argv, and a non-zero exit fails the submission** - the
@@ -2978,6 +3005,30 @@ Each waiting or blocked action also carries the sentence behind its chip, and it
 under **Session actions** - separate from the **Review worklist**, which is about what the run
 decided rather than what it did. The card names the snapshot the version froze, what the action
 required, and a bounded preview of the exact instruction that was sent.
+
+### How much is running
+
+With **Workflows in the top bar** (`top-bar-workflows`) on in **Settings > Feature flags**, the top
+bar shows **N in workflows** beside **working**. N is how many workflow runs have something running
+at this moment. A run counts once, however many reviewers it has. It counts while any of these runs:
+
+- a Persona, or Local Inspector;
+- a Command, CodeRabbit among them;
+- the copy or capture of the work, before the round's first reviewer.
+
+What waits for a free slot, or for a retry, is not running. The figure leaves it out, and its tooltip
+says how much of it there is, with how many reviewers and Commands are running. When nothing runs the
+figure is gone, also while something still waits.
+
+The session's own turn is never in this figure, and neither is a session action, which is that turn.
+A session that works while its own workflow runs adds one to **working**, and its run adds one here.
+
+Click the figure to open Runs on **Running**. A run that is still capturing its evidence has a state
+of its own, so it is under **All**. **Settings > Display > Top bar** hides the figure.
+
+Each engine works out what its runs have at work and sends it with the run's live summary
+(`WorkflowRunSummary.activity`). The dashboard only adds that up, so runs on both engines count the
+same way. Nothing about it is stored.
 
 ### The review worklist
 
@@ -4759,6 +4810,55 @@ where available. A reviewer who cannot verify a fix leaves the finding open.
 If a reviewer cites invalid proof to close a finding, Inspector retries just
 that reviewer once with fresh evidence. A second rejection keeps the merge
 on hold. Only Inspector can provide the required audit from its own review call.
+
+Inspector can ask a unit for one correction per frozen snapshot if the reply
+is invalid JSON, fails the unit schema, mismatches its assignment, cites
+unverified evidence or contradicts a finding by claiming it was resolved.
+A reviewer must make a repository query of its own. Citing only a read
+supplied by the daemon fails the evidence check and uses the same correction.
+The extra call spends the existing work and retry allowance.
+
+Blank or whitespace-only strings in place of findings, resolutions, questions
+or interactions still fail validation. They count as empty only when deciding
+whether a correction is safe. A clean replacement cannot erase a finding
+on a changed path or a question tied to an assigned item.
+Resubmit also preserves findings and assigned questions from a failed correction.
+Inspector stops for operator action if it cannot safely preserve a reported
+issue or obligation, or if the correction fails. The merge stays on hold.
+
+If the daemon restarts during a call, Inspector confirms that the old worker
+has stopped and checks the frozen review inputs and sealed receipts. It keeps
+the verified work, runs the interrupted unit again with a new call ID and
+continues with any remaining units. A reply without a sealed receipt still
+counts toward spend and cannot decide the review. The replacement uses the
+existing call and retry allowances and leaves the deadline in place.
+
+Inspector can automatically restart a unit once per snapshot. A second
+interruption or a failed safety check keeps the merge on hold. Runs names the
+failed check. For an unchanged review with a verified checkpoint, use
+**Resubmit** to continue. A restart never waives the required review.
+
+After a stop, **Resubmit** on the same snapshot can continue at the first
+unfinished unit. Inspector rechecks the earlier receipts and their original
+audits, including the instructions for any correction already spent. Resubmitting
+does not grant another automatic correction for that unit. A change to the head,
+publication tree, base, repository snapshot, review plan, prompt, supplied
+evidence, prior findings or reviewer settings requires a full review. Only a
+complete verified review can pass. Older checkpoints created before this
+capability remain local to the original attempt.
+
+For diagnosis, look for `event=inspector_unit` in `daemon.log`. The entry
+identifies the unit role, decision, reason and reused and retried counts.
+On a stop, `check` names the refusing gate. For example,
+`no_correction:unverified_obligations` means the worker detected a possible
+issue in a malformed reply. `no_correction:correction_limit` means the unit
+already spent its correction. `parsed=true` means the reply passed the unit
+schema. With `parsed=false`, finding, gap, resolution and interaction counts
+are unknown (`null`). Assignment failures also name the assignment check
+and give expected and received counts. A restart reports
+`workload_interrupted` or `unsealed_return`. Reused counts include reviewed
+units and syntheses, excluding inventory pages. The log omits prompt and reply text,
+repository paths and tool arguments.
 
 An ordinary review can finish in one call.
 Larger changes use serial calls and a final cross-file review. The Command timeout

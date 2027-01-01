@@ -6,7 +6,7 @@ import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
 import { RepoSetupRegistrationBlockSchema } from "./repo-setup.ts";
 import { ShapingShaperSummarySchema, ShapingSkillSummarySchema, TaskSkillPromptSchema } from "./shaping.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
-import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
+import { WORKFLOW_ENGINES, WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
 import type { PipelineStatusTone } from "./workflow-stage-status.ts";
 
@@ -115,6 +115,11 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
+  /**
+   * Whether the `one-press-shortcuts` preview is on as well as Headless mode: each screen then has one
+   * combination and the right pane is Sessions. Optional so an older daemon's answer still parses; absent means off.
+   */
+  onePressShortcuts: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
@@ -689,6 +694,8 @@ export const HomeDispatchInboxSchema = z.object({
    * pane treats that 404 as the shortcuts being off, clearing its keycaps, launch order and sheet.
    */
   keyboardShortcuts: z.boolean().optional(),
+  /** The registration answer's `onePressShortcuts`, sent with every inbox so the pane follows the flag at the next poll. */
+  onePressShortcuts: z.boolean().optional(),
   /** Foreman's presence, sent with the inbox the mod already polls. Optional so an older daemon's answer still parses. */
   foreman: HomeDispatchForemanSchema.optional(),
 });
@@ -1257,6 +1264,7 @@ const HomeDispatchIntentChangeSchema = z.looseObject({
  */
 export const HomeDispatchIntentRunSchema = z.object({
   runId: z.string(),
+  engine: z.enum(WORKFLOW_ENGINES).optional(),
   workflowName: z.string(),
   status: z.enum(WORKFLOW_RUN_STATUSES),
   repoRoot: z.string().nullable(),

@@ -194,7 +194,7 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
   plan: [PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL, "publish_plan"],
   pipeline: [],
   chat: [PLAN_SCHEDULING_TOOL, "dispatch_task"],
-  resident: ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes"],
+  resident: ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes", "request_session_control"],
 };
 
 /** The Mission MCP tools declared required by one task kind. */
@@ -463,7 +463,8 @@ export function kindMissionMcpRequirement(
  * operator input tool, so the Codex input-routing check (`OPERATOR_INPUT_TOOLS`) does not require it.
  *
  * With `workflows-v2` on, `submit_work` comes with them: any session can be bound to a V2 workflow
- * after it started, and it submits its work with that tool.
+ * after it started, and it submits its work with that tool. A task that names such a workflow gets
+ * it whatever the preview says (`sessionSubmitsWork`).
  */
 export function withOperatorInputTools(
   requirement: MissionMcpRequirement | null,
@@ -476,7 +477,7 @@ export function withOperatorInputTools(
   ])] };
 }
 
-/** `submit_work` for a running session of `agent` while `workflows-v2` is on, as its launch had it. */
+/** `submit_work` for a running session of `agent`, when `sessionSubmitsWork` says that its launch had it. */
 export function submitWorkTools(agent: AgentType, enabled: boolean): MissionMcpTool[] {
   return enabled && capabilitiesFor(agent).missionTools?.mechanism === "mcp-client" ? ["submit_work"] : [];
 }

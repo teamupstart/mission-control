@@ -4,7 +4,7 @@ import type { WorkflowSummary } from "@shared/workflow.ts";
 import type { WorkflowSettingsState } from "../useWorkflowSettings.ts";
 import type { SkillsState } from "../useSkills.ts";
 import {
-  BUILTIN_KIND_WORKFLOW_DEFAULTS,
+  BUILTIN_WORKFLOW_DEFAULTS,
   GRILL_FIRST_TASK_KINDS,
   HARNESS_LAUNCHED_TASK_KINDS,
   TASK_KIND_INFO,
@@ -17,6 +17,10 @@ import { Tooltip } from "./Tooltip.tsx";
 import { ConsoleCard } from "./settings-console.tsx";
 import { InfoTip } from "./InfoTip.tsx";
 import { GRILL_FIRST_TIP } from "../lib/grill-first.ts";
+import { WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { pickableWorkflows, workflowNeedsForeman, workflowOptionLabel } from "../workflows/pickable.ts";
 
 /** Select values for an After work row that follows its built-in, or is explicitly None. */
 const BUILTIN_OPTION = "__builtin";
@@ -50,9 +54,7 @@ export function TaskSettingsPanel({
 }): React.JSX.Element {
   const { config, update, error } = state;
   const [busy, setBusy] = useState(false);
-  const publishedWorkflows = workflows.filter(
-    (workflow) => workflow.archivedAt === null && workflow.currentVersionId !== null,
-  );
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
   const view = skills?.view ?? null;
   const grillFirstKinds = view?.grillFirstKinds ?? [];
   const grill = view?.skills.find((row) => row.id === GRILL_SKILL);
@@ -69,10 +71,10 @@ export function TaskSettingsPanel({
 
   function afterWork(kind: HarnessLaunchedTaskKind, label: string): React.JSX.Element {
     const chosen = config?.kindWorkflowDefaults[kind];
-    const builtinId = BUILTIN_KIND_WORKFLOW_DEFAULTS[kind];
-    const builtinName = builtinId
-      ? workflows.find((workflow) => workflow.id === builtinId)?.name ?? "unavailable Workflow"
-      : "None";
+    const publishedWorkflows = pickableWorkflows(workflows, { pick: "task", v2On: workflowsV2On, chosenId: chosen });
+    const builtinId = (config?.builtinDefaults ?? BUILTIN_WORKFLOW_DEFAULTS.v1).kinds[kind];
+    const builtin = workflows.find((workflow) => workflow.id === builtinId);
+    const builtinName = builtinId ? builtin ? workflowDisplayName(builtin) : "unavailable Workflow" : "None";
     const unavailable = typeof chosen === "string"
       && !publishedWorkflows.some((workflow) => workflow.id === chosen);
     return (
@@ -99,7 +101,7 @@ export function TaskSettingsPanel({
             <option value={NONE_OPTION}>None</option>
             {publishedWorkflows.map((workflow) => (
               <option key={workflow.id} value={workflow.id}>
-                {workflow.name} · v{workflow.publishedVersion}
+                {workflowOptionLabel(workflow)}
               </option>
             ))}
             {unavailable && <option value={chosen}>Unavailable Workflow</option>}
@@ -155,7 +157,7 @@ export function TaskSettingsPanel({
       )}
       {config
         && HARNESS_LAUNCHED_TASK_KINDS.some(
-          (kind) => taskDefaultWorkflowId(kind, config.kindWorkflowDefaults) !== null,
+          (kind) => workflowNeedsForeman(workflows, taskDefaultWorkflowId(kind, config.kindWorkflowDefaults, config.builtinDefaults)),
         )
         && !foremanEnabled && (
         <p className="settings-warn wf-default-warning">
@@ -163,7 +165,7 @@ export function TaskSettingsPanel({
           in the dispatch form.
         </p>
       )}
-      {publishedWorkflows.length === 0 && (
+      {pickableWorkflows(workflows, { pick: "task", v2On: workflowsV2On }).length === 0 && (
         <p className="settings-hint wf-settings-empty">
           Publish a Workflow before choosing an After work default.
         </p>

@@ -1,4 +1,5 @@
 import { taskRepoRefs } from "@shared/task-repos.ts";
+import { hibernatedTaskOwningAny, hibernatedWorktreeRefusal, taskOwnedCheckoutPaths } from "../hibernation/worktree-guard.ts";
 import type { Task } from "@shared/types.ts";
 import { parseLeftoverCheckoutId } from "@shared/worktrees.ts";
 import {
@@ -128,6 +129,14 @@ export class WorktreeInboxCleanup {
   private async cleanTaskCheckout(taskId: string): Promise<ItemOutcome> {
     const task = this.deps.getTask(taskId);
     if (!task) return { ok: false, code: "not-found", error: "task no longer exists" };
+    const hibernated = hibernatedTaskOwningAny({ taskId: task.id, paths: taskOwnedCheckoutPaths(task) });
+    if (hibernated) {
+      return {
+        ok: false,
+        code: "active-task",
+        error: hibernatedWorktreeRefusal(hibernated),
+      };
+    }
     if (!isInboxCleanableTaskStatus(task.status)) {
       return {
         ok: false,

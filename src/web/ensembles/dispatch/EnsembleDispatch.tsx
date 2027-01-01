@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { AGENT_TYPES, type AgentType, type ThinkingLevel } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor, carriesMissionMcp, harnessAvailable } from "@shared/harness-capabilities.ts";
-import { ENSEMBLE_LIVE_REVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ENSEMBLE_LIVE_REVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, WORKFLOWS_V2_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
+import { workflowDisplayName } from "@shared/workflow-v2/label.ts";
+import { pickableWorkflows } from "../../workflows/pickable.ts";
 import { withAttachments } from "@shared/attachments.ts";
 import type { EnsembleLaunchEstimate } from "@shared/ensemble.ts";
 import type {
   PersonaView,
+  WorkflowEngine,
   WorkflowSummary,
   WorkflowVersionMetadata,
 } from "@shared/workflow.ts";
@@ -15,6 +18,7 @@ import {
   externalWorkflowModeIssue,
   personaChoiceLabel,
   personaChoicesForDisplay,
+  workflowEngineOf,
 } from "@shared/workflow.ts";
 import {
   ENSEMBLE_STRATEGY_INFO,
@@ -303,7 +307,10 @@ export function EnsembleDispatch({
   // Which published workflow versions we have checked for handoff compatibility, keyed by
   // (workflowId, version). Loaded lazily for the SELECTED choice only - the backend re-confirms
   // at Review either way, so this is advisory speed, not authority.
-  const published = workflowSummaries.filter((w) => w.publishedVersion !== null && w.archivedAt === null);
+  const workflowsV2On = useFeatureFlag(WORKFLOWS_V2_FLAG_ID);
+  const published = pickableWorkflows(workflowSummaries, {
+    pick: "ensemble", v2On: workflowsV2On, chosenId: ensemble.workflow?.workflowId,
+  });
   const selectedKey = ensemble.workflow
     ? workflowVersionCompatibilityKey(ensemble.workflow.workflowId, ensemble.workflow.workflowVersion)
     : null;
@@ -311,22 +318,26 @@ export function EnsembleDispatch({
     key: workflowVersionCompatibilityKey(workflow.id, workflow.publishedVersion!),
     workflowId: workflow.id,
     workflowVersion: workflow.publishedVersion!,
-    name: workflow.name,
+    name: workflowDisplayName(workflow),
+    engine: workflowEngineOf(workflow),
   }));
   if (ensemble.workflow && selectedKey && !choices.some((choice) => choice.key === selectedKey)) {
+    const pinned = workflowSummaries.find((workflow) => workflow.id === ensemble.workflow?.workflowId);
     choices.unshift({
       key: selectedKey,
       workflowId: ensemble.workflow.workflowId,
       workflowVersion: ensemble.workflow.workflowVersion,
-      name: workflowSummaries.find((workflow) => workflow.id === ensemble.workflow?.workflowId)?.name
-        ?? ensemble.workflow.workflowId,
+      name: pinned ? workflowDisplayName(pinned) : ensemble.workflow.workflowId,
+      engine: workflowEngineOf(pinned),
     });
   }
   const liveReview = useFeatureFlag(ENSEMBLE_LIVE_REVIEW_FLAG_ID);
   // Cache the pinned metadata, never the verdict of a switch that can change in another window.
   const [versionsByKey, setVersionsByKey] = useState<Record<string, WorkflowVersionMetadata | WorkflowCompatibility>>({});
   const compatibility = Object.fromEntries(Object.entries(versionsByKey).map(([key, value]) => [
-    key, "bindingDefaults" in value ? compatibilityForWorkflowVersion(value, liveReview) : value,
+    key, "bindingDefaults" in value
+      ? compatibilityForWorkflowVersion(value, liveReview, choices.find((choice) => choice.key === key)?.engine)
+      : value,
   ]));
   const [loadingCompatibilityKey, setLoadingCompatibilityKey] = useState<string | null>(null);
   const selectedCompatibility = selectedKey ? compatibility[selectedKey] : undefined;
@@ -1135,6 +1146,7 @@ type WorkflowChoice = {
   workflowId: string;
   workflowVersion: number;
   name: string;
+  engine: WorkflowEngine;
 };
 
 export function workflowVersionCompatibilityKey(
@@ -1147,8 +1159,10 @@ export function workflowVersionCompatibilityKey(
 export function compatibilityForWorkflowVersion(
   version: WorkflowVersionMetadata,
   liveReview = false,
+  engine: WorkflowEngine = "v1",
 ): WorkflowCompatibility {
-  const reason = externalWorkflowModeIssue(version.bindingDefaults, liveReview);
+  // V2 reviews a winner in every mode. Whether this repository allows Live is the daemon's to say.
+  const reason = engine === "v2" ? null : externalWorkflowModeIssue(version.bindingDefaults, liveReview);
   return { supported: reason === null, reason };
 }
 

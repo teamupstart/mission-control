@@ -4,6 +4,7 @@ import {
   HIBERNATE_OPEN_RUN_REFUSAL,
   hibernateRefusal,
   hibernationPermissionMode,
+  type CloseHibernatedTask,
   type TaskHibernation,
   type TaskHibernationLaunch,
 } from "@shared/hibernation.ts";
@@ -11,7 +12,6 @@ import { terminalResourceIds } from "@shared/pane.ts";
 import type { PauseState } from "@shared/pause.ts";
 import type { Session, Task } from "@shared/types.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
-import { v2DoorClosed } from "@shared/workflow-v2/doors.ts";
 import { kill } from "../actions.ts";
 import { sessionLabel, spawnManagedResume } from "../dispatcher.ts";
 import { listProcesses } from "../discovery/processes.ts";
@@ -22,12 +22,14 @@ import type { PauseRelease } from "../pause/release.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import { resumeContext } from "../resume-context.ts";
 import { requestSessionStop } from "../sdk/control.ts";
+import type { TaskManager } from "../tasks.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
 import { homeRecord, killHome, type SpawnedHome } from "../terminal/home.ts";
 import { belongsToLaunch } from "../terminal/launch-process.ts";
 import { readResumeLease, resumeLeaseStatus } from "../terminal/resume-lease.ts";
 import type { WorkflowEngineRouter } from "../workflow-engines/index.ts";
 import { checkoutIdentity, checkoutMismatch } from "./checkout.ts";
+import { checkoutResetInProgress, taskOwnedCheckoutPaths } from "./worktree-guard.ts";
 
 export type HibernationResult =
   | { ok: true; task: Task }
@@ -114,7 +116,7 @@ export interface TerminalHibernationDeps {
  *    nothing about the worktree is touched.
  */
 export class HibernationManager {
-  /** Task ids with a hibernate or resume in flight: one at a time per task. */
+  /** Task ids with a hibernate, resume or close in flight: one at a time per task. */
   private readonly busy = new Set<string>();
   private readonly terminal: TerminalHibernationDeps;
   private readonly workflowRouter: Pick<WorkflowEngineRouter, "resumeNeedsEvidence" | "move" | "runs"> | null;
@@ -128,6 +130,8 @@ export class HibernationManager {
       pause?: PauseRelease & { state(): Pick<PauseState, "priority"> };
       /** Whether a task is an ensemble member, for the tools its resumed terminal agent needs. */
       ensembleMember?: (taskId: string) => boolean;
+      /** Whether a destructive worktree cleanup currently holds a reservation on this task. */
+      cleanupReserved?: (taskId: string) => boolean;
       terminal?: Partial<TerminalHibernationDeps>;
       /** How long an Agent SDK Resume waits for the woken driver to report its conversation. */
       confirmMs?: number;
@@ -203,16 +207,21 @@ export class HibernationManager {
     if (this.options.pause?.state().priority?.sessionId === session.id) {
       return { ok: false, status: 409, error: "It is the priority session. End priority before hibernating it." };
     }
+    if (this.registry.sessionResetInProgress(session.id)) {
+      return { ok: false, status: 409, error: "It is being reset right now." };
+    }
     const task = session.task ? this.registry.getTask(session.task.id) : undefined;
     if (!task || task.sessionId !== session.id || task.status !== "running") {
       return { ok: false, status: 409, error: "Its task is not running." };
     }
+    if (this.options.cleanupReserved?.(task.id)) {
+      return { ok: false, status: 409, error: "Its worktree is being cleaned up right now." };
+    }
+    if (checkoutResetInProgress([session.cwd, session.gitRoot, session.workspaceRoot, ...taskOwnedCheckoutPaths(task)])) {
+      return { ok: false, status: 409, error: "It is being reset right now." };
+    }
     if (this.openWorkflowRun(session)) {
       return { ok: false, status: 409, error: HIBERNATE_OPEN_RUN_REFUSAL };
-    }
-    const asleep = v2DoorClosed("sleep");
-    if (asleep && this.workflowRouter?.move.pinned(noteKeyFor(session)).some((binding) => binding.engine === "v2")) {
-      return { ok: false, status: 409, error: asleep };
     }
     if (session.runtime === "sdk" && !this.supervisor?.handleFor(session.id)) {
       return { ok: false, status: 409, error: "Its agent is not running in this Mission Control." };
@@ -289,6 +298,34 @@ export class HibernationManager {
       return { ok: true, task: this.registry.getTask(task.id) ?? task };
     } finally {
       this.busy.delete(task.id);
+    }
+  }
+
+  /** Close the exact hibernation the operator saw, even if its checkout is inaccessible. */
+  async close(taskId: string, input: CloseHibernatedTask, tasks: TaskManager): Promise<HibernationResult> {
+    const task = this.registry.getTask(taskId);
+    if (!task) return { ok: false, status: 404, error: "no such task" };
+    const record = task.hibernation;
+    if (task.status !== "hibernated" || (record?.hibernatedAt ?? null) !== input.hibernatedAt) {
+      return { ok: false, status: 409, error: "This task is no longer in the same hibernation." };
+    }
+    if (this.busy.has(taskId)) {
+      return { ok: false, status: 409, error: "Wait for the current operation to finish." };
+    }
+    const session = record && this.registry.getSession(record.sessionId);
+    const launch = record?.failure?.launch;
+    if ((session && session.state !== "exited") ||
+        (record?.runtime === "sdk" && this.supervisor?.handleFor(record.sessionId)) ||
+        (launch && this.terminal.launchLive(launch))) {
+      return { ok: false, status: 409, error: "Its agent may still be running. Stop it before closing this task." };
+    }
+    this.busy.add(taskId);
+    try {
+      const closed = await tasks.closeHibernated(task, input);
+      return closed ? { ok: true, task: closed }
+        : { ok: false, status: 409, error: "The task changed or is busy. Check its status and try again." };
+    } finally {
+      this.busy.delete(taskId);
     }
   }
 

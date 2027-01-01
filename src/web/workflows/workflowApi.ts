@@ -36,3 +36,7 @@ export async function workflowRequest<T>(path: string, init?: RequestInit): Prom
   }
   return body as T;
 }
+
+/** What went wrong in words, for a screen. */
+export const messageOf = (caught: unknown, otherwise: string): string =>
+  caught instanceof Error && caught.message ? caught.message : otherwise;

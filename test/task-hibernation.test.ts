@@ -1812,6 +1812,10 @@ test("Resume refuses while the hibernated session's own agent is still running, 
   assert.equal(f.registry.getTask("term")?.status, "hibernated");
   assert.match(f.registry.getTask("term")?.hibernation?.failure?.reason ?? "", /had not exited/);
 
+  const close = await f.hibernation.close("term", {
+    status: "cancelled", hibernatedAt: f.registry.getTask("term")!.hibernation!.hibernatedAt,
+  }, f.tasks);
+  assert.match(close.ok ? "" : close.error, /still be running/);
   const refused = await f.hibernation.resume("term");
   assert.match(refused.ok ? "" : refused.error,
     /its original agent in "work" is still running: it has not exited since it was hibernated\. Stop that session, or wait for it to exit, then Retry/);
@@ -2096,4 +2100,77 @@ test("Resume opens a checkout saved before the disk was renumbered, and nothing 
   const resumed = await f.hibernation.resume("renumbered");
   assert.equal(resumed.ok, true, resumed.ok ? "" : resumed.error);
   assert.equal(launches.calls.length, 1);
+});
+
+test("closing a failed SDK hibernation is operator-only, durable and protected from automatic cleanup", async (t) => {
+  const { Hono } = await import("hono");
+  const { registerHibernationRoutes } = await import("../src/server/hibernation/routes.ts");
+  const { isRetentionCandidate, isRetentionRetryable } = await import("../src/server/task-resource-generation.ts");
+  const f = fleet();
+  t.after(() => f.tasks.stopMissionSessionClosures());
+  const id = "close-sdk";
+  const cwd = checkout(id);
+  const sessionId = await hibernated(f, t, id, cwd);
+  replaceCheckout(cwd);
+  assert.equal((await f.hibernation.resume(id)).ok, false);
+  const record = db.getTask(id)!.hibernation!;
+  const app = new Hono();
+  registerHibernationRoutes(app, f.hibernation, f.tasks);
+  const post = (body: object, headers = {}) => app.request(`/api/tasks/${id}/close-hibernated`, {
+    method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers },
+  });
+  const input = { status: "done", hibernatedAt: record.hibernatedAt };
+  assert.equal((await post(input, { "x-harness-token": "agent" })).status, 403);
+  assert.equal((await post(input, { "x-mission-operation-actor": "foreman" })).status, 403);
+  assert.equal((await post(input, { origin: "https://evil.example" })).status, 403);
+  assert.equal((await post({ ...input, status: "running" })).status, 400);
+  assert.equal((await post({ ...input, hibernatedAt: 1 })).status, 409);
+  assert.equal((await f.tasks.cancel(id)).ok, false, "ordinary cancel must not tear down a hibernated task");
+  await assert.rejects(f.tasks.complete(id, "other"), /hibernated card/);
+  assert.equal(db.getTask(id)?.status, "hibernated");
+  assert.equal((await post(input)).status, 200);
+  const saved = db.getTask(id)!;
+  assert.equal(saved.status, "done");
+  assert.equal(saved.sessionId, null);
+  assert.equal(saved.hibernation, null);
+  assert.deepEqual(saved.closedHibernation?.record, record);
+  assert.equal(saved.worktreePath, cwd);
+  assert.equal(getSdkSession(sessionId)?.status, "exited");
+  assert.equal(getSdkSession(sessionId)?.agentSessionId, record.agentSessionId);
+  assert.equal(db.taskOwesWorktreeReturn(saved), false);
+  assert.equal(isRetentionCandidate(saved), false);
+  assert.equal(isRetentionRetryable(saved), false);
+  assert.equal((await post(input)).status, 409);
+  assert.equal((await f.hibernation.resume(id)).ok, false);
+});
+
+test("cancel a terminal hibernation before Resume without launching or tearing down its checkout", async (t) => {
+  const f = terminalFleet(checkout("close-terminal"));
+  t.after(() => f.tasks.stopMissionSessionClosures());
+  assert.equal((await f.hibernation.hibernate(f.old)).ok, true);
+  const task = f.registry.getTask("term")!;
+  const result = await f.hibernation.close(task.id, {
+    status: "cancelled", hibernatedAt: task.hibernation!.hibernatedAt,
+  }, f.tasks);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const saved = db.getTask(task.id)!;
+  assert.equal(saved.status, "cancelled");
+  assert.deepEqual(saved.closedHibernation?.record, task.hibernation);
+  assert.equal(saved.worktreePath, task.worktreePath);
+  assert.deepEqual(f.spawned, []);
+  assert.deepEqual(f.closed, []);
+});
+
+test("closing a hibernation and resuming it cannot both win", async (t) => {
+  const f = terminalFleet(checkout("close-race"));
+  t.after(() => f.tasks.stopMissionSessionClosures());
+  assert.equal((await f.hibernation.hibernate(f.old)).ok, true);
+  const hibernatedAt = f.registry.getTask("term")!.hibernation!.hibernatedAt;
+  const resuming = f.hibernation.resume("term");
+  const input = { status: "done" as const, hibernatedAt };
+  assert.equal((await f.hibernation.close("term", input, f.tasks)).ok, false);
+  assert.equal((await resuming).ok, true);
+  assert.equal((await f.hibernation.close("term", input, f.tasks)).ok, false);
+  assert.equal(db.getTask("term")?.status, "running");
+  assert.equal(db.getTask("term")?.sessionId, f.fresh);
 });

@@ -345,7 +345,8 @@ One dispatch then produces **one** session, not one per repo:
 - The task's intent is **prefixed with a manifest**: where each repo's worktree is, which
   one is primary, the branch each is on, and two standing instructions - read each repo's
   own `AGENTS.md`/`CLAUDE.md` before touching it (only the primary's loads automatically),
-  and open one pull request per repository actually changed.
+  and open one pull request per repository actually changed. With a Workflows V2
+  workflow the second one says the pull requests wait until the workflow asks for them.
 
 Provisioning is all-or-nothing. If any repo's worktree cannot be created, the ones already
 taken are handed back - pooled trees returned to their pools, plain worktrees removed - and
@@ -399,7 +400,8 @@ than skipped, because shipping unreviewed work is the worse mistake.
 
 The card and the console header then show **one workflow chip per review**, each naming its
 repository, so two reviews of one session are never mistaken for one. A single-repo task's
-chip is unchanged and carries no repository name.
+chip is unchanged and carries no repository name. A [Workflows V2](workflows-v2.md) run is one run
+for all of the task's repositories instead, with one pull request in each it changed.
 
 The one thing the reviews share is the agent's turn. They deliver into one pane, so at most
 one of them types into the session at a time and the others queue explicitly until the turn
@@ -426,7 +428,9 @@ when it launches.
 **After work** can arm any active published Workflow for the task. You can make that
 selection and add the task to the backlog while Foreman is off. When the task is dispatched,
 Foreman must be enabled and the selected harness must support its completion boundary; the
-Workflow is then bound to the session and starts when Foreman reports **Complete**.
+Workflow is then bound to the session and starts when Foreman reports **Complete**. A
+[Workflows V2](workflows-v2.md#a-task-with-a-v2-workflow) workflow doesn't need Foreman: the session
+hands in its own work, and Mission Control does it when the session forgets.
 
 **Settings → Tasks** has an **After work** card with one row per task kind Mission Control
 launches: ship, bugfix, document, plan, scout and chat. Each row picks that kind's Workflow.
@@ -435,7 +439,7 @@ answers:
 
 | Row | What a new task of that kind arms |
 | --- | --- |
-| **Built-in default (…)** | The kind's built-in, named in the label: **No-Mistakes Review** for ship, **Bug Fix Review** for bugfix, **Documentation Review** for document, **Plan Validation** for plan, and **None** for scout and chat. A plan pinned to local storage always arms **Local Plan Validation**. Nothing is stored, so a later build that changes a built-in reaches the row. |
+| **Built-in default (…)** | The kind's built-in, named in the label: **No-Mistakes Review** for ship, **Bug Fix Review** for bugfix, **Documentation Review** for document, **Plan Validation** for plan, and **None** for scout and chat. A plan pinned to local storage always arms **Local Plan Validation**. Nothing is stored, so a later build that changes a built-in reaches the row. These are V1's, or V2's once you [made V2 the default](workflows-v2.md#make-v2-the-default). |
 | A published Workflow | That Workflow, for example your own copy of a built-in. Any active published Workflow may be chosen for any kind. |
 | **None** | Nothing runs after the work. |
 
@@ -1064,7 +1068,9 @@ remote-tracking ref update. Timeouts, signals, and ordinary remote refusals stop
 
 A task whose agent you [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) leaves the
 board and waits in a **Hibernated** section above the queued cards, in the Board's Backlog column
-and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not queued work:
+and in the Line's **Backlog** drawer. Each row offers **Resume** (or **Retry**), **Mark done**
+and **Cancel task**. Closing without resuming keeps the conversation record and leaves checkout
+cleanup to you. These rows are not queued work:
 they are never ordered, selected, or taken by the backlog autopilot. The column's count includes
 them, and both the fleet filter and the backlog's own search narrow them like any card.
 

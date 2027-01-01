@@ -1,9 +1,12 @@
 /** Audited operations owned by earlier phases or explicitly excluded from action counts. */
 export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/submit-work", "Flagged (workflows-v2) submission of a session's work to its V2 workflow (submit_work). The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows/import/preview", "Flagged (workflows-v2) look at what is in a workflow file. It saves nothing."],
+  ["POST", "/api/workflows/import", "Flagged (workflows-v2) operator import of a workflow file. The new version records that it came from the Library. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/bindings/:id/start", "Flagged (workflows-v2) operator start of a V2 review, or Review again. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/runs/:id/submit", "Flagged (workflows-v2) operator Submit now on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/runs/:id/stop", "Flagged (workflows-v2) operator stop of a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
+  ["POST", "/api/workflows-v2/runs/:id/skip-step", "Flagged (workflows-v2) operator skip of a V2 run's step. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/runs/:id/rounds", "Flagged (workflows-v2) operator grant of more repair rounds on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/runs/:id/members", "Flagged (workflows-v2) operator switch of one judge on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
   ["POST", "/api/workflows-v2/runs/:id/feedback", "Flagged (workflows-v2) operator feedback for one judge on a V2 run. The run's own events record it. Excluded from action counts until the flag is retired."],
@@ -24,6 +27,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/plans/publish", "Idempotent local artifact receipt recorded by the plan ledger; task completion remains observed by the task lifecycle owner, not counted again per plan."],
   ["POST", "/api/sessions/:id/workflow-review", "Phase 4 owns workflow run/submission facts through the WorkflowStore mutation observer."],
   ["POST", "/api/workflow-runs/:id/record-decision", "Private operator decision recorded in the run audit log, excluded from action telemetry."],
+  ["POST", "/api/workflow-runs/:id/waive-inspector", "The run audit event inspector_gate_waived records the operator decision. Keep the PR and commit out of action telemetry."],
   ["POST", "/api/workflows/trust", "An operator's `mctl trust` grant or revoke of a repository for Workflows; a settings change, not a primary action, and the repository path stays out of telemetry."],
   ["POST", "/api/open-ack", "A dashboard window acknowledging an `mctl open` link by its one-time nonce; a handshake that settles the waiting CLI, not a feature action."],
   ["POST", "/api/sessions/:id/html-block-anchor", "Read-only renderer handshake; Files entry/preview owns intentional use."],

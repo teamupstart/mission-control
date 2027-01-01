@@ -139,6 +139,7 @@ import {
   workflowRuntimeFailure,
 } from "./workflows/routes.ts";
 import {
+  registerWorkflowEngineRoutes,
   WorkflowEngineRouter,
   wrapWorkflowManager,
 } from "./workflow-engines/index.ts";
@@ -716,6 +717,7 @@ import {
 } from "@shared/repo-index.ts";
 import { defaultSetupDeps, setupChecksView } from "./setup/index.ts";
 import { registerHeadlessSetupRoutes } from "./headless-setup.ts";
+import { registerHeadlessKeybindingRoutes } from "./headless-keybindings.ts";
 import { registerBackgroundServiceRoutes } from "./background-service-routes.ts";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
 import type { SetupDeps } from "./setup/types.ts";
@@ -905,6 +907,7 @@ import type { SessionActionManager, SessionActionMutation } from "./workflows/se
 import { sessionActionCapabilities } from "./workflows/session-action-adapters.ts";
 import type { WorkflowManager } from "./workflows/manager.ts";
 import type { WorkflowsV2 } from "./workflows-v2/port.ts";
+import { registerWorkflowShareRoutes } from "./workflows-v2/share-routes.ts";
 import { registerWorkflowV2Routes } from "./workflows-v2/routes.ts";
 import { IntentProposalOpenError } from "./workflow-engines/index.ts";
 import {
@@ -925,12 +928,15 @@ import type {
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import type { WorkflowCommandMutation } from "./workflows/commands.ts";
 import {
+  builtinWorkflowDefaults,
   getWorkflowPolicy,
   getWorkflowRetentionForSweep,
   legacyWorkflowRetention,
+  offeredWorkflows,
   workflowHistoryMode,
   patchWorkflowPolicy,
   setWorkflowPolicy,
+  v2DefaultRefusal,
 } from "./workflows/config.ts";
 import type { ScheduleService } from "./schedules/manager.ts";
 import type { ResidentManager } from "./residents/manager.ts";
@@ -2226,6 +2232,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
   registerHeadlessSetupRoutes(app);
+  registerHeadlessKeybindingRoutes(app);
   registerBackgroundServiceRoutes(app);
 
   app.use("/api/*", primaryActionTelemetry());
@@ -2918,8 +2925,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     workflows: resolvedWorkflowRouter ?? undefined,
     pause: pauses,
     ensembleMember: (taskId) => Boolean(ensembles?.store.memberForTask(taskId)),
+    cleanupReserved: (taskId) => Boolean(tasks?.taskCleanupIsReserved(taskId)),
   });
-  registerHibernationRoutes(app, hibernation);
+  registerHibernationRoutes(app, hibernation, tasks);
 
   // --- Keep Awake: the idle-sleep inhibitor ---
   //
@@ -2982,11 +2990,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const workflowRouter = (): WorkflowEngineRouter | null => resolvedWorkflowRouter;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews,
-    (runId) => workflowsV2?.readForSession(runId) ?? null);
+    () => workflowsV2 ?? null, (sessionId) => residents ? residents.sessionControlMenuScope(sessionId) : "control");
   registerWorkflowV2Routes(app, {
     registry, v2: () => workflowsV2 ?? null, router: workflowRouter,
     authed: (c) => checkToken(c.req.header("x-harness-token")),
   });
+  registerWorkflowShareRoutes(app, () => workflows && personas && sessionActions ? { workflows, personas, sessionActions } : null);
   registerWorkflowLibraryMcpRoute(app, {
     registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
     proposals: () => authoringProposals,
@@ -3384,6 +3393,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   const legacyWorkflowConfig = (): WorkflowConfig => ({
     ...getWorkflowPolicy(),
+    builtinDefaults: builtinWorkflowDefaults(),
     retentionMode: workflowHistoryMode(),
     ...(getWorkflowRetentionForSweep() === null && { retentionNeedsRepair: true }),
     checkCommands: legacyCheckCommands(workflowCommandManager()?.list() ?? []),
@@ -3421,7 +3431,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   ) => {
     refuseNewBroadAllowlistEntry(getWorkflowPolicy().repoAllowlist, patch.repoAllowlist);
     if (retentionNeedsConfirmation(patch.retention, confirmation)) throw new InvalidSettingValue(retentionConfirmationError);
-    const error = patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults);
+    const error = v2DefaultRefusal(patch.useV2ByDefault)
+      ?? (patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults));
     if (error) throw new InvalidSettingValue(error);
     return patchWorkflowPolicy(patch);
   };
@@ -3470,7 +3481,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     if (retentionNeedsConfirmation(retention)) return c.json({ error: retentionConfirmationError }, 409);
-    const error = workflowDefaultError(parsed.data.kindWorkflowDefaults);
+    const error = v2DefaultRefusal(parsed.data.useV2ByDefault) ?? workflowDefaultError(parsed.data.kindWorkflowDefaults);
     if (error) return c.json({ error }, 409);
     // ONE transaction over both halves, because the old route's contract is that its body is
     // one object. `checkCommands` belongs to the Command catalog now and everything else to
@@ -3605,8 +3616,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // V1-only workflow definition, evidence, submit, reattach, and run routes.
+  registerWorkflowEngineRoutes(app, workflowManager);
   registerV1WorkflowRoutes(app, {
     workflowManager,
+    workflowRouter,
     queues,
     authorizeSessionControl,
     authorizeWorkflowDecision,
@@ -7630,7 +7643,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ error: "no such session" }, 404);
     const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
     if (unsupported) return c.json({ error: unsupported }, 400);
-    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
     observeSessionOperation({
       session,
       operation: "interrupt",
@@ -10484,7 +10497,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (command === "stop") {
         const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
         if (unsupported) return { outcome: "failed", detail: unsupported };
-        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses, registry);
         return result.ok ? "sent" : { outcome: "failed", detail: result.error || "Interrupt refused." };
       }
       if (!pendingTurns) return { outcome: "failed", detail: "Pending turns are unavailable." };
@@ -10657,7 +10670,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const manager = workflowManager();
       const router = workflowRouter();
       return manager
-        ? { list: () => manager.list(), facts: router ? (id) => router.facts(id) : undefined }
+        ? { list: () => offeredWorkflows(manager.list()), facts: router ? (id) => router.facts(id) : undefined }
         : null;
     },
     applyWorkflowPreferences,

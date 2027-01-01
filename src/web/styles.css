@@ -8726,6 +8726,12 @@ a.btn {
   gap: 6px;
   margin-left: auto;
 }
+/* Why a workflow card's session button says Resume, or cannot be pressed. */
+.run-session-note {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .inbox-head-facts {
   display: flex;
   flex-wrap: wrap;

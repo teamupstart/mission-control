@@ -66,6 +66,8 @@ import {
 } from "../lib/inbox-split.ts";
 import { WorkflowRunCard } from "./WorkflowRunCard.tsx";
 import { StuckCard } from "./StuckCard.tsx";
+import { RunSessionButton, RunSessionRefusal, useRunSessionResume, type RunSessionResume } from "./RunSessionButton.tsx";
+import type { RunSession } from "../lib/run-session.ts";
 import { SYSTEM_ALERT_GLYPH, SystemAlertCard, type SystemAlertControls } from "./SystemAlertCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
 import { WorkflowNeedIcon } from "./WorkflowNeed.tsx";
@@ -200,6 +202,7 @@ export function AttentionInbox({
   onDismiss,
   onOpenEnsemble,
   onOpenSession,
+  runSessionFor,
   onOpenWorktreeSettings,
   onOpenPipelineCommission = () => undefined,
   onShowLaunchFailure,
@@ -255,6 +258,8 @@ export function AttentionInbox({
   onOpenEnsemble: (runId: string) => void;
   /** Open the session in its usual dashboard surface. */
   onOpenSession: (sessionId: string) => void;
+  /** Where a workflow card's run is now, which can differ from the session that asked. */
+  runSessionFor?: (review: ReviewItem) => RunSession;
   /** Open Settings > Worktrees from a worktree cleanup card. */
   onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
@@ -393,6 +398,10 @@ export function AttentionInbox({
     onClose();
     go();
   };
+  const openSession = (sessionId: string) => leave(() => onOpenSession(sessionId))();
+  // Held here rather than in the card, so a redrawn card keeps its Resuming state and a closed
+  // inbox never pulls the operator to a session they stopped waiting for.
+  const sessionResume = useRunSessionResume(liveSessionIds, openSession);
   // A refused dismissal, by row: the row comes back as soon as the write fails, and this says
   // why beneath it rather than leaving the operator to wonder whether the click registered.
   //
@@ -517,7 +526,9 @@ export function AttentionInbox({
         readRefused={readRefused}
         dismissButton={<DismissButton item={item} onDismiss={dismiss(item)} />}
         onOpenEnsemble={(runId) => leave(() => onOpenEnsemble(runId))()}
-        onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
+        onOpenSession={openSession}
+        runSessionFor={runSessionFor}
+        sessionResume={sessionResume}
         onOpenWorktreeSettings={onOpenWorktreeSettings && (() => leave(onOpenWorktreeSettings)())}
         onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
         onShowLaunchFailure={onShowLaunchFailure && ((taskId) => leave(() => onShowLaunchFailure(taskId))())}
@@ -773,8 +784,9 @@ export function AttentionInbox({
         onToggleReport={reports.onToggle}
         renderEntry={(entry, beginSubmission) => {
           if (entry.type === "item") return itemNode(entry.item, beginSubmission);
-          if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
-          if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onShowNow={
+          if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} onOpenSession={openSession}
+            runSession={isWorkflowRunCard(entry.snoozed.review) ? runSessionFor?.(entry.snoozed.review) : undefined} resume={sessionResume} />;
+          if (entry.type === "snoozedReminder") return <SnoozedReminderInboxRow row={entry.reminder} onOpenSession={openSession} onShowNow={
             (entry.reminder.kind === "workflow_run" ? workflowRules : entry.reminder.kind === "system_alert" ? systemAlerts : rules)?.onShowNow} />;
           return (
             <section aria-label="Opened from a notification">
@@ -1051,6 +1063,8 @@ function InboxItem({
   dismissButton,
   onOpenEnsemble,
   onOpenSession,
+  runSessionFor,
+  sessionResume,
   onOpenWorktreeSettings,
   onOpenPipelineCommission,
   onShowLaunchFailure,
@@ -1081,6 +1095,8 @@ function InboxItem({
   dismissButton: React.ReactNode;
   onOpenEnsemble: (runId: string) => void;
   onOpenSession: (sessionId: string) => void;
+  runSessionFor?: (review: ReviewItem) => RunSession;
+  sessionResume: RunSessionResume;
   onOpenWorktreeSettings?: () => void;
   onOpenPipelineCommission: (commissionId: string) => void;
   onShowLaunchFailure?: (taskId: string) => void;
@@ -1114,7 +1130,7 @@ function InboxItem({
       );
     case "workflow_run":
       return <WorkflowRunCard key={item.attention.stopKey} item={item} subject={subject} onOpenRun={onOpenRun}
-        onLeave={onLeave} onDismiss={onDismiss} rules={rules} beginSubmission={beginSubmission} />;
+        onOpenSession={onOpenSession} onLeave={onLeave} onDismiss={onDismiss} rules={rules} beginSubmission={beginSubmission} />;
     case "session_stuck":
       // Draws its own Dismiss, like every other control on it, from the action registry.
       return (
@@ -1176,7 +1192,10 @@ function InboxItem({
           </p>
         </section>
       );
-    case "session_reviews":
+    case "session_reviews": {
+      // A run's card is drawn on its own, and its run may have gone on in another session.
+      const card = item.reviews.every(isWorkflowRunCard) ? item.reviews[0] : undefined;
+      const target: RunSession = (card && runSessionFor?.(card)) || { state: "live", sessionId: item.session.id };
       return (
         <section className="inbox-item inbox-reviews">
           {/* The pane draws one question of the row, and its toolbar says which of how many. */}
@@ -1187,15 +1206,12 @@ function InboxItem({
             facts={[relativeTime(item.reviews[0]?.createdAt ?? null), kind]}
             actions={
               <>
-                <Tooltip label="Open this session's conversation">
-                  <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
-                    Open session
-                  </button>
-                </Tooltip>
+                <RunSessionButton target={target} onOpenSession={onOpenSession} resume={sessionResume} />
                 {dismissButton}
               </>
             }
           />
+          <RunSessionRefusal target={target} resume={sessionResume} />
           <InboxReviewCards
             session={item.session}
             reviews={item.reviews}
@@ -1206,20 +1222,32 @@ function InboxItem({
           />
         </section>
       );
-    case "authoring_card":
-      // The requester is settling or gone, so there is no session to open: the card is answered
-      // here, and an approved change still applies (`docs/workflows.md`).
+    }
+    case "authoring_card": {
+      // The requester is settling or gone: the card is answered here, and an approved change still
+      // applies (`docs/workflows.md`). A run's card still offers its session, whatever became of it.
+      const run: RunSession | null = isWorkflowRunCard(item.review) ? runSessionFor?.(item.review) ?? { state: "ended" } : null;
       return (
         <section className="inbox-item inbox-reviews">
           <InboxHead
             subject={subject}
             facts={[relativeTime(item.review.createdAt), kind]}
-            actions={dismissButton}
+            actions={
+              <>
+                {run && <RunSessionButton target={run} onOpenSession={onOpenSession} resume={sessionResume} />}
+                {dismissButton}
+              </>
+            }
           />
+          <RunSessionRefusal target={run} resume={sessionResume} />
           <p className="inbox-line">
-            {isWorkflowRunCard(item.review)
-              ? "The session this run is about has ended. Your answer still decides the run."
-              : "The session that asked for this has ended. Approving it still makes the change."}
+            {run === null
+              ? "The session that asked for this has ended. Approving it still makes the change."
+              : run.state === "ended"
+                ? "The session this run is about has ended. Your answer still decides the run."
+                : run.state === "hibernated"
+                  ? "The session this run is about is hibernated. Your answer still decides the run."
+                  : "Your answer still decides the run."}
           </p>
           <ReviewCard
             review={item.review}
@@ -1229,6 +1257,7 @@ function InboxItem({
           />
         </section>
       );
+    }
     case "session_dialog": {
       // A parked menu is answered in place with the prompt the review modal draws.
       const dialog = activePaneDialog(item.session);

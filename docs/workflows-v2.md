@@ -331,6 +331,12 @@ offers the text to copy meanwhile.
 A run that can't go on without you opens a card in the inbox. The card stays until you answer it or
 its reason is gone, also after a restart and after the session has ended. **Remind me later** puts it aside.
 
+Every card has **Open session** at its top right, also on its snoozed row. It opens the session the
+run is in now, which can differ from the one the card was filed on. If the session has ended, the
+button can't be pressed and the card says **Session ended**. A session with an open run isn't
+normally hibernated. If it is, the button reads **Resume session**: it starts the agent again and
+then opens the conversation.
+
 | Card | When | Choices |
 |---|---|---|
 | Repair rounds used up | The last allowed repair round still has findings | 5 more rounds, 15 more rounds, accept the work as it is, stop the run |

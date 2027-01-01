@@ -1,4 +1,4 @@
-import { dispatchIntentFor, startModeIn, type DispatchIntent } from "@shared/home-dispatch.ts";
+import { startModeIn, startTimingFor, type DispatchIntent, type StartTiming } from "@shared/home-dispatch.ts";
 import {
   RUN_APPROVAL_LINE,
   RUN_BACKLOG_LINE,
@@ -105,7 +105,7 @@ function close(): void {
  * so the caller can attach the hint, or `null`. Anything the operator did not type closes the gate. A typed
  * reply to a preview is the operator's answer to it, not a new request, and carries no hint of its own.
  */
-export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): DispatchIntent | null {
+export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): StartTiming | null {
   if (!isPersonReply(prompt)) {
     close();
     return null;
@@ -116,7 +116,7 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
     close();
     return null;
   }
-  const matched = dispatchIntentFor(prompt.text);
+  const matched = startTimingFor(prompt.text);
   // The reply to a preview that names Mission Control again ("yes, run it in Mission Control") still answers it.
   // While Claude waits on an answer, a prompt that names Mission Control is still the answer ("Use backend when you run it in
   // Mission Control") unless it changes the timing or asks for a separate task. Only then is it a fresh request.
@@ -133,8 +133,9 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   // A new request carries a new task's worth of authority and starts without a preview.
   // A reply to a question that is not about a preview keeps the request's own authority, and approves nothing.
   const answered = answering && !fresh && !approvesPreview(prompt.text);
+  // A mixed request saves with `create_task`, so whatever reaches `run_task` is one to start.
   g = fresh && matched !== null
-    ? { ...g, answeredPreview: false, spent: false, confirm: null, approved: false, startMode: matched, unknownOutcome: false, open: true, clarifying: false }
+    ? { ...g, answeredPreview: false, spent: false, confirm: null, approved: false, startMode: matched === "backlog" ? "backlog" : "now", unknownOutcome: false, open: true, clarifying: false }
     : { ...g, startMode: g.clarifying ? (startModeIn(prompt.text) ?? g.startMode) : g.startMode, open: g.clarifying, clarifying: false, answeredPreview: answered };
   return fresh ? matched : null;
 }

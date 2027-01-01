@@ -94,7 +94,9 @@ function UnavailableChoice({ what, choice, plugins, onClear }: {
     <p className="settings-hint">
       Your chosen {what} is from {name ? `the plugin ${name}` : "a plugin"}, which cannot show it now. It comes back when
       the plugin can.{" "}
-      <button type="button" className="btn btn-sm" onClick={onClear}>Use the built-in {what}</button>
+      <Tooltip label={`Let go of the plugin's ${what}, so it does not come back with the plugin`}>
+        <button type="button" className="btn btn-sm" onClick={onClear}>Use the built-in {what}</button>
+      </Tooltip>
     </p>
   );
 }

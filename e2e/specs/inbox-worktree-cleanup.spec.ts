@@ -1972,6 +1972,19 @@ test("a Delete that fails part way keeps its row, says why, and Try again finish
     for (const folder of stuck) expect(existsSync(join(folder, "kept.txt"))).toBe(true);
     await shoot(dashboard, "delete-failed-partial-rows");
 
+    // A second try refused before it removes anything does not undo what the first removed.
+    const holder = spawn("sleep", ["600"], { cwd: loose, stdio: "ignore" });
+    const exited = new Promise(resolve => holder.once("exit", resolve));
+    try {
+      await rows[1]!.getByRole("button", { name: "Try again" }).click();
+      await expect(rows[1]!).toContainText(/May be partly deleted: .*(in use|process)/, { timeout: 120_000 });
+      await expect(card).toContainText("1 may be partly deleted");
+      await expect(rows[1]!.getByRole("button", { name: "Try again" })).toBeEnabled({ timeout: 120_000 });
+    } finally {
+      holder.kill();
+      await exited;
+    }
+
     // Once nothing blocks them, the background sweep may archive a plain folder and take its row
     // before the click does. Report only, so Try again is what removes each one.
     expect((await dashboard.request.put(api + "/worktrees/config",

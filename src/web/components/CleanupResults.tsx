@@ -280,7 +280,7 @@ export function CleanupHistoryPanel() {
 export function useCleanupChecks(
   state: WorktreeCleanupAttentionState, enabled: boolean, busy: boolean, setBusy: (checking: boolean) => void,
 ) {
-  const { showFinal, deleting, setDeleting, setFailure, clearFailures } = useContext(CheckoutResultsContext);
+  const { showFinal, deleting, setDeleting, failures, setFailure, clearFailures } = useContext(CheckoutResultsContext);
   const page = useHistory(enabled ? state.revision ?? state.receiptRevision ?? 0 : undefined, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   // What is running right now. Unlike a result, it cannot be dismissed.
@@ -364,18 +364,25 @@ export function useCleanupChecks(
    * confirmation: the row already says what is only there.
    */
   async function deleteCheckouts(ids: readonly string[]) {
-    const targets = state.issues.filter(issue => ids.includes(issue.id) && isIssueDeletable(issue)).flatMap(({ id, path, recovery }) =>
-      recovery?.checkout ? [{ id, path, folder: recovery.physical, caseId: recovery.caseId,
-        generation: recovery.generation, revision: recovery.checkout.revision }] : []);
+    const failureOf = rowFailures(failures, state.issues);
+    const targets = state.issues.filter(issue => ids.includes(issue.id) && isIssueDeletable(issue)).flatMap(issue => {
+      const { id, path, recovery } = issue;
+      const earlier = failureOf(issue);
+      // A refused second try does not undo what the first one may have removed from this folder.
+      const partly = !!earlier?.uncertain && (!recovery?.physical || recovery.physical === earlier.folder);
+      return recovery?.checkout ? [{ id, path, folder: recovery.physical, caseId: recovery.caseId,
+        generation: recovery.generation, revision: recovery.checkout.revision, partly }] : [];
+    });
     if (busy || deleting || pending || !targets.length) return;
     setBusy(true);
     setResult(null);
     showFinal(null);
     clearFailures(targets.map(target => target.path));
     const summary: DeletionSummary = { deleted: 0, freedBytes: 0, kept: 0, uncertain: 0 };
-    for (const [index, { id, path, folder, caseId, generation, revision }] of targets.entries()) {
+    for (const [index, { id, path, folder, caseId, generation, revision, partly }] of targets.entries()) {
       setDeleting(`Deleting ${index + 1} of ${worktrees(targets.length)}…`);
-      const fail = (reason: string, uncertain = false) => {
+      const fail = (reason: string, removing = false) => {
+        const uncertain = removing || partly;
         summary[uncertain ? "uncertain" : "kept"]++;
         setFailure(caseId, { reason, uncertain, path, folder });
       };

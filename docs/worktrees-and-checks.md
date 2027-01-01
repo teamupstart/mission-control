@@ -1145,7 +1145,7 @@ still refused.
 The list is fixed at the click, so a worktree flagged later is never included. Each one goes
 through the same reviewed request as **Delete worktree** below, one at a time. A worktree that
 was not deleted says why on its own line, with **Try again**. One whose removal started but could
-not be confirmed reads **May be partly deleted**, folders with no task included. A Delete can
+not be confirmed reads **May be partly deleted**, folders with no task included, and keeps reading so if a second try is refused. A Delete can
 release a finished task's pool lease and then fail: the line stays that task's, and keeps the
 reason. A failed removal can also leave a registered folder that Git no longer registers, or a
 folder whose `.git` file is already gone. The line stays, and **Try again** still removes it.

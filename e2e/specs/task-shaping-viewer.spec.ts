@@ -52,10 +52,11 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-/** Commit `docs/runbook.txt` to the fixture repo, so the session's checkout carries it. */
-function commitRunbook(daemon: DaemonHandle, text = RUNBOOK_TEXT): void {
+/** Commit `docs/runbook.txt`, and any other files named, to the fixture repo, so the session's checkout carries them. */
+function commitRunbook(daemon: DaemonHandle, text = RUNBOOK_TEXT, files: Record<string, string> = {}): void {
   mkdirSync(join(daemon.repo, "docs"), { recursive: true });
   writeFileSync(join(daemon.repo, RUNBOOK), text);
+  for (const [path, body] of Object.entries(files)) writeFileSync(join(daemon.repo, path), body);
   const git = (...args: string[]) => execFileSync("git", ["-C", daemon.repo, ...args], {
     stdio: "pipe",
     env: { ...process.env, GIT_AUTHOR_NAME: "e2e", GIT_AUTHOR_EMAIL: "e2e@example.com", GIT_COMMITTER_NAME: "e2e", GIT_COMMITTER_EMAIL: "e2e@example.com" },
@@ -65,8 +66,14 @@ function commitRunbook(daemon: DaemonHandle, text = RUNBOOK_TEXT): void {
   git("push", "-q", "origin", "main");
 }
 
+/** The repository-files options a launch reads with: the runbook alone unless a test names others. */
+interface FilesOptions {
+  include: Array<{ path: string; maxBytes?: number }>;
+  summary?: string;
+}
+
 /** A repository-files shaper in the running daemon's shapers/, reading the files named. */
-function dropFilesShaper(daemon: DaemonHandle, include: string[]): string {
+function dropFilesShaper(daemon: DaemonHandle, options: FilesOptions): string {
   const root = join(daemon.home, "shapers");
   const dir = join(root, "runbook-reader");
   mkdirSync(dir, { recursive: true });
@@ -75,7 +82,7 @@ function dropFilesShaper(daemon: DaemonHandle, include: string[]): string {
   const manifest = join(dir, "shaper.json");
   writeFileSync(manifest, JSON.stringify({
     id: "runbook-reader", label: "Runbook reader", stage: "gather", timeoutMs: 30_000,
-    transport: { type: "builtin", builtin: "repository-files", options: { include: include.map((path) => ({ path })) } },
+    transport: { type: "builtin", builtin: "repository-files", options },
   }, null, 2));
   chmodSync(manifest, 0o644);
   return manifest;
@@ -141,11 +148,14 @@ interface Launched {
 }
 
 /** Drop the shaper, dispatch a task, and return the session's detail and the dialog's locator. */
-async function launch(page: Page, daemon: DaemonHandle, title: string, intent: string, runbook?: string): Promise<Launched> {
-  commitRunbook(daemon, runbook);
+async function launch(
+  page: Page, daemon: DaemonHandle, title: string, intent: string, runbook?: string,
+  shaper: { files?: Record<string, string>; options?: FilesOptions } = {},
+): Promise<Launched> {
+  commitRunbook(daemon, runbook, shaper.files);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true }, "PUT");
   await showConsole(page, daemon);
-  dropFilesShaper(daemon, [RUNBOOK]);
+  dropFilesShaper(daemon, shaper.options ?? { include: [{ path: RUNBOOK }] });
   const found = await api<{ discovered: Array<{ id: string; state: string }> }>(daemon, "/api/shaping");
   expect(found.discovered.find((entry) => entry.id === "runbook-reader")?.state).toBe("ok");
 
@@ -374,7 +384,7 @@ test("an edited manifest reads as changed: the files are listed without Open", a
   await expect(viewer).toBeHidden();
 
   // The folder now holds another manifest for the id this launch ran.
-  dropFilesShaper(daemon, [RUNBOOK, "README.md"]);
+  dropFilesShaper(daemon, { include: [{ path: RUNBOOK }, { path: "README.md" }] });
   await openDialog(detail, viewer);
   await viewer.getByRole("tab", { name: "Shapers" }).click();
   const reads = viewer.getByRole("group", { name: "Files Runbook reader reads" });
@@ -403,7 +413,7 @@ test("a definition edited while the dialog stays open opens nothing, and the lis
   await expect(open).toBeEnabled();
 
   // The manifest changes while the dialog is still showing the match it read on opening.
-  dropFilesShaper(daemon, [RUNBOOK, "README.md"]);
+  dropFilesShaper(daemon, { include: [{ path: RUNBOOK }, { path: "README.md" }] });
   await open.click();
   const reads = viewer.getByRole("group", { name: "Files Runbook reader reads" });
   await expect(reads).toContainText("This shaper changed since this launch. It reads these files now.");
@@ -475,4 +485,63 @@ test("the dialog and its tabs render at a narrow width, and the arrow keys move 
   await expect(delivered).toHaveAttribute("aria-selected", "true");
   await dashboard.keyboard.press("End");
   await expect(shapers).toHaveAttribute("aria-selected", "true");
+});
+
+/** The Task context card on the session's first turn, opened. */
+async function openTurnCard(detail: Locator): Promise<Locator> {
+  const card = detail.locator('.transcript-log article[aria-label="you"]').getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toContainText("Task context", { timeout: 30_000 });
+  await card.locator("summary").click();
+  await expect(card.getByRole("region", { name: "Task context as delivered" })).toBeVisible();
+  return card;
+}
+
+/** An AGENTS.md longer than the 4 KiB a gatherer's summary is cut to. */
+const LONG_AGENTS = Array.from({ length: 120 }, (_, n) => `- Agent rule ${n}: keep the ledger worker drained before a deploy.`).join("\n") + "\n";
+
+test("a summary cut for the selectors is not reported as a cut of what the session received", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  expect(Buffer.byteLength(LONG_AGENTS), "the summary file is longer than its 4 KiB cap").toBeGreaterThan(4096);
+  const { detail, viewer, sentSection } = await launch(dashboard, daemon, "Summarise a long AGENTS.md", "Summarise a long AGENTS.md for the selectors.", undefined, {
+    files: { "AGENTS.md": LONG_AGENTS },
+    options: { include: [{ path: RUNBOOK }], summary: "AGENTS.md" },
+  });
+  // The runbook reached the session whole, and the summary never reached it at all.
+  expect(sentSection).toContain(RUNBOOK_TEXT.trim());
+  expect(sentSection).not.toContain("bytes omitted");
+  expect(sentSection).not.toContain("Agent rule");
+
+  const card = await openTurnCard(detail);
+  await expect(card.locator("summary")).not.toContainText("truncated");
+  await expect(card.getByRole("note").filter({ hasText: "Cut to fit" })).toHaveCount(0);
+  await shoot(dashboard, "summary-cut-card", detail);
+
+  await openDialog(detail, viewer);
+  await expect(viewer.getByRole("note").filter({ hasText: "Truncated" })).toHaveCount(0);
+  await viewer.getByRole("tab", { name: "Shapers" }).click();
+  const row = viewer.getByRole("list", { name: "Shapers" }).getByRole("listitem").filter({ hasText: "Runbook reader" });
+  await expect(row).not.toContainText("truncated");
+  // What was cut is still said, in the shaper's own row: the copy later stages read, not the session's.
+  await expect(row).toContainText('Cut the summary "AGENTS.md" at its 4096-byte cap for the selectors and routers; a summary is not added to turn one.');
+  await expectContentClearsBorder(viewer);
+  await shoot(dashboard, "summary-cut-shapers", viewer);
+});
+
+test("an entry cut at its byte cap still says the context was cut to fit", async ({ dashboard, daemon }) => {
+  test.setTimeout(180_000);
+  const runbook = Array.from({ length: 12 }, (_, n) => `Runbook: step ${n}`).join("\n") + "\n";
+  const { detail, viewer, sentSection } = await launch(dashboard, daemon, "Cut the runbook", "Cut the runbook at its cap.", runbook, {
+    options: { include: [{ path: RUNBOOK, maxBytes: 64 }] },
+  });
+  expect(sentSection).toContain("Runbook: step 0");
+  expect(sentSection).not.toContain("Runbook: step 11");
+
+  const card = await openTurnCard(detail);
+  await expect(card.locator("summary")).toContainText("truncated");
+  await expect(card.getByRole("note").filter({ hasText: "Cut to fit" })).toBeVisible();
+  await shoot(dashboard, "entry-cut-card", detail);
+
+  await openDialog(detail, viewer);
+  await expect(viewer.getByRole("note").filter({ hasText: "Truncated" })).toBeVisible();
+  await shoot(dashboard, "entry-cut-review", viewer);
 });

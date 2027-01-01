@@ -452,6 +452,10 @@ export async function gatherRepositoryFiles(
   // goes only to the selectors and routers and is never part of the section, so the record's "cut to fit"
   // would claim the session lost context it was never going to receive. That cut is noted instead.
   let cut = false;
+  // The note for a summary cut to fit or cut to nothing, the only record of that cut. It leads the
+  // notes: the engine holds a shaper's reason to `reasonChars`, and include skips placed ahead of
+  // it could push it past that bound, so the run would report no cut at all.
+  let summaryCut: string | undefined;
   let facts: ShapingFacts | undefined;
 
   // The schema already bounds `include` below the reply's entry cap; this keeps the reply valid
@@ -480,10 +484,10 @@ export async function gatherRepositoryFiles(
     const read = await readWorktreeFile(root, options.summary, SHAPING_LIMITS.summaryBytes, fs, signal);
     if ("stopped" in read) return null;
     if (!read.ok) skips.push(skipNote("summary", options.summary, read.skip));
-    else if (blankCut(read)) skips.push(skipNote("summary", options.summary, blankCutReason(SHAPING_LIMITS.summaryBytes)));
+    else if (blankCut(read)) summaryCut = skipNote("summary", options.summary, blankCutReason(SHAPING_LIMITS.summaryBytes));
     else {
       summary = read.text;
-      if (read.truncated) skips.push(summaryCutNote(options.summary));
+      if (read.truncated) summaryCut = summaryCutNote(options.summary);
     }
   }
 
@@ -504,11 +508,12 @@ export async function gatherRepositoryFiles(
   }
   if (signal.aborted) return null;
 
+  const notes = summaryCut === undefined ? skips : [summaryCut, ...skips];
   return {
     guidance,
     ...(cut ? { truncated: true } : {}),
     ...(summary !== undefined || facts !== undefined ? { repo: { ...(facts ? { facts } : {}), ...(summary !== undefined ? { summary } : {}) } } : {}),
-    ...(skips.length ? { notes: skipNotes(skips) } : {}),
+    ...(notes.length ? { notes: skipNotes(notes) } : {}),
   };
 }
 

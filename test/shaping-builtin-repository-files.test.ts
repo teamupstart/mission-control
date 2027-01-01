@@ -363,8 +363,9 @@ test("a file whose capped prefix is white space is cut, not empty: no entry, and
   assert.deepEqual(summaryOnly?.notes, [`Skipped the summary "SUMMARY.md" (cut to nothing at its ${SHAPING_LIMITS.summaryBytes}-byte cap).`]);
   assert.equal(result?.repo, undefined);
   assert.deepEqual(result?.notes, [
-    'Skipped include 1 "spaced.md" (cut to nothing at its 32-byte cap).',
+    // The summary's note leads: it is the only record that the summary was cut.
     `Skipped the summary "SUMMARY.md" (cut to nothing at its ${SHAPING_LIMITS.summaryBytes}-byte cap).`,
+    'Skipped include 1 "spaced.md" (cut to nothing at its 32-byte cap).',
     'Skipped the facts file "facts.json" (larger than 64 KiB once decoded, so no facts).',
   ]);
   assert.ok(result!.notes!.every((note) => !note.includes("(empty)")));
@@ -919,6 +920,29 @@ test("a summary cut for the selectors leaves the launch record uncut, and an inc
   const capped = await run(filesShaper({ include: [{ path: "docs/runbook.md", maxBytes: 8 }] }));
   assert.equal(capped.summary!.truncated, true, "an entry cut at its cap is a cut of what the session receives");
   assert.equal(capped.summary!.shapers[0]!.truncated, true);
+});
+
+test("a summary cut note survives the reason's bound when skipped includes fill it", async () => {
+  const long = `${"- rule\n".repeat(1000)}`;
+  const { root } = fixture({ "AGENTS.md": long });
+  // Sixteen missing includes with long paths: their skip sentences alone pass the reason's bound.
+  const missing = Array.from({ length: 16 }, (_, i) => ({ path: `docs/missing-${i}/${"p".repeat(60)}.md` }));
+  const shaper = filesShaper({ include: missing, summary: "AGENTS.md" });
+  const config = ShapingConfigSchema.parse({ shapers: [shaper], overrides: { files: true } });
+  const input: ShapeTaskInput = {
+    task: "Drain the queue",
+    context: {
+      taskId: "t_1", title: "Drain", kind: "ship", harness: "claude", runtime: "sdk", afterWork: null, labels: [], priority: null,
+      repositories: [{ name: "billing-api", role: "primary", branch: "a", baseSha: null, path: root }],
+    },
+  };
+  const result = await shapeTask(input, { config, discovered: [], enabled: true, transports: SHAPING_TRANSPORT_CALLS });
+  const reason = result.summary!.shapers[0]!.reason ?? "";
+  assert.equal(reason.length, SHAPING_LIMITS.reasonChars, "the skips fill the reason to its bound");
+  assert.ok(reason.startsWith(
+    `Cut the summary "AGENTS.md" at its ${SHAPING_LIMITS.summaryBytes}-byte cap for the selectors and routers; a summary is not added to turn one.`,
+  ), "the summary cut is still recorded");
+  assert.match(reason, /Skipped include 1 /, "the include skips follow it");
 });
 
 test("a registered built-in gatherer never reads a file its options do not name", async () => {

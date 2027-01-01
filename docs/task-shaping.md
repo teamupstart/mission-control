@@ -1554,7 +1554,8 @@ Like every registered shaper it is stored switched off. Dry-run it, then switch 
   `summary`. The summary goes only to the selectors and routers, so a cut summary does not mark
   the reply `truncated`: its note, such as `Cut the summary "AGENTS.md" at its 4096-byte cap for
   the selectors and routers; a summary is not added to turn one.`, becomes the shaper's reason in
-  the review's Shapers tab. A summary cut to nothing is skipped with a note. An include cut to nothing marks
+  the review's Shapers tab. A summary cut to nothing is skipped with a note. Either note leads the
+  gatherer's notes, so the 500-character bound on a reason never cuts it. An include cut to nothing marks
   the reply `truncated`, because turn one carries less than the configured files hold.
 - **`facts`.** One path to a JSON object whose values are strings or lists of strings, at most
   64 KiB in all, such as

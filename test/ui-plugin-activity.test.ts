@@ -150,12 +150,12 @@ test("a handler that fails part way is an unknown outcome, not a refusal", async
   const { error } = console;
   console.error = () => {};
   try {
-    app.onError(() => { throw new Error("unreachable"); });
     handler = () => { throw new Error("the database went away"); };
     const requestId = randomUUID();
     const reply = await send(requestId);
-    assert.equal(reply.status, 504);
+    assert.deepEqual([reply.status, reply.body.ok || reply.body.code], [504, "unknown"]);
     assert.deepEqual(await send(requestId), reply);
+    assert.deepEqual((await activityOf(app, plugin)).map(({ state }) => state), ["unknown"]);
     assert.equal(calls, 1);
   } finally { console.error = error; }
 });

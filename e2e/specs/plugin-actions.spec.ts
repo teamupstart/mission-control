@@ -37,6 +37,8 @@ async function ask(daemon: DaemonHandle, session: Session): Promise<void> {
 
 const addTask = (daemon: DaemonHandle, title: string, labels: string[] = []): Promise<Task> =>
   api(daemon, "/api/tasks", { title, intent: title, kind: "ship", repoRoot: daemon.repo, agent: "claude", workflowId: null, labels, backlog: true });
+/** A task that was started, and is still there. */
+const STARTED = /^(dispatching|running)$/;
 const statusOf = async (daemon: DaemonHandle, id: string) => (await api(daemon, "/api/tasks") as Task[]).find((task) => task.id === id)?.status;
 
 async function openStats(page: Page): Promise<void> {
@@ -76,7 +78,7 @@ test("a message, an answer and a started task each show the plugin's name, and S
   const task = await addTask(daemon, "Write it up");
   await run(dashboard, "start-task", { taskId: task.id });
   await expect(result(dashboard)).toHaveText(`Done: start-task {"taskId":"${task.id}"}`);
-  await expect.poll(() => statusOf(daemon, task.id)).not.toBe("backlog");
+  await expect.poll(() => statusOf(daemon, task.id)).toMatch(STARTED);
 
   // Refused, with Mission Control's own words.
   await run(dashboard, "rename-session", { sessionId: "gone", name: "x" });
@@ -128,7 +130,7 @@ test("in the desktop app a plugin works in the background, and one that stops re
   const work = dashboard.locator(`iframe[title="${NAME} background work"]`);
   await expect(work).toHaveCount(1);
   const task = await addTask(daemon, "Start me", ["acme-start"]);
-  await expect.poll(() => statusOf(daemon, task.id)).not.toBe("backlog");
+  await expect.poll(() => statusOf(daemon, task.id)).toMatch(STARTED);
   const activity = await openActivity(dashboard);
   await expect(activity.getByRole("row").nth(1)).toContainText("Start me");
 

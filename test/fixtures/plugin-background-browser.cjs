@@ -19,17 +19,17 @@ report(async () => {
   const results = {};
 
   await ready(2);
-  results.box = await dashboard(`(() => {
-    const frame = document.querySelector(".plugin-background iframe");
-    const { width, height } = frame.getBoundingClientRect();
-    return { width, height, display: getComputedStyle(frame).display, visible: frame.checkVisibility({ opacityProperty: true }) };
-  })()`);
+  results.boxes = await dashboard(`[...document.querySelectorAll(".plugin-background iframe")].map((frame) => {
+    const { width, height, right, bottom } = frame.getBoundingClientRect();
+    return { width, height, inView: right <= innerWidth && bottom <= innerHeight, display: getComputedStyle(frame).display, visible: frame.checkVisibility({ opacityProperty: true }) };
+  })`);
 
   window.hide();
   await sleep(500);
-  const from = await working()[0].executeJavaScript("ticks");
+  const ticks = () => Promise.all(working().map((frame) => frame.executeJavaScript("ticks")));
+  const from = await ticks();
   await sleep(3_000);
-  results.hiddenTicks = await working()[0].executeJavaScript("ticks") - from;
+  results.hiddenTicks = (await ticks()).map((count, each) => count - from[each]);
 
   const second = await driveDashboard(await openWindow(input.origin));
   await sleep(1_500);

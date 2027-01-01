@@ -8242,7 +8242,8 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * change is made and given its result after. Written only by `ui-plugins/activity.ts`. It holds no
  * message text. `ui_plugin_messages` ties each message a plugin sent to its turn in the
  * conversation, like `session_delegated_turns`, and is written only through its delivery ledger.
- * It names the plugin as it was then and outlives it, so an old conversation keeps its label.
+ * It names the plugin as it was then and outlives it, so removing a plugin leaves its labels. Old
+ * rows of a conversation no live session holds are dropped (`prunePluginMessages`), labels and all.
  */
 function migrateUiPlugins(d: DatabaseSync): void {
   d.exec(`
@@ -9261,11 +9262,15 @@ export function updateReviewViaPlugin(id: string, plugin: PluginRef): void {
   openDb().prepare("UPDATE reviews SET via_plugin = ? WHERE id = ?").run(JSON.stringify(plugin), id);
 }
 
-/** A stored `via_plugin`, spread into the item it belongs to. Absent when there was no plugin. */
+/** A stored `via_plugin`, spread into the item it belongs to. Absent when there was no plugin, or it is unreadable. */
 function viaPluginOf(stored: string | null | undefined): { viaPlugin?: PluginRef } {
   if (!stored) return {};
-  const { id, name } = JSON.parse(stored) as PluginRef;
-  return { viaPlugin: { id, name } };
+  try {
+    const value = JSON.parse(stored) as Partial<PluginRef> | null;
+    return typeof value?.id === "string" && typeof value.name === "string" ? { viaPlugin: { id: value.id, name: value.name } } : {};
+  } catch {
+    return {};
+  }
 }
 
 /**

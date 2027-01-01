@@ -173,12 +173,18 @@ test("a change is asked for again with one request id until it is answered, and 
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const caller = { pluginId: "p1", fingerprint: "f", open: {} as PluginOpeners, residents: [], clicked: async () => false, authorize: null };
   const sent: { requestId: string }[] = [];
-  let reply: (attempt: number) => Response = () => { throw new TypeError("fetch failed"); };
-  t.mock.method(globalThis, "fetch", async (url: string, { body }: RequestInit) => {
+  let reply: (attempt: number, signal?: AbortSignal | null) => Response | Promise<Response> = () => { throw new TypeError("fetch failed"); };
+  // Node's own deadline does not follow the mocked clock.
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    const deadline = new AbortController();
+    setTimeout(() => deadline.abort(new DOMException("timed out", "TimeoutError")), ms);
+    return deadline.signal;
+  });
+  t.mock.method(globalThis, "fetch", async (url: string, { body, signal }: RequestInit) => {
     // A request that fails is also reported to telemetry.
     if (url !== "/api/plugins/p1/operations") return Response.json({});
     sent.push(JSON.parse(String(body)) as { requestId: string });
-    return reply(sent.length);
+    return reply(sent.length, signal);
   });
   /** The change, with every wait between its tries passed over. */
   const settle = async (asked: Promise<unknown>) => {
@@ -205,7 +211,18 @@ test("a change is asked for again with one request id until it is answered, and 
   reply = () => { throw new TypeError("fetch failed"); };
   const from = Date.now();
   assert.equal((await settle(rename()) as { code: string }).code, "unknown");
-  assert.ok(Date.now() - from <= 62_000, "for a minute and no longer");
+  const asked = Date.now() - from;
+  assert.ok(asked >= 58_000 && asked <= 62_000, `for a minute and no longer, not ${asked} ms`);
+  assert.ok(sent.length >= 29, `all that time, not ${sent.length} times`);
+
+  // A daemon that takes the request and never answers it.
+  sent.length = 0;
+  reply = (attempt, signal) => attempt > 1 ? Response.json({ ok: true, result: {} })
+    : new Promise((_, reject) => { signal?.addEventListener("abort", () => reject(signal.reason)); });
+  const hung = Date.now();
+  assert.deepEqual(await Promise.race([settle(rename()), new Promise((resolve) => { setTimeout(() => resolve("still waiting"), 120_000); })]), { value: {} });
+  assert.ok(Date.now() - hung <= 20_000);
+  assert.equal(new Set(sent.map(({ requestId }) => requestId)).size, 1);
 
   sent.length = 0;
   reply = () => Response.json({ ok: false, code: "limit", error: "Too many." }, { status: 429 });

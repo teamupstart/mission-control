@@ -1833,6 +1833,21 @@ export class PendingTurnManager {
     }
   }
 
+  /** Record the send before it is made. When that fails nothing was sent, so the turn goes back to the queue. */
+  private openOutboxSend(
+    session: Session, turn: ClaimedPendingTurn, author: DeliveredTurnOrigin | null, personSend: PersonDelivery | null,
+  ): OutboxSend | null {
+    try {
+      return recordOutboxSend(session, turn);
+    } catch (error) {
+      if (author) releaseInjection(session.id, turn.text);
+      withdrawPersonDelivery(personSend);
+      this.releaseRefused(turn, null, errorMessage(error));
+      this.registry.refreshPendingTurns(turn.noteKey);
+      return null;
+    }
+  }
+
   private operatorCallerIdentity(session: Session, turn: ClaimedPendingTurn): string | null {
     if (turn.operatorSessionId !== session.id || turn.operatorWords === undefined) return null;
     if (session.runtime === "sdk" && !session.agentSessionId) return AWAITING_INITIAL_SDK_IDENTITY;
@@ -1861,7 +1876,8 @@ export class PendingTurnManager {
     const personSend = announced.personSend;
     // The operator's queued words may race a delegated send of the same ones. Every path below
     // that releases the row is positive evidence nothing landed, so it withdraws this record.
-    const outboxSend = recordOutboxSend(session, turn);
+    const outboxSend = this.openOutboxSend(session, turn, author, personSend);
+    if (!outboxSend) return;
     // A recorded review message is the daemon's text whoever's answer it carries: no door
     // captures it as a Goal revision, and its echo is owed on the delivery row instead.
     const reviewMessage = outboxSend.kind === "review";
@@ -2308,7 +2324,8 @@ export class PendingTurnManager {
     const announced = this.announceTurn(session, turn, author);
     if (!announced) return;
     const personSend = announced.personSend;
-    const outboxSend = recordOutboxSend(session, turn);
+    const outboxSend = this.openOutboxSend(session, turn, author, personSend);
+    if (!outboxSend) return;
     let boundaryCrossed = false;
     let releaseSubmission: (() => void) | undefined;
     let spokenRefusal: string | null = null;

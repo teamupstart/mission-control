@@ -14,8 +14,8 @@ process.env.MISSION_PLUGIN_SDK_DIR = join(home, "sdk", "v1");
 const db = await import("../src/server/db.ts");
 
 interface Results {
-  box: { width: number; height: number; display: string; visible: boolean };
-  hiddenTicks: number;
+  boxes: { width: number; height: number; inView: boolean; display: string; visible: boolean }[];
+  hiddenTicks: number[];
   secondWindow: number;
   afterTurnOff: string[];
   afterTurnOn: string[];
@@ -44,13 +44,15 @@ after(() => {
   rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-test("a background page is laid out, and nobody can see or use it", () => {
-  assert.deepEqual(results.box, { width: 1, height: 1, display: "block", visible: false });
+test("every background page is laid out in view, and nobody can see or use it", () => {
+  const box = { width: 1, height: 1, inView: true, display: "block", visible: false };
+  assert.deepEqual(results.boxes, [box, box]);
 });
 
-test("its timers run at full speed while the window is hidden", () => {
+test("the timers of each run at full speed while the window is hidden", () => {
   // Thirty at ten a second, fewer on a busy computer. A page the browser slows down has three.
-  assert.ok(results.hiddenTicks >= 10, `${results.hiddenTicks} ticks in 3 seconds`);
+  assert.equal(results.hiddenTicks.length, 2);
+  assert.ok(results.hiddenTicks.every((ticks) => ticks >= 10), `${results.hiddenTicks.join(" and ")} ticks in 3 seconds`);
 });
 
 test("only one window does the work", () => {

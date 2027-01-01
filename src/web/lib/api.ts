@@ -2061,6 +2061,9 @@ const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const COST_SETTINGS_REQUEST_MS = 15_000;
 const del = (path: string) => request("DELETE", path);
 
+/** How long one try at a plugin's change may take before it is asked for again. */
+const UI_PLUGIN_OPERATION_REQUEST_MS = 15_000;
+
 /** How long a batch mark-read may wait for the daemon (`markVoiceRepliesReadBatch`). */
 const voiceReplyBatchRequestMs = 30_000;
 type VoiceReplyBatchResult = ActionResult & { clearedIds?: string[]; alreadyHandledIds?: string[]; code?: string };
@@ -3955,9 +3958,13 @@ export const api = {
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
-  /** One change a plugin's page asked for. Retry with the same request id, which never makes it twice. */
+  /**
+   * One change a plugin's page asked for. Retry with the same request id, which never makes it
+   * twice. That holds after a timeout too: the daemon goes on, and a retry waits for its answer.
+   */
   runUiPluginOperation: (id: string, body: RunUiPluginOperation) =>
-    post<ActionResult & { result?: unknown; code?: PluginRefusalCode }>(`/api/plugins/${encodeURIComponent(id)}/operations`, body),
+    post<ActionResult & { result?: unknown; code?: PluginRefusalCode }>(`/api/plugins/${encodeURIComponent(id)}/operations`, body,
+      { signal: AbortSignal.timeout(UI_PLUGIN_OPERATION_REQUEST_MS) }),
   uiPluginActivity: (id: string) =>
     request<ActionResult & Partial<UiPluginActivityReply>>("GET", `/api/plugins/${encodeURIComponent(id)}/activity`),
   /** What a plugin's page keeps for itself. Called for the page, which can make no request of its own. */

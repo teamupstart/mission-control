@@ -45,6 +45,7 @@ const { savePlan } = await import("../src/server/plans/store.ts");
 const { planAuthority } = await import("../src/server/plans/authority.ts");
 const residents = await import("../src/server/residents/store.ts");
 const { uiPluginStore } = await import("../src/server/ui-plugins/store.ts");
+const { sendAsPlugin } = await import("../src/server/ui-plugins/caller.ts");
 const { attributeTranscript } = await import("../src/server/transcript-attribution.ts");
 const { followPluginMessages, pluginTurns, prunePluginMessages } = await import("../src/server/ui-plugins/messages.ts");
 const { workflowReviewDecision } = await import("../src/server/workflows/context.ts");
@@ -230,9 +231,9 @@ test("a question's answer reaches the agent and a workflow as the operator's, an
   assert.match(stored.response!, /→ Staging/);
   const byHand = ask();
   assert.equal((await f.fromDashboard(`/api/reviews/${byHand.id}/resolve`, { action: "answer", by: "human", response: stored.response, selections: stored.selections })).status, 200);
-  const { id: _a, ...fromPlugin } = workflowReviewDecision(db.loadReview(byPlugin.id)!) as unknown as Record<string, unknown>;
-  const { id: _b, ...fromHand } = workflowReviewDecision(db.loadReview(byHand.id)!) as unknown as Record<string, unknown>;
-  assert.deepEqual(Object.keys(fromPlugin), Object.keys(fromHand));
+  const fromPlugin = workflowReviewDecision(db.loadReview(byPlugin.id)!);
+  assert.match(fromPlugin.decision, /→ Staging/);
+  assert.deepEqual(fromPlugin, { ...workflowReviewDecision(db.loadReview(byHand.id)!), source: { kind: "review", id: byPlugin.id } });
 
   const again = await operate(f.app, plugin, "answer-question", { questionId: byPlugin.id, parts: [{ id: "q", choices: ["1"] }] });
   assert.deepEqual(again, { status: 409, body: { ok: false, code: "refused", error: "This question has already been answered." } });
@@ -240,6 +241,29 @@ test("a question's answer reaches the agent and a workflow as the operator's, an
 
   assert.ok((await uiPluginStore().remove(plugin.id)).ok);
   assert.deepEqual(db.loadReview(byPlugin.id)!.viaPlugin, acme);
+});
+
+test("a plugin's answer that arrives as another one settles the question is refused, not taken for that one", async (t) => {
+  const f = fixture(t);
+  const { id } = f.reviews.create(f.session("asker").id, "input", "Go?", "Go?", null);
+  // Past the operation's own check, which both had passed while the question was open.
+  const answer = (response: string) => sendAsPlugin(f.app, acme, randomUUID(), "POST", `/api/reviews/${id}/resolve`, { action: "answer", response, by: "human" });
+  const replies = await Promise.all([answer("Yes"), answer("No")]);
+  assert.deepEqual(replies.map(({ status }) => status).sort(), [200, 409]);
+  const lost = replies.findIndex(({ status }) => status === 409);
+  assert.deepEqual(await replies[lost]!.json(), { error: "This question has already been answered." });
+  assert.equal(db.loadReview(id)!.response, ["No", "Yes"][lost]);
+});
+
+test("a plugin's name that cannot be read leaves the answer and the message without one", async (t) => {
+  const f = fixture(t);
+  const { id } = f.reviews.create(f.session("asker").id, "input", "Go?", "Go?", null);
+  await operate(f.app, plugin, "answer-question", { questionId: id, text: "Yes" });
+  for (const stored of ["{", "null", '{"id":1,"name":"Acme Board"}']) {
+    db.openDb().prepare("UPDATE reviews SET via_plugin = ? WHERE id = ?").run(stored, id);
+    const review = db.loadReview(id)!;
+    assert.deepEqual([review.response, "viaPlugin" in review], ["Yes", false], stored);
+  }
 });
 
 test("no request can claim a plugin for itself, and every other answerer is stored as before", async (t) => {
@@ -286,14 +310,15 @@ test("a message waits its turn with the plugin's name, reaches the agent once, a
   f.registry.applyDriverEvent(busy.id, { kind: "state", state: "working", activity: null });
   const requestId = randomUUID();
   const message = { sessionId: busy.id, text: "Run the tests" };
-  assert.deepEqual((await operate(f.app, plugin, "send-message", message, { requestId })).body, { ok: true, result: {} });
+  const first = await operate(f.app, plugin, "send-message", message, { requestId });
+  assert.deepEqual(first, { status: 200, body: { ok: true, result: {} } });
   const waiting = db.listPendingTurns(noteKeyFor(busy));
   assert.deepEqual(waiting.map(({ text, viaPlugin }) => [text, viaPlugin]), [["Run the tests", acme]]);
   assert.deepEqual(f.registry.getSession(busy.id)?.pendingTurns?.map(({ viaPlugin }) => viaPlugin), [acme], "the window sees it too");
   // A retry, and one after the plugin is turned off.
-  await operate(f.app, plugin, "send-message", message, { requestId });
+  assert.deepEqual(await operate(f.app, plugin, "send-message", message, { requestId }), first);
   await uiPluginStore().setEnabled(plugin.id, false);
-  await operate(f.app, plugin, "send-message", message, { requestId });
+  assert.deepEqual(await operate(f.app, plugin, "send-message", message, { requestId }), first);
   assert.equal(db.listPendingTurns(noteKeyFor(busy)).length, 1);
 
   f.registry.applyDriverEvent(busy.id, { kind: "state", state: "idle", activity: null });
@@ -302,6 +327,27 @@ test("a message waits its turn with the plugin's name, reaches the agent once, a
   assert.deepEqual(f.delivered, ["Run the tests"], "delivered as it was written, once");
   const rows = db.openDb().prepare("SELECT note_key, plugin_id, plugin_name FROM ui_plugin_messages WHERE plugin_id = ?").all(plugin.id).map((row) => ({ ...row }));
   assert.deepEqual(rows, [{ note_key: noteKeyFor(busy), plugin_id: plugin.id, plugin_name: "Acme Board" }]);
+});
+
+test("a message whose record cannot be written is put back in the queue, and goes out once it can", async (t) => {
+  const f = fixture(t);
+  const busy = f.session("busy");
+  f.registry.applyDriverEvent(busy.id, { kind: "state", state: "working", activity: null });
+  await operate(f.app, plugin, "send-message", { sessionId: busy.id, text: "Run the tests" });
+  const d = db.openDb();
+  d.exec("CREATE TEMP TRIGGER no_record BEFORE INSERT ON ui_plugin_messages BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  t.after(() => d.exec("DROP TRIGGER IF EXISTS no_record"));
+  const queue = () => db.listPendingTurns(noteKeyFor(busy)).map(({ state, lastError }) => [state, lastError]);
+  f.registry.applyDriverEvent(busy.id, { kind: "state", state: "idle", activity: null });
+  await until("the failure was not recorded", () => queue().some(([, error]) => error !== null));
+  assert.deepEqual(queue(), [["queued", "disk full"]]);
+  assert.deepEqual(f.delivered, [], "nothing was sent without its record");
+
+  d.exec("DROP TRIGGER no_record");
+  f.registry.applyDriverEvent(busy.id, { kind: "state", state: "working", activity: null });
+  f.registry.applyDriverEvent(busy.id, { kind: "state", state: "idle", activity: null });
+  await until("the message was not delivered", () => f.delivered.length > 0);
+  assert.deepEqual(f.delivered, ["Run the tests"]);
 });
 
 test("in the conversation, a plugin's turn carries its name and nothing that makes it somebody else's", async () => {

@@ -196,6 +196,9 @@ test("an id that is a step up the address never reaches another handler", async 
 test("a handler's refusal comes back in its own words", async () => {
   answer = () => Response.json({ error: "no such session" }, { status: 404 });
   assert.deepEqual(await operate(app, plugin, "send-message", { sessionId: "s1", text: "hi" }), { status: 404, body: { ok: false, code: "refused", error: "no such session" } });
+  // The session handlers refuse with a 500. It has their own words, so the change was not lost half way.
+  answer = () => Response.json({ ok: false, error: "no such pane" }, { status: 500 });
+  assert.deepEqual(await operate(app, plugin, "stop-session", { sessionId: "s1" }), { status: 500, body: { ok: false, code: "refused", error: "no such pane" } });
   // Some handlers refuse inside a 200, and the issue service calls it a message.
   answer = () => Response.json({ state: "failed", error: "It did not start" });
   assert.deepEqual(await operate(app, plugin, "launch-resident", { resident: "r1" }), { status: 409, body: { ok: false, code: "refused", error: "It did not start" } });
@@ -203,7 +206,7 @@ test("a handler's refusal comes back in its own words", async () => {
   assert.deepEqual(await operate(app, plugin, "report-issue", { type: "bug", title: "a", details: "b" }), { status: 504, body: { ok: false, code: "unknown", error: "GitHub did not answer" } });
   assert.equal(seen.filter(({ path }) => path === "/api/product-issues").length, 0, "nothing is published without its confirmation");
   assert.deepEqual((await activityOf(app, plugin)).map(({ state, reason }) => [state, reason]), [
-    ["unknown", "GitHub did not answer"], ["refused", "It did not start"], ["refused", "no such session"],
+    ["unknown", "GitHub did not answer"], ["refused", "It did not start"], ["refused", "no such pane"], ["refused", "no such session"],
   ]);
 });
 

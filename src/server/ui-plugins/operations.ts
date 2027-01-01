@@ -34,7 +34,7 @@ export interface PluginOperationContext {
 
 /** An answer that does not fit its question. */
 class Misfit extends Error {}
-const SETTLED = "This question has already been answered.";
+export const QUESTION_SETTLED = "This question has already been answered.";
 
 type Body = Record<string, unknown>;
 interface Row<Name extends PluginOperationName> {
@@ -98,10 +98,10 @@ function resolution(input: PluginOperationInput<"answer-question">, review: Revi
   if (decisions.length === 0) throw new Misfit("This question has no parts. Answer it with text.");
   return withAnswerText(review, { action: "answer", response: null, selections: selections(decisions, input.parts) });
 }
-/** The handler answers a settled question with the answer it has, which would read here as a new one. */
+/** Said before the answer is checked against its question. The handler asks again as it stores it. */
 async function resolve({ send, review }: PluginOperationContext, id: string, body: (review: ReviewItem | undefined) => Body): Promise<Response> {
   const asked = review(id);
-  if (asked && !isOutstandingReview(asked)) return Response.json({ error: SETTLED }, { status: 409 });
+  if (asked && !isOutstandingReview(asked)) return Response.json({ error: QUESTION_SETTLED }, { status: 409 });
   return send("POST", `/api/reviews/${segment(id)}/resolve`, { ...body(asked), by: "human" });
 }
 
@@ -203,6 +203,8 @@ export async function runOperation<Name extends PluginOperationName>(
     throw error;
   }
   const body = await response.json().catch(() => ({})) as Body;
+  // A handler that refuses says why, with whatever status. One without words threw, perhaps half way.
+  if (response.status >= 500 && !words(body.error) && !words(body.message)) throw new Error(`its handler failed with HTTP ${response.status}`);
   if (!response.ok || body.ok === false || body.state === "failed") return refusal(response.status, body);
   return { status: 200, reply: { ok: true, result: PLUGIN_OPERATIONS[name].result.parse(OPERATIONS[name].result(body, input)) } };
 }

@@ -45,7 +45,7 @@ import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isForemanCaller, isIntentOperator, reviewOperatorActor, reviewResolveRefusal } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
-import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
+import { decideWaitMode, heldBySnoozedPlan, isOutstandingReview } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { grantCloneTrust, registerTrustedFolderRoutes, type TrustedFolderRouteDeps } from "./trust/folder-routes.ts";
@@ -60,6 +60,7 @@ import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { pluginCaller } from "./ui-plugins/caller.ts";
+import { QUESTION_SETTLED } from "./ui-plugins/operations.ts";
 import { registerUiPluginRoutes } from "./ui-plugins/routes.ts";
 import { registerGuidanceSetupRoutes } from "./shaping/guidance/routes.ts";
 import type { SpokenChoice } from "./voice/conversation-questions.ts";
@@ -6632,6 +6633,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // An exact workflow retry does not change the requirements it asks to retry.
     const retryOnly = workflowDecisionVerified && review && response && featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)
       && isRecoveryRetryAnswer(review, parsed.data.selections, response, workflowManager());
+    // A settled question answers with the answer it has, which a plugin would take for its own.
+    // Nothing is awaited from here to the write, so two sent at once cannot both pass.
+    const settled = viaPlugin && registry.getReview(id);
+    if (settled && !isOutstandingReview(settled)) return c.json({ error: QUESTION_SETTLED }, 409);
     const result = resolveReview(id, parsed.data, by, {
       desktopConfirmed: confirmed, workflowDecisionVerified: retryOnly ? "recovery" : workflowDecisionVerified, intent,
       ...(viaPlugin && { remote: { viaPlugin } }),

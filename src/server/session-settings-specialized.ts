@@ -1,7 +1,7 @@
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO, taskDefaultWorkflowId, type HarnessLaunchedTaskKind, type KindWorkflowDefaults } from "@shared/task.ts";
 import type { PipelineLaunchRuntime } from "@shared/pipeline.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
-import { getWorkflowPolicy } from "./workflows/config.ts";
+import { builtinWorkflowDefaults, getWorkflowPolicy, v2ByDefault } from "./workflows/config.ts";
 import type { WorkflowFacts } from "./workflow-engines/index.ts";
 import { conductorIntegrationEnabled } from "./pipelines/availability.ts";
 import { getPipelinesConfig } from "./pipelines/config.ts";
@@ -331,7 +331,7 @@ export function specializedSettings(owners: {
 }
 
 function effectiveWorkflowDefault(kind: HarnessLaunchedTaskKind, defaults: KindWorkflowDefaults): string | null {
-  return taskDefaultWorkflowId(kind, defaults, kind === "plan" ? getSkillsDeliveryConfig().planStorage : undefined);
+  return taskDefaultWorkflowId(kind, defaults, builtinWorkflowDefaults(), kind === "plan" ? getSkillsDeliveryConfig().planStorage : undefined);
 }
 
 export interface WorkflowDefaultSettingsCatalog {
@@ -344,7 +344,16 @@ export function workflowDefaultSettings(
   apply: (patch: WorkflowPolicyPatch) => ReturnType<typeof getWorkflowPolicy>,
   changed: (key: string) => void,
 ): SettingDescriptor[] {
-  return HARNESS_LAUNCHED_TASK_KINDS.map(kind => scalarIntent(
+  return [scalarIntent("workflows.useV2ByDefault", "workflow-default-engine", z.boolean(), {
+    label: "Use V2 workflows by default",
+    read: v2ByDefault,
+    readStored: () => getWorkflowPolicy().useV2ByDefault,
+    apply(useV2ByDefault) {
+      apply({ useV2ByDefault });
+      changed("workflows.useV2ByDefault");
+      return v2ByDefault();
+    },
+  }), ...HARNESS_LAUNCHED_TASK_KINDS.map(kind => scalarIntent(
     `workflows.kindWorkflowDefaults.${kind}`, "task-kind-workflow-defaults", z.string().min(1).max(500).nullable(),
     {
       label: `${TASK_KIND_INFO[kind].label} after-work workflow`,
@@ -376,7 +385,7 @@ export function workflowDefaultSettings(
         return effectiveWorkflowDefault(kind, saved.kindWorkflowDefaults);
       },
     },
-  ));
+  ))];
 }
 
 export function pipelineRuntimeSetting(

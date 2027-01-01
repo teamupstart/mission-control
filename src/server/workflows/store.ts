@@ -1,3 +1,4 @@
+import { v1TwinOf, v2TwinOf } from "@shared/builtin-workflow.ts";
 import { WORKFLOW_CHECK_CONTROLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
@@ -3467,7 +3468,7 @@ interface BuiltinRoundLimit {
 }
 
 /** Apply installation defaults to binding reads without editing the immutable catalog. */
-const BUILTIN_WORKFLOWS_FOR_BINDING = BUILTIN_WORKFLOWS.map(({ definition, versions }) => {
+export const BUILTIN_WORKFLOWS_FOR_BINDING: readonly BuiltinWorkflow[] = BUILTIN_WORKFLOWS.map(({ definition, versions }) => {
   const { maxRepairRounds, judgeRepairPolicy } = definition.bindingDefaults;
   return {
     definition,
@@ -3505,6 +3506,18 @@ function withBuiltinRoundLimit(
     },
     versions: roundsChanged || judgeChanged ? builtin.versions.map(applyLimits) : builtin.versions,
   };
+}
+
+/**
+ * A V2 built-in starts from the limits its V1 twin has here, so a limit you set on one counts for
+ * the other until you set one there. What it starts from is its shipped value, not a change.
+ */
+function withTwinRoundLimit(builtin: BuiltinWorkflow, limits: ReadonlyMap<string, BuiltinRoundLimit>): BuiltinWorkflow {
+  const twin = v1TwinOf(builtin.definition.id);
+  const limit = twin === null ? undefined : limits.get(twin);
+  if (!limit) return builtin;
+  const { shippedMaxRepairRounds: _rounds, shippedJudgeRepairPolicy: _judges, ...limited } = withBuiltinRoundLimit(builtin, limit).definition;
+  return { definition: limited, versions: withBuiltinRoundLimit(builtin, limit).versions };
 }
 
 // Retain only the identities and sizes needed to check whether a retry fits.
@@ -5066,15 +5079,15 @@ export class WorkflowStore {
   private builtinWorkflowDefinitions(): WorkflowDefinition[] {
     const limits = this.builtinRoundLimits();
     return this.builtinWorkflows.map((builtin) =>
-      withBuiltinRoundLimit(builtin, limits.get(builtin.definition.id)).definition);
+      withBuiltinRoundLimit(withTwinRoundLimit(builtin, limits), limits.get(builtin.definition.id)).definition);
   }
 
   /** Every operator round limit, by built-in id. Rows naming no shipped built-in are ignored. */
   private builtinRoundLimits(workflowId?: string): Map<string, BuiltinRoundLimit> {
     const rows = (workflowId === undefined
       ? this.db.prepare(`SELECT * FROM workflow_builtin_round_limits`).all()
-      : this.db.prepare(`SELECT * FROM workflow_builtin_round_limits WHERE workflow_id = ?`)
-        .all(workflowId)) as Array<Record<string, unknown>>;
+      : this.db.prepare(`SELECT * FROM workflow_builtin_round_limits WHERE workflow_id IN (?, ?)`)
+        .all(workflowId, v1TwinOf(workflowId) ?? workflowId)) as Array<Record<string, unknown>>;
     const out = new Map<string, BuiltinRoundLimit>();
     for (const row of rows) {
       const rounds = row.max_repair_rounds === null ? null : Number(row.max_repair_rounds);
@@ -5113,13 +5126,18 @@ export class WorkflowStore {
           ? { ok: false, reason: "not_builtin", current }
           : { ok: false, reason: "not_found", current: null };
       }
-      const stored = maxRepairRounds === shipped.definition.bindingDefaults.maxRepairRounds
+      const limits = this.builtinRoundLimits(id);
+      const base = withTwinRoundLimit(shipped, limits).definition.bindingDefaults;
+      // What a V2 built-in starts from can move with its V1 twin, so a value once set there stays
+      // set, also when the two happen to be the same.
+      const own = v1TwinOf(id) === null ? undefined : limits.get(id);
+      const stored = maxRepairRounds === base.maxRepairRounds && (own?.maxRepairRounds ?? null) === null
         ? null
         : maxRepairRounds;
-      const storedJudgePolicy = judgeRepairPolicy && !isDeepStrictEqual(
+      const storedJudgePolicy = judgeRepairPolicy && !(isDeepStrictEqual(
         judgeRepairPolicy,
-        shipped.definition.bindingDefaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
-      ) ? JSON.stringify(judgeRepairPolicy) : null;
+        base.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
+      ) && (own?.judgeRepairPolicy ?? null) === null) ? JSON.stringify(judgeRepairPolicy) : null;
       this.db.prepare(
         `INSERT INTO workflow_builtin_round_limits (workflow_id, max_repair_rounds, judge_repair_policy_json, updated_at)
          VALUES (?, ?, ?, ?)
@@ -5129,12 +5147,18 @@ export class WorkflowStore {
            updated_at = excluded.updated_at`,
       ).run(id, stored, storedJudgePolicy, updatedAt, Number(judgeRepairPolicy !== undefined));
       return { ok: true, workflow: this.builtinWorkflowById(id)!.definition };
-    }, (result) => result.ok ? { kind: "definition", id, now: updatedAt } : null);
+    }, (result) => {
+      if (!result.ok) return null;
+      const twin = v2TwinOf(id);
+      return [id, ...(twin && this.builtinWorkflowById(twin) ? [twin] : [])].map((changed) => ({ kind: "definition" as const, id: changed, now: updatedAt }));
+    });
   }
 
   private sortWorkflows(workflows: WorkflowDefinition[]): WorkflowDefinition[] {
+    // V1 first: it is the default, and its built-ins have the same names as V2's.
     return workflows.sort((a, b) =>
-      a.normalizedName.localeCompare(b.normalizedName, "en-US") || a.id.localeCompare(b.id));
+      a.normalizedName.localeCompare(b.normalizedName, "en-US")
+      || workflowEngineOf(a).localeCompare(workflowEngineOf(b)) || a.id.localeCompare(b.id));
   }
 
   /**
@@ -5145,7 +5169,9 @@ export class WorkflowStore {
    */
   private builtinWorkflowById(id: string): BuiltinWorkflow | null {
     const builtin = this.builtinWorkflows.find((candidate) => candidate.definition.id === id);
-    return builtin ? withBuiltinRoundLimit(builtin, this.builtinRoundLimits(id).get(id)) : null;
+    if (!builtin) return null;
+    const limits = this.builtinRoundLimits(id);
+    return withBuiltinRoundLimit(withTwinRoundLimit(builtin, limits), limits.get(id));
   }
 
   private builtinWorkflowNamed(normalizedName: string, engine: WorkflowEngine = "v1"): WorkflowDefinition | null {
@@ -11041,6 +11067,26 @@ export class WorkflowStore {
     return this.transact(db => Number((db.prepare(
       `SELECT ${currentRoundSql("?")} AS round`,
     ).get(runId) as { round: number }).round));
+  }
+
+  /** A notification can fail only after the stop commits. Annotate that exact
+   * stop without changing its verdict, finish time or a newer run state. */
+  explainInspectorNoteFailure(runId: string, attemptId: string, reason: string): void {
+    this.transact(db => {
+      const run = this.getRunMetadata(runId);
+      if (!run) return;
+      const { detail, gate } = decodeWorkflowRunLifecycle(runLifecycleRecord(run));
+      if (detail.kind !== "command_action_required" || detail.block.failedAttemptId !== attemptId) return;
+      const error = detail.block.error + " Recovery note could not be queued at this stop because " + reason + ".";
+      const now = Date.now();
+      this.mutate(() => {
+        db.prepare("UPDATE workflow_node_attempts SET error=?, updated_at=? WHERE id=? AND state='error'")
+          .run(error, now, attemptId);
+      }, () => ({ kind: "attempt", id: attemptId, now }));
+      this.setRunState(runId, "blocked", "command_action_required", withInspectorGate({
+        nodeId: detail.block.nodeId, attempts: detail.block.attempts, failedAttemptId: attemptId, error,
+      }, gate), now);
+    });
   }
 
   /** Whether this stop's note has already been queued. */

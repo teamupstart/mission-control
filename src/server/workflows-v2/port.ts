@@ -41,6 +41,7 @@ import { createPullRequestLook } from "./pull-requests.ts";
 import { createRequestReader } from "./request.ts";
 import { ReviewCheckouts } from "./review-checkouts.ts";
 import { v2Rows } from "./rows.ts";
+import { shipReview } from "./ship.ts";
 import { V2Store, type BindingRow, type RunRow } from "./store.ts";
 import { V2_TIMES } from "./times.ts";
 import { bindingState } from "./view.ts";
@@ -392,6 +393,8 @@ export class WorkflowsV2 implements WorkflowEnginePort {
     }
     return { owner: "skill" };
   }
+
+  shipReview(session: Session, requestId: string) { return shipReview(this.run, this.bound, session, requestId); }
 
   localPlanStore() {
     return localPlanStore(this.run, (bindingId) => this.bound.wire(this.store.bindings.get(bindingId)!));

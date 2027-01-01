@@ -337,9 +337,16 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // /api/workflows-v2/runs/:id and /runs/:id/files/:key, which answer 503 without its engine, and POST
   // /api/workflows-v2/bindings/:id/start and /runs/:id/{submit,stop,skip-step,rounds,members,feedback}, which
   // validate their bodies.
+  // Copying a V1 workflow to V2 adds POST /api/workflows/:id/copy-to-v2, and V2 next to V1 in Settings
+  // adds GET /api/workflows/engines. Both answer 503 with no workflow manager. GET and PUT
+  // /api/workflows/config report `builtinDefaults`, the workflows new tasks follow, V1's by default.
   // Sharing V2 workflows adds GET /api/workflows/:id/share, which answers 503 without its managers, and
   // POST /api/workflows/import and /import/preview, which validate their bodies.
-  assert.equal(others.length, 679);
+  // Plugins Phase 1 adds GET and POST /api/plugins, POST /api/plugins/:id/approve, PUT /api/plugins/:id/enabled,
+  // DELETE /api/plugins/:id and POST /mcp/plugins, which answer 404 with `plugins` off.
+  // Phase 2 adds GET /api/plugins/:id/files/:fingerprint/*, GET /api/plugins/sdk/v1/* and GET, PUT and DELETE
+  // /api/plugins/:id/storage/:key, which answer the same.
+  assert.equal(others.length, 692);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -419,7 +426,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // adds `brief` to GET /api/reports/guidance in the default build.
   // The headless shortcuts add GET and PUT /api/headless/keybindings, which answer 404 with headless mode off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "544d1ff504f2a48acf6c4ca9c3bfd062ee9821a962d58afa8dca3ea78f606fad");
+    "dd04bdb8c758952fbed95494ca381c752cdb0399d228fd8dd4331a759e016319");
 });
 
 function sourceFiles(dir: string): string[] {

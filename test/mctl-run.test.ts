@@ -2,6 +2,7 @@
 // injectable IO and fetch seam against a fake daemon. The fake answers catalogs from the real
 // builders of `GET /dispatch/catalog/:name` and answers `POST /dispatch/run` with the real planner
 // (`planRun`), so the defaults and the refusals under test are the daemon's own, not a copy.
+import { BUILTIN_WORKFLOW_DEFAULTS } from "../src/shared/task.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { COMMANDS } from "../src/cli/commands/index.ts";
@@ -38,6 +39,7 @@ const FACTS: RunFacts = {
   conductorEnabled: false,
   workflows: WORKFLOWS,
   configured: {},
+  builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1,
   planStorage: "repository",
   modelChoices: (agent) => modelsCatalog().providers.find((p) => p.slug === agent)!.models.map((m) => ({ id: m.slug, label: m.name })),
   defaultAgent: () => "claude",
@@ -93,7 +95,7 @@ function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
     if (state.headlessOff) return json({ error: "This feature is disabled.", feature: "headless-mode" }, 404);
     const catalog = /^\/dispatch\/catalog\/(.+)$/.exec(parsed.pathname)?.[1];
     if (catalog === "kinds") return json(kindsCatalog());
-    if (catalog === "workflows") return json(workflowsCatalog({ workflows: WORKFLOWS, configured: {}, planStorage: "repository" }));
+    if (catalog === "workflows") return json(workflowsCatalog({ workflows: WORKFLOWS, configured: {}, builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1, planStorage: "repository" }));
     if (catalog === "models") return json(modelsCatalog(state.models));
     if (catalog === "repos") {
       const here = parsed.searchParams.get("here");

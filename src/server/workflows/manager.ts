@@ -87,7 +87,7 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import type { WorkflowGateStanding } from "@shared/shipping.ts";
 import { samePlanPublicationContext, type PlanPublicationContext } from "@shared/plan-publication.ts";
-import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
+import { NO_MISTAKES_REVIEW_WORKFLOW_ID, v2TwinOf } from "@shared/builtin-workflow.ts";
 import { continuationSource, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import type { AgentType, Session, SessionRuntime, Task } from "@shared/types.ts";
@@ -1340,7 +1340,7 @@ export class WorkflowManager {
     const configuredSucceeded = options.engine?.onSubmissionSucceeded;
     this.engine = new WorkflowEngine(
       this.store,
-      (runId) => this.publishRun(runId),
+      (runId, snapshotStop) => this.publishRun(runId, snapshotStop),
       {
         ...options.engine,
         commandArtifacts: options.commandArtifacts ?? options.engine?.commandArtifacts,
@@ -1356,6 +1356,7 @@ export class WorkflowManager {
         ...(options.checkCleanupAttention
           ? { checkCleanupAttention: options.checkCleanupAttention }
           : {}),
+        onInspectorSnapshotGap: (runId, attempt, snapshot) => this.recoverInspectorSnapshot(runId, attempt, snapshot),
         operatorDecisionHold: (run, submission) => {
           if (!run.intent) return null;
           const binding = this.store.getBinding(run.bindingId);
@@ -1744,7 +1745,7 @@ export class WorkflowManager {
 
   create(
     input: Omit<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy"> &
-      Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">>,
+      Partial<Pick<CreateWorkflow, "resumptionPolicy" | "evidenceReadinessPolicy">> & { copiedFrom?: string },
     now = Date.now(),
   ): WorkflowMutation {
     if (input.engine === "v2" && !featureEnabled(WORKFLOWS_V2_FLAG_ID)) {
@@ -1775,7 +1776,15 @@ export class WorkflowManager {
     now = Date.now(),
     judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null,
   ): WorkflowMutation {
-    return this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now, judgeRepairPolicy));
+    const result = this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now, judgeRepairPolicy));
+    // Its V2 version starts from the same limit, so what the Library shows of that changed too.
+    const twin = result.ok ? v2TwinOf(id) : null;
+    const follower = twin ? this.store.getWorkflow(twin) : null;
+    if (follower) {
+      const summary = this.store.summary(follower);
+      afterCommit(() => this.registry.upsertWorkflow(summary));
+    }
+    return result;
   }
 
   archive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {
@@ -3496,6 +3505,40 @@ export class WorkflowManager {
       .then(() => undefined).catch(() => {
         workflowLog("error", { event: "stage_exception_capture_failed", run: run.id });
       }));
+  }
+
+  private async recoverInspectorSnapshot(
+    runId: string, attempt: WorkflowNodeAttempt, snapshot: import("./local-inspector-serial.ts").SnapshotRefusal,
+  ): Promise<void> {
+    const run = this.store.getRun(runId);
+    const latest = this.store.latestSubmission(runId);
+    if (!run || run.status !== "blocked" || run.currentPhase !== "command_action_required"
+        || latest?.id !== attempt.submissionId) return;
+    // The request key deduplicates concurrent deliveries. The resulting root
+    // marks the whole retry round, including continuations and daemon restarts.
+    const prefix = "inspector-snapshot:";
+    const root = latest.segment ? this.store.submissionForRepairRound(runId, latest.round) : latest;
+    const binding = this.store.getBinding(run.bindingId);
+    const owner = binding?.sessionId && this.registry.getSession(binding.sessionId);
+    if (root && !root.triggerKey.startsWith(manualWorkflowTriggerKey(run.bindingId, prefix))
+        && latest.round <= run.maxRepairRounds && latest.mode === "full_workflow"
+        && owner && owner.state !== "exited" && noteKeyFor(owner) === binding.noteKey
+        && !this.store.currentRoundReattachment(runId)) {
+      const fields = { run: runId, submission: latest.id, attempt: attempt.id, ...snapshot };
+      try {
+        const result = await this.resubmit(runId, {
+          requestId: prefix + latest.id, expectedSubmissionId: latest.id, resubmitUnchanged: true,
+        });
+        if (result.ok) {
+          workflowLog("info", { event: "inspector_snapshot_retry", ...fields, retried: 1 });
+          return;
+        }
+        workflowLog("warn", { event: "inspector_snapshot_retry", ...fields, error: result.reason });
+      } catch (error) {
+        workflowLog("warn", { event: "inspector_snapshot_retry", ...fields, error: workflowErrorCode(error) });
+      }
+    }
+    this.publishRun(runId, attempt.id);
   }
 
   async resubmit(
@@ -15671,7 +15714,7 @@ export class WorkflowManager {
     }
   }
 
-  private publishRun(runId: string): void {
+  private publishRun(runId: string, snapshotStop?: string): void {
     try {
       this.store.releaseUnusedRepositoryClaims(runId);
       for (const digest of this.store.pendingRepositoryCleanup(runId)) {
@@ -15685,7 +15728,12 @@ export class WorkflowManager {
     if (!summary || runIsTerminal(summary)) this.inspectorFeedbackRefreshes.delete(runId);
     if (summary) this.registry.upsertWorkflowRun(this.attention.stamp(summary));
     // After the upsert, so the dashboard has the new state before a session is told about it.
-    this.recoveryNotifier.consider(runId);
+    const unsent = this.recoveryNotifier.consider(runId);
+    if (unsent && snapshotStop) {
+      this.store.explainInspectorNoteFailure(runId, snapshotStop, unsent);
+      const updated = this.store.runSummary(runId);
+      if (updated) this.registry.upsertWorkflowRun(this.attention.stamp(updated));
+    }
   }
 
   /**

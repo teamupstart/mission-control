@@ -59,6 +59,7 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import { registerUiPluginRoutes } from "./ui-plugins/routes.ts";
 import { registerGuidanceSetupRoutes } from "./shaping/guidance/routes.ts";
 import type { SpokenChoice } from "./voice/conversation-questions.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
@@ -138,11 +139,12 @@ import {
   workflowRuntimeFailure,
 } from "./workflows/routes.ts";
 import {
+  registerWorkflowEngineRoutes,
   WorkflowEngineRouter,
   wrapWorkflowManager,
 } from "./workflow-engines/index.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
-import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
+import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeUiPluginApproval, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_CHANNEL_UNAVAILABLE } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
@@ -926,12 +928,15 @@ import type {
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import type { WorkflowCommandMutation } from "./workflows/commands.ts";
 import {
+  builtinWorkflowDefaults,
   getWorkflowPolicy,
   getWorkflowRetentionForSweep,
   legacyWorkflowRetention,
+  offeredWorkflows,
   workflowHistoryMode,
   patchWorkflowPolicy,
   setWorkflowPolicy,
+  v2DefaultRefusal,
 } from "./workflows/config.ts";
 import type { ScheduleService } from "./schedules/manager.ts";
 import type { ResidentManager } from "./residents/manager.ts";
@@ -1573,6 +1578,7 @@ export interface RouteDeps {
   authorizeSessionControl?: AuthorizeSessionControl;
   authorizeSessionSettings?: AuthorizeSessionSettings;
   authorizeWorkflowDecision?: AuthorizeWorkflowDecision;
+  authorizeUiPluginApproval?: AuthorizeUiPluginApproval;
   /**
    * How a handed-off session's terminal home is opened. Injected so the handoff route is
    * testable on a machine with no tmux - the `HomeDeps` seam, one level up.
@@ -1728,6 +1734,7 @@ export const ROUTE_DEP_NAMES = [
   "authorizeSessionControl",
   "authorizeSessionSettings",
   "authorizeWorkflowDecision",
+  "authorizeUiPluginApproval",
   "handoffDeps",
   "launchSessionTerminal",
   "sessionActions",
@@ -2088,6 +2095,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     authorizeSessionControl,
     authorizeSessionSettings,
     authorizeWorkflowDecision = workflowDecisionAuthorization(),
+    authorizeUiPluginApproval,
     handoffDeps,
     launchSessionTerminal,
     sessionActions,
@@ -3387,6 +3395,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   const legacyWorkflowConfig = (): WorkflowConfig => ({
     ...getWorkflowPolicy(),
+    builtinDefaults: builtinWorkflowDefaults(),
     retentionMode: workflowHistoryMode(),
     ...(getWorkflowRetentionForSweep() === null && { retentionNeedsRepair: true }),
     checkCommands: legacyCheckCommands(workflowCommandManager()?.list() ?? []),
@@ -3424,7 +3433,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   ) => {
     refuseNewBroadAllowlistEntry(getWorkflowPolicy().repoAllowlist, patch.repoAllowlist);
     if (retentionNeedsConfirmation(patch.retention, confirmation)) throw new InvalidSettingValue(retentionConfirmationError);
-    const error = patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults);
+    const error = v2DefaultRefusal(patch.useV2ByDefault)
+      ?? (patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults));
     if (error) throw new InvalidSettingValue(error);
     return patchWorkflowPolicy(patch);
   };
@@ -3473,7 +3483,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     if (retentionNeedsConfirmation(retention)) return c.json({ error: retentionConfirmationError }, 409);
-    const error = workflowDefaultError(parsed.data.kindWorkflowDefaults);
+    const error = v2DefaultRefusal(parsed.data.useV2ByDefault) ?? workflowDefaultError(parsed.data.kindWorkflowDefaults);
     if (error) return c.json({ error }, 409);
     // ONE transaction over both halves, because the old route's contract is that its body is
     // one object. `checkCommands` belongs to the Command catalog now and everything else to
@@ -3608,8 +3618,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // V1-only workflow definition, evidence, submit, reattach, and run routes.
+  registerWorkflowEngineRoutes(app, workflowManager);
   registerV1WorkflowRoutes(app, {
     workflowManager,
+    workflowRouter,
     queues,
     authorizeSessionControl,
     authorizeWorkflowDecision,
@@ -10419,6 +10431,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // The setup skill's guidance tools, behind the guidance matching preview flag. See docs/task-shaping.md.
   registerGuidanceSetupRoutes(app, { registry, authed });
 
+  // The operator's plugins, behind their preview flag. See docs/plugins.md.
+  registerUiPluginRoutes(app, { authed, authorize: authorizeUiPluginApproval });
+
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.
   const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isStoredIntentCard(q);
@@ -10660,7 +10675,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const manager = workflowManager();
       const router = workflowRouter();
       return manager
-        ? { list: () => manager.list(), facts: router ? (id) => router.facts(id) : undefined }
+        ? { list: () => offeredWorkflows(manager.list()), facts: router ? (id) => router.facts(id) : undefined }
         : null;
     },
     applyWorkflowPreferences,

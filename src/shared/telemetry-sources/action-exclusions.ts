@@ -104,6 +104,8 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/tasks/:id/complete", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/whats-new/:id/ack", "Acknowledging an announcement records local UI history and does not imply use of the announced feature."],
   ["POST", "/api/whats-new/ack", "Batch-acknowledging currently eligible announcements records local UI history and does not imply use of the announced features."],
+  ["PUT", "/api/plugins/:id/storage/:key", "A plugin's page saving its own setting through the dashboard, not something the operator did in Mission Control. Its name and value stay private."],
+  ["DELETE", "/api/plugins/:id/storage/:key", "A plugin's page deleting its own setting through the dashboard, not something the operator did in Mission Control. Its name stays private."],
   ["GET", "/api/achievements", "Achievements are private to the operator and never reach telemetry; every achievements route is listed here, reads included."],
   ["POST", "/api/achievements/tour", "Achievements are private to the operator and never reach telemetry: a dashboard's guided-tour signal for the achievements tour window."],
   ["POST", "/api/achievements/batches/:id/ack", "Achievements are private to the operator and never reach telemetry: a dashboard acknowledging the celebration it showed."],

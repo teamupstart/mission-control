@@ -31,7 +31,8 @@ test("make a V2 workflow by hand, without V1's settings, publish it, and find it
   await api(daemon, "/api/personas", { name: "Careful judge", guidanceMarkdown: "# Careful judge\n\nRead it all." });
   await openLibrary(page, daemon);
   const shelf = page.getByRole("region", { name: "What counts as done?" });
-  await expect(shelf.getByRole("button", { name: /No-Mistakes Review/ })).toContainText("V1");
+  // The built-ins are there for both engines, V1's first.
+  await expect(shelf.getByRole("button", { name: /No-Mistakes Review/ })).toContainText(["V1", "V2"]);
 
   // New workflow asks which engine, because it can't be changed later.
   await shelf.getByRole("button", { name: /New workflow/ }).click();
@@ -63,13 +64,13 @@ test("make a V2 workflow by hand, without V1's settings, publish it, and find it
   await expect(page.getByRole("button", { name: /Second engine/ })).toHaveCount(0);
   await engines(page).getByRole("button", { name: "V2", exact: true }).click();
   await expect(page.getByRole("button", { name: /Second engine/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /No-Mistakes Review/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /No-Mistakes Review/ })).toHaveCount(1);
 
   await openLibrary(page, daemon);
   await engines(page).getByRole("button", { name: "V2", exact: true }).click();
   await expect(engines(page).getByRole("button", { name: "V2", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(shelf.getByRole("button", { name: /Second engine/ })).toContainText("V2");
-  await expect(shelf.getByRole("button", { name: /No-Mistakes Review/ })).toHaveCount(0);
+  await expect(shelf.getByRole("button", { name: /No-Mistakes Review/ })).toContainText(["V2"]);
   await capture(page, page, "library");
 
   await shelf.getByRole("button", { name: /Second engine/ }).click();
@@ -159,9 +160,13 @@ test("with the preview off the Library is V1's, and a V2 workflow you made stays
 
   await allowV2(daemon);
   await publishV2(daemon, { name: "Made before", stages: [[{ name: "Easy judge", marker: "E2E_PASS_VERDICT" }]] });
+  // A V2 built-in stays listed too while a kind of task uses it, and the others don't.
+  await api(daemon, "/api/workflows/config", { kindWorkflowDefaults: { bugfix: "builtin-workflow-v2:bug-fix-review" } }, "PATCH");
   await setFeatureFlag(daemon.baseURL, WORKFLOWS_V2_FLAG_ID, false);
   await openLibrary(page, daemon);
   await expect(shelf.getByRole("button", { name: /Made before/ })).toContainText("V2");
+  await expect(shelf.getByRole("button", { name: /Bug Fix Review/ }).filter({ hasText: "V2" })).toHaveCount(1);
+  await expect(shelf.getByRole("button", { name: /Documentation Review/ })).toHaveCount(1);
   await shelf.getByRole("button", { name: /Made before/ }).click();
   await expect(settings(page).getByLabel("Name")).toHaveValue("Made before");
   await expect(page.getByRole("button", { name: "Bind to a session…" })).toBeDisabled();

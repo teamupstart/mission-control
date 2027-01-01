@@ -454,7 +454,7 @@ test("the renderer's import graph reaches no database or network module", () => 
         continue;
       }
       const candidates = [target, target.replace(/\.js$/, ".ts"), `${target}.ts`];
-      const found = candidates.find((candidate) => existsSync(candidate) && candidate.match(/\.(ts|mjs|js)$/));
+      const found = candidates.find((candidate) => existsSync(candidate) && candidate.match(/\.(ts|mjs|js|json)$/));
       assert.ok(found, `unresolved import ${specifier} in ${relative(repoRoot, file)}`);
       queue.push(found);
     }

@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44927 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44989 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -317,6 +317,7 @@ Link to a screen with its hash route, for example \`[Runs](#/runs)\`. Settings p
 - \`#/library/commands\`: Commands: what each workflow Command slot runs on this machine.
 - \`#/library/personas\`: Personas: review and work roles a workflow or task can use.
 - \`#/library/workflows\`: Workflows you author and publish.
+- \`#/plugins\`: Pages the operator's plugins add (\`plugins\`).
 - \`#/residents\`: Residents: resident profiles, launching them, and the profile editor.
 - \`#/residents/mcp-servers\`: Custom MCP servers for residents.
 - \`#/residents/new\`: A new resident profile.
@@ -478,7 +479,7 @@ already exist**: every production "Do" row lands on the same modal a button some
 opens, and every "Jump to" row on a route the app publishes. The temporary tour row below is
 the explicit comparison-spike exception.
 
-The \`page\` kind has exactly one member, and that is a statement about the app rather than an
+Besides [plugin pages](docs/ui.md#plugin-pages), the \`page\` kind has one member, and that is a statement about the app rather than an
 unfinished list: the [Ship log](docs/library-and-line.md#the-ship-log) is the only full page with no door in the
 permanent chrome. The one door it does have is two clicks inside the fleet - the Line's ⚑
 Shipped stage opens its [drawer](docs/ui.md#the-stage-drawers), whose header escalates here - so
@@ -1360,6 +1361,7 @@ Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
 automatic resumption, subject to the existing trust and execution settings. See
 [Built-in repair settings](docs/workflows.md#built-in-repair-settings) for the default limits and overrides.
+[Workflows V2](docs/workflows-v2.md#built-in-workflows) has the same six workflows.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -1377,45 +1379,46 @@ recorded decisions. Its evidence preflight is advisory; plan judges own document
 
 ## Settings
 
-Each category is a page at \`#/settings/<id>\`. Search the individual settings with \`mission_settings\` (\`find\`) rather than guessing a key.
+Each category is a page at \`#/settings/<id>\`, with its id in brackets below. Search the individual settings with \`mission_settings\` (\`find\`) rather than guessing a key.
 
 **This screen**
 
-- **Dispatch** (\`#/settings/dispatch\`): How the dispatch form asks for a task.
-- **Display** (\`#/settings/display\`): How the dashboard arranges sessions, and how transcripts are drawn.
-- **Keyboard** (\`#/settings/keyboard\`): Rebind any shortcut.
+- **Dispatch** (\`dispatch\`): How the dispatch form asks for a task.
+- **Display** (\`display\`): How the dashboard arranges sessions, and how transcripts are drawn.
+- **Keyboard** (\`keyboard\`): Rebind any shortcut.
 
 **Sessions**
 
-- **Achievements** (\`#/settings/achievements\`): Goals to reach by using Mission Control, and your level. Shown only with the \`achievements\` flag on.
-- **Cost** (\`#/settings/cost\`): Usage telemetry and what the topbar reports.
-- **Feature flags** (\`#/settings/feature-flags\`): Choose preview features and manage features that are on by default.
-- **Harnesses** (\`#/settings/harnesses\`): Defaults each agent is dispatched with.
-- **Inbox** (\`#/settings/inbox\`): Which kinds of row reach the inbox, volume controls, and written detail.
-- **Reports** (\`#/settings/reports\`): When agents post reports, and whose reports are muted.
-- **Restore** (\`#/settings/restore\`): Preview and restore automatic settings snapshots.
-- **Setup** (\`#/settings/setup\`): Application updates, external tools, and what is still missing.
-- **Skills** (\`#/settings/skills\`): Which skills every session gets.
-- **Standing instructions** (\`#/settings/standing-instructions\`): Text every session gets, per repository.
-- **Storage** (\`#/settings/storage\`): Disk use, backup limits, the idle-cache budget, cleanup and low-space warnings.
-- **Task shaping** (\`#/settings/task-shaping\`): Shapers that gather context and choose guidance for a task. Shown only with the \`task-shaping\` flag on.
-- **Tasks** (\`#/settings/tasks\`): What each kind of task is dispatched with.
-- **Telemetry** (\`#/settings/telemetry\`): What this app records about itself, and where any of it is sent.
-- **Voice** (\`#/settings/voice\`): Talking to agents by name: whether voice is listening, and how it behaves. Shown only with the \`voice\` flag on.
-- **Worktrees** (\`#/settings/worktrees\`): Repositories, limits and cleanup.
+- **Achievements** (\`achievements\`): Goals to reach by using Mission Control, and your level. Shown only with the \`achievements\` flag on.
+- **Cost** (\`cost\`): Usage telemetry and what the topbar reports.
+- **Feature flags** (\`feature-flags\`): Choose preview features and manage features that are on by default.
+- **Harnesses** (\`harnesses\`): Defaults each agent is dispatched with.
+- **Inbox** (\`inbox\`): Which kinds of row reach the inbox, volume controls, and written detail.
+- **Plugins** (\`plugins\`): Plugins you added, and which exact copies you approved. Shown only with the \`plugins\` flag on.
+- **Reports** (\`reports\`): When agents post reports, and whose reports are muted.
+- **Restore** (\`restore\`): Preview and restore automatic settings snapshots.
+- **Setup** (\`setup\`): Application updates, external tools, and what is still missing.
+- **Skills** (\`skills\`): Which skills every session gets.
+- **Standing instructions** (\`standing-instructions\`): Text every session gets, per repository.
+- **Storage** (\`storage\`): Disk use, backup limits, the idle-cache budget, cleanup and low-space warnings.
+- **Task shaping** (\`task-shaping\`): Shapers that gather context and choose guidance for a task. Shown only with the \`task-shaping\` flag on.
+- **Tasks** (\`tasks\`): What each kind of task is dispatched with.
+- **Telemetry** (\`telemetry\`): What this app records about itself, and where any of it is sent.
+- **Voice** (\`voice\`): Talking to agents by name: whether voice is listening, and how it behaves. Shown only with the \`voice\` flag on.
+- **Worktrees** (\`worktrees\`): Repositories, limits and cleanup.
 
 **Background work**
 
-- **Foreman** (\`#/settings/foreman\`): The auto-responder's posture and trusted repos.
-- **Models** (\`#/settings/models\`): Models for the app's own calls, and per task kind for dispatched work.
-- **Task sources** (\`#/settings/task-sources\`): Upstreams that pull work into the backlog.
-- **Workflows** (\`#/settings/workflows\`): Live repair delivery, workflow Commands, and how long run history is kept.
+- **Foreman** (\`foreman\`): The auto-responder's posture and trusted repos.
+- **Models** (\`models\`): Models for the app's own calls, and per task kind for dispatched work.
+- **Task sources** (\`task-sources\`): Upstreams that pull work into the backlog.
+- **Workflows** (\`workflows\`): Live repair delivery, workflow Commands, and how long run history is kept.
 
 **Leaves the machine**
 
-- **GitHub Inspector** (\`#/settings/inspector\`): Remote review of the pull requests we open.
-- **Shipping** (\`#/settings/shipping\`): Whether clean pull requests merge themselves.
-- **Trust** (\`#/settings/trust\`): Which repositories each subsystem may act in.
+- **GitHub Inspector** (\`inspector\`): Remote review of the pull requests we open.
+- **Shipping** (\`shipping\`): Whether clean pull requests merge themselves.
+- **Trust** (\`trust\`): Which repositories each subsystem may act in.
 
 ## Feature flags
 
@@ -1456,6 +1459,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`one-press-shortcuts\`|One-press shortcuts|preview|One key per screen; needs Headless, mctl setup.|
 |\`outcome-ledger\`|Outcome ledger|preview|Record a learning outcome for every finished task, for headless mode and other harnesses to read.|
 |\`persona-repository-access\`|Persona repository access|on|Give selected workflow reviewers read-only access to the submitted checkout.|
+|\`plugins\`|Plugins|opt-in preview|Add plugin folders in Settings > Plugins and approve each exact copy.|
 |\`pull-request-writing\`|Pull request writing instructions|on|Use personal pull request writing instructions and preserve the draft reviewed by a workflow.|
 |\`relayed-goal-amendments\`|Relayed Goal amendments|on|Confirm a change to an implementation session's Goal from the attention inbox.|
 |\`remote-control\`|Remote Control|preview|Turn Remote Control on for a running Claude Agent SDK session, so you can open and steer it from claude.ai/code and the Claude phone app. Each switch-on asks you to confirm. Claude terminal sessions get a Send /remote-control button.|
@@ -1886,6 +1890,7 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/pi-extension.md\`: Pi extension
 - \`docs/pi-telemetry.md\`: Pi telemetry installation
 - \`docs/pipelines.md\`: Pipelines (external SDLC engines)
+- \`docs/plugins.md\`: Plugins
 - \`docs/README.md\`: Mission Control documentation
 - \`docs/recurring-missions.md\`: Recurring missions
 - \`docs/release-verification.md\`: Signed release production and verification
@@ -1919,4 +1924,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "fdcf20af8a0a23bca2ddbce8600bb674d62e8d6bb3ee51e9e0a722bbac61a0cc";
+export const COPILOT_DIGEST_HASH = "f8ff2cef03954c2b7e2c693f1ccac61d9ab6137df70dabe7e5583fc2bbda6cc8";

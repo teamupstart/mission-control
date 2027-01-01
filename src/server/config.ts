@@ -27,6 +27,8 @@ export const WORKTREES_DIR = join(STATE_DIR, "worktrees");
 export const WORKTREE_POOLS_DIR = join(STATE_DIR, "worktree-pools");
 /** Disposable isolated worktrees used when native allocation positively declines a check. */
 export const CHECK_WORKTREES_DIR = join(STATE_DIR, "check-worktrees");
+/** Exact copies of the operator's plugins, one folder per fingerprint (`ui-plugins/files.ts`). */
+export const UI_PLUGINS_DIR = join(STATE_DIR, "plugins");
 /** Owner-only logical settings snapshots, beneath the daemon's one configured state home. */
 export const SETTINGS_BACKUPS_DIR = join(STATE_DIR, "backups", "settings");
 /** Owner-only, SQLite-consistent full-database recovery points. */
@@ -193,6 +195,16 @@ export function mcpServerPath(): string {
  */
 export function copilotDocsIndexPath(): string {
   return envVar("COPILOT_DOCS_INDEX") ?? fileURLToPath(new URL("../../dist/copilot/docs-index.json", import.meta.url));
+}
+
+/**
+ * The helper script and stylesheet plugin pages load (`src/plugin-sdk/`, built to
+ * `dist/plugin-sdk/v1/` and served from `/api/plugins/sdk/v1/`). Here beside `mcpServerPath()`
+ * for the same bundling reason, and overridable (`MISSION_PLUGIN_SDK_DIR`) so a test can serve
+ * files of its own without a build.
+ */
+export function pluginSdkDir(): string {
+  return envVar("PLUGIN_SDK_DIR") ?? fileURLToPath(new URL("../../dist/plugin-sdk/v1", import.meta.url));
 }
 
 /**

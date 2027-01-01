@@ -2,6 +2,7 @@
 // daemon uses, so a mod test sees what a real daemon would offer for its request instead of one
 // canned page. It knows only the built-in Workflows, and a request names no repository, so the
 // Repo page is built only when the request's `cwd` is the fake "not a repository" path.
+import { BUILTIN_WORKFLOW_DEFAULTS } from "../../src/shared/task.ts";
 import { buildDispatchQuestions } from "../../src/shared/dispatch-options.ts";
 import { HomeDispatchOptionsRequestSchema } from "../../src/shared/home-dispatch.ts";
 import {
@@ -35,6 +36,7 @@ export const routes: FakeRouteOverrides = {
           workspaceRepos: ["/fake/repo", "/fake/other"],
           workflows: BUILTIN_WORKFLOWS,
           configured: {},
+          builtinDefaults: BUILTIN_WORKFLOW_DEFAULTS.v1,
           planStorage: "repository",
         }),
       },

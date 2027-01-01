@@ -19,11 +19,12 @@ import {
   type WorkflowDraftGraph,
   type WorkflowEdge,
   type WorkflowBindingDefaults,
+  type WorkflowEngine,
   type WorkflowVersion,
 } from "@shared/workflow.ts";
 import {
   builtinWorkflowId,
-  builtinWorkflowVersionId,
+  builtinWorkflowV2Id,
   NO_MISTAKES_REVIEW_WORKFLOW_SLUG,
   GENERAL_REVIEW_WORKFLOW_SLUG,
   BUG_FIX_REVIEW_WORKFLOW_SLUG,
@@ -185,6 +186,7 @@ function builtinPersonaSnapshot(
 function publishBuiltinGraph(
   graph: WorkflowDraftGraph,
   personaExecution: BuiltinPersonaExecutionRouting | null,
+  engine: WorkflowEngine,
 ): PublishedWorkflowGraph {
   return {
     nodes: graph.nodes.map((node): PublishedWorkflowNode => {
@@ -210,7 +212,7 @@ function publishBuiltinGraph(
           id: node.id,
           kind: "session_action" as const,
           position: node.position,
-          action: builtinSessionActionSnapshot(node.sessionActionId),
+          action: builtinSessionActionSnapshot(node.sessionActionId, engine),
         };
       }
       return node;
@@ -220,7 +222,7 @@ function publishBuiltinGraph(
 }
 
 /** The action half of `builtinPersonaSnapshot`, refusing an id this build does not ship. */
-function builtinSessionActionSnapshot(sessionActionId: SessionActionId): SessionActionSnapshot {
+function builtinSessionActionSnapshot(sessionActionId: SessionActionId, engine: WorkflowEngine): SessionActionSnapshot {
   const action = BUILTIN_SESSION_ACTIONS.find((candidate) => candidate.id === sessionActionId);
   if (!action) {
     throw new Error(
@@ -228,15 +230,17 @@ function builtinSessionActionSnapshot(sessionActionId: SessionActionId): Session
     );
   }
   const snapshot = sessionActionSnapshotOf(action);
-  // These authored versions predate the concise PR guidance. Their persisted IDs must
+  // V1's authored versions predate the concise PR guidance. Their persisted IDs must
   // continue resolving the exact prompt they shipped, independently of the live catalog.
-  return sessionActionId === PULL_REQUEST_SESSION_ACTION_ID
+  return engine === "v1" && sessionActionId === PULL_REQUEST_SESSION_ACTION_ID
     ? { ...snapshot, promptMarkdown: LEGACY_PULL_REQUEST_PROMPT }
     : snapshot;
 }
 
-interface BuiltinWorkflowSource {
+export interface BuiltinWorkflowSource {
   slug: string;
+  /** Which engine runs it. `workflows-v2/builtins.ts` compiles its set through this module too. */
+  engine?: WorkflowEngine;
   name: string;
   description: string;
   /**
@@ -384,17 +388,19 @@ function appendDocumentationGuidanceVersion(
   }];
 }
 
-function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
+export function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
+  const engine = source.engine ?? "v1";
+  const id = engine === "v2" ? builtinWorkflowV2Id(source.slug) : builtinWorkflowId(source.slug);
   if (source.versions.length === 0) {
     throw new Error(`built-in workflow ${source.slug} ships no published version`);
   }
   const graphs = source.versions.map((version) => compileBuiltinGraph(version.pipeline));
   const versions = graphs.map((graph, index) => ({
-    id: builtinWorkflowVersionId(source.slug, index + 1),
-    workflowId: builtinWorkflowId(source.slug),
+    id: `${id}@${index + 1}`,
+    workflowId: id,
     version: index + 1,
     sourceDraftRevision: source.versions[index]!.sourceDraftRevision,
-    graph: publishBuiltinGraph(graph, source.versions[index]!.personaExecution),
+    graph: publishBuiltinGraph(graph, source.versions[index]!.personaExecution, engine),
     completionPolicy: source.versions[index]!.completionPolicy,
     resumptionPolicy: source.versions[index]!.resumptionPolicy,
     evidenceReadinessPolicy: source.versions[index]!.evidenceReadinessPolicy,
@@ -427,11 +433,11 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
   }
   return {
     definition: {
-      id: builtinWorkflowId(source.slug),
+      id,
       name: source.name,
       normalizedName: normalizeWorkflowName(source.name),
       description: source.description,
-      engine: "v1",
+      engine,
       copiedFrom: null,
       draft: graphs[graphs.length - 1]!,
       completionPolicy: current.completionPolicy,
@@ -479,14 +485,14 @@ const NO_MISTAKES_REVIEW_NODES = {
   localInspector: "nmr-check-local-inspector",
 } as const;
 
-const reviewer = (nodeId: string, slug: string): Extract<StageMember, { kind: "persona" }> =>
+export const reviewer = (nodeId: string, slug: string): Extract<StageMember, { kind: "persona" }> =>
   ({ nodeId, kind: "persona", personaId: builtinPersonaId(slug) });
 
-const check = (nodeId: string, slot: WorkflowCheckSlot): StageMember =>
+export const check = (nodeId: string, slot: WorkflowCheckSlot): StageMember =>
   ({ nodeId, kind: "check", slot });
 
 /** One session action, alone in its own stage - which is the only shape the runtime executes. */
-const action = (nodeId: string, sessionActionId: SessionActionId): Stage =>
+export const action = (nodeId: string, sessionActionId: SessionActionId): Stage =>
   ({ kind: "session_action", member: { nodeId, kind: "session_action", sessionActionId } });
 
 /**
@@ -1174,12 +1180,12 @@ const NO_MISTAKES_REVIEW_LIVE_DEFAULTS: WorkflowBindingDefaults = {
  */
 const SHIPPED_MANUAL_RESUMPTION = "manual" as const;
 
-const CODE_REVIEW_ROUND_LIMITS: Pick<WorkflowBindingDefaults, "maxRepairRounds" | "judgeRepairPolicy"> = {
+export const CODE_REVIEW_ROUND_LIMITS: Pick<WorkflowBindingDefaults, "maxRepairRounds" | "judgeRepairPolicy"> = {
   maxRepairRounds: 15,
   judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" },
 };
 
-const PLAN_AND_DOCS_ROUND_LIMITS: Pick<WorkflowBindingDefaults, "maxRepairRounds" | "judgeRepairPolicy"> = {
+export const PLAN_AND_DOCS_ROUND_LIMITS: Pick<WorkflowBindingDefaults, "maxRepairRounds" | "judgeRepairPolicy"> = {
   maxRepairRounds: 10,
   judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" },
 };

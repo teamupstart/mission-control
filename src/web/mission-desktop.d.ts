@@ -6,7 +6,7 @@ import type { UpdateApplyOutcome, UpdateSnapshot } from "@shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "@shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "@shared/voice-routing.ts";
 import type { VoiceFocusTargetReport } from "@shared/voice-focus-runtime.ts";
-import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
+import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
 export {};
 
@@ -41,6 +41,8 @@ declare global {
      */
     authorizeResidentLaunch?(capability: string, input: ResidentLaunchAuthorization): boolean;
     authorizeWorkflowDecision?(capability: string, input: WorkflowDecisionAuthorization): boolean;
+    /** Arm the approval of one exact copy of one plugin, only inside a trusted Approve click. */
+    authorizePluginApproval?(capability: string, input: UiPluginApproval): boolean;
     /** Arm one exact report only for the module that claimed the private capability. */
     authorizeProductIssue?(
       capability: string,
@@ -103,6 +105,13 @@ declare global {
      * beside a newer bundle has no such member. Only `src/web/lib/skin.ts` calls it.
      */
     setWindowBackground?(color: string): Promise<void>;
+    /**
+     * End the process every plugin's page shares. False when it could not be ended. Optional for
+     * the same reason. Only `src/web/ui-plugins/restart.ts` calls it.
+     */
+    restartPluginFrames?(): Promise<boolean>;
+    /** Another window restarted them. Returns an unsubscribe. Optional for the same reason. */
+    onPluginFramesRestarted?(callback: () => void): () => void;
     /** Subscribe to the native Settings… menu item (⌘,). Returns an unsubscribe. */
     onOpenSettings(cb: () => void): () => void;
   }

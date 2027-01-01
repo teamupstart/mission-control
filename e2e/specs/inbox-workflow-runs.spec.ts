@@ -907,7 +907,8 @@ for (const width of [1152, 390]) {
       /^Start next round/, "Preview fresh evidence", "Continue", "Tell it to push", /^Cancel/,
       "Open run", /^Remind me later/, "Dismiss",
     ]);
-    await expect(card(page).getByRole("button")).toHaveCount(8);
+    // The panel's eight actions, and Open session in the card's header.
+    await expect(card(page).getByRole("button")).toHaveCount(9);
     const [stopBox, progressBox, ...buttonBoxes] = await Promise.all(
       [stop, progress, ...await actions.getByRole("button").all()].map(target => target.boundingBox()));
     expect(stopBox!.y + stopBox!.height).toBeLessThanOrEqual(progressBox!.y);

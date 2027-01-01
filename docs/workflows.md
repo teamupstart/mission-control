@@ -535,6 +535,7 @@ Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
 automatic resumption, subject to the existing trust and execution settings. See
 [Built-in repair settings](#built-in-repair-settings) for the default limits and overrides.
+[Workflows V2](workflows-v2.md#built-in-workflows) has the same six workflows.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -4802,6 +4803,29 @@ can run out of space without invalidating a completed review. A missing material
 check goes to the implementing session through the normal return-for-changes edge.
 For example, Inspector can ask for a compatibility test for an old function signature.
 An unresolved question keeps the merge on hold.
+
+Before the first model call, Inspector checks that the comparison and the
+sealed checkout agree. For example, a stacked parent can merge between
+capture and review. The new comparison may then have a different merge base
+from the one in the sealed checkout, even if the session changed no files.
+
+With automatic recovery, an incompatible snapshot or missing or mismatched
+Git object gets **one fresh workflow submission** when the owning session,
+permissions and repair budget allow it. This uses a repair round and reruns
+the workflow, so earlier checks and paid reviews can run again. The retry
+round cannot trigger another automatic snapshot submission, even after a
+restart. Authentication, quota, deadline and provider failures do not use
+this retry. If the snapshot still fails, the merge stays on hold. Runs names
+the check and gap. The session recovery note is queued after the stop commits.
+If it cannot be queued, Runs explains why.
+
+Look for `event=inspector_snapshot_retry` in the daemon log. The
+`inspector_unit` refusal and `command_action_required` event include
+`gapId`, `check` (for example `merge_base` or `synthetic_parent`),
+`synthetic` and `headMoved`. The last field compares the current checkout
+HEAD with the sealed HEAD, excluding the synthetic commit. A value of
+`null` means the comparison was unavailable. These diagnostics omit file
+contents, paths, diffs and replies.
 
 Before each reviewer starts, Local Inspector reads earlier findings' locations
 from the captured worktree. It supplies audited line or file-absence evidence

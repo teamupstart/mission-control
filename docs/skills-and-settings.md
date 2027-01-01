@@ -680,7 +680,7 @@ these stays in this browser, and which of them acts publicly under your account.
 | Group | Reach | Categories |
 |-------|-------|-----------|
 | **This screen** | This browser | **Display** (layout, the Line's density, conversation rendering, message formatting, board card, top bar; its **Skin** picker reaches this machine, see below), **Keyboard**, **Dispatch** |
-| **Sessions** | This machine | **Setup** (`This installation`, including the **Repositories** family), **Feature flags**, **Harnesses**, **Tasks**, **Task shaping** (preview, while its flag is on), **Worktrees**, **Skills** (`Writes ~/`), **Standing instructions**, **Reports**, **Inbox** (preview, while its flag is on), **Cost** (`Writes ~/`), **Telemetry**, **Storage**, **Restore** (reads and writes the owner-only state library) |
+| **Sessions** | This machine | **Setup** (`This installation`, including the **Repositories** family), **Feature flags**, **Harnesses**, **Tasks**, **Task shaping** (preview, while its flag is on), **Worktrees**, **Skills** (`Writes ~/`), **Plugins** (preview, while its flag is on), **Standing instructions**, **Reports**, **Inbox** (preview, while its flag is on), **Cost** (`Writes ~/`), **Telemetry**, **Storage**, **Restore** (reads and writes the owner-only state library) |
 | **Background work** | This machine | **Foreman**, **Workflows**, **Task sources**, **Conductor** (temporarily unavailable), **Models** |
 | **Leaves the machine** | Acts on GitHub | **GitHub Inspector**, **Shipping**, **Trust** |
 
@@ -817,7 +817,8 @@ draws. A live preview of the real bar sits above its two lists and redraws as yo
   Settings → Cost, and the pulse's **to answer** count is not on the list: it is the only way
   into the attention inbox.
 - **Expanded or minimized** covers the controls that are always on the bar: the **Fleet**,
-  **Library**, **Runs** and **Scouts** page buttons, **Recurring missions** and **Foreman**.
+  **Library**, **Runs** and **Scouts** page buttons, the button for
+  [plugin pages](ui.md#plugin-pages) while that preview is on, **Recurring missions** and **Foreman**.
   **Minimized** hides the control's text label at every window width, the way the bar does
   when it runs out of room, and keeps its glyph. A page button also drops its shortcut keycap,
   and Foreman drops its mode chip (`live`, `off`). Counts stay visible: the Recurring missions

@@ -1,4 +1,4 @@
-import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
+import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
 // Kept outside React's refresh boundary, like the public-report click capability.
 const capability = typeof window === "undefined"
@@ -33,4 +33,14 @@ export function canAuthorizeWorkflowDecision(): boolean {
 
 export function authorizeWorkflowDecision(input: WorkflowDecisionAuthorization): boolean {
   return capability !== null && window.missionDesktop?.authorizeWorkflowDecision?.(capability, input) === true;
+}
+
+/** Whether this window is the desktop app and can carry an approval. A browser tab cannot. */
+export function canAuthorizePluginApproval(): boolean {
+  return capability !== null && typeof window.missionDesktop?.authorizePluginApproval === "function";
+}
+
+/** Arm the approval of one exact copy. Call it inside the Approve click, before the request. */
+export function authorizePluginApproval(input: UiPluginApproval): boolean {
+  return capability !== null && window.missionDesktop?.authorizePluginApproval?.(capability, input) === true;
 }

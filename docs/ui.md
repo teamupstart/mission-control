@@ -463,7 +463,7 @@ already exist**: every production "Do" row lands on the same modal a button some
 opens, and every "Jump to" row on a route the app publishes. The temporary tour row below is
 the explicit comparison-spike exception.
 
-The `page` kind has exactly one member, and that is a statement about the app rather than an
+Besides [plugin pages](#plugin-pages), the `page` kind has one member, and that is a statement about the app rather than an
 unfinished list: the [Ship log](library-and-line.md#the-ship-log) is the only full page with no door in the
 permanent chrome. The one door it does have is two clicks inside the fleet - the Line's ⚑
 Shipped stage opens its [drawer](#the-stage-drawers), whose header escalates here - so
@@ -2284,6 +2284,24 @@ field. A keyboard with a dedicated Menu key opens it too. Arrow keys move betwee
 <kbd>Enter</kbd> invokes one, and <kbd>Esc</kbd> closes the menu and restores focus. A pointer
 right-click outside the current document selection clears that selection before resolving the
 menu, so **Copy** never refers to text away from the pointer.
+
+## Plugin pages
+
+Preview, behind the `plugins` flag. A page an approved [plugin](plugins.md) adds is a full page beside Fleet, the
+Library, Runs and Scouts. The page buttons gain one item after **Scouts**: the page's own name when there is one
+page, or **Plugins**, which lists them, when there are more. A long name is cut short, and the item drops to its
+icon with the others as the window narrows. **Settings > Display > Top bar** can minimize it. The palette finds
+each page by its own name or its plugin's, and `#/plugins/<plugin>/<screen>` opens it.
+
+The page follows your skin and live work with no reload. Shortcuts pressed inside it work as they do elsewhere,
+except while you type in one of its text fields. While the palette, a dialog or another window of Mission Control
+is on top, the page takes no keys or clicks.
+
+| You see | It means |
+| --- | --- |
+| **Loading** and the page's name | The page has not said it is ready. After 10 seconds it counts as stopped |
+| "`<plugin>` stopped responding" | It has not answered for 15 seconds. The desktop app offers **Try again**; a browser tab says to close it and open a new one. **Turn off** stops the plugin and keeps your approval |
+| "This plugin is turned off." | An address or an open page of a plugin that is not running, with the way to **Settings > Plugins** |
 
 ## Keyboard shortcuts
 

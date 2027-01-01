@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Acme Stats</title>
+    <link rel="stylesheet" href="/api/plugins/sdk/v1/mission-control.css">
+    <link rel="stylesheet" href="stats.css">
+    <script src="/api/plugins/sdk/v1/mission-control.js"></script>
+    <script type="module" src="stats.js"></script>
+  </head>
+  <body>
+    <h1>Acme Stats</h1>
+    <ul class="counts" aria-label="Counts" id="counts"></ul>
+    <h2>Sessions</h2>
+    <table>
+      <thead><tr><th>Session</th><th>State</th><th>Project</th><th>Task</th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table>
+    <p id="empty" class="mc-muted" hidden>No sessions are running.</p>
+    <p class="note">
+      <label for="note">Note</label>
+      <input id="note" autocomplete="off">
+      <button type="button" id="save" class="mc-primary">Save</button>
+      <span id="saved" role="status" class="mc-muted"></span>
+    </p>
+  </body>
+</html>

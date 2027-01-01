@@ -145,11 +145,13 @@ const uiFields = [
     "flag" in item && item.flag ? () => featureEnabled(item.flag) : undefined)),
   ...RESIDENT_CARD_NAME_STYLES.map(id => membership("residentCardNameStyles", id, "board-card",
     `Resident name: ${RESIDENT_CARD_NAME_COPY[id].label}`, residentCardNamesEnabled)),
-  ...TOPBAR_ITEMS.map(item => item.kind === "optional"
-    // A gated item (the ✦ glyph) is offered exactly when the panel lists its checkbox.
-    ? membership("hiddenTopbarItems", item.id, "topbar", `Hide ${item.label} in the top bar`,
-      item.available ? () => topbarItemAvailable(item, serverTopbarContext()) : undefined)
-    : membership("compactTopbarItems", item.id, "topbar", `Compact ${item.label} in the top bar`)),
+  ...TOPBAR_ITEMS.map(item => {
+    // A gated item (the ✦ glyph) is offered exactly when the panel lists it.
+    const available = item.available ? () => topbarItemAvailable(item, serverTopbarContext()) : undefined;
+    return item.kind === "optional"
+      ? membership("hiddenTopbarItems", item.id, "topbar", `Hide ${item.label} in the top bar`, available)
+      : membership("compactTopbarItems", item.id, "topbar", `Compact ${item.label} in the top bar`, available);
+  }),
   ...PAUSE_CARD_CONTROLS.map(id => membership("pauseCardControls", id, "pause-controls", `Show card pause ${id}`)),
   ...PAUSE_CONSOLE_CONTROLS.map(id => membership("pauseConsoleControls", id, "pause-controls", `Show console pause ${id}`)),
   ...ACTIONS.map(({ id, defaultBinding }) => uiField(`keybindings.${id}`, `keyboard-${id}`, {

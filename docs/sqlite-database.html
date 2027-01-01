@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>228</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>231</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -786,6 +786,15 @@ LIMIT 20;
                 <div class="table-row"><code>session_retro_starts</code><p>One row per session a memory retro was started for, so the retro offer stays withdrawn after a restart. Removed when the session row is removed.</p></div>
                 <div class="table-row"><code>session_retro_corrections</code><p>One row per session whose human steered it, written the first time the transcript half of retro worthiness flips while the preview is on, so a completion after a restart still sees it. Pruned after 180 days at daemon start.</p></div>
                 <div class="table-row"><code>retro_outcome_reports</code><p>One row per retro report (<code>report_retro_outcome</code>): the completion it targets, the session and task that made it, its result, review, commits and the lesson fields the daemon computed. Unattached until a <code>task_outcomes</code> row exists for its target; the lesson rows are written when it attaches. A completion that takes one retires the task's other waiting reports.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Plugins</strong><span>3 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>ui_plugins</code><p>One row per plugin the operator or an agent added in Settings &gt; Plugins: the folder it came from and whether it is turned on. A folder can be added once.</p></div>
+                <div class="table-row"><code>ui_plugin_versions</code><p>At most one waiting, one approved and one previous copy of each plugin, keyed by plugin and status, with its fingerprint, its <code>plugin.json</code> and the size and hash of every file. Only an operator&#39;s click in the desktop app makes a waiting copy the approved one. Removing the plugin deletes its rows.</p></div>
+                <div class="table-row"><code>ui_plugin_storage</code><p>What each plugin&#39;s page keeps for itself: text by plugin and key, up to 1 MB a plugin. Removing the plugin deletes its rows.</p></div>
               </div>
             </details>
 

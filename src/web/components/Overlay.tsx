@@ -63,6 +63,7 @@ export const OVERLAY_IDS = {
   workflowConfirm: "workflow-confirm",
   // Asks which engine a new workflow runs on, before it is made.
   workflowEngine: "workflow-engine",
+  workflowCopied: "workflow-copied",
   workflowV2Rounds: "workflow-v2-rounds",
   workflowExport: "workflow-export",
   workflowImport: "workflow-import",
@@ -76,6 +77,7 @@ export const OVERLAY_IDS = {
   tourPicker: "tour-picker",
   operatorName: "operator-name",
   backgroundService: "background-service",
+  pluginApproval: "plugin-approval",
   productIssue: "product-issue",
   standingInstructions: "standing-instructions",
   shapingContext: "shaping-context",

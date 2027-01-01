@@ -13,7 +13,9 @@ Everything in [Workflows](workflows.md) keeps describing V1, which V2 doesn't ch
 **In the Library**, **New workflow** asks whether you want V1 or V2. The builder is the same one,
 without the settings V2 doesn't have: final gate, evidence preflight, repair resumption and
 **Optional after execution error**. The trigger **When the session submits its work** replaces
-**Foreman complete**. **Duplicate** makes a copy on the same engine.
+**Foreman complete**. **Duplicate** makes a copy on the same engine. The [built-in
+workflows](#built-in-workflows) are there for V2 too, and [**Copy to V2**](#copy-a-workflow-to-v2)
+makes a V2 workflow from one of yours.
 
 **Bind a workflow** to a running session offers V2 workflows as "Name (V2)". **Bind only** waits for
 the session to submit. **Submit now** has the judges review the work as it is. It starts a run, or
@@ -31,6 +33,78 @@ each one uses and can filter by it.
 `engine: "v2"` when it creates or validates a workflow, and names the engine of every workflow it
 reads. Its `request_publish` can't move a session's V2 binding to the new version yet, so
 `rebindMyBinding` is refused for one. Bind the session to the new version from the dashboard instead.
+
+## Built-in workflows
+
+Mission Control's six [built-in workflows](workflows.md#built-in-workflows) exist for V2 as well, with
+the same judges, Commands and steps in the same order, under the same names. They are in lists while
+the preview is on, or while a kind of task is set to one. They differ from V1's in three ways:
+
+- They have no final gate and no evidence preflight, which V2 doesn't have. Local Inspector and the
+  pull request are ordinary steps of the workflow.
+- Their published version has the repair limits you see. A limit you set on a V1 built-in counts for the
+  V2 one too, until you save a different one there. Resetting that follows V1 again.
+- Their steps use the instructions that ship with this version of Mission Control. V1's published
+  versions keep the ones they were published with.
+
+## Copy a workflow to V2
+
+With the preview on, a V1 workflow in the Library has **Copy to V2**. It makes a V2 workflow with the
+same members, stages, limits and description under the same name, or the next free one, such as
+"Release review 2". The V1 workflow stays as it is, and so does everything that uses it.
+
+A dialog says whether the copy is published and lists what was left out, because V2 doesn't have it:
+the final gate, the evidence preflight, **Manual** repair resumption, **Optional after execution
+error**, and **Repository access** for a Persona that doesn't run on Claude.
+
+- If the original was published, the copy publishes the same version, with the Personas and steps as
+  they are now. Edits you haven't published yet become the copy's draft.
+- The dialog names the Personas and steps that were edited since the original was published, because the
+  copy judges with their new text.
+- A copy that can't be published, for example because one of its Personas is archived, stays a draft and
+  the dialog says why.
+- A built-in isn't copied. It has **Open V2 version** instead.
+
+## Make V2 the default
+
+V1 is the default for everyone, alpha users included. V2 takes two steps:
+
+1. Turn on **Workflows V2** under **Settings > Feature flags**. **Enable all feature flags** and **Alpha
+   updates** don't do this.
+2. Choose **V2** under **Settings > Workflows > Default workflows**. Nothing else does this for you.
+
+Before anything changes, a dialog lists the workflow each kind of task has now and the one it gets. The
+choice covers every kind of task that follows Mission Control's own default, plans kept on this
+machine, repository setup, and **Ship it**. These stay as they are:
+
+- a workflow, or **None**, that you chose for a kind under **Settings > Tasks**;
+- recurring missions, which name their workflow themselves;
+- tasks that exist already, queued ones included.
+
+**V1** in the same place goes back at once. If you turn the preview off, new tasks use V1 again, and
+your choice waits until the preview is on. Settings backups contain the choice, your V2 workflows
+and the kinds that use one. Restoring a backup from before you chose brings V1 back.
+
+**Ship it** starts V2's No-Mistakes Review by the same rule, on the session's work as it is. It takes no
+images, because V2 reviews what the session hands in. A session that has a workflow already stays on
+that workflow's engine. If the default changes while its dialog is open, it starts nothing and says so.
+
+## Compare V2 with V1
+
+With the preview on, **Settings > Workflows > V2 next to V1** shows five numbers for each engine, over
+the runs that [retention](workflows.md#retention-history-exports-and-workflow-health) still keeps. They
+are read when you open the page.
+
+| Row | What it counts |
+|---|---|
+| Runs finished | Runs that reached the end of their workflow, of all runs |
+| Needed you | V1: runs that were blocked at some point. V2: runs that opened a card |
+| Time to the pull request | From the first submission to the pull request, the middle one of all runs that opened one |
+| Rounds per run | The average over the finished runs |
+| Judges skipped or off | Judges that a limit, an outage or you left out at least once. A judge counts once for each run |
+
+V1 doesn't record every run that needed you: one that stopped at its round limit and was then cancelled
+isn't counted.
 
 ## One run
 
@@ -257,6 +331,12 @@ offers the text to copy meanwhile.
 A run that can't go on without you opens a card in the inbox. The card stays until you answer it or
 its reason is gone, also after a restart and after the session has ended. **Remind me later** puts it aside.
 
+Every card has **Open session** at its top right, also on its snoozed row. It opens the session the
+run is in now, which can differ from the one the card was filed on. If the session has ended, the
+button can't be pressed and the card says **Session ended**. A session with an open run isn't
+normally hibernated. If it is, the button reads **Resume session**: it starts the agent again and
+then opens the conversation.
+
 | Card | When | Choices |
 |---|---|---|
 | Repair rounds used up | The last allowed repair round still has findings | 5 more rounds, 15 more rounds, accept the work as it is, stop the run |
@@ -367,7 +447,8 @@ file was edited and nothing more: what is reused is decided by hashes worked out
 
 Turning the preview off stops new V2 workflows and new bindings. Runs that are already open go on to
 their end, and a task that already names a V2 workflow still gets it. The V2 workflows and runs you
-have stay listed and marked. Without any, nothing in the dashboard mentions V2.
+have stay listed and marked. Without any, nothing in the dashboard mentions V2. New tasks use V1's
+workflows again, also after you [made V2 the default](#make-v2-the-default).
 
 ## For developers
 
@@ -377,8 +458,11 @@ have stay listed and marked. Without any, nothing in the dashboard mentions V2.
 | Engine, store, messages, cards | `src/server/workflows-v2/` |
 | Judges, Commands, CodeRabbit, Local Inspector | `src/server/workflows-v2/members/` |
 | Run page and session view | `src/web/workflows-v2/`. `sections.ts` lists the page's sections in order |
+| Which workflows a picker offers | `src/web/workflows/pickable.ts`, `workflowOffered` in `src/shared/workflow-v2/doors.ts` |
+| Built-in workflows | `src/server/workflows-v2/builtins.ts` |
+| Copy to V2, and the comparison with V1 | `copy-to-v2.ts` and `comparison.ts` in `src/server/workflow-engines/` |
+| The default | `v2ByDefault` and `builtinWorkflowDefaults` in `src/server/workflows/config.ts` |
 | The workflow file: format and refusals, export and import | `src/shared/workflow-v2/share.ts`, `src/server/workflows-v2/share.ts` and `share-routes.ts` |
-| Which workflows a picker offers | `src/web/workflows/pickable.ts` |
 | Tables | `workflow2_*` in `src/server/db.ts` |
 | Copies | `refs/mission-control/workflows-v2/` in the repository, evidence, diffs and Command output in `workflow-v2-evidence/` under the state directory. CodeRabbit's temporary checkouts are in `workflow-v2-checkouts/` |
 
@@ -393,6 +477,14 @@ request. `bindings.ts` binds a launched task, on every event of its task or sess
 `instructions.ts` and reaches the dispatcher through the router, so a launch asks which engine it has
 without importing V2. `plans.ts` attaches a local plan's text and tells publication which revision a
 round had. `ensembles.ts` takes an ensemble's winner over.
+
+The choice is `useV2ByDefault` in the stored workflow policy. It is optional and has no default there, so
+a save about something else can't write down a `false` nobody chose. Missing means V1. The daemon sends
+the browser which workflows count (`builtinDefaults`), so the two can't disagree.
+
+A published version of a built-in never changes. When V1's gets a new version,
+`test/workflow-v2-builtins.test.ts` fails until V2's has the same change or the difference is listed
+there with its reason.
 
 `tend.ts` looks after the bound sessions while the work is with them. `quiet.ts` decides, as a pure
 function, whether a session has stopped on its own, and gives the reason when it hasn't. A provider's

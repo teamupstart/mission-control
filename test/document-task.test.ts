@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DispatchSchema, UpdateTaskSchema, WorkflowDraftGraphSchema, PublishedWorkflowGraphSchema } from "../src/shared/protocol.ts";
 import { TaskSourceDefaultsSchema } from "../src/shared/task-source.ts";
-import { hasReviewableDiff, isShippingTaskKind, taskDefaultWorkflowId, taskKindAllowsBacklog } from "../src/shared/task.ts";
+import { hasReviewableDiff, isShippingTaskKind, taskDefaultWorkflowId, BUILTIN_WORKFLOW_DEFAULTS, taskKindAllowsBacklog } from "../src/shared/task.ts";
 import { taskCompletionContract } from "../src/shared/task-completion.ts";
 import { withTaskKindContract } from "../src/server/task-contract.ts";
 import { automaticWrapupBlock } from "../src/server/foreman/wrapup-eligibility.ts";
@@ -18,8 +18,8 @@ test("document is a reviewable, schedulable shipping kind with its own default",
   assert.equal(hasReviewableDiff("document"), true);
   assert.equal(taskKindAllowsBacklog("document"), true);
   assert.equal(isShippingTaskKind("document"), true);
-  assert.equal(taskDefaultWorkflowId("document", {}), "builtin-workflow:documentation-review");
-  assert.equal(taskDefaultWorkflowId("ship", { ship: "machine-choice" }), "machine-choice");
+  assert.equal(taskDefaultWorkflowId("document", {}, BUILTIN_WORKFLOW_DEFAULTS.v1), "builtin-workflow:documentation-review");
+  assert.equal(taskDefaultWorkflowId("ship", { ship: "machine-choice" }, BUILTIN_WORKFLOW_DEFAULTS.v1), "machine-choice");
   assert.equal(automaticWrapupBlock({ taskKind: "document", workflowId: null, automaticBinding: false, objective: "Write a documentation page", changedPaths: ["docs/setup.md"], skipScoutWrapup: true, skipReviewArtifactWrapup: true }), null);
 });
 

@@ -81,12 +81,12 @@ import {
   type TaskShaping,
   type TaskSkillPrompt,
 } from "@shared/shaping.ts";
+import type { UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
 import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import type { SessionPauseMode } from "@shared/pause.ts";
 import type { SessionTransferPage, SessionTransferSummary } from "@shared/session-transfer.ts";
 import { actionFetch } from "./experience.ts";
-import type { KindWorkflowDefaults } from "@shared/task.ts";
 import type { DatabaseBackupsSaveRequest } from "@shared/database-backups.ts";
 import type { IdleCachePlan, StorageView } from "@shared/storage-health.ts";
 import type { StorageLimitsConfigPatch } from "@shared/storage-limits.ts";
@@ -289,8 +289,10 @@ import type { AwayBufferSummary, AwayDigest } from "@shared/away-buffer.ts";
 import type { Stall } from "@shared/stall.ts";
 import type {
   PersonaDefaultsView,
+  WorkflowConfig,
   WorkflowLaunchFix,
   WorkflowUploadEvidenceLocator,
+  WorkflowEngine,
 } from "@shared/workflow.ts";
 import {
   REPO_INDEX_IDENTITY_HEADER,
@@ -1971,19 +1973,23 @@ export async function fetchWorkflowRepoAllowlist(): Promise<string[]> {
   }
 }
 
+/** What decides the after-work workflow of a task nobody chose one for. */
+export type WorkflowDefaults = Pick<WorkflowConfig, "kindWorkflowDefaults" | "builtinDefaults">;
+
 /**
- * The per-kind dispatch defaults from Settings, or null when the config cannot be read.
+ * The per-kind dispatch defaults from Settings and the built-ins behind them, or null when the
+ * config cannot be read.
  *
  * The one read of these rows for surfaces that need nothing else from the workflow config.
  * Null is "not known", never "none configured": a caller must not resolve a kind against it
  * as though it were `{}`, which would pass a built-in off as the operator's choice.
  */
-export async function fetchKindWorkflowDefaults(): Promise<KindWorkflowDefaults | null> {
+export async function fetchKindWorkflowDefaults(): Promise<WorkflowDefaults | null> {
   try {
     const res = await actionFetch("/api/workflows/config");
     if (!res.ok) return null;
-    const data = (await res.json()) as { kindWorkflowDefaults?: KindWorkflowDefaults };
-    return data.kindWorkflowDefaults ?? null;
+    const { kindWorkflowDefaults, builtinDefaults } = (await res.json()) as Partial<WorkflowDefaults>;
+    return kindWorkflowDefaults && builtinDefaults ? { kindWorkflowDefaults, builtinDefaults } : null;
   } catch {
     return null;
   }
@@ -3200,8 +3206,9 @@ export const api = {
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
   closeHibernatedTask: (taskId: string, input: CloseHibernatedTask) =>
     post<CompleteTaskResult>(`/api/tasks/${encodeURIComponent(taskId)}/close-hibernated`, input),
-  /** Reopen a hibernated task's conversation in its worktree. */
-  resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /** Reopen a hibernated task's conversation in its worktree. A terminal one gets a new session, which the task names. */
+  resumeHibernatedTask: (taskId: string) =>
+    post<ActionResult & { task?: Task }>(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
   /**
    * Give a task that still holds a voice practice call sign from before the names were reserved
    * a fresh automatic one: the operator's "New call sign", never run on its own.
@@ -3935,6 +3942,25 @@ export const api = {
   removeVoiceDecisionKey: (provider: VoiceKeyProvider, options: VoiceKeyWriteOptions) =>
     request<ActionResult & Partial<VoiceDecisionKeyReport> & { reason?: string }>(
       "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
+  // --- Plugins, behind their preview flag (404 while it is off) ---
+  /** Every plugin, and how this daemon can take an approval. Checks the approved copies first. */
+  uiPlugins: () => request<ActionResult & Partial<UiPluginsReply>>("GET", "/api/plugins"),
+  /** Copy the plugin in a folder. A refusal carries every reason in `problems`. */
+  addUiPlugin: (path: string) =>
+    post<ActionResult & { plugin?: UiPluginView; waiting?: boolean; problems?: string[] }>("/api/plugins", { path }),
+  /** Approve one exact copy. Arm the click with `authorizePluginApproval` first, for the same request id. */
+  approveUiPlugin: (id: string, body: { requestId: string; fingerprint: string }) =>
+    post(`/api/plugins/${encodeURIComponent(id)}/approve`, body),
+  setUiPluginEnabled: (id: string, enabled: boolean) =>
+    put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
+  removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
+  /** What a plugin's page keeps for itself. Called for the page, which can make no request of its own. */
+  getPluginStorage: (id: string, key: string) =>
+    request<ActionResult & { value?: string | null }>("GET", `/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`),
+  setPluginStorage: (id: string, key: string, value: string) =>
+    put(`/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`, { value }),
+  deletePluginStorage: (id: string, key: string) =>
+    request("DELETE", `/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
   getShaping: (signal?: AbortSignal) =>
@@ -4178,11 +4204,12 @@ export const api = {
   startBuiltinReview: (
     id: string,
     requestId: string,
+    engine: WorkflowEngine,
     evidence: WorkflowUploadEvidenceLocator[] = [],
   ) =>
     post<{ run?: { id: string } } & ActionResult>(
       `/api/sessions/${encodeURIComponent(id)}/workflow-review`,
-      { requestId, evidence },
+      { requestId, engine, evidence },
     ),
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),

@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath, URL } from "node:url";
 import ts from "typescript";
+import { DASHBOARD_CONTENT_POLICY } from "./src/shared/dashboard-policy.ts";
 import { BASE_URL } from "./src/shared/harness-runtime.mjs";
 import { createDaemonProxy } from "./scripts/vite-daemon-proxy.ts";
 
@@ -137,8 +138,10 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    headers: { "Content-Security-Policy": DASHBOARD_CONTENT_POLICY },
     proxy: {
-      "/api": { target: backend, changeOrigin: true, configure: daemon.configure },
+      // `xfwd` tells the daemon which address the browser used, which a plugin page's policy names.
+      "/api": { target: backend, changeOrigin: true, xfwd: true, configure: daemon.configure },
       // SSE endpoint: proxy must not buffer.
       "/events": { target: backend, changeOrigin: true, configure: daemon.configure },
     },

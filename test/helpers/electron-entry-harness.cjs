@@ -26,6 +26,8 @@ const deadline = setTimeout(() => {
   process.stderr.write("The entry point did not finish its startup decision.\n");
   process.exit(1);
 }, 5000);
+/** Names the fake for the background-service check. Never run: `execFile` is replaced with it. */
+const SERVICE_LAUNCHCTL = "fixture-launchctl";
 let finishing = false;
 function finish() {
   if (finishing) return;
@@ -107,10 +109,18 @@ const electron = new Proxy(
  * ever appeared on a Mac, since everywhere else the probe is skipped by platform.
  */
 function simulateLaunchInventory(registration) {
+  // Startup takes ownership only once launchd confirms that no background service is loaded. The
+  // test runner refuses the real launchctl without that confirmation, so startup would wait on it.
+  process.env.MISSION_LAUNCHCTL_BIN = SERVICE_LAUNCHCTL;
   const bundle = resolve(process.env.HARNESS_APP_PATH, "../../..");
   const binary = `${bundle}/Contents/MacOS/Mission Control`;
   childProcess.execFile = (command, args, _options, callback) => {
     observed.inspection.push({command, args});
+    // The background-service check is not part of this inventory. Neither job is installed here.
+    if (command === SERVICE_LAUNCHCTL && args[0] === "print") {
+      callback(Object.assign(new Error("Could not find service"), {code: 113}), "", "Could not find service");
+      return;
+    }
     let stdout;
     if (command === "/usr/bin/lsappinfo") stdout = registration === "foreground"
       ? `1) "Mission Control" ASN:0x0-0x123:\n bundleID="com.mission-control.app"\n bundle path="${bundle}"\n pid = ${process.pid} type="Foreground"\n` : "";
@@ -129,10 +139,11 @@ function simulateLaunchInventory(registration) {
   Module._load = function (request, parent, isMain) {
     const loaded = load.call(this, request, parent, isMain);
     if (!String(request).endsWith("state-lock.node")) return loaded;
-    return {...loaded, processArguments: (pid) => {
+    // The addon's exports are not enumerable, so a spread would drop the lock functions.
+    return Object.create(loaded, {processArguments: {value: (pid) => {
       observed.inspection.push({command: "processArguments", args: [String(pid)]});
       return pid === process.pid ? {argv: [binary], env: []} : undefined;
-    }};
+    }}});
   };
 }
 
@@ -158,7 +169,7 @@ if (launchRegistration) {
       super();
       this.webContents = Object.assign(new EventEmitter(), {
         isDestroyed: () => false, isLoading: () => false,
-        setWindowOpenHandler() {}, stop() {}, executeJavaScript: async () => true,
+        setWindowOpenHandler() {}, setWebRTCIPHandlingPolicy() {}, stop() {}, executeJavaScript: async () => true,
         send(channel, content) {
           if (channel === "mission:update-dialog") observed.dialogs.push(content);
         },

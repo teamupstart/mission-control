@@ -143,6 +143,8 @@ follow the dashboard's feature and build gates.
 | `foreman-episodes` | 3 | Status | Foreman decision history |
 | `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
+| `workflow-default-engine` | 2 | Read/write | Workflow policy `useV2ByDefault`, stored only once chosen. Refused as `true` while `workflows-v2` is off, and without effect then. The flag itself is operator only |
+| `workflow-v2-next-to-v1` | 3 | Status | Run history of both workflow engines, shown while `workflows-v2` is on |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
 | `workflow-check-concurrency` | 2 | Read/write | Workflow policy `checkConcurrency` (1 to 16, default 2). It applies to a running daemon within a second and never stops a check already running. |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |
@@ -173,6 +175,8 @@ follow the dashboard's feature and build gates.
 | `session-settings-access` | 1 | Protected | Installation consent `sessionSettings.access`, off until enabled in the desktop app's Settings > Trust. |
 | `trust-grants` | 3 | Protected | Foreman, Workflow, Inspector and Shipping `repoAllowlist` grants and effective Check execution. UI `trustStaged` is local matrix staging. |
 | `trusted-folders` | 3 | Protected | `trust.folders` (Trusted folders, offered while the `trusted-folders` flag is on) names the folder entries in the Foreman, Workflow and Inspector lists, and trusting a folder outside the index adds it to Repository Index `directories`. It is refused for reads and writes because a folder grant covers every repository that lands in it, including ones an agent clones. |
+| `plugins-add` | 3 | Protected | Adds a plugin folder as a waiting copy (`ui_plugins`), offered while the `plugins` flag is on. An agent uses `mctl plugin add`, which can only add. |
+| `plugins-list` | 3 | Protected | Approves, turns on or off and removes plugins (`ui_plugins`, `ui_plugin_versions`), offered while the `plugins` flag is on. An approved plugin acts with the operator's authority, so approving needs a click in the desktop app. |
 
 ## Controls without individual search entries
 

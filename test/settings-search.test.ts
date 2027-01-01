@@ -687,3 +687,17 @@ test("workflow alerts stay searchable without the title-bar Inbox in either layo
     assert.ok(!ids.includes("inbox-workflowRuns"));
   }
 });
+
+test("Plugins is offered exactly while its own switch is on, and Enable all leaves it off", () => {
+  const offered = (flags: typeof FLAGS_ON) => settingsControls(flags).filter((c) => c.category === "plugins").map((c) => c.id);
+  const category = (flags: typeof FLAGS_ON) => visibleSettingsCategories(flags).some((c) => c.id === "plugins");
+  for (const off of [FLAGS_OFF, { enableAll: true, overrides: {} }]) {
+    assert.deepEqual(offered(off), []);
+    assert.equal(category(off), false);
+  }
+  const on = { enableAll: false, overrides: { plugins: true } };
+  assert.deepEqual(offered(on), ["plugins-add", "plugins-list"]);
+  assert.equal(category(on), true);
+  // An approval names files on one computer, so a settings backup never carries one.
+  for (const id of offered(on)) assert.equal(SETTINGS_CONTROLS.find((c) => c.id === id)!.backup.kind, "not-applicable");
+});

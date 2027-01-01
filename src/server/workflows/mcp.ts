@@ -123,7 +123,7 @@ type RunPosition = { updatedAt: number; id: string };
 const listedBefore = (a: RunPosition, b: RunPosition) => a.updatedAt > b.updatedAt || (a.updatedAt === b.updatedAt && a.id > b.id);
 
 /** One page out of this engine's page and the other engine's runs. */
-function mergedPage(page: WorkflowRunPage, others: readonly WorkflowRunSummary[], cursor: RunPosition | null, limit: number): WorkflowRunPage {
+export function mergedPage(page: WorkflowRunPage, others: readonly WorkflowRunSummary[], cursor: RunPosition | null, limit: number): WorkflowRunPage {
   // This engine has more runs after `end`, so a run of the other engine from there on waits for the next page.
   const end = page.nextCursor ? decodeWorkflowRunCursor(page.nextCursor) : null;
   const here = others.filter((run) => (!cursor || listedBefore(cursor, run)) && (!end || listedBefore(run, end)));

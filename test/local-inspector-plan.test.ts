@@ -4,7 +4,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, renameSync, symlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, renameSync, symlinkSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -12,7 +12,7 @@ import { fixture, signal } from "./helpers/repository-artifact-fixture.ts";
 import { locateExecutable } from "../src/server/executables/locator.ts";
 import { buildInspectorUnitPrompt, buildLocalReviewPrompt } from "../src/server/inspector/prompt.ts";
 import { planLocalInspector } from "../src/server/workflows/local-inspector-plan.ts";
-import { enumerate, nulRecords, openInventory } from "../src/server/workflows/local-inspector-inventory.ts";
+import { enumerate, nulRecords, openInventory, type Subject } from "../src/server/workflows/local-inspector-inventory.ts";
 import { contentItem, serialCapacity } from "../src/server/workflows/local-inspector-assignment.ts";
 import { indexEdits } from "../src/server/workflows/local-inspector-edits.ts";
 import { repositoryGit, RepositoryGitOutputLimit, streamRepositoryGit } from "../src/server/workflows/persona-workload/git.ts";
@@ -674,7 +674,7 @@ test("unit replay stops at an unreadable later sealed blob without yielding its 
     const emitted: string[] = [];
     await assert.rejects(async () => {
       for await (const unit of replay) emitted.push(...unit.ids);
-    }, { reason: "object", entryId: later!.id });
+    }, { reason: "object", check: "object_missing", entryId: later!.id });
     assert.ok(!emitted.includes(later!.id));
   } finally {
     renameSync(blob + ".held", blob);
@@ -965,6 +965,89 @@ test("raw identities, old and new coordinates, literal links, modes, forged head
   assert.match(u!.prompt, /100644 -> 100755/);
 });
 
+test("inventory names the refusing snapshot check without echoing inputs", async t => {
+  const f = fixture(t);
+  f.write("private-name.ts", "private-body\n");
+  const input = await capture(t, f, baseCommit(f), true);
+  const { lease, comparison } = input;
+  const cases: [string, Partial<Subject>][] = [
+    ["submission", { submissionId: "different" }],
+    ["digest_format", { lease: { ...lease, identity: { ...lease.identity, digest: "short" } } }],
+    // @ts-expect-error - a future policy version must also be rejected at runtime.
+    ["policy_version", { lease: { ...lease, descriptor: { ...lease.descriptor, policyVersion: 2 } } }],
+    ["missing_base", { comparison: { ...comparison, mergeBase: null } }],
+    ["comparison_error", { comparison: { ...comparison, error: "private-body" } }],
+    ["view_head", { lease: { ...lease, descriptor: { ...lease.descriptor, head: null } } }],
+    ["base_tip", { comparison: { ...comparison, baseTip: null } }],
+    ["tree_id", { publicationTree: "short" }],
+    ["head_id", { reviewedCommit: "short", comparison: { ...comparison, head: "short" } }],
+    ["base_id", { comparison: { ...comparison, mergeBase: "short" } }],
+    ["view_head_id", { lease: { ...lease, descriptor: { ...lease.descriptor, head: "short" } } }],
+    ["base_tip_id", { comparison: { ...comparison, baseTip: "short" } }],
+    ["id_width", { comparison: { ...comparison, baseTip: "1".repeat(64) } }],
+    ["artifact_digest", { artifactDigest: "different" }],
+    ["view_digest", { lease: { ...lease, descriptor: { ...lease.descriptor, snapshotDigest: "different" } } }],
+    ["comparison_head", { comparison: { ...comparison, head: lease.descriptor.head } }],
+    ["merge_base", { comparison: { ...comparison, mergeBase: input.reviewedCommit } }],
+    ["publication_tree", { publicationTree: comparison.mergeBase! }],
+    ["commit_body", { snapshotCommit: undefined }],
+    ["commit_size", { snapshotCommit: Buffer.alloc((1 << 20) + 1) }],
+    ["commit_tree", { snapshotCommit: Buffer.from("private-body") }],
+    ["comparison_empty", { comparison: { ...comparison, empty: true } }],
+  ];
+  for (const [check, fields] of cases) {
+    assert.deepEqual(await planLocalInspector({ ...input, ...fields }),
+      { kind: "refused", reason: "incompatible", check, entryId: undefined }, check);
+  }
+});
+
+test("sealed object refusals distinguish blob_hash, object_missing and commit_missing", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f, { "file.ts": "before\n" });
+  f.write("file.ts", "after\n");
+  const input = await capture(t, f, base);
+  const store = openInventory(input);
+  t.after(store.close);
+  const source = await enumerate(input, store);
+  const [pair] = [...source.pairs()];
+  assert.ok(pair);
+  const loose = (oid: string) => join(input.lease.objectDirectory, "objects", oid.slice(0, 2), oid.slice(2));
+  const blob = loose(pair.newId);
+  renameSync(blob, blob + ".held");
+  try {
+    await assert.rejects(indexEdits(source, store, 3, signal),
+      { reason: "object", check: "object_missing", entryId: pair.id });
+    // A valid loose blob under the wrong ID must reach hash verification, not fail decompression.
+    copyFileSync(loose(pair.oldId), blob);
+    await assert.rejects(indexEdits(source, store, 3, signal),
+      { reason: "object", check: "blob_hash", entryId: pair.id });
+  } finally {
+    renameSync(blob + ".held", blob);
+  }
+
+  const commit = loose(base);
+  renameSync(commit, commit + ".held");
+  try {
+    assert.deepEqual(await planLocalInspector(input),
+      { kind: "refused", reason: "object", check: "commit_missing", entryId: undefined });
+  } finally {
+    renameSync(commit + ".held", commit);
+  }
+  assert.equal((await plan(t, input)).kind, "planned");
+});
+
+test("inventory distinguishes a malformed base tree ID from a malformed tree line", async t => {
+  const f = fixture(t);
+  const input = await capture(t, f, baseCommit(f), true);
+  const store = openInventory(input);
+  t.after(store.close);
+  const tree = input.publicationTree;
+  for (const [check, line] of [["base_tree_id", "tree short"], ["base_tree", "oops " + tree]]) {
+    const read = async () => Buffer.from(line + "\n");
+    await assert.rejects(enumerate(input, { ...store, read }), { reason: "incompatible", check });
+  }
+});
+
 test("synthetic publication proof binds the commit hash and captured parent independently", async t => {
   const f = fixture(t);
   const base = baseCommit(f);
@@ -976,7 +1059,7 @@ test("synthetic publication proof binds the commit hash and captured parent inde
   const altered = Buffer.concat([input.snapshotCommit!, Buffer.from("different message\n")]);
   assert.notEqual(pipe(f, altered, "hash-object", "-t", "commit", "--stdin"), input.reviewedCommit);
   assert.deepEqual(await planLocalInspector({ ...input, snapshotCommit: altered }),
-    { kind: "refused", reason: "object", entryId: undefined });
+    { kind: "refused", reason: "object", check: "commit_hash", entryId: undefined });
 
   // Pin the new ID on both sides of the comparison so only the parent is wrong.
   assert.notEqual(base, input.lease.descriptor.head);
@@ -985,7 +1068,7 @@ test("synthetic publication proof binds the commit hash and captured parent inde
   assert.equal(pipe(f, snapshotCommit, "hash-object", "-t", "commit", "--stdin"), reviewedCommit);
   const comparison = { ...input.comparison, head: reviewedCommit };
   assert.deepEqual(await planLocalInspector({ ...input, reviewedCommit, snapshotCommit, comparison }),
-    { kind: "refused", reason: "incompatible", entryId: undefined });
+    { kind: "refused", reason: "incompatible", check: "synthetic_parent", entryId: undefined });
 });
 
 test("serial CRLF anchors follow mixed line endings across the range split and replay", async t => {
@@ -1018,6 +1101,28 @@ test("serial anchors refuse a sealed worktree difference that CRLF conversion ca
   const result = await planLocalInspector({ ...input, serial: true });
   assert.equal(result.kind, "refused");
   assert.equal(result.reason, "incompatible");
+  assert.equal(result.check, "blob_digest");
+});
+
+test("serial CRLF anchors distinguish missing worktree blobs from out-of-bounds offsets", async t => {
+  const f = fixture(t);
+  f.git("config", "core.autocrlf", "input");
+  const base = baseCommit(f, { "only": "before\n" });
+  f.write("only", "after\r\n");
+  const input: Options = { ...await capture(t, f, base), serial: true, capacity: undefined };
+  const { lease } = input;
+  const p = await plan(t, input);
+  const entries = [...p.pages()].flat();
+  const [unit] = await collect(p.units());
+  const entryId = entries[0]!.id;
+  const missing = await planLocalInspector({ ...input,
+    lease: { ...lease, descriptor: { ...lease.descriptor, worktree: [] } } });
+  assert.deepEqual(missing, { kind: "refused", reason: "incompatible", check: "blob_missing", entryId });
+
+  // The split must translate the new side's anchor against the sealed raw bytes.
+  const ranges = unit!.ranges.map(range => range.side === "new" ? { ...range, start: range.end } : range);
+  await assert.rejects(p.split({ ...unit!, ranges }, entries),
+    { reason: "incompatible", check: "blob_offset", entryId });
 });
 
 test("stale comparison, missing synthetic proof, normalization mismatch, quota and cancellation fail closed", async t => {

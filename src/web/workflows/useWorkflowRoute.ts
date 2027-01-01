@@ -329,6 +329,17 @@ export type MissionRoute =
       page: "work-streams";
       /** Scroll to and expand the Completed section on arrival (`View in Completed` link). */
       section?: "completed";
+    }
+  | {
+      /**
+       * Pages the operator's plugins add. Parsed whatever the `plugins` flag says, like
+       * `achievements`, and withheld by App while it is off. A plugin that is gone or off keeps
+       * its address, so the page can say why it is not showing.
+       */
+      page: "plugins";
+      /** Absent lists every plugin page. Always set together with `screen`. */
+      pluginId?: string;
+      screen?: string;
     };
 
 /**
@@ -575,6 +586,13 @@ export function parseMissionRoute(hash: string): MissionRoute {
     const item = params.get("item");
     return item && isKnownUnlockKey(item) ? { page: "achievements", item } : { page: "achievements" };
   }
+  if (path === "/plugins") return { page: "plugins" };
+  const plugin = /^\/plugins\/([^/]+)\/([^/]+)$/.exec(path);
+  if (plugin) {
+    const pluginId = segment(plugin[1]!);
+    const screen = segment(plugin[2]!);
+    return pluginId && screen ? { page: "plugins", pluginId, screen } : { page: "plugins" };
+  }
   if (path === "/residents") return { page: "residents" };
   if (path === "/residents/skill-sources") return { page: "residents", skillSources: true };
   if (path === "/residents/mcp-servers") return { page: "residents", mcpServers: true };
@@ -662,6 +680,11 @@ export function missionRouteHash(route: MissionRoute): string {
     return route.item && isKnownUnlockKey(route.item)
       ? `#/achievements?${new URLSearchParams({ item: route.item }).toString()}`
       : "#/achievements";
+  }
+  if (route.page === "plugins") {
+    return route.pluginId && route.screen
+      ? `#/plugins/${encodeURIComponent(route.pluginId)}/${encodeURIComponent(route.screen)}`
+      : "#/plugins";
   }
   if (route.page === "residents") {
     if (route.skillSources) return "#/residents/skill-sources";

@@ -1,5 +1,5 @@
 import { achievementsShown } from "./achievements.ts";
-import { ACHIEVEMENTS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID } from "./feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, PLUGINS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID } from "./feature-flag-registry.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { ActionId } from "./keyboard-settings.ts";
 /**
@@ -172,6 +172,13 @@ const COMPACTABLE_ITEMS = [
     label: segment.label,
     description: `The ${segment.label} page button. Minimized, it is drawn as its icon alone.`,
   })),
+  {
+    id: "plugins",
+    kind: "compactable",
+    label: "Plugins",
+    description: "The button for pages your plugins add, drawn while a plugin adds one. Minimized, it is drawn as its icon alone.",
+    available: ({ flagOn }) => flagOn(PLUGINS_FLAG_ID),
+  },
   {
     id: "missions",
     kind: "compactable",

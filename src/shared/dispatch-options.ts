@@ -5,6 +5,7 @@ import {
   TASK_KIND_INFO,
   hasReviewableDiff,
   type HarnessLaunchedTaskKind,
+  type BuiltinWorkflowDefaults,
   type KindWorkflowDefaults,
 } from "./task.ts";
 import { DEFAULT_TASK_KIND, type TaskKind } from "./types.ts";
@@ -128,6 +129,8 @@ export interface DispatchQuestionFacts {
   workflows: ReadonlyArray<{ id: string; name: string }>;
   /** The operator's per-kind After work rows (`WorkflowPolicy.kindWorkflowDefaults`). */
   configured: KindWorkflowDefaults;
+  /** What a kind without a row follows, as the daemon says it. */
+  builtinDefaults: BuiltinWorkflowDefaults;
   /** Where a new plan is stored, for the plan kind's default. */
   planStorage: "repository" | "local";
 }
@@ -226,7 +229,7 @@ export function buildDispatchQuestions(facts: DispatchQuestionFacts): DispatchQu
 /** The kind's default first, then None, then every other active published Workflow. */
 function afterWorkOptions(facts: DispatchQuestionFacts): DispatchOption[] {
   const kind = facts.kind!;
-  const defaultId = kindAfterWork(kind, facts.configured, facts.planStorage);
+  const defaultId = kindAfterWork(kind, facts.configured, facts.builtinDefaults, facts.planStorage);
   const none: DispatchOption = { value: "none", label: "None" };
   const known = new Map(facts.workflows.map((workflow) => [workflow.id, afterWorkFor(workflow)]));
   const options: DispatchOption[] = [];

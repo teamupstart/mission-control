@@ -170,6 +170,29 @@ test("an answer that does not fit its question never reaches the handler", async
   assert.deepEqual(seen, []);
 });
 
+test("an id that is a step up the address never reaches another handler", async () => {
+  const change = { sessionId: { text: "hi", name: "Ada", enabled: true }, taskId: { title: "Sign in", to: "top" }, questionId: { text: "hi" }, resident: {}, runId: { decision: "Yes" } };
+  const byId = [
+    ["send-message", "sessionId", "text"], ["interrupt-session", "sessionId"], ["stop-session", "sessionId"], ["rename-session", "sessionId", "name"],
+    ["set-session-control", "sessionId", "enabled"], ["edit-task", "taskId", "title"], ["start-task", "taskId"], ["reorder-task", "taskId", "to"],
+    ["answer-question", "questionId", "text"], ["dismiss-question", "questionId"], ["launch-resident", "resident"], ["record-decision", "runId", "decision"],
+  ] as const;
+  // Every operation whose address holds an id, so a new one has to be added here.
+  const withoutId = ["create-task", "set-session-settings", "report-issue"];
+  assert.deepEqual([...byId.map(([name]) => name), ...withoutId].sort(), [...PLUGIN_OPERATION_NAMES].sort());
+  for (const [name, key, ...others] of byId) {
+    for (const id of [".", ".."]) {
+      const input = { [key]: id, ...Object.fromEntries(others.map((other) => [other, (change[key] as Record<string, unknown>)[other]])) };
+      const { status, body } = await operate(app, plugin, name, input);
+      assert.deepEqual([status, body.ok ? "ok" : body.code], [400, "input"], `${name} ${id}`);
+    }
+  }
+  assert.deepEqual(seen, []);
+  // Already encoded, or only starting with dots, is an ordinary id.
+  for (const id of ["%2e%2e", "..a", "../x"]) await operate(app, plugin, "start-task", { taskId: id });
+  assert.deepEqual(seen.map(({ path }) => path), ["/api/tasks/%252e%252e/dispatch", "/api/tasks/..a/dispatch", "/api/tasks/..%2Fx/dispatch"]);
+});
+
 test("a handler's refusal comes back in its own words", async () => {
   answer = () => Response.json({ error: "no such session" }, { status: 404 });
   assert.deepEqual(await operate(app, plugin, "send-message", { sessionId: "s1", text: "hi" }), { status: 404, body: { ok: false, code: "refused", error: "no such session" } });

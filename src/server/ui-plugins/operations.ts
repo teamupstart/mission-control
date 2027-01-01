@@ -44,8 +44,16 @@ interface Row<Name extends PluginOperationName> {
   result(body: Body, input: PluginOperationInput<Name>): PluginOperationResult<Name>;
 }
 
-const session = (id: string, action: string): string => `/api/sessions/${encodeURIComponent(id)}/${action}`;
-const task = (id: string, action: string): string => `/api/tasks/${encodeURIComponent(id)}/${action}`;
+/**
+ * An id as one part of a handler's address. `.` and `..` need no encoding and would step to another
+ * handler when the request is made, so they are refused. Nothing in Mission Control has such an id.
+ */
+function segment(id: string): string {
+  if (id === "." || id === "..") throw new Misfit("Nothing in Mission Control has this id.");
+  return encodeURIComponent(id);
+}
+const session = (id: string, action: string): string => `/api/sessions/${segment(id)}/${action}`;
+const task = (id: string, action: string): string => `/api/tasks/${segment(id)}/${action}`;
 const done = () => ({});
 const sessionName = ({ sessionId }: { sessionId: string }, { names }: PluginOperationContext) => names.session(sessionId);
 const taskName = ({ taskId }: { taskId: string }, { names }: PluginOperationContext) => names.task(taskId);
@@ -94,7 +102,7 @@ function resolution(input: PluginOperationInput<"answer-question">, review: Revi
 async function resolve({ send, review }: PluginOperationContext, id: string, body: (review: ReviewItem | undefined) => Body): Promise<Response> {
   const asked = review(id);
   if (asked && !isOutstandingReview(asked)) return Response.json({ error: SETTLED }, { status: 409 });
-  return send("POST", `/api/reviews/${encodeURIComponent(id)}/resolve`, { ...body(asked), by: "human" });
+  return send("POST", `/api/reviews/${segment(id)}/resolve`, { ...body(asked), by: "human" });
 }
 
 const OPERATIONS: { [Name in PluginOperationName]: Row<Name> } = {
@@ -143,14 +151,14 @@ const OPERATIONS: { [Name in PluginOperationName]: Row<Name> } = {
   },
   "launch-resident": {
     request: ({ resident, project, instructions }, { send, requestId }) =>
-      send("POST", `/api/residents/profiles/${encodeURIComponent(resident)}/launch`, {
+      send("POST", `/api/residents/profiles/${segment(resident)}/launch`, {
         repoRoot: project ?? null, instructions, requestId, answerWhen: "accepted",
       }),
     target: ({ resident }, { names }) => names.resident(resident), result: done,
   },
   "record-decision": {
     request: ({ runId, decision }, { send, requestId }) =>
-      send("POST", `/api/workflow-runs/${encodeURIComponent(runId)}/record-decision`, { requestId, decision }),
+      send("POST", `/api/workflow-runs/${segment(runId)}/record-decision`, { requestId, decision }),
     target: ({ runId }, { names }) => names.run(runId), result: done,
   },
   "report-issue": {

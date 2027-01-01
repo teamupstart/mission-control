@@ -83,7 +83,8 @@ async function run() {
   for (const target of ["/", other.page, `http://127.0.0.1:${sink}/moved`]) {
     await frame.executeJavaScript(`location = ${JSON.stringify(target)}; 0`).catch(() => {});
     await sleep(400);
-    results.moved.push(webContents.mainFrame.frames.map(({ url }) => new URL(url).pathname));
+    // Asked of the page itself: a stopped frame still reports the address it was sent to.
+    results.moved.push(await Promise.all(webContents.mainFrame.frames.map((each) => each.executeJavaScript("location.href"))));
   }
   await session.defaultSession.netLog.stopLogging();
   results.lookedUp = [...new Set(readFileSync(join(dir, "net.json"), "utf8").match(/[a-z0-9-]+\.leak\.example/g))];

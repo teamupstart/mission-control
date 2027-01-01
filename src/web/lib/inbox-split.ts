@@ -156,7 +156,7 @@ export function followOnEntries(entries: readonly InboxSplitEntry[], headingFor:
   return keys;
 }
 
-function itemTitle(item: AttentionItem): string {
+export function itemTitle(item: AttentionItem): string {
   switch (item.kind) {
     case "ensemble_decision":
       return "Every candidate has settled";
@@ -202,7 +202,7 @@ function itemTitle(item: AttentionItem): string {
   }
 }
 
-function itemAt(item: AttentionItem): number | null {
+export function itemAt(item: AttentionItem): number | null {
   if (item.kind === "workflow_run") return item.attention.since;
   if (item.kind === "session_stuck") return item.stall.since ?? null;
   if (item.kind === "session_context") return item.notice.at;

@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Play,
   Plus,
+  Puzzle,
   Search,
   Settings,
   Sparkles,
@@ -163,6 +164,8 @@ export interface TopbarProps {
    * handler draws no ✦ glyph, whatever the operator's Top bar choice says.
    */
   onOpenAchievements?: () => void;
+  /** The last page segment. Absent unless a plugin adds a page: then that page, or the list of them. */
+  plugins?: { label: string; hint: string; onOpen: () => void };
   gearDot: SettingsDotTone | null;
   gearPhrase: string | null;
   onGear: () => void;
@@ -230,6 +233,18 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
             </Tooltip>
           );
         })}
+        {props.plugins && (
+          <Tooltip label={props.plugins.hint}>
+            <button
+              className={`page-seg-btn page-seg-plugins${page === "plugins" ? " is-current" : ""}${compact("plugins")}`}
+              {...(page === "plugins" ? { "aria-current": "page" as const } : {})}
+              onClick={props.plugins.onOpen}
+            >
+              <Icon icon={Puzzle} size="sm" />
+              <span className="tb-label">{props.plugins.label}</span>
+            </button>
+          </Tooltip>
+        )}
       </nav>
       {/* A <label>, not a <div>: at narrow widths the input collapses to zero and the
           box is just its search icon, so the click that opens it lands on the glyph rather

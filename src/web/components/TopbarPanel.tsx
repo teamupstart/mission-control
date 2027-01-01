@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { TOP_BAR_WORKFLOWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { PLUGINS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { UI_CONFIG_DEFAULTS } from "@shared/protocol.ts";
 import {
   isTopbarItemCompact,
@@ -38,7 +38,12 @@ const noopAsync = async (): Promise<void> => {};
  * second "Dispatch" button in the accessibility tree is a second answer to "where is
  * Dispatch". The checklist beside it is the accessible statement of the same choices.
  */
-function TopbarPreview({ layout, achievements, workflows }: { layout: TopbarLayout; achievements: boolean; workflows: boolean }): React.JSX.Element {
+function TopbarPreview({ layout, achievements, workflows, plugins }: {
+  layout: TopbarLayout;
+  achievements: boolean;
+  workflows: boolean;
+  plugins: boolean;
+}): React.JSX.Element {
   const stageRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -98,6 +103,7 @@ function TopbarPreview({ layout, achievements, workflows }: { layout: TopbarLayo
             onOpenDispatch={noop}
             onOpenFeedback={noop}
             {...(achievements ? { onOpenAchievements: noop } : {})}
+            {...(plugins ? { plugins: { label: "Plugins", hint: "Plugins", onOpen: noop } } : {})}
             gearDot={null}
             gearPhrase={null}
             onGear={noop}
@@ -132,7 +138,7 @@ export function TopbarPanel(): React.JSX.Element {
   const optional = TOPBAR_ITEMS.filter((item) => item.kind === "optional" && topbarItemAvailable(item, context));
   // The preview draws the glyph exactly as App does: with a handler while achievements are shown.
   const achievements = useAchievementsShown();
-  const compactable = TOPBAR_ITEMS.filter((item) => item.kind === "compactable");
+  const compactable = TOPBAR_ITEMS.filter((item) => item.kind === "compactable" && topbarItemAvailable(item, context));
   const customized = layout.hidden.length > 0 || layout.compact.length > 0;
 
   return (
@@ -152,7 +158,8 @@ export function TopbarPanel(): React.JSX.Element {
         still minimizes what is left when the window runs out of room.
       </p>
 
-      <TopbarPreview layout={layout} achievements={achievements} workflows={context.flagOn(TOP_BAR_WORKFLOWS_FLAG_ID)} />
+      <TopbarPreview layout={layout} achievements={achievements} workflows={context.flagOn(TOP_BAR_WORKFLOWS_FLAG_ID)}
+        plugins={context.flagOn(PLUGINS_FLAG_ID)} />
 
       <div className="topbar-customizer">
         <div className="board-card-checklist">

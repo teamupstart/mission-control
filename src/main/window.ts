@@ -19,6 +19,7 @@ import { WindowStartup, WINDOW_STARTUP_TIMEOUT_MS } from "./window-startup.ts";
 import { startupPage, STARTUP_RETRY_URL } from "./startup-page.ts";
 import { readDatabaseStartupProblem } from "./database-startup-problem.ts";
 import { stateDir } from "@shared/harness-runtime.mjs";
+import { PLUGIN_FRAME_PREFERENCES, sealPluginFrames } from "./plugin-frames.ts";
 import { readWindowBackground, windowBackgroundPath } from "../server/window-background.ts";
 
 let win: BrowserWindow | null = null;
@@ -127,6 +128,7 @@ export function createWindow(preloadPath: string, launchWarning: string | null =
     titleBarStyle: "hidden",
     trafficLightPosition: { x: 20, y: 28 },
     webPreferences: {
+      ...PLUGIN_FRAME_PREFERENCES,
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
@@ -139,6 +141,7 @@ export function createWindow(preloadPath: string, launchWarning: string | null =
   });
 
   const window = win;
+  sealPluginFrames(window.webContents);
   window.on("unresponsive", () => logMain("renderer unresponsive"));
   window.webContents.on("render-process-gone", (_event, details) => logMain(`renderer render-process-gone reason=${details.reason} exitCode=${details.exitCode}`));
   const url = targetUrl();
@@ -184,7 +187,10 @@ export function createWindow(preloadPath: string, launchWarning: string | null =
   };
   win.webContents.on("did-create-window", (child, details) => {
     const surface = voiceSurface(details.frameName, details.url);
-    if (!surface) return;
+    if (!surface) {
+      sealPluginFrames(child.webContents);
+      return;
+    }
     attachVoiceWindow(child, surface, voiceTrayBounds, details.url);
     // A replacement dashboard document owns a new React tree. Retire the old portal
     // even if its renderer crashed before React could run its cleanups.

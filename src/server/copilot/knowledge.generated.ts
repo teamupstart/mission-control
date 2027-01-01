@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44955 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44989 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -317,6 +317,7 @@ Link to a screen with its hash route, for example \`[Runs](#/runs)\`. Settings p
 - \`#/library/commands\`: Commands: what each workflow Command slot runs on this machine.
 - \`#/library/personas\`: Personas: review and work roles a workflow or task can use.
 - \`#/library/workflows\`: Workflows you author and publish.
+- \`#/plugins\`: Pages the operator's plugins add (\`plugins\`).
 - \`#/residents\`: Residents: resident profiles, launching them, and the profile editor.
 - \`#/residents/mcp-servers\`: Custom MCP servers for residents.
 - \`#/residents/new\`: A new resident profile.
@@ -478,7 +479,7 @@ already exist**: every production "Do" row lands on the same modal a button some
 opens, and every "Jump to" row on a route the app publishes. The temporary tour row below is
 the explicit comparison-spike exception.
 
-The \`page\` kind has exactly one member, and that is a statement about the app rather than an
+Besides [plugin pages](docs/ui.md#plugin-pages), the \`page\` kind has one member, and that is a statement about the app rather than an
 unfinished list: the [Ship log](docs/library-and-line.md#the-ship-log) is the only full page with no door in the
 permanent chrome. The one door it does have is two clicks inside the fleet - the Line's ⚑
 Shipped stage opens its [drawer](docs/ui.md#the-stage-drawers), whose header escalates here - so
@@ -1923,4 +1924,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "46c967b6d7fa1d10ab6032e8fc3c1e8e9d4ac7fcfa8fe6ee67af6a9b0980c84f";
+export const COPILOT_DIGEST_HASH = "f8ff2cef03954c2b7e2c693f1ccac61d9ab6137df70dabe7e5583fc2bbda6cc8";

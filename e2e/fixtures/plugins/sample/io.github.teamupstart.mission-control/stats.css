@@ -1,0 +1,25 @@
+.counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+}
+.counts strong {
+  display: block;
+  color: var(--mc-text-strong);
+  font-size: 26px;
+  line-height: 1.2;
+}
+table { width: 100%; }
+td button { padding: 2px 8px; }
+[data-state="needs-you"] { color: var(--mc-attention); }
+[data-state="working"] { color: var(--mc-working); }
+[data-state="idle"] { color: var(--mc-idle); }
+.note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 24px;
+}

@@ -196,7 +196,24 @@ async function smokeDaemon() {
           return;
         }
         console.log("[smoke] read-only workflow worker serves a run page from the build");
-        // So is the cost dashboard's, behind a preview flag that a seed cannot switch on.
+        // The files every plugin's page loads are a build of their own, read from beside the daemon.
+        await fetch(`http://127.0.0.1:${PORT}/api/feature-flags`, {
+          method: "PUT", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "flag", id: "plugins", enabled: true }),
+          signal: AbortSignal.timeout(BOOT_TIMEOUT_MS),
+        }).catch(() => null);
+        for (const [file, holds] of [["mission-control.js", "missionControl"], ["mission-control.css", "--mc-background"]]) {
+          const served = await fetch(`http://127.0.0.1:${PORT}/api/plugins/sdk/v1/${file}`, {
+            signal: AbortSignal.timeout(BOOT_TIMEOUT_MS),
+          }).catch(() => null);
+          if (!served?.ok || !(await served.text().catch(() => "")).includes(holds)) {
+            fail(`the plugin helper file ${file} was not served from the build: ${served?.status ?? "no answer"}`);
+            console.error(output.trimEnd());
+            return;
+          }
+        }
+        console.log("[smoke] plugin helper script and stylesheet are served from the build");
+        // The cost dashboard's reader is lazy too, behind a preview flag that a seed cannot switch on.
         await fetch(`http://127.0.0.1:${PORT}/api/feature-flags`, {
           method: "PUT", headers: { "content-type": "application/json" },
           body: JSON.stringify({ kind: "flag", id: "cost-dashboard", enabled: true }),

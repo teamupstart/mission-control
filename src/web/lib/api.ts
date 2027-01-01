@@ -3953,6 +3953,13 @@ export const api = {
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
+  /** What a plugin's page keeps for itself. Called for the page, which can make no request of its own. */
+  getPluginStorage: (id: string, key: string) =>
+    request<ActionResult & { value?: string | null }>("GET", `/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`),
+  setPluginStorage: (id: string, key: string, value: string) =>
+    put(`/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`, { value }),
+  deletePluginStorage: (id: string, key: string) =>
+    request("DELETE", `/api/plugins/${encodeURIComponent(id)}/storage/${encodeURIComponent(key)}`),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
   getShaping: (signal?: AbortSignal) =>

@@ -1,8 +1,9 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { PLUGINS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { PluginStorageKeySchema } from "@shared/plugin-api/v1/messages.ts";
 import {
-  AddUiPluginSchema, ApproveUiPluginSchema, SetUiPluginEnabledSchema, UI_PLUGIN_SERVICE_APPROVAL, UiPluginIdSchema,
-  type UiPluginsReply,
+  AddUiPluginSchema, ApproveUiPluginSchema, SetUiPluginEnabledSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
+  UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, type UiPluginsReply,
 } from "@shared/ui-plugins.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
@@ -10,6 +11,8 @@ import { loopbackOriginOnly } from "../loopback.ts";
 import { expandHome } from "../repo-index-config.ts";
 import { uiPluginApproval, type AuthorizeUiPluginApproval } from "../session-control-authorization.ts";
 import { isOperatorDashboardRequest } from "../session-control.ts";
+import { servePluginFile, servePluginSdk } from "./serve.ts";
+import { deletePluginStorage, readPluginStorage, writePluginStorage } from "./storage.ts";
 import { uiPluginStore, type UiPluginRefusal, type UiPluginStore } from "./store.ts";
 
 export interface UiPluginRouteDeps {
@@ -30,6 +33,11 @@ export interface UiPluginRouteDeps {
  *   dashboard it must spend one real click, which the desktop app confirms over its private
  *   channel, for this request, plugin and fingerprint.
  * - `PUT /api/plugins/:id/enabled` and `DELETE /api/plugins/:id` turn a plugin on or off, and remove it.
+ * - `GET /api/plugins/:id/files/:fingerprint/*` sends one approved file of a plugin that may run,
+ *   and `GET /api/plugins/sdk/v1/*` the helper script and stylesheet. Neither needs the dashboard:
+ *   a sealed frame has no origin to show, and what they send is sealed wherever it is opened.
+ * - `/api/plugins/:id/storage/:key` reads, writes and deletes what a plugin keeps for itself. The
+ *   dashboard calls it for the plugin, which cannot make requests of its own.
  * - `POST /mcp/plugins` is the one an agent can use, through `mctl plugin add`. It can only add.
  */
 export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void {
@@ -90,6 +98,45 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     if (!id.success) return notFound(c);
     const removed = await store.remove(id.data);
     return removed.ok ? c.json({ ok: true }) : refused(c, removed);
+  });
+
+  app.get("/api/plugins/sdk/v1/*", feature, servePluginSdk);
+
+  app.get("/api/plugins/:id/files/:fingerprint/*", feature, async (c) => {
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    const fingerprint = UiPluginFingerprintSchema.safeParse(c.req.param("fingerprint"));
+    return id.success && fingerprint.success ? servePluginFile(c, store, id.data, fingerprint.data) : c.notFound();
+  });
+
+  /** The plugin and name a storage request is for, once the plugin is one that may run. */
+  const storage = async (c: Context): Promise<{ id: string; key: string } | Response> => {
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    if (!id.success) return notFound(c);
+    const key = PluginStorageKeySchema.safeParse(c.req.param("key"));
+    if (!key.success) return c.json({ error: "This is not a name a plugin can use." }, 400);
+    const running = await store.runnable(id.data);
+    if (running.ok) return { id: id.data, key: key.data };
+    return running.reason === "unknown" ? notFound(c) : c.json({ error: "This plugin is not running." }, 409);
+  };
+
+  app.get("/api/plugins/:id/storage/:key", feature, operator, async (c) => {
+    const asked = await storage(c);
+    return asked instanceof Response ? asked : c.json({ value: readPluginStorage(asked.id, asked.key) });
+  });
+
+  app.put("/api/plugins/:id/storage/:key", feature, operator, async (c) => {
+    const parsed = await parseBody(c, SetUiPluginStorageSchema);
+    if (!parsed.ok) return parsed.res;
+    const asked = await storage(c);
+    if (asked instanceof Response) return asked;
+    return writePluginStorage(asked.id, asked.key, parsed.data.value) ? c.json({ ok: true }) : c.json({ error: UI_PLUGIN_STORAGE_FULL }, 413);
+  });
+
+  app.delete("/api/plugins/:id/storage/:key", feature, operator, async (c) => {
+    const asked = await storage(c);
+    if (asked instanceof Response) return asked;
+    deletePluginStorage(asked.id, asked.key);
+    return c.json({ ok: true });
   });
 
   // An agent can put a plugin in front of the operator. Approving it is not something a token can do.

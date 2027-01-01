@@ -20,8 +20,8 @@ report(async () => {
 
   await ready(2);
   results.boxes = await dashboard(`[...document.querySelectorAll(".plugin-background iframe")].map((frame) => {
-    const { width, height, right, bottom } = frame.getBoundingClientRect();
-    return { width, height, inView: right <= innerWidth && bottom <= innerHeight, display: getComputedStyle(frame).display, visible: frame.checkVisibility({ opacityProperty: true }) };
+    const { width, height, left, top, right, bottom } = frame.getBoundingClientRect();
+    return { width, height, inView: left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight, display: getComputedStyle(frame).display, visible: frame.checkVisibility({ opacityProperty: true }) };
   })`);
 
   window.hide();

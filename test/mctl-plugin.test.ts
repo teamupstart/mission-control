@@ -39,7 +39,7 @@ test("check describes a good folder and never calls the daemon", async () => {
   assert.equal(good.code, 0, good.stderr);
   assert.match(good.stdout, /^Acme Board 1\.0\.0 can be added\n/);
   assert.match(good.stdout, /Adds: a board, a page called Stats, background work/);
-  assert.match(good.stdout, /Notes:\n {2}Not used by this version: the board "Acme Board"/);
+  assert.match(good.stdout, /Notes:\n {2}Not used by this version: background work\n/);
   assert.deepEqual(good.calls, []);
 
   const machine = JSON.parse((await mctl(["check", root, "--json"])).stdout);

@@ -107,6 +107,8 @@ export interface GuidanceCall {
 
 /** Launches of one repository waiting on the same assessment wait for the first, then look again. */
 const inflight = new Map<string, Promise<void>>();
+/** Claims released per repository, so a launch whose cache read predates one reads again. */
+const released = new Map<string, number>();
 
 const DEGRADING: ReadonlySet<GuidanceDeliveryWarning> = new Set([
   "not-applied", "incoherent", "decisions-invalid", "outstanding", "backoff", "task-unanswered", "withheld",
@@ -369,7 +371,7 @@ export function createGuidanceCall(input: {
       let done!: () => void;
       inflight.set(key, new Promise<void>((resolve) => { done = resolve; }));
       const mine = inflight.get(key);
-      releaseClaim = () => { if (inflight.get(key!) === mine) inflight.delete(key!); done(); };
+      releaseClaim = () => { released.set(key!, (released.get(key!) ?? 0) + 1); if (inflight.get(key!) === mine) inflight.delete(key!); done(); };
     }
     return waited;
   };
@@ -381,11 +383,30 @@ export function createGuidanceCall(input: {
    * The previous account's snapshot was dropped by `keyStillCurrent`, and the reply came back under
    * whichever sign-in the transport used, so neither may reach this launch.
    */
-  const signInChanged = (calls = 1): GuidanceOutcome => {
-    warn("reply-lost", calls > 0
-      ? "The sign-in to the selector changed while it was being asked, so neither its reply nor any cached guidance was used for this launch. The next launch asks again under the current sign-in."
-      : "The sign-in to the selector changed while the local cache was read, so no cached guidance was used for this launch. The next launch reads it under the current sign-in.");
+  const signInChanged = (calls = 1, beforeDelivery = false): GuidanceOutcome => {
+    warn("reply-lost", beforeDelivery
+      ? "The sign-in to the selector changed before its guidance could be delivered, so none of it was used for this launch. The next launch starts under the current sign-in."
+      : "The sign-in to the selector changed while it was being asked, so neither its reply nor any cached guidance was used for this launch. The next launch asks again under the current sign-in.");
     return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The sign-in changed during this launch; nothing was used." }), degraded: true };
+  };
+
+  /** Notes which connection this launch's selector signs in with, and whether that sign-in is usable now. */
+  const readSignIn = () => {
+    const target = shaperSignInTarget(shaper);
+    connection = target ? connectionId(target) : null;
+    return { target, signedIn: target === null || (deps.signedIn ? deps.signedIn(shaper) : signInFor(shaper)?.ok === true) };
+  };
+
+  /** Records the sign-in change count that every later check of this launch compares against. */
+  const markSignIn = (signedIn: boolean) => {
+    servedMark = connection && signedIn ? guidanceSignInChangeCount(connection) : null;
+  };
+
+  /** A call with no readable checkout uses no cache, but its reply is still held to the sign-in it was made under. */
+  const callWithoutCheckout = (message: string) => {
+    warn("no-checkout", message);
+    markSignIn(readSignIn().signedIn);
+    return { kind: "call" as const, arguments: catalog ? { catalog } : {} };
   };
 
   /** The connection's epoch now. A dry run only reads it: it never writes an epoch, nor gives a connection a generation. */
@@ -427,36 +448,33 @@ export function createGuidanceCall(input: {
     return true;
   };
 
+  /** The outcome that replaces delivered entries once their snapshot's window has closed, or null while it is open. */
+  const expiredBeforeDelivery = (calls: number): GuidanceOutcome | null => {
+    if (!snapshot || snapshot.deadline > now()) return null;
+    warn("expired", `The cached assessment expired at ${at(snapshot.deadline)} before it could be delivered, so none of it was used. The next launch asks for a fresh one.`);
+    snapshot = null;
+    return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The cached assessment expired during this launch; nothing was used." }), degraded: true };
+  };
+
+  /** The outcome that replaces delivered entries whose sign-in changed or whose snapshot expired, or null while both hold. */
+  const stale = async (calls: number): Promise<GuidanceOutcome | null> =>
+    (await keyStillCurrent()) ? expiredBeforeDelivery(calls) : signInChanged(calls, true);
+
   /**
    * The last step of every outcome that delivers entries, after every await: the sign-in they were
    * obtained under must still be the current one, and the snapshot they rest on must still be in its
    * window. Otherwise none of them is delivered, and the launch says why.
    */
-  /** The outcome that replaces delivered entries whose sign-in changed or whose snapshot expired, or null while both hold. */
-  const stale = async (calls: number): Promise<GuidanceOutcome | null> => {
-    if (!(await keyStillCurrent())) return signInChanged(calls);
-    if (snapshot && snapshot.deadline <= now()) {
-      warn("expired", `The cached assessment expired at ${at(snapshot.deadline)} before it could be delivered, so none of it was used. The next launch asks for a fresh one.`);
-      snapshot = null;
-      return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The cached assessment expired during this launch; nothing was used." }), degraded: true };
-    }
-    return null;
-  };
-
   const finish = async (result: GuidanceOutcome, calls: number): Promise<GuidanceOutcome> =>
     result.entries.length === 0 ? result : (await stale(calls)) ?? result;
 
   const inner: Omit<GuidanceCall, "revalidate" | "abandoned"> = {
     release,
     async prepare() {
-      if (!repo.path) {
-        warn("no-checkout", "No checkout was available, so saved choices, evidence and the cache were not used.");
-        return { kind: "call", arguments: catalog ? { catalog } : {} };
-      }
+      if (!repo.path) return callWithoutCheckout("No checkout was available, so saved choices, evidence and the cache were not used.");
       let root: string;
       try { root = await realpath(repo.path); } catch {
-        warn("no-checkout", "The checkout could not be read, so saved choices, evidence and the cache were not used.");
-        return { kind: "call", arguments: catalog ? { catalog } : {} };
+        return callWithoutCheckout("The checkout could not be read, so saved choices, evidence and the cache were not used.");
       }
       decisionsFile = await (deps.readDecisions ?? readDecisions)(root, signal);
       if (decisionsFile.state === "valid") {
@@ -478,19 +496,18 @@ export function createGuidanceCall(input: {
 
       store = deps.store === undefined ? defaultStore() : deps.store;
       // A sign-in that is not usable now cannot read what it was used to fetch.
-      const target = shaperSignInTarget(shaper);
-      const signedIn = target === null || (deps.signedIn ? deps.signedIn(shaper) : signInFor(shaper)?.ok === true);
-      connection = target ? connectionId(target) : null;
+      const { target, signedIn } = readSignIn();
       // A sign-in carries no account identity Mission Control can read: the epoch of the current
       // sign-in stands for it, and without one nothing is cached. Not looked up for a sign-in that is
       // not usable, so such a launch never touches the epoch at all.
       epochStore = target && store && signedIn ? store : null;
       const epoch = epochStore ? await epochNow() : null;
       servedEpoch = epoch;
-      servedMark = connection && signedIn ? guidanceSignInChangeCount(connection) : null;
+      markSignIn(signedIn);
       const identity = await (deps.repositoryIdentity ?? gitCommonDir)(root).catch(() => null);
       if (!signedIn || identity === null || (target !== null && epoch === null)) store = null;
       else key = partitionKey(shaper, setting, request.context.caller, identity, epoch, deps.environment ?? process.env);
+      const releasedBefore = key ? released.get(key) ?? 0 : 0;
       await loadSnapshot();
 
       if (decisionsFile.state === "invalid") {
@@ -513,8 +530,9 @@ export function createGuidanceCall(input: {
       // Only a call that writes the repository's shared answers is coalesced: a launch that needs
       // just its own task checks makes its call at once, rather than waiting out another's round trip.
       const taskOnly = plan.call && plan.why === "task" && resolution !== null && resolution.unassessed === 0;
-      if (plan.call && !taskOnly && await claim()) {
-        // Another launch finished an assessment meanwhile.
+      if (plan.call && !taskOnly && (await claim() || (key !== null && (released.get(key) ?? 0) !== releasedBefore))) {
+        // Another launch finished an assessment meanwhile: one this launch waited for, or one that saved
+        // its answers and released its claim after this launch had read the cache.
         await loadSnapshot();
         resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
         plan = planCall(resolution, retry?.at ?? null, now());
@@ -570,7 +588,7 @@ export function createGuidanceCall(input: {
           dropExpiredSnapshot();
           if (store && key && persist && snapshot) {
             retry = nextRetry(retry, key, now(), random);
-            await store.writeRetry(retry);
+            await store.writeRetry(retry, { onlyIf: snapshot });
           }
           const resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
           return { ...fromCache(resolution, message, "cache", 1), degraded: true, ...(code === "expired" ? {} : { failed: true }) };
@@ -597,21 +615,13 @@ export function createGuidanceCall(input: {
         let cached = false;
         // Checked once more right before the write: a sign-in that changed meanwhile has none of it.
         if (key && !(await keyStillCurrent())) return signInChanged();
-        // A resumed snapshot is replaced only while the store still holds it, checked and written in one
-        // step: a confirmed loss (or a newer review) that removed it first is never undone.
+        retry = merged.outstanding > 0 && key ? nextRetry(retry, key, now(), random) : null;
+        // A resumed snapshot is replaced only while the store still holds it, and its retry time is
+        // saved in the same step: a confirmed loss (or a newer review) that removes it, before or
+        // after, is never undone and leaves no retry time behind.
         if (store && key && persist) {
-          cached = await store.writeSnapshot(kept, resumed ? { onlyIf: { release: resumed.release, startedAt: resumed.startedAt } } : {});
-          // A resumed snapshot that was removed meanwhile leaves no retry state behind either.
-          if (resumed && !cached) {
-            if (merged.outstanding > 0) retry = nextRetry(retry, key, now(), random);
-          } else if (merged.outstanding > 0) {
-            retry = nextRetry(retry, key, now(), random);
-            await store.writeRetry(retry);
-          } else {
-            retry = null;
-            await store.removeRetry(key);
-          }
-        } else if (merged.outstanding > 0 && key) retry = nextRetry(retry, key, now(), random);
+          cached = await store.writeSnapshot(kept, { ...(resumed ? { onlyIf: resumed } : {}), retry });
+        }
         snapshot = kept;
         if (merged.outstanding > 0) {
           warn("outstanding", `${plural(merged.outstanding, "node has", "nodes have")} no result yet. Completed results were kept, and the rest are checked after ${at(retry?.at ?? now())}.`);
@@ -649,7 +659,7 @@ export function createGuidanceCall(input: {
         // A timeout or a temporary failure: completed work is kept and resumed later.
         if (store && key && persist && snapshot) {
           retry = nextRetry(retry, key, now(), random);
-          await store.writeRetry(retry);
+          await store.writeRetry(retry, { onlyIf: snapshot });
         }
         const resolution = snapshot ? resolveLocally(snapshot, decisions) : null;
         const left = resolution ? resolution.unassessed + resolution.taskChecks.length + resolution.missingBodies.length + resolution.unknownRules.length : null;
@@ -687,13 +697,8 @@ export function createGuidanceCall(input: {
     revalidate(calls) {
       // Every sign-in change (hold, rotation, release, drop) moves the connection's change count at
       // once, so the count alone tells whether the sign-in is still the one this was obtained under.
-      if (connection && servedMark !== null && guidanceSignInChangeCount(connection) !== servedMark) return signInChanged(calls);
-      if (snapshot && snapshot.deadline <= now()) {
-        warn("expired", `The cached assessment expired at ${at(snapshot.deadline)} before it could be delivered, so none of it was used. The next launch asks for a fresh one.`);
-        snapshot = null;
-        return { ...outcome({ entries: [], source: "none", calls, coverage: "unknown", note: "The cached assessment expired during this launch; nothing was used." }), degraded: true };
-      }
-      return null;
+      if (connection && servedMark !== null && guidanceSignInChangeCount(connection) !== servedMark) return signInChanged(calls, true);
+      return expiredBeforeDelivery(calls);
     },
   };
 }

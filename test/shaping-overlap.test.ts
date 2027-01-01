@@ -685,7 +685,7 @@ test("a task with one repository is delivered byte for byte as it was, with no c
 test("a task with no repository is not shaped", async () => {
   let calls = 0;
   const result = await run(configWith([shaper("guidance", "select")]), () => { calls += 1; return select([{ id: "ci" }]); }, input(0));
-  assert.deepEqual(result, { summary: null, section: "", entries: [], skills: [] });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { summary: null, section: "", entries: [], skills: [] });
   assert.equal(calls, 0);
 });
 

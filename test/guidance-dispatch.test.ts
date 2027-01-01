@@ -131,6 +131,22 @@ test("with the manifest's opt-in off a launch is exactly as today", async () => 
   assert.equal(run.summary?.guidance, undefined);
 });
 
+test("a call for a checkout that is absent or unreadable sends neither saved choices nor evidence, caches nothing and says so", async () => {
+  for (const [name, path] of [["no checkout", null], ["an unreadable checkout", join(tempDir("guidance-absent-"), "missing")]] as const) {
+    const h = harness();
+    const input = taskInput([repository()]);
+    const [repo] = input.context.repositories;
+    const run = await shapeTask({ ...input, context: { ...input.context, repositories: [{ ...repo!, path }] } }, {
+      config: configFor(selectorShaper()), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1 },
+    });
+    assert.equal(h.fake.stats.calls, 1, `${name}: the selector is still called`);
+    assert.deepEqual(Object.keys(h.args()[0]!).sort(), ["catalog", "repo", "task"], `${name}: only the catalog is added to today's request`);
+    assert.ok(records(run)[0]!.warnings.some((warning) => warning.code === "no-checkout" && warning.message.includes("saved choices, evidence and the cache were not used")), name);
+    assert.equal(existsSync(h.storeDir), false, `${name}: nothing cached`);
+  }
+});
+
 test("a cold launch sends saved choices and evidence once; the warm launches after it make no call, owner-only on disk", async () => {
   const h = harness();
   const repo = repository();
@@ -410,6 +426,31 @@ test("concurrent cold launches of one repository make one call", async () => {
   const [a, b] = await Promise.all([h.launch([repo]), h.launch([repo])]);
   assert.equal(h.fake.stats.calls, 1);
   assert.deepEqual(ids(a), ids(b));
+});
+
+test("a launch whose cache read predates another launch's write does not ask the selector again", async () => {
+  const h = harness();
+  const repo = repository();
+  // Holds the first launch between its read of the cache and its claim on the repository, long enough
+  // for a second launch to assess the repository, save the answers and release its own claim.
+  let read!: () => void;
+  let resume!: () => void;
+  const hasRead = new Promise<void>((done) => { read = done; });
+  const gate = new Promise<void>((done) => { resume = done; });
+  const readRetry = h.store.readRetry;
+  let held = false;
+  h.store.readRetry = async (key) => {
+    const value = await readRetry(key);
+    if (!held) { held = true; read(); await gate; }
+    return value;
+  };
+  const early = h.launch([repo]);
+  await hasRead;
+  const other = await h.launch([repo]);
+  resume();
+  const run = await early;
+  assert.equal(h.fake.stats.calls, 1, "the saved answers are used, not asked for again");
+  assert.deepEqual(ids(run), ids(other));
 });
 
 test("a corrupt snapshot is a miss and is removed", async () => {
@@ -1539,6 +1580,43 @@ test("a cold dry run of a signed-in selector writes no epoch and gives the conne
   }
 });
 
+test("a sign-in that changes during a call made without a readable checkout delivers none of the reply", async () => {
+  const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
+  forgetGuidanceSignInEpochs();
+  try {
+    const shaper = signedInShaper();
+    const h = harness({}, shaper);
+    const connection = await SIGNED_IN_CONNECTION();
+    const base = h.transports.mcp;
+    const call = async (path: string | null, switching: boolean) => {
+      const transport = (async (...args: Parameters<typeof base>) => {
+        const reply = await base(...args);
+        if (switching) await rotateGuidanceSignInEpoch(connection, h.store);
+        return reply;
+      }) as typeof base;
+      const input = taskInput([repository()]);
+      const [repo] = input.context.repositories;
+      return shapeTask({ ...input, context: { ...input.context, repositories: [{ ...repo!, path }] } }, {
+        config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true,
+        transports: { command: transport, mcp: transport, http: transport, builtin: transport } as unknown as ShapingTransportCalls,
+        guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
+      });
+    };
+    for (const [name, path] of [["no checkout", null], ["an unreadable checkout", join(tempDir("guidance-gone-"), "missing")]] as const) {
+      const steady = await call(path, false);
+      assert.ok(ids(steady).length > 0, `${name}: the reply is delivered while the sign-in holds`);
+      assert.equal(records(steady)[0]!.source, "selector-uncached");
+      const crossed = await call(path, true);
+      const [record] = records(crossed);
+      assert.deepEqual(ids(crossed), [], `${name}: a reply that crossed the change delivers nothing`);
+      assert.equal(record!.source, "none");
+      assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("sign-in to the selector changed")));
+    }
+  } finally {
+    forgetGuidanceSignInEpochs();
+  }
+});
+
 test("a sign-in that changes while a launch prepares makes its call uncached: no continuation is sent, and its reply is not written", async () => {
   const { forgetGuidanceSignInEpochs, rotateGuidanceSignInEpoch } = await import("../src/server/shaping/guidance/sign-in-epoch.ts");
   forgetGuidanceSignInEpochs();
@@ -1615,6 +1693,84 @@ test("a late reply never puts back a snapshot a confirmed loss removed meanwhile
   const late = await slow;
   assert.equal(records(late)[0]!.source, "selector-uncached", "the late reply is used for its own launch but not kept");
   assert.equal(snapshots().length, 0, "and the withdrawn release's snapshot stays removed");
+});
+
+/** A repository whose assessment is partly done and due for its retry: the next launch resumes the cached snapshot. */
+async function resumableAssessment() {
+  const nodes = [{ id: "global", kind: "global" }, ...Array.from({ length: 20 }, (_, at) => ({ id: `technology/n${String(at).padStart(2, "0")}` }))];
+  const h = harness({ releases: { A: nodes }, perCall: 5, judge: () => true });
+  const repo = repository();
+  const partial = await h.launch([repo]);
+  const files = () => readdirSync(h.storeDir).filter((name) => name.endsWith(".json"));
+  assert.equal(files().filter((name) => name.endsWith(".retry.json")).length, 1, "the partial assessment set a retry");
+  h.clock.now = records(partial)[0]!.retryAt! + 1_000;
+  const key = files().find((name) => /^[0-9a-f]{64}\.json$/.test(name))!.slice(0, 64);
+  return { h, repo, files, key };
+}
+
+test("a removal that lands while a resumed snapshot is being written leaves no retry file behind", async () => {
+  const { h, repo, files } = await resumableAssessment();
+  const write = h.store.writeSnapshot;
+  let removed = false;
+  // A confirmed loss in another launch asks for the removal while the write is already under way, so
+  // it takes its turn in the partition's queue right behind the write.
+  h.store.writeSnapshot = async (snapshot, options) => {
+    const writing = write(snapshot, options);
+    await h.store.remove(snapshot.key);
+    removed = true;
+    return writing;
+  };
+  const late = await h.launch([repo]);
+  assert.ok(removed, "the removal ran");
+  assert.ok(records(late)[0]!.warnings.some((warning) => warning.code === "outstanding"), "the reply was still partial");
+  assert.deepEqual(files(), [], "neither the snapshot nor a retry file is left");
+});
+
+test("a resumed call that times out or replies without coverage after its snapshot was removed leaves no retry file", async () => {
+  for (const ending of ["timed out", "no coverage"] as const) {
+    const { h, repo, files, key } = await resumableAssessment();
+    const base = h.transports.mcp;
+    const removedDuringCall = (async (...args: Parameters<typeof base>) => {
+      const reply = await base(...args);
+      await h.store.remove(key);
+      assert.deepEqual(files(), [], `${ending}: removed before the call ends`);
+      if (ending === "timed out") return { kind: "timed_out", reason: "Timed out after 5 s." } satisfies TransportReply;
+      delete ((reply as { data: Record<string, unknown> }).data).coverage;
+      return reply;
+    }) as typeof base;
+    h.transports = { command: removedDuringCall, mcp: removedDuringCall, http: removedDuringCall, builtin: removedDuringCall } as unknown as ShapingTransportCalls;
+    const run = await h.launch([repo]);
+    assert.ok(records(run)[0]!.warnings.some((warning) => warning.code === (ending === "timed out" ? "reply-lost" : "not-applied")), ending);
+    assert.deepEqual(files(), [], `${ending}: no retry file is written for the removed snapshot`);
+  }
+});
+
+test("a partial late reply to a removed snapshot recreates neither the snapshot nor a retry file", async () => {
+  const nodes = [{ id: "global", kind: "global" }, ...Array.from({ length: 20 }, (_, at) => ({ id: `technology/n${String(at).padStart(2, "0")}` }))];
+  const h = harness({ releases: { A: nodes }, perCall: 5, judge: () => true });
+  const repo = repository();
+  const partial = await h.launch([repo]);
+  const files = () => readdirSync(h.storeDir).filter((name) => name.endsWith(".json"));
+  const snapshotName = () => files().find((name) => /^[0-9a-f]{64}\.json$/.test(name));
+  assert.equal(files().filter((name) => name.endsWith(".retry.json")).length, 1, "the partial assessment set a retry");
+  h.clock.now = records(partial)[0]!.retryAt! + 1_000;
+  // The snapshot and its retry file are removed, as a confirmed loss does, while the resumed call's
+  // reply is on its way.
+  const base = h.transports.mcp;
+  const removedMeanwhile = (async (...args: Parameters<typeof base>) => {
+    const reply = await base(...args);
+    await h.store.remove(snapshotName()!.slice(0, 64));
+    assert.deepEqual(files(), [], "removed before the reply arrives");
+    return reply;
+  }) as typeof base;
+  h.transports = { command: removedMeanwhile, mcp: removedMeanwhile, http: removedMeanwhile, builtin: removedMeanwhile } as unknown as ShapingTransportCalls;
+  const late = await h.launch([repo]);
+  assert.equal(h.fake.stats.calls, 2);
+  assert.ok(h.args()[1]!.continuation, "the second call resumed the cached snapshot");
+  const [record] = records(late);
+  assert.equal(record!.source, "selector-uncached", "the late reply is used for its own launch but not kept");
+  assert.ok(record!.warnings.some((warning) => warning.code === "outstanding"), "the reply was still partial");
+  assert.deepEqual(files(), [], "neither the snapshot nor a retry file is written back");
 });
 
 test("a sign-in that changes during the call delivers neither the reply nor the previous account's cached guidance, and keeps nothing", async () => {
@@ -1736,7 +1892,7 @@ test("a sign-in that changes while a reply is being written to the cache deliver
     assert.deepEqual(ids(run), [], "the previous account's reply is not delivered to this launch");
     const [record] = records(run);
     assert.equal(record!.source, "none");
-    assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("sign-in to the selector changed")));
+    assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("changed before its guidance could be delivered")));
   } finally {
     forgetGuidanceSignInEpochs();
   }
@@ -1785,7 +1941,8 @@ test("guidance whose sign-in changes while a later stage still runs is dropped a
         return { kind: "data", data: JSON.stringify({ skills: [] }) } as TransportReply;
       }) as ShapingTransportCalls["command"],
     };
-    const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [shaper, router], overrides: { [shaper.id]: true, router: true } });
+    // The longest launch budget: on a loaded machine the default can run out before the selector is asked.
+    const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [shaper, router], overrides: { [shaper.id]: true, router: true }, limits: { deadlineMs: 60_000 } });
     const run = await shapeTask(taskInput([repo]), {
       config, discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
       guidance: { store: h.store, now: () => h.clock.now, random: () => 1, signedIn: () => true },
@@ -1795,7 +1952,7 @@ test("guidance whose sign-in changes while a later stage still runs is dropped a
     assert.doesNotMatch(run.section, /global/);
     const [record] = records(run);
     assert.equal(record!.counts.delivered, 0);
-    assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("sign-in to the selector changed")));
+    assert.ok(record!.warnings.some((warning) => warning.code === "reply-lost" && warning.message.includes("changed before its guidance could be delivered")));
   } finally {
     forgetGuidanceSignInEpochs();
   }
@@ -1944,10 +2101,11 @@ test("guidance that goes stale while the launch's final paste check runs is with
       finalCheck: async () => { if (expireDuringCheck) h.clock.now = START + 72 * HOUR + 1_000; return null; },
     }, {
       enabled: true,
-      shapeTask: () => shapeTask(taskInput([repo]), {
+      // A copy of the run is as good as the run: its recheck travels with it to the launcher.
+      shapeTask: async () => ({ ...await shapeTask(taskInput([repo]), {
         config: configFor(selectorShaper()), discovered: [], enabled: true, guidanceMatching: true, transports: h.transports,
         guidance: { store: h.store, now: () => h.clock.now, random: () => 1 },
-      }),
+      }) }),
     });
   };
   const kept = await launch(false);
@@ -1958,6 +2116,117 @@ test("guidance that goes stale while the launch's final paste check runs is with
   const [record] = stale.summary?.guidance ?? [];
   assert.equal(record!.counts.delivered, 0);
   assert.ok(record!.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")));
+});
+
+test("guidance withdrawn during the paste check frees room for a dropped entry, and the rebuilt section is checked before delivery", async () => {
+  const { shapeLaunch } = await import("../src/server/shaping/launch.ts");
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const h = harness({ releases: { A: [{ id: "global", kind: "global", body: `Shared context.\n${"g".repeat(3_000)}\n` }] } });
+  const repo = repository();
+  await h.launch([repo]);
+  // A second selector, whose entry is dropped while the guidance's leaves under 1 KiB of the room.
+  const notes = ShaperSchema.parse({ id: "notes", label: "Notes", stage: "select", transport: { type: "command", command: "/usr/bin/true" } });
+  const transports = {
+    ...h.transports,
+    command: async () => ({ kind: "data", data: { guidance: [{ id: "runbook", title: "Runbook", body: `Runbook notes. ${"n".repeat(2_000)}` }] } }),
+  } as ShapingTransportCalls;
+  const config = ShapingConfigSchema.parse({
+    caller: { user: "operator-1" }, shapers: [selectorShaper(), notes], overrides: { "shared-context": true, notes: true },
+  });
+  const launch = async (expire: boolean, refuseRebuilt: boolean) => {
+    h.clock.now = START + 72 * HOUR - 60_000;
+    const checked: string[] = [];
+    const shaped = await shapeLaunch({
+      task: mkTask({ id: `rebuilt-${String(expire)}-${String(refuseRebuilt)}`, status: "dispatching", repoRoot: repo, title: "Refunds", intent: "Add a refund endpoint", agent: "claude" }),
+      runtime: "terminal", delivery: HARNESSES.claude.turnOne.terminal, launch: null,
+      workflowName: () => null, trace: null, workUnitId: null, turnOnes: ["do it"], stillDispatching: () => true, onShaping: () => {},
+      // The snapshot's window closes while the first section is being checked.
+      finalCheck: async (section) => {
+        checked.push(section);
+        if (expire) h.clock.now = START + 72 * HOUR + 1_000;
+        return refuseRebuilt && checked.length > 1 ? "it would not fit" : null;
+      },
+    }, {
+      enabled: true,
+      shapeTask: () => shapeTask({ ...taskInput([repo]), maxSectionBytes: 3_900 }, {
+        config, discovered: [], enabled: true, guidanceMatching: true, transports,
+        guidance: { store: h.store, now: () => h.clock.now, random: () => 1 },
+      }),
+    });
+    return { checked, shaped };
+  };
+
+  const kept = await launch(false, false);
+  assert.deepEqual(kept.checked, [kept.shaped.section], "with nothing withdrawn, the one checked section is delivered");
+  assert.match(kept.shaped.section, /Shared context/);
+  assert.doesNotMatch(kept.shaped.section, /Runbook notes/, "the second selector's entry did not fit");
+
+  const rebuilt = await launch(true, false);
+  assert.equal(rebuilt.checked.length, 2, "the rebuilt section is checked too");
+  assert.doesNotMatch(rebuilt.checked[0]!, /Runbook notes/);
+  assert.equal(rebuilt.shaped.section, rebuilt.checked[1], "what is delivered is exactly what was last checked");
+  assert.doesNotMatch(rebuilt.shaped.section, /Shared context/, "none of the expired guidance");
+  assert.match(rebuilt.shaped.section, /Runbook notes/, "the freed room went to the dropped entry");
+
+  const refused = await launch(true, true);
+  assert.equal(refused.shaped.section, "", "a rebuilt section that does not pass is not delivered");
+  assert.equal(refused.shaped.summary?.limit?.reason, "it would not fit");
+  assert.equal(refused.shaped.summary?.entries, 0);
+});
+
+test("guidance going stale during a rebuilt section's check is withdrawn too, and every rebuild is checked before delivery", async () => {
+  const { shapeLaunch } = await import("../src/server/shaping/launch.ts");
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const h = harness();
+  const payments = repository();
+  const billing = repository("billing-api");
+  // Assessed an hour apart, so each repository's snapshot window closes on its own.
+  await h.launch([payments]);
+  h.clock.now = START + HOUR;
+  await h.launch([billing]);
+  // Entries that never go stale, so every rebuild still has a section to check.
+  const notes = ShaperSchema.parse({ id: "notes", label: "Notes", stage: "select", transport: { type: "command", command: "/usr/bin/true" } });
+  const transports = {
+    ...h.transports,
+    command: async () => ({ kind: "data", data: { guidance: [{ id: "runbook", title: "Runbook", body: "Runbook notes." }] } }),
+  } as ShapingTransportCalls;
+  const config = ShapingConfigSchema.parse({
+    caller: { user: "operator-1" }, shapers: [selectorShaper(), notes], overrides: { "shared-context": true, notes: true },
+  });
+  h.clock.now = START + 72 * HOUR - 60_000;
+  const checked: string[] = [];
+  const shaped = await shapeLaunch({
+    task: mkTask({ id: "successive", status: "dispatching", repoRoot: payments, title: "Refunds", intent: "Add a refund endpoint", agent: "claude" }),
+    runtime: "terminal", delivery: HARNESSES.claude.turnOne.terminal, launch: null,
+    workflowName: () => null, trace: null, workUnitId: null, turnOnes: ["do it"], stillDispatching: () => true, onShaping: () => {},
+    // One repository's window closes during the first check, the other's during the second.
+    finalCheck: async (section) => {
+      checked.push(section);
+      if (checked.length === 1) h.clock.now = START + 72 * HOUR + 1_000;
+      if (checked.length === 2) h.clock.now = START + 73 * HOUR + 1_000;
+      return null;
+    },
+  }, {
+    enabled: true,
+    shapeTask: () => shapeTask(taskInput([payments, billing]), {
+      config, discovered: [], enabled: true, guidanceMatching: true, transports,
+      guidance: { store: h.store, now: () => h.clock.now, random: () => 1 },
+    }),
+  });
+
+  assert.equal(h.fake.stats.calls, 2, "the launch over both repositories answered from the cache");
+  const guidanceHeadings = (section: string) => section.split("\n").filter((line) => line.startsWith("### Shared context:"));
+  assert.equal(checked.length, 3, "the first section and both rebuilds were checked");
+  assert.ok(guidanceHeadings(checked[0]!).length > 0);
+  assert.ok(guidanceHeadings(checked[0]!).every((line) => line.endsWith("(payments-api, billing-api)")), "both repositories' guidance at first");
+  assert.ok(guidanceHeadings(checked[1]!).length > 0);
+  assert.ok(guidanceHeadings(checked[1]!).every((line) => line.endsWith("(billing-api)")), "then only the one still in its window");
+  assert.equal(shaped.section, checked[2], "what is delivered is exactly what was last checked");
+  assert.deepEqual(guidanceHeadings(shaped.section), [], "neither repository's expired guidance is delivered");
+  assert.match(shaped.section, /Runbook notes/);
+  assert.deepEqual(shaped.summary?.guidance?.map((delivery) => delivery.counts.delivered), [0, 0]);
 });
 
 test("a launch the engine ends itself, cancelled or out of budget during preparation, sets no retry time: the next launch asks at once", async () => {
@@ -2044,6 +2313,162 @@ test("over the real MCP transport, each launch on a warm snapshot gets its own t
     for (const name of files) {
       assert.doesNotMatch(readFileSync(join(storeDir, name), "utf8"), /Tighten|Rename a variable|refund amount|"selected"|"task_outstanding"/, `${name} holds no task text or verdict`);
     }
+  } finally {
+    await server.close();
+  }
+});
+
+test("the snapshot's deadline is exclusive as the call delivers: a millisecond before it the guidance goes out, at it none does", async () => {
+  const { createGuidanceCall } = await import("../src/server/shaping/guidance/dispatch.ts");
+  const { guidanceEvidencePolicy } = await import("../src/shared/guidance-matching.ts");
+  const shaper = selectorShaper() as Parameters<typeof createGuidanceCall>[0]["shaper"];
+  const deadline = START + 72 * HOUR;
+  // The call is driven on its own: through a launch, the launch's own delivery boundary would
+  // withhold at the deadline too, and hide a wrong comparison here.
+  for (const [atDelivery, delivered] of [[deadline - 1, true], [deadline, false]] as const) {
+    const h = harness();
+    const repo = repository();
+    let request: ShapingRequest | null = null;
+    const send = h.transports.mcp;
+    h.transports = { ...h.transports, mcp: (async (sent, entry, ctx) => { request = sent; return send(sent, entry, ctx); }) as ShapingTransportCalls["mcp"] };
+    const cold = await h.launch([repo]);
+    // Opened a millisecond inside the window; every later reading of the clock is `atDelivery`.
+    let armed = false;
+    let reads = 0;
+    const readSnapshot = h.store.readSnapshot.bind(h.store);
+    (h.store as { readSnapshot: typeof readSnapshot }).readSnapshot = async (key) => {
+      const value = await readSnapshot(key);
+      armed = true;
+      return value;
+    };
+    const call = createGuidanceCall({
+      integration: { shaperId: shaper.id, setting: SETTING, policy: guidanceEvidencePolicy(SETTING) }, shaper, request: request!,
+      repo: { name: basename(repo), label: basename(repo), path: repo }, signal: new AbortController().signal,
+      deps: { store: h.store, now: () => (armed && reads++ > 0 ? atDelivery : deadline - 1), random: () => 1 },
+    });
+    const prepared = await call.prepare();
+    call.release();
+    assert.ok(prepared.kind === "skip", "answered from the cache, so no call is needed");
+    assert.deepEqual(prepared.outcome.entries.map((entry) => entry.id), delivered ? ids(cold) : []);
+    assert.equal(prepared.outcome.record.warnings.some((warning) => warning.code === "expired" && warning.message.includes("before it could be delivered")), !delivered);
+  }
+});
+
+test("the snapshot's deadline is exclusive at the launch's delivery boundary too", async () => {
+  const deadline = START + 72 * HOUR;
+  for (const [atBoundary, delivered] of [[deadline - 1, true], [deadline, false]] as const) {
+    const h = harness();
+    const repo = repository();
+    const shaper = selectorShaper();
+    const cold = await h.launch([repo]);
+    const router = ShaperSchema.parse({ id: "router", label: "Router", stage: "route", transport: { type: "command", command: "/usr/bin/true" } });
+    // The call's own check passes inside the window; the route stage then moves the clock.
+    h.clock.now = deadline - 60_000;
+    h.transports = {
+      ...h.transports,
+      command: (async () => {
+        h.clock.now = atBoundary;
+        return { kind: "data", data: JSON.stringify({ skills: [] }) } as TransportReply;
+      }) as ShapingTransportCalls["command"],
+    };
+    const config = ShapingConfigSchema.parse({ caller: { user: "operator-1" }, shapers: [shaper, router], overrides: { [shaper.id]: true, router: true } });
+    const run = await h.launch([repo], { config });
+    assert.equal(h.fake.stats.calls, 1, "answered from the cache");
+    assert.deepEqual(ids(run), delivered ? ids(cold) : []);
+    assert.equal(records(run)[0]!.warnings.some((warning) => warning.code === "expired"), !delivered);
+  }
+});
+
+test("a launch cancelled while the selector is being asked delivers the cached answers, counts the call, keeps the retry state and lets the next launch ask at once", async () => {
+  const nodes = [{ id: "global", kind: "global" }, ...Array.from({ length: 20 }, (_, at) => ({ id: `technology/n${String(at).padStart(2, "0")}` }))];
+  const h = harness({ releases: { A: nodes }, perCall: 5, judge: () => true });
+  const repo = repository();
+  const partial = await h.launch([repo]);
+  assert.ok(ids(partial).length > 1 && ids(partial).length < nodes.length, "global guidance and some completed results, not all");
+  const files = (suffix: RegExp) => readdirSync(h.storeDir).filter((name) => suffix.test(name)).map((name) => readFileSync(join(h.storeDir, name), "utf8"));
+  const retry = () => files(/\.retry\.json$/);
+  const snapshot = () => files(/^[0-9a-f]{64}\.json$/);
+  const before = { retry: retry(), snapshot: snapshot() };
+  assert.equal(before.retry.length, 1, "the partial assessment set a retry");
+
+  // Past the retry time the selector is asked again, and the launch is cancelled while it holds the call.
+  h.clock.now = (JSON.parse(before.retry[0]!) as { at: number }).at + 1_000;
+  const cancel = new AbortController();
+  let asked = 0;
+  const held = (async () => {
+    asked++;
+    cancel.abort();
+    return new Promise<TransportReply>(() => {});
+  }) as ShapingTransportCalls["mcp"];
+  const run = await shapeTask({ ...taskInput([repo]), signal: cancel.signal }, {
+    config: configFor(selectorShaper()), discovered: [], enabled: true, guidanceMatching: true,
+    transports: { command: held, mcp: held, http: held, builtin: held } as unknown as ShapingTransportCalls,
+    guidance: { store: h.store, now: () => h.clock.now, random: () => 1 },
+  });
+  assert.equal(asked, 1, "the selector was asked");
+  assert.deepEqual(ids(run), ids(partial), "what the cache already answers is delivered");
+  const [record] = records(run);
+  assert.equal(record!.calls, 1);
+  assert.equal(record!.source, "cache");
+  assert.ok(record!.warnings.some((warning) => warning.code === "deadline" && warning.message.includes("before the selector answered")));
+  assert.ok(!record!.warnings.some((warning) => warning.code === "reply-lost"), "not recorded as a selector failure");
+  assert.deepEqual(retry(), before.retry, "no retry time is set for it");
+  assert.deepEqual(snapshot(), before.snapshot, "and nothing is written");
+
+  const next = await h.launch([repo]);
+  assert.equal(h.fake.stats.calls, 2, "the next launch asks at once");
+  assert.equal(records(next)[0]!.calls, 1);
+});
+
+// A confirmed loss reaches dispatch two ways: a data reply carrying `error`, read by the engine, and
+// an MCP tool error, read by the transport. Each case leads with whitespace, so a path that stopped
+// using the shared reading of the error name would keep the lost snapshot.
+test("a confirmed loss in a structured error reply, led by whitespace, discards the snapshot and says why", async () => {
+  const h = harness();
+  const repo = repository();
+  await h.launch([repo]);
+  saveDecisions(repo, { "technology/frontend/java-applet": true });
+  h.failNext = { kind: "data", data: JSON.stringify({ error: "  unknown_version: release v1.0.0 is not served" }) };
+  const lost = await h.launch([repo]);
+  assert.ok(records(lost)[0]!.warnings.some((warning) => warning.code === "release-lost" && warning.message.includes("(unknown_version)")));
+  assert.equal(lost.summary?.shapers[0]?.outcome, "failed");
+  assert.deepEqual(ids(lost), []);
+  assert.equal(readdirSync(h.storeDir).filter((name) => name.endsWith(".json")).length, 0, "the snapshot is removed");
+});
+
+test("a confirmed loss in an MCP tool error, led by whitespace, discards the snapshot and says why", async () => {
+  const { startGuidanceHttp } = await import("./fixtures/fake-guidance-mcp.mjs");
+  const { SHAPING_TRANSPORT_CALLS } = await import("../src/server/shaping/transports/index.ts");
+  const clock = { now: Date.now() };
+  const selector = createFakeSelector({ judge: judgeNoJava, now: () => clock.now, releases: UNCONDITIONAL });
+  const answer = selector.handle.bind(selector);
+  let lost = false;
+  selector.handle = (args) => {
+    if (lost) throw new Error("  invalid_cursor: the continuation cannot be resumed");
+    return answer(args);
+  };
+  const server = await startGuidanceHttp({ mode: "selector", selector });
+  try {
+    const shaper = ShaperSchema.parse({
+      id: "shared-context", label: "Shared context", stage: "select", guidanceMatching: SETTING,
+      transport: { type: "mcp", tool: "get_guidance", server: { type: "http", url: server.url, headers: { "x-caller-id": "{caller.user}" } } },
+    });
+    const storeDir = join(realpathSync(tempDir("guidance-tool-error-")), "cache", "guidance");
+    const store = guidanceCacheStore(storeDir);
+    const repo = repository();
+    const launch = () => shapeTask(taskInput([repo]), {
+      config: configFor(shaper), discovered: [], enabled: true, guidanceMatching: true, transports: SHAPING_TRANSPORT_CALLS,
+      guidance: { store, now: () => clock.now, random: () => 1 },
+    });
+    await launch();
+    assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".json")).length, 1, "a snapshot is cached");
+    saveDecisions(repo, { "technology/frontend/java-applet": true });
+    lost = true;
+    const run = await launch();
+    assert.ok(records(run)[0]!.warnings.some((warning) => warning.code === "release-lost" && warning.message.includes("(invalid_cursor)")));
+    assert.equal(run.summary?.shapers[0]?.outcome, "failed");
+    assert.deepEqual(ids(run), []);
+    assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".json")).length, 0, "the snapshot is removed");
   } finally {
     await server.close();
   }

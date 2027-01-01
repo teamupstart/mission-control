@@ -24,6 +24,12 @@ export function defaultGuidanceCacheDir(): string {
   return path.join(STATE_DIR, "cache", "guidance");
 }
 
+/** Which held snapshot a conditional write rests on. */
+export interface HeldSnapshot {
+  release: string;
+  startedAt: string;
+}
+
 export interface GuidanceCacheStore {
   readonly dir: string;
   /** The snapshot, even an expired one: the dispatcher decides what an expired one is still good for. */
@@ -32,10 +38,15 @@ export interface GuidanceCacheStore {
    * `onlyIf`: written only while the partition still holds the snapshot with this release and start,
    * checked and written in one step of the partition's queue, so a removal (a confirmed loss) that
    * lands first is never undone. False when not written.
+   *
+   * `retry`: the snapshot's retry time, written in that same step (null removes it), and only when the
+   * snapshot is written, so a removal never lands between the two and leaves a retry time behind. The
+   * step orders the two writes only: a retry write that fails leaves the snapshot written.
    */
-  writeSnapshot(snapshot: GuidanceSnapshot, options?: { onlyIf?: { release: string; startedAt: string } }): Promise<boolean>;
+  writeSnapshot(snapshot: GuidanceSnapshot, options?: { onlyIf?: HeldSnapshot; retry?: GuidanceRetry | null }): Promise<boolean>;
   readRetry(key: string): Promise<GuidanceRetry | null>;
-  writeRetry(retry: GuidanceRetry): Promise<boolean>;
+  /** `onlyIf` as in `writeSnapshot`: a retry time is never written for a snapshot that was removed. */
+  writeRetry(retry: GuidanceRetry, options?: { onlyIf?: HeldSnapshot }): Promise<boolean>;
   /** Remove a partition's snapshot and retry file. */
   remove(key: string): Promise<void>;
   removeRetry(key: string): Promise<void>;
@@ -119,6 +130,12 @@ export function guidanceCacheStore(dir: string = defaultGuidanceCacheDir()): Gui
 
   const discard = async (name: string) => { await unlink(path.join(dir, name)).catch(() => {}); };
 
+  /** Whether the partition still holds the named snapshot. Asked only from inside its queue. */
+  const holds = async (key: string, expected: HeldSnapshot): Promise<boolean> => {
+    const held = GuidanceSnapshotSchema.safeParse(await readJson(SNAPSHOT(key)));
+    return held.success && held.data.release === expected.release && held.data.startedAt === expected.startedAt;
+  };
+
   const writeJson = async (name: string, value: unknown): Promise<boolean> => {
     const folder = await ready();
     if (!folder) return false;
@@ -189,18 +206,18 @@ export function guidanceCacheStore(dir: string = defaultGuidanceCacheDir()): Gui
     }),
     writeSnapshot: async (snapshot, options = {}) => {
       if (!KEY.test(snapshot.key)) return false;
-      const expected = options.onlyIf;
+      const { onlyIf, retry } = options;
       let value = snapshot;
       // Bodies are the one optional part: shed from the end until the snapshot fits its own bound.
       while (Buffer.byteLength(JSON.stringify(value), "utf8") + 1 > GUIDANCE_DISPATCH.snapshotBytes && value.bodies.length > 0) {
         value = { ...value, bodies: value.bodies.slice(0, Math.floor(value.bodies.length / 2)) };
       }
       const written = await serialized(snapshot.key, async () => {
-        if (expected) {
-          const held = GuidanceSnapshotSchema.safeParse(await readJson(SNAPSHOT(snapshot.key)));
-          if (!held.success || held.data.release !== expected.release || held.data.startedAt !== expected.startedAt) return false;
-        }
-        return writeJson(SNAPSHOT(snapshot.key), value);
+        if (onlyIf && !(await holds(snapshot.key, onlyIf))) return false;
+        if (!(await writeJson(SNAPSHOT(snapshot.key), value))) return false;
+        if (retry) await writeJson(RETRY(snapshot.key), retry);
+        else if (retry === null) await discard(RETRY(snapshot.key));
+        return true;
       });
       if (written) await evict(snapshot.key);
       return written;
@@ -215,7 +232,8 @@ export function guidanceCacheStore(dir: string = defaultGuidanceCacheDir()): Gui
       }
       return parsed.data;
     }),
-    writeRetry: (retry) => !KEY.test(retry.key) ? Promise.resolve(false) : serialized(retry.key, () => writeJson(RETRY(retry.key), retry)),
+    writeRetry: (retry, options = {}) => !KEY.test(retry.key) ? Promise.resolve(false) : serialized(retry.key, async () =>
+      options.onlyIf && !(await holds(retry.key, options.onlyIf)) ? false : writeJson(RETRY(retry.key), retry)),
     remove: (key) => !KEY.test(key) ? Promise.resolve() : serialized(key, async () => { await discard(SNAPSHOT(key)); await discard(RETRY(key)); }),
     removeRetry: (key) => !KEY.test(key) ? Promise.resolve() : serialized(key, () => discard(RETRY(key))),
     readEpoch: (connection) => !CONNECTION.test(connection) ? Promise.resolve(null) : serialized(EPOCH(connection), async () => {

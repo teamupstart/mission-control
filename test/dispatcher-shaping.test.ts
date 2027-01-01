@@ -124,6 +124,7 @@ function standIn(section: string, summary: Partial<NonNullable<Awaited<ReturnTyp
     return {
       section,
       entries: [],
+      recheck: () => null,
       summary: section || Object.keys(summary).length
         ? {
             state: "ok", at: Date.now(), durationMs: 3, entries: section ? 1 : 0, bytes: Buffer.byteLength(section), truncated: false,
@@ -519,7 +520,7 @@ test("a task shows Shaping context while its step runs, and not before or after"
     agent: "claude", repo, taskId: "progress", intent: "do it", registry,
     shapeTask: async (input) => {
       during = registry.getTask(input.context.taskId!);
-      return { summary: null, section: "", entries: [] };
+      return { summary: null, section: "", entries: [], recheck: () => null };
     },
   });
   assertRunning(run.task);
@@ -1560,7 +1561,7 @@ test("the engine runs on the config snapshot the step's budget and deadline were
     seenConfigs.push(deps?.config?.limits.deadlineMs);
     // The operator changes the deadline while the step runs; this run keeps its own snapshot.
     assert.equal(shapingStore.applyShapingIntent({ kind: "settings", limits: { deadlineMs: 60_000 } }).ok, true);
-    return { summary: null, section: "", entries: [] };
+    return { summary: null, section: "", entries: [], recheck: () => null };
   };
   const run = await terminalDispatch({ agent: "claude", repo, taskId: "snapshot", intent: "do it", shapeTask });
   assertRunning(run.task);
@@ -1575,7 +1576,7 @@ test("Pi's launch message uses the memory pointer its budget measured, even if a
     // The checkout gains a memory index after the budget was taken.
     mkdirSync(join(worktree, ".agents", "memory"), { recursive: true });
     writeFileSync(join(worktree, MEMORY_INDEX_PATH), "# Memory index\n");
-    return { summary: null, section: "", entries: [] };
+    return { summary: null, section: "", entries: [], recheck: () => null };
   };
   const run = await terminalDispatch({ agent: "pi", repo, taskId: "pi-pointer", intent: "THE REQUEST", shapeTask });
   assertRunning(run.task);

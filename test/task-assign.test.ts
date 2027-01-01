@@ -1911,6 +1911,7 @@ function handoverStandIn(section: string, r: InstanceType<typeof Registry>) {
     return {
       section,
       entries: [],
+      recheck: () => null,
       summary: {
         state: "ok", at: Date.now(), durationMs: 2, entries: 1, bytes: Buffer.byteLength(section), truncated: false,
         shapers: [{
@@ -2438,7 +2439,7 @@ test("with the flag on and no shaper that applies, a handover skips the shaping-
     const res = await tasks.assign("t1", sessionId, {
       reset: cleanReset,
       // No shaper applied: the engine answers with no record and no section.
-      shapeTask: async () => ({ summary: null, section: "", entries: [] }),
+      shapeTask: async () => ({ summary: null, section: "", entries: [], recheck: () => null }),
       // A second probe would fail; with nothing shaped there must not be one.
       paneReady: async () => (++probes === 1 ? { ok: true } : { ok: false, error: "the pane timed out" }),
       inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
@@ -2491,7 +2492,7 @@ test("with nothing shaped, a turn taken while the handover prepared still stops 
       shapeTask: async () => {
         r.applyHook({ agent: "claude", event: "UserPromptSubmit", sessionId: agentSessionId, cwd: clone, transcriptPath: null, env: {}, prompt: "something else" });
         r.applyHook({ agent: "claude", event: "Stop", sessionId: agentSessionId, cwd: clone, transcriptPath: null, env: {} });
-        return { summary: null, section: "", entries: [] };
+        return { summary: null, section: "", entries: [], recheck: () => null };
       },
       inject: async () => { typed = true; return { ok: true, pasted: true, submitVerified: true }; },
     });

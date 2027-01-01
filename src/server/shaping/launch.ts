@@ -4,7 +4,7 @@ import { taskHasRepository } from "@shared/task.ts";
 import type { SessionRuntime, Task } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { turnOneAllowance, type LaunchArgumentLaunch, type TurnOneDelivery } from "../turn-one-budget.ts";
-import { recheckShapingRun, shapeTask, type ShapeTaskInput, type ShapingRun } from "./engine.ts";
+import { shapeTask, type ShapeTaskInput, type ShapingRun } from "./engine.ts";
 import { getShapingConfig } from "./index.ts";
 import type { ShapingTraceContext } from "./transports/index.ts";
 
@@ -233,27 +233,32 @@ export async function shapeLaunch(input: LaunchShapingInput, deps: LaunchShaping
       console.warn("[shaping] the shaping step failed; launching without its context:", message);
       return { summary: stepRecord("failed", `The shaping step failed: ${message}`, startedAt, durationMs), section: "" };
     }
-    // The run's own total: larger than the configured one while the guidance integration applies.
-    const shaped = recordLimit(run, allowance, run.totalBytes ?? config.limits.totalBytes);
-    // Its own short bound past the step's deadline, so an engine that answered just in time still
-    // gets its check, and a check that never settles drops the section rather than hold the launch.
-    // A check that answers "does not fit" is a size limit, recorded as truncation like any other cut.
-    // One that throws or never answers is a failure of the step, recorded as degraded.
-    let checkFailed = false;
-    const unfit = shaped.section && input.finalCheck
-      ? await settleWithin(input.finalCheck(shaped.section), remaining() + BACKSTOP_GRACE_MS, FINAL_CHECK_TIMED_OUT)
-        .then((reason) => { if (reason === FINAL_CHECK_TIMED_OUT) checkFailed = true; return reason; })
-        .catch((error: unknown) => {
-          checkFailed = true;
-          return `the final check of turn one failed (${error instanceof Error ? error.message : String(error)})`;
-        })
-      : null;
-    if (unfit && shaped.summary) return { summary: withoutDeliveredSection(shaped.summary, unfit, checkFailed ? "degraded" : shaped.summary.state), section: "" };
-    // The launch's own delivery boundary: the check above awaited, so guidance whose sign-in changed or
-    // whose snapshot expired meanwhile is withdrawn now, with the router skills chosen with it. The
-    // rebuilt section only loses entries, so it still fits where the checked one did.
-    const rechecked = recheckShapingRun(run);
-    return rechecked ? recordLimit(rechecked, allowance, rechecked.totalBytes ?? config.limits.totalBytes) : shaped;
+    // The launch's own delivery boundary follows the check below: the check awaits, so guidance whose
+    // sign-in changed or whose snapshot expired meanwhile is withdrawn after it, with the router skills
+    // chosen with it. The run is then built again, and the room freed can go to entries the budget had
+    // left out, so a rebuilt section is checked like the first. Each rebuild withdraws guidance for
+    // good, so this ends.
+    for (let current = run; ;) {
+      // The run's own total: larger than the configured one while the guidance integration applies.
+      const shaped = recordLimit(current, allowance, current.totalBytes ?? config.limits.totalBytes);
+      // Its own short bound past the step's deadline, so an engine that answered just in time still
+      // gets its check, and a check that never settles drops the section rather than hold the launch.
+      // A check that answers "does not fit" is a size limit, recorded as truncation like any other cut.
+      // One that throws or never answers is a failure of the step, recorded as degraded.
+      let checkFailed = false;
+      const unfit = shaped.section && input.finalCheck
+        ? await settleWithin(input.finalCheck(shaped.section), remaining() + BACKSTOP_GRACE_MS, FINAL_CHECK_TIMED_OUT)
+          .then((reason) => { if (reason === FINAL_CHECK_TIMED_OUT) checkFailed = true; return reason; })
+          .catch((error: unknown) => {
+            checkFailed = true;
+            return `the final check of turn one failed (${error instanceof Error ? error.message : String(error)})`;
+          })
+        : null;
+      if (unfit && shaped.summary) return { summary: withoutDeliveredSection(shaped.summary, unfit, checkFailed ? "degraded" : shaped.summary.state), section: "" };
+      const rebuilt = current.recheck();
+      if (!rebuilt) return shaped;
+      current = rebuilt;
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn("[shaping] the shaping step failed; launching without its context:", message);

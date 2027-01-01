@@ -264,6 +264,74 @@ test("a conditional snapshot write never undoes a removal queued before it, and 
   assert.equal(await store.readSnapshot(KEY), null);
 });
 
+test("a removal that arrives after a conditional write has checked the held snapshot is not undone by the write", async () => {
+  const dir = join(realpathSync(tempDir("guidance-store-race-")), "cache", "guidance");
+  const store = guidanceCacheStore(dir);
+  const first = merged();
+  assert.equal(await store.writeSnapshot(first), true);
+  // The store reads `startedAt` only to compare it with the snapshot it has just loaded, so the
+  // removal is asked for at exactly that point: after the check, before the replacement.
+  let removing: Promise<unknown> | null = null;
+  const expected = {
+    release: first.release,
+    get startedAt() { removing ??= store.remove(KEY); return first.startedAt; },
+  };
+  const written = await store.writeSnapshot({ ...first, cursor: "next" }, { onlyIf: expected });
+  assert.ok(removing, "the removal was asked for during the check");
+  await removing;
+  assert.equal(written, true, "the check saw the named snapshot, so the replacement went first");
+  assert.equal(await store.readSnapshot(KEY), null, "and the removal still stands");
+});
+
+test("a snapshot's retry time is written only with the snapshot it belongs to", async () => {
+  const dir = join(realpathSync(tempDir("guidance-store-retry-")), "cache", "guidance");
+  const store = guidanceCacheStore(dir);
+  const first = merged();
+  const retry = nextRetry(null, KEY, 0, () => 1);
+  assert.equal(await store.writeSnapshot(first, { retry }), true);
+  assert.deepEqual(await store.readRetry(KEY), retry);
+  // A write that names another snapshot changes neither the held one's retry time nor the snapshot.
+  const other = { release: "v9.9.9", startedAt: first.startedAt };
+  const later = nextRetry(retry, KEY, 0, () => 1);
+  assert.equal(await store.writeSnapshot(first, { onlyIf: other, retry: later }), false);
+  assert.equal(await store.writeRetry(later, { onlyIf: other }), false);
+  assert.equal(await store.writeSnapshot(first, { onlyIf: other, retry: null }), false);
+  assert.deepEqual(await store.readRetry(KEY), retry);
+  assert.equal(await store.writeSnapshot(first, { onlyIf: first, retry: null }), true);
+  assert.equal(await store.readRetry(KEY), null, "a complete snapshot takes its retry time with it");
+  // Once the snapshot is removed, no retry time is written for it.
+  const removing = store.remove(KEY);
+  const writing = store.writeRetry(retry, { onlyIf: first });
+  await removing;
+  assert.equal(await writing, false);
+  assert.equal(await store.readRetry(KEY), null);
+  // A removal that lands just before the conditional write of both leaves neither behind.
+  assert.equal(await store.writeSnapshot(first, { retry }), true);
+  const removed = store.remove(KEY);
+  const late = store.writeSnapshot(first, { onlyIf: first, retry });
+  await removed;
+  assert.equal(await late, false);
+  assert.equal(await store.readSnapshot(KEY), null);
+  assert.equal(await store.readRetry(KEY), null);
+});
+
+test("a conditional snapshot write leaves a held snapshot of the same release but another start time alone", async () => {
+  const dir = join(realpathSync(tempDir("guidance-store-start-")), "cache", "guidance");
+  const store = guidanceCacheStore(dir);
+  const first = merged();
+  // A newer assessment of the same release has replaced the one the late reply resumed.
+  // The store's timestamps carry no milliseconds.
+  const newer = { ...first, startedAt: new Date(Date.parse(first.startedAt) + 60_000).toISOString().replace(".000Z", "Z") };
+  assert.equal(await store.writeSnapshot(newer), true);
+  const held = await store.readSnapshot(KEY);
+  assert.ok(held);
+  assert.equal(held.release, first.release);
+  assert.notEqual(held.startedAt, first.startedAt);
+  const written = await store.writeSnapshot({ ...first, cursor: "late" }, { onlyIf: { release: first.release, startedAt: first.startedAt } });
+  assert.equal(written, false);
+  assert.deepEqual(await store.readSnapshot(KEY), held, "the held snapshot is unchanged");
+});
+
 test("one reading of a selector's error name serves the tool-error and structured-error paths alike", async () => {
   const { guidanceErrorName } = await import("../src/shared/guidance-matching.ts");
   assert.equal(guidanceErrorName("unknown_version: release v1 is not served"), "unknown_version");

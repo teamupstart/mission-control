@@ -520,6 +520,7 @@ test("TaskManager.assign still refuses to overwrite an idle session holding an I
           return {
             section: "",
             entries: [],
+            recheck: () => null,
             summary: {
               state: "ok",
               at: Date.now(),

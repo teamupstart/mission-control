@@ -243,3 +243,44 @@ test("the dry run of the opted-in selector says it is scoped per repository and 
     await server.close();
   }
 });
+
+test("the dry run of a selector that is not opted in says entries are intersected, not kept per repository", async ({ dashboard, daemon }) => {
+  await registerSelector(daemon, "http://127.0.0.1:9/mcp");
+  // The same selector with guidance matching switched off, and a selector reached over plain HTTP.
+  await api(daemon, "/api/shaping", {
+    kind: "upsert",
+    shaper: {
+      id: "switched-off", label: "Switched off", stage: "select",
+      transport: { type: "mcp", tool: "get_guidance", server: { type: "http", url: "http://127.0.0.1:9/mcp", headers: {} } },
+      guidanceMatching: { enabled: false, versionsTool: "list_versions", nodesTool: "list_guidance_nodes", catalog: "fixture-catalog" },
+    },
+  }, "PUT");
+  await api(daemon, "/api/shaping", {
+    kind: "upsert",
+    shaper: { id: "plain-http", label: "Plain HTTP", stage: "select", transport: { type: "http", url: "http://127.0.0.1:9/select" } },
+  }, "PUT");
+  await dashboard.goto(`${daemon.baseURL}/#/settings/task-shaping`);
+
+  const noteFor = async (label: string, expected: string): Promise<void> => {
+    await openShaperDetails(dashboard, label);
+    await dashboard.getByRole("button", { name: `Dry-run ${label}` }).click();
+    const dryRun = dashboard.getByRole("dialog", { name: `Dry-run ${label}` });
+    await expect(dryRun).toBeVisible();
+    await expect(dryRun.getByLabel("Repository")).not.toHaveValue("");
+    await dryRun.getByLabel("Repository").fill(daemon.repo);
+    await dashboard.keyboard.press("Escape");
+    await dryRun.getByRole("button", { name: "Add another repo" }).click();
+    await dryRun.getByPlaceholder("repo to attach…").fill(daemon.secondRepo);
+    await dashboard.keyboard.press("Escape");
+    await dryRun.getByRole("button", { name: "Attach repo" }).click();
+    await expect(dryRun).toContainText(expected);
+    await shoot(dashboard, `dry-run-note-${label.toLowerCase().replaceAll(" ", "-")}`, dryRun);
+    await dryRun.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(dryRun).toBeHidden();
+  };
+
+  const intersected = "an entry is kept only when every repository chose it";
+  await noteFor("Shared context", "each repository keeps the guidance chosen for it");
+  await noteFor("Switched off", intersected);
+  await noteFor("Plain HTTP", intersected);
+});

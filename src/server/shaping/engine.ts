@@ -200,25 +200,26 @@ function runOptions(resolved: readonly ResolvedShaper[], deps: ShapeTaskDeps, dr
 /** A call with this little time left is recorded as out of time rather than started. */
 const MIN_CALL_MS = 10;
 
-function emptyRun(): ShapingRun {
-  return { summary: null, section: "", entries: [], skills: [] };
+/**
+ * A run as the engine hands it over: the wire shape, and the recheck its launcher asks at its own
+ * delivery boundary. The run carries it, so a launcher can never hold a run without it.
+ */
+export interface EngineShapingRun extends ShapingRun {
+  /**
+   * Asked after anything the launcher awaited past the engine (a final paste check): null while every
+   * repository's guidance in the run is still valid, otherwise the run rebuilt without guidance whose
+   * sign-in changed or whose snapshot expired since, and without the router skills chosen with it.
+   * Synchronous. A run with no opted-in guidance is never rebuilt.
+   */
+  recheck: () => EngineShapingRun | null;
+}
+
+function emptyRun(): EngineShapingRun {
+  return { summary: null, section: "", entries: [], skills: [], recheck: () => null };
 }
 
 /** Shape one task. Resolves to an empty run when the flag is off or no shaper applies. */
-/** Each delivered run's recheck at the launch's own delivery boundary (`recheckShapingRun`). */
-const rechecks = new WeakMap<ShapingRun, () => ShapingRun | null>();
-
-/**
- * At the launch's own delivery boundary, after anything it awaited past the engine (a final paste
- * check): null while every repository's guidance in `run` is still valid, otherwise the run rebuilt
- * without guidance whose sign-in changed or whose snapshot expired since, and without the router
- * skills chosen with it. Synchronous. A run with no opted-in guidance is never rebuilt.
- */
-export function recheckShapingRun(run: ShapingRun): ShapingRun | null {
-  return rechecks.get(run)?.() ?? null;
-}
-
-export async function shapeTask(input: ShapeTaskInput, deps: ShapeTaskDeps = {}): Promise<ShapingRun> {
+export async function shapeTask(input: ShapeTaskInput, deps: ShapeTaskDeps = {}): Promise<EngineShapingRun> {
   try {
     if (!(deps.enabled ?? featureEnabled("task-shaping"))) return emptyRun();
     const config = deps.config ?? getShapingConfig();
@@ -381,7 +382,7 @@ async function runShaping(
   transports: ShapingTransportCalls,
   resolveSkill: RoutedSkillResolver,
   options: RunOptions = { opted: new Map(), claimants: resolved, guidance: {} },
-): Promise<ShapingRun> {
+): Promise<EngineShapingRun> {
   const { opted } = options;
   // Elapsed time and every budget come from the monotonic clock, so a wall-clock correction
   // during the step neither discards an on-time reply nor skips a stage with time left. The
@@ -917,8 +918,9 @@ async function runShaping(
 
   // The launch's delivery boundary: every stage has settled. Guidance obtained under a sign-in that has
   // changed since, or resting on a snapshot whose window closed, while later calls or the route stage
-  // still ran, is dropped here, with its warning. Nothing from here to the return awaits, so this one
-  // synchronous pass decides for every repository at once.
+  // still ran, is dropped here, with its warning. Nothing from here to the return awaits, so no other
+  // work runs between two repositories' checks; each window is compared with the clock as its
+  // repository is reached.
   /** Withdraws stale guidance, and the router skills chosen with it. The slots it withdrew. */
   const withdraw = (): Set<string> => {
     const late = revokeStale();
@@ -995,14 +997,14 @@ async function runShaping(
       totalBytes: configuredTotal,
     };
   };
-  // Kept for the launch's own delivery boundary, which lies past this function (a final paste check):
-  // the launcher rechecks the run there, and gets it rebuilt without any guidance gone stale meanwhile.
-  const register = (built: ShapingRun): ShapingRun => {
-    rechecks.set(built, () => (withdraw().size === 0 ? null : register(build())));
-    return built;
-  };
+  // The launch's own delivery boundary lies past this function (a final paste check): the launcher
+  // rechecks the run there, and gets it rebuilt without any guidance gone stale meanwhile.
+  const withRecheck = (built: ShapingRun): EngineShapingRun => ({
+    ...built,
+    recheck: () => (withdraw().size === 0 ? null : withRecheck(build())),
+  });
   withdraw();
-  return register(build());
+  return withRecheck(build());
 
   /**
    * Each repository's guidance record once the section is allocated: how many of its entries

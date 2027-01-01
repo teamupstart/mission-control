@@ -51,10 +51,9 @@ test("reads the plan's example and names what it adds", () => {
     background: `${PLUGIN_SECTION}/background.html`,
   });
   assert.deepEqual(describeParts(read!), ["a board", "a page called Stats", "background work"]);
-  // Pages can be opened. What cannot be used yet is listed, so approving promises nothing more.
-  assert.deepEqual(SUPPORTED_PARTS, ["page"]);
+  // What cannot be used yet is listed, so approving promises nothing more.
+  assert.deepEqual(SUPPORTED_PARTS, ["page", "board", "session-view"]);
   assert.deepEqual(notes, [
-    'Not used by this version: the board "Acme Board"',
     "Not used by this version: background work",
   ]);
 });
@@ -94,7 +93,7 @@ test("two screens that earn the same note say it once", () => {
   }), files);
   assert.equal(read?.screens.length, 2);
   assert.equal(new Set(notes).size, notes.length);
-  assert.ok(notes.includes('Not used by this version: the board "Stats"'));
+  assert.ok(!notes.some((note) => note.includes("the board")), "this version draws a plugin's board");
   assert.ok(notes.includes('Not used by this version: a screen of the unknown kind "widget"'));
 });
 

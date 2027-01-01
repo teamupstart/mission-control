@@ -1,20 +1,22 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { describeParts, readManifest, type PluginManifest } from "@shared/plugin-api/v1/manifest.ts";
 import {
-  UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_LIMIT, UI_PLUGIN_UNCHECKED,
-  type UiPluginSource, type UiPluginVersionView, type UiPluginView,
+  NO_UI_PLUGIN_SCREENS, UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_LIMIT, UI_PLUGIN_SLOT_KINDS, UI_PLUGIN_UNCHECKED,
+  type SetUiPluginScreens, type UiPluginScreenSlot, type UiPluginScreens, type UiPluginSource, type UiPluginVersionView, type UiPluginView,
 } from "@shared/ui-plugins.ts";
 import { UI_PLUGINS_DIR } from "../config.ts";
-import { inTransaction, openDb } from "../db.ts";
+import { getAppConfig, inTransaction, openDb, setAppConfig } from "../db.ts";
 import {
   PluginCopyCheck, PluginFilesError, deleteOtherCopies, inspectPluginFolder, keepPluginCopy, type PluginFile,
 } from "./files.ts";
 
 /**
  * Which plugins the operator added, which exact copy of each they approved, and whether it may
- * run. The only writer of `ui_plugins`, `ui_plugin_versions` and the copies on disk.
+ * run, and which of their screens stand in for the built-in ones. The only writer of `ui_plugins`,
+ * `ui_plugin_versions`, the `plugins` settings entry and the copies on disk.
  *
  * Nothing here decides who may ask. Routes do that before they call.
  */
@@ -54,6 +56,7 @@ interface CopyContents {
 }
 
 const gone: UiPluginRefusal = { ok: false, status: 404, problems: ["This plugin is no longer in Mission Control."] };
+const SLOTS = Object.keys(UI_PLUGIN_SLOT_KINDS) as UiPluginScreenSlot[];
 const conflict = (problem: string): UiPluginRefusal => ({ ok: false, status: 409, problems: [problem] });
 
 export class UiPluginStore {
@@ -201,11 +204,47 @@ export class UiPluginStore {
   remove(id: string): Promise<{ ok: true } | UiPluginRefusal> {
     return this.serially(async () => {
       if (!this.exists(id)) return gone;
-      // Its versions go with it (`ON DELETE CASCADE`).
-      this.db.prepare("DELETE FROM ui_plugins WHERE id = ?").run(id);
+      inTransaction(() => {
+        // Its versions go with it (`ON DELETE CASCADE`).
+        this.db.prepare("DELETE FROM ui_plugins WHERE id = ?").run(id);
+        const screens = this.screens();
+        const left = { ...screens };
+        for (const slot of SLOTS) if (screens[slot]?.pluginId === id) left[slot] = null;
+        if (SLOTS.some((slot) => left[slot] !== screens[slot])) setAppConfig(APP_CONFIG_ENTRIES.plugins, left);
+      });
       await this.tidy();
       this.announce();
       return { ok: true };
+    });
+  }
+
+  /** The chosen board and conversation window, whether or not their plugins can run now. */
+  screens(): UiPluginScreens {
+    const stored = APP_CONFIG_ENTRIES.plugins.schema.safeParse(getAppConfig(APP_CONFIG_ENTRIES.plugins));
+    return stored.success ? stored.data : NO_UI_PLUGIN_SCREENS;
+  }
+
+  /**
+   * Put a plugin's screen in place of a built-in one, or the built-in one back. Only a screen of
+   * the right kind in an approved version can be chosen. The choice outlives the plugin being
+   * turned off or its files changing, so it is there again when the plugin is.
+   */
+  chooseScreens(change: SetUiPluginScreens): Promise<{ ok: true; screens: UiPluginScreens } | UiPluginRefusal> {
+    return this.serially(async () => {
+      for (const slot of SLOTS) {
+        const choice = change[slot];
+        if (!choice) continue;
+        const plugin = this.get(choice.pluginId);
+        if (!plugin) return gone;
+        const kind = UI_PLUGIN_SLOT_KINDS[slot];
+        if (!plugin.current?.manifest?.screens.some((screen) => screen.id === choice.screen && screen.kind === kind)) {
+          return conflict(`The approved version of ${plugin.name} has no such screen.`);
+        }
+      }
+      const screens = { ...this.screens(), ...change };
+      setAppConfig(APP_CONFIG_ENTRIES.plugins, screens);
+      this.announce();
+      return { ok: true, screens };
     });
   }
 

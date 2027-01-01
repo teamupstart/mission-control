@@ -49,6 +49,7 @@ import type { SettingsBackupDomainId } from "./settings-backup-domains.ts";
 import { SetupBannerDismissalSchema } from "./setup-catalog.ts";
 import { RepoIndexConfigSchema, type RepoIndexConfig } from "./repo-index.ts";
 import { RepoCloneConfigSchema } from "./repo-clone.ts";
+import { UiPluginScreensSchema } from "./ui-plugins.ts";
 import { TelemetryConfigSchema } from "./telemetry.ts";
 import { TelemetryOrganizationRecordSchema } from "./organizations.ts";
 import {
@@ -623,6 +624,13 @@ export const APP_CONFIG_ENTRIES = {
    * stored folder again whenever it is used.
    */
   repoClone: wholeEntry("repoClone", RepoCloneConfigSchema, "operational", null),
+  /**
+   * The plugin board and conversation window the operator chose (`src/server/ui-plugins/store.ts`).
+   * Kept out of `ui`, whose layout has to stay one every version knows. `operational` with no
+   * backup domain: it decides whose code is on screen, and restoring a settings backup must never
+   * do that. It also names plugins by ids that mean nothing on another installation.
+   */
+  plugins: wholeEntry("plugins", UiPluginScreensSchema, "operational", null),
   terminals: fieldsEntry("terminals", TerminalsConfigSchema, "terminals", terminalsFields),
   /**
    * Full-database backup counts and cadence. `openDb` reads this row straight through its own

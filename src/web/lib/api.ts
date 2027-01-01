@@ -81,7 +81,7 @@ import {
   type TaskShaping,
   type TaskSkillPrompt,
 } from "@shared/shaping.ts";
-import type { UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
+import type { SetUiPluginScreens, UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
 import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import type { SessionPauseMode } from "@shared/pause.ts";
@@ -3952,6 +3952,8 @@ export const api = {
     post(`/api/plugins/${encodeURIComponent(id)}/approve`, body),
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
+  /** Put a plugin's board or conversation window in place of the built-in one, or the built-in one back. */
+  setUiPluginScreens: (change: SetUiPluginScreens) => put("/api/plugins/screens", change),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
   /** What a plugin's page keeps for itself. Called for the page, which can make no request of its own. */
   getPluginStorage: (id: string, key: string) =>

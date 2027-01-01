@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  PluginDataSchema, PluginQuestionSchema, PluginSessionSchema, PluginTaskSchema, PluginViewSchema, PluginWorkflowRunSchema,
+  PluginConversationChangeSchema, PluginDataSchema, PluginQuestionSchema, PluginSessionSchema, PluginTaskSchema, PluginViewSchema, PluginWorkflowRunSchema,
 } from "./data.ts";
 
 /**
@@ -19,6 +19,12 @@ export const PLUGIN_STORAGE_MAX_BYTES = 1024 * 1024;
 export const PluginStorageKeySchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 /** Characters, so never less than half of the bytes they take. The daemon counts exactly. */
 const StorageValueSchema = z.string().max(PLUGIN_STORAGE_MAX_BYTES);
+
+/**
+ * Conversations all plugins together can follow at once in one window. Each is a connection of its
+ * own, and a browser allows about six to one address.
+ */
+export const PLUGIN_CONVERSATION_LIMIT = 2;
 
 const Id = z.string().min(1).max(512);
 
@@ -39,6 +45,11 @@ export const PLUGIN_CALLS = {
   ]),
   /** Only an http or https address, and only after a click or key press in the plugin. */
   "open-link": z.strictObject({ url: z.string().min(1).max(8192) }),
+  /** Its turns then arrive as `conversation` messages, until `stop-conversation` or the page is gone. */
+  "follow-conversation": z.strictObject({ session: Id }),
+  "stop-conversation": z.strictObject({ session: Id }),
+  /** Answers once the older turns have been sent. */
+  "load-older-turns": z.strictObject({ session: Id }),
   "storage-get": z.strictObject({ key: PluginStorageKeySchema }),
   "storage-set": z.strictObject({ key: PluginStorageKeySchema, value: StorageValueSchema }),
   "storage-delete": z.strictObject({ key: PluginStorageKeySchema }),
@@ -89,6 +100,8 @@ export const HostToPluginSchema = z.union([
   z.strictObject({ type: z.literal("data"), api: z.literal(1), data: PluginDataSchema }),
   /** Only what changed since, at most four times a second. */
   z.strictObject({ type: z.literal("changes"), changes: PluginChangesSchema }),
+  /** A conversation the page follows changed. */
+  z.strictObject({ type: z.literal("conversation"), change: PluginConversationChangeSchema }),
   z.strictObject({ type: z.literal("ping"), id: CallId }),
   z.strictObject({ type: z.literal("reply"), id: CallId, ok: z.literal(true), value: z.unknown() }),
   z.strictObject({ type: z.literal("reply"), id: CallId, ok: z.literal(false), error: z.string() }),

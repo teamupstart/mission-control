@@ -2303,6 +2303,20 @@ is on top, the page takes no keys or clicks.
 | "`<plugin>` stopped responding" | It has not answered for 15 seconds. The desktop app offers **Try again**; a browser tab says to close it and open a new one. **Turn off** stops the plugin and keeps your approval |
 | "This plugin is turned off." | An address or an open page of a plugin that is not running, with the way to **Settings > Plugins** |
 
+### Plugin boards and conversation windows
+
+Also behind the `plugins` flag. When a plugin that is on offers a board or a conversation window,
+**Settings > Display > Theme & layout** lists it under **Layout**, beside the built-in ones. The two choices are
+separate, and with neither chosen Board and Console are as they always were.
+[Use a plugin's board or conversation window](plugins.md#use-a-plugins-board-or-conversation-window) has the
+rules, and the notices shown when a chosen screen cannot be drawn.
+
+- While a plugin's board has the keyboard, the arrow keys and <kbd>Enter</kbd> are its own. Keys that act on the
+  selected session wait until a session is open, because the board shows no cursor of ours.
+- <kbd>Esc</kbd> closes a plugin's conversation window, as it closes the built-in one.
+- <kbd>Tab</kbd> from the session rail moves into a plugin's conversation window.
+- A shortcut that needs the built-in conversation window opens the session there until you close it.
+
 ## Keyboard shortcuts
 
 The dashboard is keyboard-driven - use the arrow keys to navigate Board, to walk

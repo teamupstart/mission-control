@@ -80,10 +80,10 @@ test("every action-bar chord is one the board can defer, not just perform", () =
 });
 
 test("a selection chord on the board's overview drills in and then runs", () => {
-  assert.match(app, /pendingBarAction\.current = \{ id: selectedId, run \};\s*\n\s*setBoardOpen\(true\);/, app.slice(app.indexOf("const bar = BAR_ACTIONS"), app.indexOf("window.addEventListener")));
+  assert.match(app, /pendingBarAction\.current = \{ id: selectedId, run \};\s*\n\s*if \(pluginWindow\) setBuiltInWindowFor\(selectedId\);\s*\n\s*if \(layout === "board"\) setBoardOpen\(true\);/, app.slice(app.indexOf("const bar = BAR_ACTIONS"), app.indexOf("window.addEventListener")));
   // Reconciled against what actually opened: a selection that moved in between must not
   // hand its neighbour a kill confirm.
-  assert.match(app, /if \(!pending \|\| pending\.id !== boardOpenId\) return;/);
+  assert.match(app, /if \(!pending \|\| pending\.id !== detailId\) return;/);
 });
 
 test("launcher chords focus directly or reveal Conversation for a chooser", () => {
@@ -178,7 +178,7 @@ test("Shift+Tab cycles the permission mode in place on the board, without openin
   // returns BEFORE the drill-in, instead of opening the detail for a keystroke that never
   // needed it - the reported bug.
   const noHandle = app.slice(
-    app.indexOf("const overviewSel = visible.find"),
+    app.indexOf('if (!selectedId || (!pluginWindow && '),
     app.indexOf("window.addEventListener"),
   );
   const cycleIdx = noHandle.indexOf('run === "cycleMode"');
@@ -186,8 +186,8 @@ test("Shift+Tab cycles the permission mode in place on the board, without openin
   assert.notEqual(cycleIdx, -1, "there is no in-place mode-cycle branch on the board overview");
   assert.ok(cycleIdx < drillIdx, "the mode-cycle branch must precede - and short-circuit - the drill-in");
   const cycleBranch = noHandle.slice(cycleIdx, drillIdx);
-  assert.match(cycleBranch, /canCycleMode\(overviewSel\)/, "the in-place cycle is not gated by canCycleMode");
-  assert.match(cycleBranch, /api\.cycleMode\(overviewSel\.id\)/, "Shift+Tab does not cycle the mode in place");
+  assert.match(cycleBranch, /canCycleMode\(selected\)/, "the in-place cycle is not gated by canCycleMode");
+  assert.match(cycleBranch, /api\.cycleMode\(selected\.id\)/, "Shift+Tab does not cycle the mode in place");
   assert.match(cycleBranch, /return;/, "the mode-cycle branch must return before drilling in");
   // `mode` stays a BAR_ACTION so the DRILLED-IN board (and grid/console) still cycle through
   // the real handle; only the overview takes the in-place path.

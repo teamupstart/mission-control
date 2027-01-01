@@ -85,7 +85,7 @@ test("time the computer slept is not held against a page", () => {
   assert.equal(health.tick(3_600_500), "wait");
 });
 
-const view: PluginView = { skin: { id: "dark", scheme: "dark", values: {} }, search: "", screen: null };
+const view: PluginView = { skin: { id: "dark", scheme: "dark", values: {} }, search: "", screen: null, session: null };
 const task = (id: string, title = id) => ({
   id, title, instructions: "", status: "backlog" as const, order: null, project: { path: "/a", name: "a" }, agent: { id: "claude", name: "Claude Code" }, labels: [], sessionId: null,
 });
@@ -110,12 +110,21 @@ test("a call opens what the dashboard has, and says so when it has nothing with 
     page: (page) => { asked.push(`page ${page}`); },
     screen: (pluginId, screenId) => { asked.push(`${pluginId} ${screenId}`); return true; },
   };
-  const caller = { pluginId: "p1", open, clicked: async () => false };
+  const conversations = {
+    follow: (id: string) => { asked.push(`follow ${id}`); },
+    stop: (id: string) => { asked.push(`stop ${id}`); },
+    loadOlder: async (id: string) => { asked.push(`older ${id}`); },
+  };
+  const caller = { pluginId: "p1", open, clicked: async () => false, hasSession: (id: string) => id === "s1", conversations };
   await hostCall("open-session", { id: "s1" }, caller);
   await hostCall("open-page", { page: "settings" }, caller);
   await hostCall("open-page", { screen: "stats" }, caller);
   assert.deepEqual(asked, ["session s1", "page settings", "p1 stats"]);
   await assert.rejects(hostCall("open-session", { id: "gone" }, caller), /no session with that id/);
+  asked.length = 0;
+  for (const name of ["follow-conversation", "load-older-turns", "stop-conversation"] as const) await hostCall(name, { session: "s1" }, caller);
+  await assert.rejects(hostCall("follow-conversation", { session: "gone" }, caller), /no session with that id/);
+  assert.deepEqual(asked, ["follow s1", "older s1", "stop s1"]);
   await assert.rejects(hostCall("open-task", { id: "gone" }, caller), /no task with that id/);
   await assert.rejects(hostCall("open-link", { url: "https://example.com" }, caller), /only after a click/);
   for (const url of ["file:///etc/passwd", "javascript:alert(1)", "x-apple.systempreferences:"]) {

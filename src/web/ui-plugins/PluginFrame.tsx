@@ -4,6 +4,7 @@ import type { PluginKey } from "@shared/plugin-api/v1/messages.ts";
 import { useUiConfig } from "../lib/uiConfig.ts";
 import { PluginChannel } from "./channel.ts";
 import { clickedInFrame, keyCanBeReal } from "./click.ts";
+import { FollowedConversations } from "./conversation.ts";
 import { PluginDataMapper, type PluginSources } from "./data.ts";
 import { FrameHealth, PLUGIN_TICK_MS } from "./health.ts";
 import { hostCall, type PluginOpeners } from "./host-calls.ts";
@@ -30,6 +31,8 @@ export type PluginFrameState = "loading" | "ready" | "stopped";
 export function PluginFrame(props: {
   page: PluginPage;
   host: PluginHost;
+  /** The session that is open, or that this conversation window is for. */
+  session?: string | null;
   /** Something of Mission Control's own is on top, so the page must not take the keyboard. */
   covered: boolean;
   onState: (state: PluginFrameState) => void;
@@ -39,9 +42,10 @@ export function PluginFrame(props: {
   return <LoadedFrame key={`${generation} ${props.page.pluginId} ${props.page.fingerprint} ${props.page.screen.id}`} {...props} />;
 }
 
-function LoadedFrame({ page, host, covered, onState }: Parameters<typeof PluginFrame>[0]): React.JSX.Element {
+function LoadedFrame({ page, host, session = null, covered, onState }: Parameters<typeof PluginFrame>[0]): React.JSX.Element {
   const frame = useRef<HTMLIFrameElement>(null);
   const channel = useRef<PluginChannel | null>(null);
+  const conversations = useRef<FollowedConversations | null>(null);
   const health = useRef<FrameHealth | null>(null);
   const mapper = useRef<PluginDataMapper | null>(null);
   const { skin } = useUiConfig();
@@ -49,25 +53,35 @@ function LoadedFrame({ page, host, covered, onState }: Parameters<typeof PluginF
   const report = useEffectEvent(onState);
   const read = useEffectEvent(() => {
     const { id, kind, title } = page.screen;
-    const view: PluginView = { skin: pluginSkin(), search: host.search, screen: { id, kind, title } };
+    const view: PluginView = { skin: pluginSkin(), search: host.search, screen: { id, kind, title }, session };
     return { data: (mapper.current ??= new PluginDataMapper()).read(host.sources), view };
   });
   const passKey = useEffectEvent((key: PluginKey) => {
     if (!covered && frame.current && keyCanBeReal(frame.current, key.key)) host.onKey(key);
   });
-  const caller = useEffectEvent(() => ({
+  const caller = useEffectEvent((followed: FollowedConversations) => ({
     pluginId: page.pluginId,
     open: host.open,
+    hasSession: (id: string) => host.sources.sessions.some((known) => known.id === id),
+    conversations: followed,
     clicked: () => (frame.current ? clickedInFrame(frame.current) : Promise.resolve(false)),
   }));
 
+  const disconnect = () => {
+    channel.current?.close();
+    channel.current = null;
+    conversations.current?.close();
+    conversations.current = null;
+  };
   // Every load is a new page, including one the page started itself, and gets a line of its own.
   const connect = useEffectEvent(() => {
-    channel.current?.close();
+    disconnect();
     health.current = new FrameHealth(Date.now());
     report("loading");
     if (!frame.current?.contentWindow) return;
-    channel.current = new PluginChannel(frame.current.contentWindow, {
+    const followed = new FollowedConversations((change) => line.conversation(change));
+    conversations.current = followed;
+    const line = channel.current = new PluginChannel(frame.current.contentWindow, {
       read: () => read(),
       onReady: () => {
         health.current?.onReady();
@@ -77,9 +91,10 @@ function LoadedFrame({ page, host, covered, onState }: Parameters<typeof PluginF
         if (health.current?.onPong(id)) report("ready");
       },
       onKey: (key) => passKey(key),
-      onCall: (name, input) => hostCall(name, input, caller()),
+      onCall: (name, input) => hostCall(name, input, caller(followed)),
       onFlood: () => {
         health.current?.fail();
+        followed.close();
         report("stopped");
       },
     });
@@ -103,14 +118,13 @@ function LoadedFrame({ page, host, covered, onState }: Parameters<typeof PluginF
     return () => {
       element.removeEventListener("load", onLoad);
       clearInterval(timer);
-      channel.current?.close();
-      channel.current = null;
+      disconnect();
       // Its frame is gone and its process is not. Left alone, the next plugin page would not load.
       if (health.current?.suspect && pluginFrameGeneration() === mine) void restartPluginFrames();
     };
   }, []);
 
-  useEffect(() => { channel.current?.update(); }, [host.sources, host.search, skin]);
+  useEffect(() => { channel.current?.update(); }, [host.sources, host.search, session, skin]);
 
   return (
     <iframe

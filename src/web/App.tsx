@@ -130,7 +130,9 @@ import { WorkStreamCompleteModal } from "./components/work-streams/WorkStreamCom
 import type { ActiveWorkStreamContext } from "./components/layouts/types.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
-import { pluginPages, pluginsTopbarItem } from "./ui-plugins/pages.ts";
+import { useChosenPluginScreens } from "./ui-plugins/chosen-screens.ts";
+import { pluginPages, pluginPageUrl, pluginsTopbarItem } from "./ui-plugins/pages.ts";
+import { PluginBoard, PluginFallbackNotices } from "./ui-plugins/PluginScreens.tsx";
 import { PluginsPage } from "./ui-plugins/PluginsPage.tsx";
 import { usePluginHost } from "./ui-plugins/usePluginHost.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -582,6 +584,7 @@ export function App(): React.JSX.Element {
     subscribeShaping,
     shapingSignIns,
     uiPlugins,
+    uiPluginScreens,
     voice,
     voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId, daemonClockSample,
     fadingVoiceCards,
@@ -1433,6 +1436,14 @@ export function App(): React.JSX.Element {
   const seeWorkRun = activeTour?.tourId === "see-work" ? activeTour : null;
   /** The active run, only when it is the workflows tour's. Every other tour reads null. */
   const workflowsRun = activeTour?.tourId === "workflows" ? activeTour : null;
+  const pluginScreensInUse = useChosenPluginScreens({
+    on: pluginsOn,
+    builtInOnly: activeTour !== null,
+    boardInUse: layout === "board",
+    plugins: uiPlugins,
+    screens: uiPluginScreens,
+  });
+  const pluginBoard = layout === "board" ? pluginScreensInUse.board : null;
   seeWorkTourPreviewTaskIdRef.current = seeWorkTourPreviewTaskId;
   seeWorkTourTaskIdRef.current = seeWorkTourTaskId;
   workflowsTourPreviewTaskIdRef.current = workflowsTourPreviewTaskId;
@@ -1992,6 +2003,9 @@ export function App(): React.JSX.Element {
   // A selection chord the board's overview had no action bar to run yet: it opens the
   // drill-in and this holds what to do against the bar that mounts with it.
   const pendingBarAction = useRef<{ id: string; run: keyof ActionBarHandle } | null>(null);
+  // The open session whose shortcut needs the built-in conversation window, which has the action
+  // bar, search and terminal buttons. Used until that session is closed.
+  const [builtInWindowFor, setBuiltInWindowFor] = useState<string | null>(null);
   // A launcher chord may have to reveal the conversation pane before its button exists.
   // Registration below consumes this the moment that exact session's toolbar mounts.
   const pendingLauncherAction = useRef<{
@@ -2064,7 +2078,8 @@ export function App(): React.JSX.Element {
     // vertical arrow scrolls the document; before Tab, those arrows belong to the file list.
     // Every other tab lands on the body itself, preserving the conversation reader ring.
     const target = document.querySelector<HTMLElement>(".cdetail .file-preview-reader")
-      ?? document.querySelector<HTMLElement>(".cdetail .detail-body");
+      ?? document.querySelector<HTMLElement>(".cdetail .detail-body")
+      ?? document.querySelector<HTMLElement>(".plugin-window .plugin-frame");
     target?.focus({ preventScroll: true });
   }, []);
 
@@ -3600,7 +3615,11 @@ export function App(): React.JSX.Element {
       dispatchCopilotLayout({ type: "open" });
       dispatchCopilotSession({ type: "read" });
     },
-    requestComposerFocus: (sessionId, report) => requestComposerFocus(sessionId, Date.now(), report),
+    requestComposerFocus: (sessionId, report) => {
+      // Only the built-in conversation window has a message box.
+      setBuiltInWindowFor(sessionId);
+      requestComposerFocus(sessionId, Date.now(), report);
+    },
     reveal: (activate) => window.missionDesktop?.revealVoiceDashboard?.({ activate }),
   });
   /**
@@ -4986,7 +5005,19 @@ export function App(): React.JSX.Element {
     setFileTabRequest((request) =>
       request && request.sessionId !== detailId ? null : request,
     );
+    setScoutsTabRequest((request) =>
+      request && request.sessionId !== detailId ? null : request,
+    );
+    setBuiltInWindowFor((id) => (id === detailId ? id : null));
   }, [detailId]);
+  /**
+   * The plugin conversation window to draw. A link or shortcut to something only the built-in
+   * window has, such as Diff or Files, opens that session in the built-in one until it is closed.
+   */
+  const needsBuiltInWindow = detailId !== null && (builtInWindowFor === detailId
+    || [fileTabRequest, diffTabRequest, workflowsTabRequest, scoutsTabRequest, intentTabRequest]
+      .some((request) => request?.sessionId === detailId));
+  const pluginWindow = needsBuiltInWindow ? null : pluginScreensInUse.sessionView;
   useEffect(() => {
     setDiffTabRequest((request) =>
       request && request.sessionId !== detailId ? null : request,
@@ -5400,6 +5431,8 @@ export function App(): React.JSX.Element {
   const hasHistory = layout === "board" && (episodeHistory.episodesNeedingAttention.length > 0 || !!episodeHistory.readError);
   const layoutHasContent =
     hasHistory ||
+    // A plugin's board draws its own empty screen.
+    pluginBoard !== null ||
     visible.length > 0 ||
     // An open resident's detail is drawn by the layout even though no fleet list holds it, and
     // a fleet whose only sessions are residents in the drawer still draws its (empty) layout
@@ -5674,6 +5707,7 @@ export function App(): React.JSX.Element {
   const focusSessionFromKey = useEffectEvent((sessionId: string): void => focusSession(sessionId));
   useEffect(() => {
     function onKey(e: ShortcutKey, typing = isTypingTarget(e.target)): void {
+      // Null for a key a plugin's page passed on.
       const target = e.target as HTMLElement | null;
       const chord = chordFromEvent(e);
       if (!chord) return; // a lone modifier press
@@ -6020,6 +6054,9 @@ export function App(): React.JSX.Element {
         (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
+      // Inside a plugin's page Tab and Shift+Tab move through the page, as the browser moves them.
+      if ((chord === "Tab" || chord === "shift+Tab") && target === null) return;
+
       if (readerSession && !typing) {
         const inReader = Boolean(target?.closest(".cdetail"));
         // A session awaiting a background process draws its band's controls (Open, Clear,
@@ -6120,6 +6157,9 @@ export function App(): React.JSX.Element {
         setInbox({ focusSessionId: readerSession?.id ?? null });
         return;
       }
+
+      // A plugin's board shows no cursor of ours, so no key may move or act on one.
+      if (pluginBoard && !boardDetailOpen) return;
 
       // The flat rail order, minus anything a folded repository frame is hiding. `visible` itself
       // is NOT filtered: the views still need every session to draw a frame's count and to know
@@ -6286,6 +6326,7 @@ export function App(): React.JSX.Element {
           boardDetailOpen: boardOpen,
         });
         if (reveal === "none") return;
+        if (pluginWindow) setBuiltInWindowFor(sel.id);
         pendingFind.current = sel.id;
         if (reveal === "drill-in") setBoardOpen(true);
         else if (reveal === "tab") requestConversationTab(sel.id);
@@ -6373,6 +6414,7 @@ export function App(): React.JSX.Element {
         e.preventDefault();
         if (target.kind === "resident" && target.opens === "conversation") {
           if (target.sessionId !== keys.detailId) keys.openDetail(target.sessionId);
+          setBuiltInWindowFor(target.sessionId);
           requestComposerFocus(target.sessionId);
           return;
         }
@@ -6410,6 +6452,7 @@ export function App(): React.JSX.Element {
         // tab. Reveal Conversation in the appropriate vocabulary, then registration runs
         // the exact button action rather than choosing a terminal backend on the user's
         // behalf.
+        if (pluginWindow) setBuiltInWindowFor(sel.id);
         pendingLauncherAction.current = { id: sel.id, run };
         if (layout === "board" && !boardOpen) {
           setBoardOpen(true);
@@ -6431,9 +6474,9 @@ export function App(): React.JSX.Element {
       // rather than an absence: only the drill-in draws an action bar, so a tile the
       // arrows merely landed on has none - which made `s`/`⇧F`/`q`/`k` silent no-ops
       // there and broke "every shortcut works in every layout". Drill in and run against
-      // the bar that mounts with it, one render later.
-      if (layout !== "board" || !selectedId || boardOpen) return;
-      const overviewSel = visible.find((s) => s.id === selectedId);
+      // the bar that mounts with it, one render later. A plugin's conversation window has no bar
+      // either, and the built-in one takes its place for the same reason.
+      if (!selectedId || (!pluginWindow && (layout !== "board" || boardOpen))) return;
       // Shift+Tab is the exception: cycling the permission mode is a live control on the
       // session's pane, not a reveal inside the detail, so run it in place. Drilling in for
       // it opened the detail for a keystroke that never needed it - the reported bug. If the
@@ -6441,7 +6484,7 @@ export function App(): React.JSX.Element {
       // its cursor) rather than opening.
       if (run === "cycleMode") {
         e.preventDefault();
-        if (overviewSel && canCycleMode(overviewSel)) void api.cycleMode(overviewSel.id);
+        if (selected && canCycleMode(selected)) void api.cycleMode(selected.id);
         return;
       }
       // Interrupt is the second of those, for the identical reason: stopping an agent is a
@@ -6452,21 +6495,22 @@ export function App(): React.JSX.Element {
       // is raised here too, or the board would show nothing at all until the driver replied.
       if (run === "requestInterrupt") {
         e.preventDefault();
-        if (overviewSel && canInterruptSession(overviewSel)) {
-          markInterrupting(overviewSel.id);
-          void api.interrupt(overviewSel.id).then((r) => {
+        if (selected && canInterruptSession(selected)) {
+          markInterrupting(selected.id);
+          void api.interrupt(selected.id).then((r) => {
             // `stoppedTurn: false` alongside it: the turn ended on its own before the request
             // landed, so there is no stop for the badge to be describing. The overview draws
             // no flash, so retiring the badge is the whole of what this surface can say - and
             // the tile's own state, which is about to read `idle`, is the honest answer.
-            if (!r.ok || r.stoppedTurn === false) clearInterrupting(overviewSel.id);
+            if (!r.ok || r.stoppedTurn === false) clearInterrupting(selected.id);
           });
         }
         return;
       }
       e.preventDefault();
       pendingBarAction.current = { id: selectedId, run };
-      setBoardOpen(true);
+      if (pluginWindow) setBuiltInWindowFor(selectedId);
+      if (layout === "board") setBoardOpen(true);
     }
     window.addEventListener("keydown", onKey);
     runShortcut.current = onKey;
@@ -6482,7 +6526,7 @@ export function App(): React.JSX.Element {
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openConversationInbox, copilotOn]);
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openConversationInbox, copilotOn, pluginBoard, pluginWindow]);
 
   /** Open a task where it can be seen: its session, its editor, or the sitrep. False when it is unknown. */
   const openTask = (taskId: string): boolean => {
@@ -6529,9 +6573,9 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const pending = pendingBarAction.current;
     pendingBarAction.current = null;
-    if (!pending || pending.id !== boardOpenId) return;
+    if (!pending || pending.id !== detailId) return;
     actionHandles.current.get(pending.id)?.[pending.run]();
-  }, [boardOpenId]);
+  }, [detailId, builtInWindowFor]);
 
   /**
    * Record which asset a Library surface has open, in the address bar, without a history
@@ -7315,6 +7359,7 @@ export function App(): React.JSX.Element {
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}
               uiPlugins={uiPlugins}
+              uiPluginScreens={uiPluginScreens}
               reportMutes={reportMutes}
               replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
@@ -7523,6 +7568,9 @@ export function App(): React.JSX.Element {
           />
         )}
 
+        <PluginFallbackNotices notices={pluginScreensInUse.notices} onRetry={pluginScreensInUse.retry}
+          onDismiss={pluginScreensInUse.dismiss} />
+
         {/* Nothing to arrange means no layout: one of the two empty states below says why,
             and every layout would otherwise dress that silence up as furniture - an empty
             rail beside a "no session selected" pane, five empty board columns.
@@ -7533,18 +7581,33 @@ export function App(): React.JSX.Element {
             Reading `visible` alone here is what hid a task named "P5: Ghostty terminal
             emulator adapter" the moment you typed "ghostty". */}
         {(() => {
-          const layoutView = layoutHasContent
-            ? layout === "console"
-              ? <ConsoleView {...viewProps} lineDock={lineDock} />
-              : <BoardView {...viewProps} />
-            : null;
+          const layoutProps: SessionViewProps = {
+            ...viewProps,
+            pluginWindow: pluginWindow && {
+              page: pluginWindow,
+              host: pluginHost,
+              covered: overlays.anyOpen,
+              onStopped: () => pluginScreensInUse.onStopped("sessionView"),
+            },
+          };
+          const layoutView = !layoutHasContent ? null
+            : layout === "console" ? <ConsoleView {...layoutProps} lineDock={lineDock} />
+            : pluginBoard ? (
+              <div className="plugin-board-shell">
+                <PluginBoard key={pluginPageUrl(pluginBoard)} page={pluginBoard} host={pluginHost} covered={overlays.anyOpen}
+                  session={detailSession?.id ?? null} onStopped={() => pluginScreensInUse.onStopped("board")} />
+                {detailSession && <BoardView {...layoutProps} />}
+              </div>
+            )
+            : <BoardView {...layoutProps} />;
           // Open, the drawer is a column beside the layout, so the Board or Console narrows
-          // instead of being covered. Otherwise the layout is exactly as it always was.
-          if (!residentDrawerShown) return layoutView;
+          // instead of being covered. Otherwise the layout is exactly as it always was. A plugin's
+          // screen keeps its place in the page either way, because moving a frame loads it again.
+          if (!residentDrawerShown && !pluginBoard && !pluginWindow) return layoutView;
           return (
-            <div className="residents-pinned-row">
+            <div className={residentDrawerShown ? "residents-pinned-row" : "plugin-screen-row"}>
               {layoutView ?? <div className="residents-pinned-spacer" />}
-              <ResidentsDrawer
+              {residentDrawerShown && <ResidentsDrawer
                 entries={visibleResidentEntries}
                 live={residentEntries.length}
                 loopFeedback={residentLoopFeedback}
@@ -7563,7 +7626,7 @@ export function App(): React.JSX.Element {
                 onFocusRequestHandled={() => setResidentCardFocus(null)}
                 reviews={pendingReviews}
                 onOpenReview={openResidentReview}
-              />
+              />}
             </div>
           );
         })()}
@@ -7643,7 +7706,7 @@ export function App(): React.JSX.Element {
             detected", telling the operator to go start one by hand in the seconds after they
             asked for exactly that. `layoutHasContent` counts these tasks so the layout holding
             the placeholder remains mounted even when there are no sessions yet. */}
-        {sessions.length === 0 && !hasHistory &&
+        {sessions.length === 0 && !hasHistory && pluginBoard === null &&
           !(residentDrawerShown && residentEntries.length > 0) &&
           (layout !== "board" || restoringSessions.length === 0) &&
           dispatchingTasks.length === 0 &&
@@ -7971,6 +8034,7 @@ export function App(): React.JSX.Element {
                     delete document.documentElement.dataset.mcTourReview;
                     setReviewSessionId(null);
                     focusSession(sessionId);
+                    setBuiltInWindowFor(sessionId);
                     requestComposerFocus(sessionId);
                   }}
                   files={files}

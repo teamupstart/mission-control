@@ -1,0 +1,17 @@
+.columns {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(180px, 1fr));
+  gap: 12px;
+}
+.columns h2 { font-size: 14px; }
+.columns button {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  text-align: left;
+}
+.columns small {
+  display: block;
+  color: var(--mc-text-muted);
+}

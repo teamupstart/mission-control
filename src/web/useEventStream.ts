@@ -113,8 +113,8 @@ import {
   settingsRestoreMarkerChanged,
 } from "./lib/settings-restore-coordinator.ts";
 import { NO_SHAPING_SIGN_INS, shapingSignInsAfter } from "./lib/shaping-sign-ins.ts";
-import type { UiPluginView } from "@shared/ui-plugins.ts";
-import { NO_UI_PLUGINS, uiPluginsAfter } from "./lib/ui-plugins.ts";
+import { NO_UI_PLUGIN_SCREENS, type UiPluginScreens, type UiPluginView } from "@shared/ui-plugins.ts";
+import { NO_UI_PLUGINS, uiPluginScreensAfter, uiPluginsAfter } from "./lib/ui-plugins.ts";
 
 /**
  * Unknown event types already warned about. A version-skewed daemon emitting an
@@ -304,6 +304,8 @@ export interface MissionState {
   shapingSignIns: ShapingSignInView[];
   /** The operator's plugins, empty while the `plugins` flag is off. */
   uiPlugins: UiPluginView[];
+  /** The plugin screens chosen in place of the built-in ones, none while the flag is off. */
+  uiPluginScreens: UiPluginScreens;
   /**
    * The daemon's voice state (contract B of the voice plan). Null before the first snapshot and
    * while the `voice` flag is off at connect time. Mute replies and stream frames share a mode
@@ -497,6 +499,7 @@ export function useEventStream(): MissionState {
   const [shaping, setShaping] = useState<ShapingConfigView | null>(null);
   const [shapingSignIns, setShapingSignIns] = useState<ShapingSignInView[]>(NO_SHAPING_SIGN_INS);
   const [uiPlugins, setUiPlugins] = useState<UiPluginView[]>(NO_UI_PLUGINS);
+  const [uiPluginScreens, setUiPluginScreens] = useState<UiPluginScreens>(NO_UI_PLUGIN_SCREENS);
   const [voiceWindowId, setVoiceWindowId] = useState<string>();
   const [daemonClockSample, setDaemonClockSample] = useState<VoiceClockSample>();
   const [voiceAnswers, setVoiceAnswers] = useState(new Map<string, DashboardVoiceAnswer>());
@@ -817,6 +820,7 @@ export function useEventStream(): MissionState {
           // Absent while either flag is off, which is the same answer as a cleared frame.
           setShapingSignIns((prev) => shapingSignInsAfter(prev, msg));
           setUiPlugins((prev) => uiPluginsAfter(prev, msg));
+          setUiPluginScreens((prev) => uiPluginScreensAfter(prev, msg));
           if (msg.voice && msg.voice.mode !== "off") {
             // A reconnect also carries receipts missed since this stream's last event ID.
             // Previously seen outcomes keep their local timers and any in-use recovery action.
@@ -1193,6 +1197,7 @@ export function useEventStream(): MissionState {
           break;
         case "ui_plugins":
           setUiPlugins((prev) => uiPluginsAfter(prev, msg));
+          setUiPluginScreens((prev) => uiPluginScreensAfter(prev, msg));
           break;
         case "voice_state":
           setVoice(current => withNewerVoiceMode(msg.state, current));
@@ -1494,6 +1499,7 @@ export function useEventStream(): MissionState {
     subscribeShaping,
     shapingSignIns,
     uiPlugins,
+    uiPluginScreens,
     voice,
     acknowledgeVoiceMode,
     voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId, daemonClockSample,

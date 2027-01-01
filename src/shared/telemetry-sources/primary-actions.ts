@@ -243,6 +243,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/mcp/plugins", "settings.plugin_add", "settings"],
   ["POST", "/api/plugins/:id/approve", "settings.plugin_approve", "settings"],
   ["PUT", "/api/plugins/:id/enabled", "settings.plugin_enabled", "settings"],
+  ["PUT", "/api/plugins/screens", "settings.plugin_screens", "settings"],
   ["DELETE", "/api/plugins/:id", "settings.plugin_remove", "settings"],
 ] as const;
 export type PrimaryAction = typeof PRIMARY_ACTION_ROUTES[number][2] | typeof ensembleActions[number] | typeof pipelineActions[number];

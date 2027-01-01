@@ -63,7 +63,7 @@ import { AssignResetModal } from "../AssignResetModal.tsx";
 import { PendingList } from "../PendingDispatch.tsx";
 import { BacklogColumn } from "./BacklogColumn.tsx";
 import { ConsoleView } from "./ConsoleView.tsx";
-import { ConsoleDetail } from "./ConsoleDetail.tsx";
+import { SessionDetail } from "./SessionDetail.tsx";
 import { RailRow } from "./RailRow.tsx";
 import { ResidentVisitorCard } from "../../residents/ResidentVisitorCard.tsx";
 import { SessionTile } from "./SessionTile.tsx";
@@ -1113,7 +1113,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
         aria-hidden={selected == null}
       >
         {selected && (
-          <ConsoleDetail
+          <SessionDetail
             key={selected.id}
             view={props}
             session={selected}

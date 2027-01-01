@@ -162,8 +162,8 @@ test("the board overview runs the interrupt in place instead of drilling in", ()
   // keystroke that never needed one is the bug that arm exists to fix, and an agent that
   // goes on working while a panel opens is that bug with worse consequences.
   const arm = app.slice(app.indexOf('run === "requestInterrupt"'), app.indexOf("e.preventDefault();\n      pendingBarAction"));
-  assert.match(arm, /canInterruptSession\(overviewSel\)/, arm);
-  assert.match(arm, /api\.interrupt\(overviewSel\.id\)/, arm);
+  assert.match(arm, /canInterruptSession\(selected\)/, arm);
+  assert.match(arm, /api\.interrupt\(selected\.id\)/, arm);
 });
 
 // ---- who may be interrupted ------------------------------------------------------

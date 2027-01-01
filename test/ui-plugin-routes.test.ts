@@ -98,6 +98,7 @@ const changes = (plugin: UiPluginView): Array<[string, string, unknown]> => [
   ["POST", `/api/plugins/${plugin.id}/approve`, { requestId: randomUUID(), fingerprint: plugin.waiting!.fingerprint }],
   ["PUT", `/api/plugins/${plugin.id}/enabled`, { enabled: false }],
   ["DELETE", `/api/plugins/${plugin.id}`, undefined],
+  ["PUT", "/api/plugins/screens", { board: null }],
 ];
 
 test("every change is refused for an agent and for a request that is not the dashboard's", async () => {
@@ -245,7 +246,7 @@ test("a plugin that cannot be installed comes back with every reason", async () 
 test("windows get the list in the snapshot and on every change, and an empty list when the flag goes off", async () => {
   const frames: UiPluginView[][] = [];
   const stopListening = registry.subscribe((event: ServerEvent) => { if (event.type === "ui_plugins") frames.push(event.plugins); });
-  const stop = wireUiPluginEvents((plugins) => registry.emitUiPlugins(plugins));
+  const stop = wireUiPluginEvents((plugins, screens) => registry.emitUiPlugins(plugins, screens));
   try {
     assert.equal(frames.length, 0, "an empty list is what every window already holds");
     const plugin = await addPlugin();

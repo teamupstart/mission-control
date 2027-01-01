@@ -137,6 +137,54 @@ export const PluginViewSchema = z.strictObject({
   search: Text,
   /** The screen of the plugin's own that this page is. Null for its background page. */
   screen: z.strictObject({ id: Id, kind: z.enum(["board", "session-view", "page"]), title: Text }).nullable(),
+  /** The session open in the dashboard. For a conversation window, the one it is for. */
+  session: Id.nullable(),
+});
+
+/**
+ * Who wrote a turn. `you` is the operator, here or through Remote Control. `session` is another
+ * session and `resident` a resident agent. `mission-control` covers what Mission Control itself
+ * sent. `unknown` is a message whose sender could not be told.
+ */
+export const PLUGIN_TURN_AUTHORS = ["agent", "you", "foreman", "workflow", "session", "resident", "mission-control", "unknown"] as const;
+
+export const PluginTurnSchema = z.strictObject({
+  /** Different for every turn of one conversation. */
+  id: Id,
+  author: z.enum(PLUGIN_TURN_AUTHORS),
+  /** Markdown. Empty when the turn only used tools. */
+  text: Text,
+  tools: z.array(z.strictObject({
+    name: Text,
+    /** What it was used on, such as a file or a command. */
+    target: Text.nullable(),
+    failed: z.boolean(),
+  })),
+  /** Epoch milliseconds, when known. */
+  at: z.number().nullable(),
+});
+
+/** `reconnecting` keeps the turns already there. `unavailable` says why in `reason`. */
+export const PLUGIN_CONVERSATION_STATES = ["loading", "live", "reconnecting", "unavailable"] as const;
+
+const conversationFacts = {
+  sessionId: Id,
+  state: z.enum(PLUGIN_CONVERSATION_STATES),
+  reason: Text.nullable(),
+  /** The turn the agent is still writing. It joins `turns` when it is finished. */
+  writing: PluginTurnSchema.nullable(),
+  /** Whether there are turns before the first one here. */
+  older: z.boolean(),
+};
+export const PluginConversationSchema = z.strictObject({ ...conversationFacts, turns: z.array(PluginTurnSchema) });
+
+/** What changed in a followed conversation: its facts, and only the turns the page does not have. */
+export const PluginConversationChangeSchema = z.strictObject({
+  ...conversationFacts,
+  /** Forget the turns from before. They are no longer the start or the middle of what there is. */
+  reset: z.boolean(),
+  before: z.array(PluginTurnSchema),
+  after: z.array(PluginTurnSchema),
 });
 
 /** The kept-live collections, by their names in this API. */
@@ -164,5 +212,8 @@ export type PluginTask = z.infer<typeof PluginTaskSchema>;
 export type PluginWorkflowRun = z.infer<typeof PluginWorkflowRunSchema>;
 export type PluginQuestion = z.infer<typeof PluginQuestionSchema>;
 export type PluginQuestionPart = z.infer<typeof PluginQuestionPartSchema>;
+export type PluginTurn = z.infer<typeof PluginTurnSchema>;
+export type PluginConversation = z.infer<typeof PluginConversationSchema>;
+export type PluginConversationChange = z.infer<typeof PluginConversationChangeSchema>;
 export type PluginView = z.infer<typeof PluginViewSchema>;
 export type PluginData = z.infer<typeof PluginDataSchema>;

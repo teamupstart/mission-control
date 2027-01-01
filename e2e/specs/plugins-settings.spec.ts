@@ -76,11 +76,11 @@ test("a browser can add a plugin and read what it wants, and is sent to the desk
   await expect(dashboard.locator(".tooltip")).toHaveCount(0);
   await expect(dialog.getByText(WARNING)).toBeVisible();
   await expect(dialog.getByRole("listitem").filter({ hasText: "From:" })).toContainText("plugin-sources/acme-board");
-  await expect(dialog.getByText("Adds: a board, a page called Stats, background work")).toBeVisible();
+  await expect(dialog.getByText("Adds: a board, a conversation window called Acme Talk, a page called Stats, background work")).toBeVisible();
   await expect(dialog.getByText("Access: isolated")).toBeVisible();
   const notes = dialog.getByRole("region", { name: "Notes" });
   await expect(notes.getByText('Included, not used by this version: the skill "triage"')).toBeVisible();
-  await expect(notes.getByText('Not used by this version: the board "Acme Board"')).toBeVisible();
+  await expect(notes.getByText('Not used by this version: background work')).toBeVisible();
   await expectContentClearsBorder(dialog);
 
   // The fixture's daemon has no desktop app behind it, as the background service has none.

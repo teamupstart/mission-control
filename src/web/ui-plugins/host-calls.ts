@@ -1,6 +1,7 @@
 import type { PLUGIN_OPEN_PAGES, PluginCallInput, PluginCallName } from "@shared/plugin-api/v1/messages.ts";
 import { api, type ActionResult } from "../lib/api.ts";
 import { openExternalChecked } from "../lib/open-external.ts";
+import type { FollowedConversations } from "./conversation.ts";
 
 /**
  * Everything a plugin's page can ask the dashboard to do. The names and what each accepts are in
@@ -23,6 +24,9 @@ export interface PluginCaller {
   open: PluginOpeners;
   /** Whether the operator just clicked or pressed a key in the asking page. */
   clicked(): Promise<boolean>;
+  hasSession(id: string): boolean;
+  /** What the asking page follows. */
+  conversations: Pick<FollowedConversations, "follow" | "stop" | "loadOlder">;
 }
 
 type Handlers = { [Name in PluginCallName]: (input: PluginCallInput<Name>, caller: PluginCaller) => unknown };
@@ -68,6 +72,12 @@ export const HOST_CALLS: Handlers = {
       opening = false;
     }
   },
+  "follow-conversation": ({ session }, { hasSession, conversations }) => {
+    found(hasSession(session), "session");
+    conversations.follow(session);
+  },
+  "stop-conversation": ({ session }, { conversations }) => conversations.stop(session),
+  "load-older-turns": ({ session }, { conversations }) => conversations.loadOlder(session),
   "storage-get": async ({ key }, { pluginId }) => (await stored(api.getPluginStorage(pluginId, key))).value ?? null,
   "storage-set": async ({ key, value }, { pluginId }) => { await stored(api.setPluginStorage(pluginId, key, value)); },
   "storage-delete": async ({ key }, { pluginId }) => { await stored(api.deletePluginStorage(pluginId, key)); },

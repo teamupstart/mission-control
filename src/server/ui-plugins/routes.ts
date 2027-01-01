@@ -4,7 +4,7 @@ import { JSON_UTF8_MAX_BYTES_PER_CHAR } from "@shared/workflow.ts";
 import { PLUGINS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { PLUGIN_STORAGE_MAX_BYTES, PluginStorageKeySchema } from "@shared/plugin-api/v1/messages.ts";
 import {
-  AddUiPluginSchema, ApproveUiPluginSchema, SetUiPluginEnabledSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
+  AddUiPluginSchema, ApproveUiPluginSchema, SetUiPluginEnabledSchema, SetUiPluginScreensSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
   UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, type UiPluginsReply,
 } from "@shared/ui-plugins.ts";
 import { requireFeature } from "../feature-flags/index.ts";
@@ -29,12 +29,13 @@ export interface UiPluginRouteDeps {
  * The plugin routes, all behind the `plugins` flag: with it off each answers 404 before its
  * handler runs.
  *
- * - `GET /api/plugins` returns `{ plugins, approval }`, checking the approved copies first.
+ * - `GET /api/plugins` returns `{ plugins, screens, approval }`, checking the approved copies first.
  * - `POST /api/plugins` copies the plugin in a folder and leaves it waiting.
  * - `POST /api/plugins/:id/approve` approves one exact waiting copy. Besides coming from the
  *   dashboard it must spend one real click, which the desktop app confirms over its private
  *   channel, for this request, plugin and fingerprint.
  * - `PUT /api/plugins/:id/enabled` and `DELETE /api/plugins/:id` turn a plugin on or off, and remove it.
+ * - `PUT /api/plugins/screens` chooses the board and the conversation window, or puts the built-in ones back.
  * - `GET /api/plugins/:id/files/:fingerprint/*` sends one approved file of a plugin that may run,
  *   and `GET /api/plugins/sdk/v1/*` the helper script and stylesheet. Neither needs the dashboard:
  *   a sealed frame has no origin to show, and what they send is sealed wherever it is opened.
@@ -59,7 +60,7 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
 
   app.get("/api/plugins", feature, async (c) => {
     await store.refresh();
-    return c.json({ plugins: store.list(), approval } satisfies UiPluginsReply);
+    return c.json({ plugins: store.list(), screens: store.screens(), approval } satisfies UiPluginsReply);
   });
 
   app.post("/api/plugins", feature, operator, async (c) => {
@@ -84,6 +85,13 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     }
     const approved = await store.approve(id.data, fingerprint);
     return approved.ok ? c.json({ plugin: approved.plugin }) : refused(c, approved);
+  });
+
+  app.put("/api/plugins/screens", feature, operator, async (c) => {
+    const parsed = await parseBody(c, SetUiPluginScreensSchema);
+    if (!parsed.ok) return parsed.res;
+    const chosen = await store.chooseScreens(parsed.data);
+    return chosen.ok ? c.json({ screens: chosen.screens }) : refused(c, chosen);
   });
 
   app.put("/api/plugins/:id/enabled", feature, operator, async (c) => {

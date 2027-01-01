@@ -48,7 +48,7 @@ import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
-import type { UiPluginView } from "@shared/ui-plugins.ts";
+import { NO_UI_PLUGIN_SCREENS, type UiPluginScreens, type UiPluginView } from "@shared/ui-plugins.ts";
 import { uiPluginStore } from "./ui-plugins/store.ts";
 import { daemonShapingView } from "./shaping/revisions.ts";
 import { shaperSignInEnabled, shaperSignIns } from "./shaping/sign-in/index.ts";
@@ -1850,8 +1850,8 @@ export class Registry extends EventEmitter {
    * was sent last.
    */
   private lastShapingSignIns: string = canonicalJson([]);
-  /** The last `ui_plugins` frame, as canonical JSON. Starts as the empty list a window holds before any. */
-  private lastUiPlugins: string = canonicalJson([]);
+  /** The last `ui_plugins` frame, as canonical JSON. Starts as the empty list and no choice, which a window holds before any. */
+  private lastUiPlugins: string = canonicalJson({ plugins: [], screens: NO_UI_PLUGIN_SCREENS });
   /**
    * The last `voice_state` frame, canonical. Starts as the `off` state, so a daemon that starts
    * with the `voice` flag off sends nothing, and switching it off sends exactly one frame.
@@ -2217,6 +2217,7 @@ export class Registry extends EventEmitter {
     shaping?: ShapingConfigView;
     shapingSignIns?: ShapingSignInView[];
     uiPlugins?: UiPluginView[];
+    uiPluginScreens?: UiPluginScreens;
     voice?: VoiceState;
     voiceConfirmation?: import("@shared/voice.ts").VoiceConfirmationPlacement;
     voicePlacements?: import("@shared/voice.ts").VoiceSurfacePlacements;
@@ -2279,7 +2280,7 @@ export class Registry extends EventEmitter {
       // Behind both flags, like the sign-in routes. The list never holds a token or a link.
       ...(shaperSignInEnabled() ? { shapingSignIns: shaperSignIns.view() } : {}),
       // Behind its flag, like the routes: with it off nothing reads the plugin tables.
-      ...(featureEnabled(PLUGINS_FLAG_ID) ? { uiPlugins: uiPluginStore().list() } : {}),
+      ...(featureEnabled(PLUGINS_FLAG_ID) ? { uiPlugins: uiPluginStore().list(), uiPluginScreens: uiPluginStore().screens() } : {}),
       // Behind its flag, like the routes: computed now, so lapsed readings are already dropped.
       ...(voiceUi ? (() => {
         const publicVoice = publicVoiceUi(voiceUi);
@@ -2576,14 +2577,14 @@ export class Registry extends EventEmitter {
   }
 
   /**
-   * Publish the plugin list, suppressing a frame that restates the last one. Only
+   * Publish the plugin list and the chosen screens, suppressing a frame that restates the last one. Only
    * `wireUiPluginEvents` calls it, which knows whether the flag is on.
    */
-  emitUiPlugins(plugins: UiPluginView[]): void {
-    const key = canonicalJson(plugins);
+  emitUiPlugins(plugins: UiPluginView[], screens: UiPluginScreens): void {
+    const key = canonicalJson({ plugins, screens });
     if (this.lastUiPlugins === key) return;
     this.lastUiPlugins = key;
-    this.emitEvent({ type: "ui_plugins", plugins });
+    this.emitEvent({ type: "ui_plugins", plugins, screens });
   }
 
   voiceRouter?: VoiceRouter;

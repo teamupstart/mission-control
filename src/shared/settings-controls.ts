@@ -364,6 +364,18 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("ui"),
   },
   {
+    // The choice names plugins approved on this computer, like the list itself.
+    id: "plugin-screens",
+    label: "Plugin board and conversation window",
+    description: "Use a plugin's board or conversation window in place of the built-in one.",
+    category: "display",
+    anchor: "display/layout",
+    featureFlag: "plugins",
+    keywords: ["plugin", "board", "conversation", "window", "session view", "layout", "extension"],
+    kind: "jump",
+    backup: backupNotApplicable("machine-local"),
+  },
+  {
     id: "board-sidebar",
     label: "Show all sessions in sidebar",
     description: "Select Board layout to show every session state in the drill-in sidebar.",

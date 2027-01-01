@@ -1,18 +1,18 @@
 import { resolve } from "node:path";
 import { describeParts } from "../../shared/plugin-api/v1/manifest.ts";
-import type { UiPluginView } from "../../shared/ui-plugins.ts";
+import { isPluginLink, type UiPluginView } from "../../shared/ui-plugins.ts";
 import { inspectPluginFolder, PluginFilesError } from "../../server/ui-plugins/files.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
 import { daemonCall, DaemonAnswerError } from "../daemon-call.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
-// Owner: P14. Checks a plugin's folder on this machine, or adds it for the operator to approve.
+// Owner: P14. Checks a plugin's folder on this machine, or adds a folder or Git link for the operator to approve.
 
 const FLAGS: readonly FlagSpec[] = [{ name: "json", takesValue: false }];
 const ACTIONS = ["check", "add"] as const;
 
-/** Adding reads, copies and reads back up to 25 MB. */
-const ADD_TIMEOUT_MS = 60_000;
+/** Adding reads, copies and reads back up to 25 MB. From a link, the daemon may spend 60 seconds downloading first. */
+const ADD_TIMEOUT_MS = 120_000;
 
 interface AddReply {
   plugin?: UiPluginView;
@@ -54,9 +54,9 @@ async function check(io: CliIo, path: string, json: boolean): Promise<number> {
   return 0;
 }
 
-async function add(io: CliIo, path: string, json: boolean): Promise<number> {
+async function add(io: CliIo, from: string, json: boolean): Promise<number> {
   const response = await daemonCall({
-    env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)), path: "/mcp/plugins", method: "POST", body: { path }, timeoutMs: ADD_TIMEOUT_MS,
+    env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)), path: "/mcp/plugins", method: "POST", body: { path: from }, timeoutMs: ADD_TIMEOUT_MS,
   });
   const reply = await response.json().catch(() => null) as AddReply | null;
   if (!response.ok || !reply?.plugin) {
@@ -77,11 +77,12 @@ async function add(io: CliIo, path: string, json: boolean): Promise<number> {
 
 export const command: CommandSpec = {
   name: "plugin",
-  summary: "Check a plugin's folder, or add it for you to approve",
-  usage: "mctl plugin <check | add> <folder> [--json]",
+  summary: "Check a plugin's folder, or add a plugin for you to approve",
+  usage: "mctl plugin <check | add> <folder | link> [--json]",
   details: [
     "check reads the folder and says whether Mission Control can use it. It runs nothing, changes nothing and needs no running Mission Control.",
-    "add copies the folder into Mission Control, where it waits in Settings > Plugins. Only you can approve it, with a click in the desktop app.",
+    "add copies a folder, or downloads an https Git link, into Mission Control, where it waits in Settings > Plugins. Only you can approve it, with a click in the desktop app.",
+    "End a link with #branch:folder to choose a branch, tag or full commit, or a folder inside the repository. Put it in quotes.",
     "add needs the Plugins preview, under Settings > Feature flags. --json prints one JSON object.",
   ].join("\n"),
   completion: { flags: FLAGS, positionals: [{ values: ACTIONS }, "file"] },
@@ -94,12 +95,13 @@ export const command: CommandSpec = {
     };
     const parsed = parseArgs(args, FLAGS);
     if (!parsed.ok) return usage(parsed.message);
-    const { flags, positionals: [action, folder, ...rest] } = parsed.args;
+    const { flags, positionals: [action, from, ...rest] } = parsed.args;
     if (action !== "check" && action !== "add") return usage(action === undefined ? "say check or add" : `unknown action ${action}`);
-    if (!folder) return usage("name the plugin's folder");
-    if (rest.length > 0) return usage("give one folder");
-    // The daemon runs somewhere else, so it is given the full path.
-    const path = resolve(io.cwd, folder);
+    if (!from) return usage(action === "check" ? "name the plugin's folder" : "name the plugin's folder or Git link");
+    if (rest.length > 0) return usage(action === "check" ? "give one folder" : "give one folder or Git link");
+    if (action === "check" && isPluginLink(from)) return usage("check reads a folder on this machine. Use add for a link");
+    // The daemon runs somewhere else, so it is given a folder's full path.
+    const path = isPluginLink(from) ? from : resolve(io.cwd, from);
     try {
       return await (action === "check" ? check : add)(io, path, flags.has("json"));
     } catch (error) {

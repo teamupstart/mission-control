@@ -625,6 +625,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 198: plugins the operator added (`ui_plugins`) and the exact copies kept of each
 //      (`ui_plugin_versions`). Both empty after an upgrade.
 // 199: what each plugin keeps for itself (`ui_plugin_storage`). Empty after an upgrade.
+// 200: when a plugin from Git was last checked and why that failed (`ui_plugins`), and the commit
+//      each copy was read from (`ui_plugin_versions`). All null after an upgrade.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -8233,6 +8235,10 @@ function migrateIntentProposals(d: DatabaseSync): void {
  *
  * `ui_plugin_storage` (schema 199) is each plugin's own small settings, as text. Written only by
  * `ui-plugins/storage.ts`, which holds a plugin to 1 MB.
+ *
+ * Schema 200 adds what a plugin from Git needs: `last_checked_at` and `check_error` are about its
+ * last look for a newer version, and `commit_oid` is where a copy's files came from. A commit
+ * never stands for an approval.
  */
 function migrateUiPlugins(d: DatabaseSync): void {
   d.exec(`
@@ -8262,6 +8268,9 @@ function migrateUiPlugins(d: DatabaseSync): void {
       PRIMARY KEY (plugin_id, key)
     );
   `);
+  addColumn(d, "ui_plugins", "last_checked_at", "INTEGER");
+  addColumn(d, "ui_plugins", "check_error", "TEXT");
+  addColumn(d, "ui_plugin_versions", "commit_oid", "TEXT");
 }
 
 /**

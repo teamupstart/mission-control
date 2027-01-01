@@ -242,6 +242,9 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/api/plugins", "settings.plugin_add", "settings"],
   ["POST", "/mcp/plugins", "settings.plugin_add", "settings"],
   ["POST", "/api/plugins/:id/approve", "settings.plugin_approve", "settings"],
+  ["POST", "/api/plugins/:id/load", "settings.plugin_load", "settings"],
+  ["POST", "/api/plugins/:id/check", "settings.plugin_check", "settings"],
+  ["POST", "/api/plugins/:id/back", "settings.plugin_back", "settings"],
   ["PUT", "/api/plugins/:id/enabled", "settings.plugin_enabled", "settings"],
   ["DELETE", "/api/plugins/:id", "settings.plugin_remove", "settings"],
 ] as const;

@@ -33,6 +33,7 @@ import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
 import { wireShapingSignInEvents } from "./shaping/sign-in/events.ts";
 import { wireUiPluginEvents } from "./ui-plugins/events.ts";
+import { serveDesktopLink, servesDesktopLink } from "./desktop-link/link.ts";
 import { voiceStateStore, wireVoiceStateEvents } from "./voice/state.ts";
 import { getVoiceConfig } from "./voice/config.ts";
 import { InboxAnnouncer } from "./voice/announcements.ts";
@@ -1522,6 +1523,7 @@ if (hasDist) {
 }
 
 let stopDesktopVoice = () => {};
+let stopDesktopLink = () => {};
 function watchDesktopVoice() {
   const endpointFile = desktopVoiceEndpointPath();
   let active: AbortController | undefined;
@@ -1595,6 +1597,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     void worktreeSweep.revalidateAttention().catch(error => console.error("[worktrees] startup inspection failed", error));
   }
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
+  if (servesDesktopLink()) stopDesktopLink = serveDesktopLink();
   // Restoration remains serial, but is no longer on the listener's critical path. Terminal
   // discovery and every first-observation reconciliation still wait for every prepared SDK
   // row to adopt or follow register-and-evict. A failed port bind never reaches this callback,
@@ -1848,6 +1851,7 @@ async function shutdown(reason?: "duration"): Promise<void> {
   stopUiPlugins();
   registry.voiceRouter?.reset();
   stopDesktopVoice();
+  stopDesktopLink();
   stopVoiceState();
   stopUiSkin();
   stopVoiceIndicators();

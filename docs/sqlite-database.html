@@ -792,8 +792,8 @@ LIMIT 20;
             <details class="family">
               <summary><strong>Plugins</strong><span>3 tables</span></summary>
               <div class="table-list">
-                <div class="table-row"><code>ui_plugins</code><p>One row per plugin the operator or an agent added in Settings &gt; Plugins: the folder it came from and whether it is turned on. A folder can be added once.</p></div>
-                <div class="table-row"><code>ui_plugin_versions</code><p>At most one waiting, one approved and one previous copy of each plugin, keyed by plugin and status, with its fingerprint, its <code>plugin.json</code> and the size and hash of every file. Only an operator&#39;s click in the desktop app makes a waiting copy the approved one. Removing the plugin deletes its rows.</p></div>
+                <div class="table-row"><code>ui_plugins</code><p>One row per plugin the operator or an agent added in Settings &gt; Plugins: the folder or Git repository it came from, whether it is turned on, and when it was last checked for a newer version. A folder, or a folder in a repository, can be added once.</p></div>
+                <div class="table-row"><code>ui_plugin_versions</code><p>At most one waiting, one approved and one previous copy of each plugin, keyed by plugin and status, with its fingerprint, its <code>plugin.json</code>, the size and hash of every file, and the Git commit it was read from. Only an operator&#39;s click in the desktop app makes a waiting copy the approved one. Removing the plugin deletes its rows.</p></div>
                 <div class="table-row"><code>ui_plugin_storage</code><p>What each plugin&#39;s page keeps for itself: text by plugin and key, up to 1 MB a plugin. Removing the plugin deletes its rows.</p></div>
               </div>
             </details>

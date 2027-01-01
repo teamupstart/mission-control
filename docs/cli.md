@@ -604,13 +604,13 @@ List resident profiles, built-in and custom, with what each is doing now. Column
 
 ```text
 mctl plugin check <folder> [--json]
-mctl plugin add <folder> [--json]
+mctl plugin add <folder | link> [--json]
 ```
 
 - **`check`** reads a [plugin](plugins.md) folder with the daemon's own checks and prints its name, what it adds and any notes, or every reason it cannot be added. It runs nothing, changes nothing and needs no running Mission Control or preview flag. With `--json` it prints `{ ok, problems, notes, manifest, fingerprint, files, bytes }`, where `files` is a count. A folder that cannot be read gives only `ok`, `problems` and `notes`.
-- **`add`** asks the daemon to copy the folder (`POST /mcp/plugins`). The plugin then waits in **Settings > Plugins**. With `--json` it prints `{ ok, waiting, plugin }`, where `waiting` is false when those exact files are already approved, or `{ ok: false, problems }`.
+- **`add`** asks the daemon to copy a folder, or to download an `https` [Git link](plugins.md#git-links), through `POST /mcp/plugins`. Put a link in quotes, because its ending can hold `#`. The plugin then waits in **Settings > Plugins**. With `--json` it prints `{ ok, waiting, plugin }`, where `waiting` is false when those exact files are already approved, or `{ ok: false, problems }`.
 
-`add` needs the opt-in `plugins` preview, and not `headless-mode`. No command approves a plugin, turns one on or removes one: that takes the dashboard, and approving takes a click in the desktop app. A plugin that cannot be added exits 1. An unknown action or a missing folder exits 2.
+`add` needs the opt-in `plugins` preview, and not `headless-mode`. No command approves a plugin, turns one on or removes one: that takes the dashboard, and approving takes a click in the desktop app. A plugin that cannot be added exits 1. An unknown action, a missing folder, or a link given to `check` exits 2.
 
 ## mctl completion
 

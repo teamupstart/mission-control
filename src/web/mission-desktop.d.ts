@@ -8,6 +8,8 @@ import type { VoiceCardNotice, VoiceCardNoticeResult } from "@shared/voice-routi
 import type { VoiceFocusTargetReport } from "@shared/voice-focus-runtime.ts";
 import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
+import type { UiPluginTicket } from "@shared/ui-plugins.ts";
+
 export {};
 
 declare global {
@@ -43,6 +45,11 @@ declare global {
     authorizeWorkflowDecision?(capability: string, input: WorkflowDecisionAuthorization): boolean;
     /** Arm the approval of one exact copy of one plugin, only inside a trusted Approve click. */
     authorizePluginApproval?(capability: string, input: UiPluginApproval): boolean;
+    /**
+     * Exchange the click just armed for a ticket the background service accepts. Optional for an
+     * older preload beside a newer dashboard, which then says approving needs the app's own daemon.
+     */
+    pluginApprovalTicket?(capability: string, input: UiPluginApproval): Promise<UiPluginTicket | null>;
     /** Arm one exact report only for the module that claimed the private capability. */
     authorizeProductIssue?(
       capability: string,

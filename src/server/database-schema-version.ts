@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
  * Its own module so the update's database step (`prepare-database.ts`), which must know whether a
  * migration is pending and nothing else, does not bundle everything `db.ts` reaches.
  */
-export const CURRENT_DATABASE_SCHEMA_VERSION = 199;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 200;
 
 export function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

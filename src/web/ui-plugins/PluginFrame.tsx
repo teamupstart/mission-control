@@ -7,6 +7,7 @@ import { clickedInFrame, keyCanBeReal } from "./click.ts";
 import { PluginDataMapper, type PluginSources } from "./data.ts";
 import { FrameHealth, PLUGIN_TICK_MS } from "./health.ts";
 import { hostCall, type PluginOpeners } from "./host-calls.ts";
+import { PluginFolderNotice } from "./PluginFolderNotice.tsx";
 import { pluginPageUrl, type PluginPage } from "./pages.ts";
 import { pluginFrameGeneration, restartPluginFrames, usePluginFrameGeneration } from "./restart.ts";
 import { pluginSkin } from "./view.ts";
@@ -24,8 +25,8 @@ export interface PluginHost {
 export type PluginFrameState = "loading" | "ready" | "stopped";
 
 /**
- * One plugin screen in its sealed frame. It draws nothing but the frame. Its parent is told how
- * the page is doing and decides what to show over it or instead of it.
+ * One plugin screen in its sealed frame, under a notice when the plugin's own folder has changed.
+ * Its parent is told how the page is doing and decides what to show over it or instead of it.
  */
 export function PluginFrame(props: {
   page: PluginPage;
@@ -36,7 +37,13 @@ export function PluginFrame(props: {
 }): React.JSX.Element {
   const generation = usePluginFrameGeneration();
   // A restart, another screen or an approved update is another frame, never a new address in this one.
-  return <LoadedFrame key={`${generation} ${props.page.pluginId} ${props.page.fingerprint} ${props.page.screen.id}`} {...props} />;
+  const { pluginId, fingerprint, fromFolder, screen } = props.page;
+  return (
+    <div className="plugin-screen">
+      {fromFolder && <PluginFolderNotice pluginId={pluginId} fingerprint={fingerprint} />}
+      <LoadedFrame key={`${generation} ${pluginId} ${fingerprint} ${screen.id}`} {...props} />
+    </div>
+  );
 }
 
 function LoadedFrame({ page, host, covered, onState }: Parameters<typeof PluginFrame>[0]): React.JSX.Element {

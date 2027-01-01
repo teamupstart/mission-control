@@ -27,15 +27,21 @@ export interface PluginFile {
   sha256: string;
 }
 
-export interface PluginFolder {
-  /** The folder's real path, with every link in it resolved. */
-  root: string;
+/** One exact set of files, wherever they were read from. */
+export interface PluginFiles {
   fingerprint: string;
   files: PluginFile[];
   bytes: number;
   /** `plugin.json`, exactly as written. */
   manifestText: string;
   reading: ManifestReading;
+  /** Read each file once more, for the copy. Refuses when they are no longer the same files. */
+  again: () => Promise<(file: PluginFile) => Promise<Buffer>>;
+}
+
+export interface PluginFolder extends PluginFiles {
+  /** The folder's real path, with every link in it resolved. */
+  root: string;
 }
 
 /** A plugin that cannot be read or copied. Each problem is a sentence for the operator. */
@@ -49,6 +55,40 @@ const refuse: (problem: string) => never = (problem) => { throw new PluginFilesE
 const megabytes = (bytes: number): string => `${bytes / (1024 * 1024)} MB`;
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code;
 
+const isLeftOut = (path: string, name: string): boolean => name === ".DS_Store" || path === ".git";
+const refuseLink = (path: string): never => refuse(`"${path}" is a link. Plugins can only contain ordinary files.`);
+const refuseSubmodule = (path: string): never => refuse(`"${path}" is another Git repository. Plugins cannot include submodules.`);
+
+/** What the names and sizes of a plugin's files must be, whether they come from a folder or from Git. */
+class FileRules {
+  private readonly names = new Map<string, string>();
+  private files = 0;
+  private bytes = 0;
+
+  constructor(private readonly limits: PluginFileLimits) {}
+
+  /** One folder or file, by its path from the plugin's folder. */
+  name(path: string): void {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    if (name === ".git") refuseSubmodule(path.slice(0, -"/.git".length));
+    // A name that means different things to different file systems could stand for another file.
+    if (name === "" || name === "." || name === ".." || /[\p{Cc}\\\uFFFD]/u.test(name)) {
+      refuse(`"${path.replace(/\p{Cc}/gu, "?")}" has characters a plugin's file name cannot use.`);
+    }
+    const folded = path.normalize("NFC").toLowerCase();
+    const twin = this.names.get(folded);
+    if (twin !== undefined) refuse(`"${twin}" and "${path}" differ only in capital letters.`);
+    this.names.set(folded, path);
+  }
+
+  file(path: string, size: number): void {
+    if (++this.files > this.limits.files) refuse(`This folder has more than ${this.limits.files.toLocaleString("en-US")} files.`);
+    if (size > this.limits.fileBytes) refuse(`"${path}" is larger than ${megabytes(this.limits.fileBytes)}.`);
+    this.bytes += size;
+    if (this.bytes > this.limits.totalBytes) refuse(`This folder is larger than ${megabytes(this.limits.totalBytes)}.`);
+  }
+}
+
 interface FoundFile {
   path: string;
   stat: BigIntStats;
@@ -61,34 +101,24 @@ interface FoundFile {
  */
 async function walk(root: string, limits: PluginFileLimits): Promise<FoundFile[]> {
   const found: FoundFile[] = [];
-  const names = new Map<string, string>();
+  const rules = new FileRules(limits);
   let folders = 0;
-  let bytes = 0;
   const visit = async (folder: string, depth: number): Promise<void> => {
     if (depth > MAX_DEPTH || ++folders > limits.files) refuse("This folder has too many folders inside it.");
     const entries = await readdir(folder === "" ? root : join(root, folder));
     entries.sort();
     for (const name of entries) {
-      if (name === ".DS_Store" || (folder === "" && name === ".git")) continue;
       const path = folder === "" ? name : `${folder}/${name}`;
-      if (name === ".git") refuse(`"${folder}" is another Git repository. Plugins cannot include submodules.`);
-      // A name that means different things to different file systems could stand for another file.
-      if (/[\p{Cc}\\\uFFFD]/u.test(name)) refuse(`"${path.replace(/\p{Cc}/gu, "?")}" has characters a plugin's file name cannot use.`);
-      const folded = path.normalize("NFC").toLowerCase();
-      const twin = names.get(folded);
-      if (twin !== undefined) refuse(`"${twin}" and "${path}" differ only in capital letters.`);
-      names.set(folded, path);
+      if (isLeftOut(path, name)) continue;
+      rules.name(path);
       const stat = await lstat(join(root, path), { bigint: true });
       if (stat.isDirectory()) {
         await visit(path, depth + 1);
         continue;
       }
-      if (stat.isSymbolicLink()) refuse(`"${path}" is a link. Plugins can only contain ordinary files.`);
+      if (stat.isSymbolicLink()) refuseLink(path);
       if (!stat.isFile()) refuse(`"${path}" is not an ordinary file.`);
-      if (found.length >= limits.files) refuse(`This folder has more than ${limits.files.toLocaleString("en-US")} files.`);
-      if (stat.size > BigInt(limits.fileBytes)) refuse(`"${path}" is larger than ${megabytes(limits.fileBytes)}.`);
-      bytes += Number(stat.size);
-      if (bytes > limits.totalBytes) refuse(`This folder is larger than ${megabytes(limits.totalBytes)}.`);
+      rules.file(path, Number(stat.size));
       found.push({ path, stat });
     }
   };
@@ -143,6 +173,20 @@ export function pluginFingerprint(files: readonly PluginFile[]): string {
   return hash.digest("hex");
 }
 
+/** Name and check a set of files already read, in any order. */
+function describeFiles(contents: readonly { path: string; data: Buffer }[], where: string): Omit<PluginFiles, "again"> {
+  const files = contents.map(({ path, data }) => ({ path, size: data.length, sha256: sha256(data) })).sort(byPath);
+  const manifest = contents.find((file) => file.path === PLUGIN_MANIFEST_FILE) ?? refuse(`There is no ${PLUGIN_MANIFEST_FILE} in ${where}.`);
+  const manifestText = manifest.data.toString("utf8");
+  return {
+    fingerprint: pluginFingerprint(files),
+    files,
+    bytes: files.reduce((sum, file) => sum + file.size, 0),
+    manifestText,
+    reading: readManifest(manifestText, files.map((file) => file.path)),
+  };
+}
+
 const isInside = (path: string, folder: string): boolean => {
   const from = relative(folder, path);
   return from === "" || (from !== ".." && !from.startsWith(`..${sep}`) && !isAbsolute(from));
@@ -182,26 +226,94 @@ export async function inspectPluginFolder(
     });
     if (manifestStat.size > PLUGIN_MANIFEST_MAX_BYTES) refuse(`${PLUGIN_MANIFEST_FILE} is larger than ${PLUGIN_MANIFEST_MAX_BYTES / 1024} KB.`);
     const found = await walk(root, limits);
-    const files: PluginFile[] = [];
-    let manifestText = "";
-    for (const file of found) {
-      const data = await readFound(root, file);
-      files.push({ path: file.path, size: data.length, sha256: sha256(data) });
-      if (file.path === PLUGIN_MANIFEST_FILE) manifestText = data.toString("utf8");
-    }
-    if (!files.some((file) => file.path === PLUGIN_MANIFEST_FILE)) refuse(`There is no ${PLUGIN_MANIFEST_FILE} in ${root}.`);
-    files.sort(byPath);
-    return {
-      root,
-      fingerprint: pluginFingerprint(files),
-      files,
-      bytes: files.reduce((sum, file) => sum + file.size, 0),
-      manifestText,
-      reading: readManifest(manifestText, files.map((file) => file.path)),
-    };
+    const contents: { path: string; data: Buffer }[] = [];
+    for (const file of found) contents.push({ path: file.path, data: await readFound(root, file) });
+    return { root, ...describeFiles(contents, root), again: () => readFolderAgain(root, found.length) };
   } catch (error) {
     if (error instanceof PluginFilesError) throw error;
     return refuse(`Mission Control cannot read ${root}${errorCode(error) ? ` (${errorCode(error)})` : ""}.`);
+  }
+}
+
+async function readFolderAgain(root: string, count: number): Promise<(file: PluginFile) => Promise<Buffer>> {
+  const changed = () => refuse("The folder changed while Mission Control was copying it. Add the plugin again.");
+  const found = new Map((await walk(root, PLUGIN_FILE_LIMITS)).map((file) => [file.path, file]));
+  if (found.size !== count) changed();
+  return (file) => readFound(root, found.get(file.path) ?? changed());
+}
+
+/** One file as Git lists it in a commit, and how to read it from Git's own storage. */
+export interface GitPluginEntry {
+  path: string;
+  mode: string;
+  size: number;
+  read: () => Promise<Buffer>;
+}
+
+/** Reading many small files one process at a time would be slow, and all at once would be a storm. */
+const GIT_READERS = 8;
+
+/**
+ * A plugin's files from one commit, held to the same rules as a folder. Every name and size is
+ * checked before any content is read, and nothing is written to disk.
+ */
+export async function inspectGitFiles(
+  entries: readonly GitPluginEntry[],
+  where: string,
+  limits: PluginFileLimits = PLUGIN_FILE_LIMITS,
+): Promise<PluginFiles> {
+  const rules = new FileRules(limits);
+  const folders = new Set<string>();
+  const wanted: GitPluginEntry[] = [];
+  for (const entry of entries) {
+    const parts = entry.path.split("/");
+    if (isLeftOut(parts[0]!, parts.at(-1)!)) continue;
+    if (parts.length > MAX_DEPTH) refuse("This folder has too many folders inside it.");
+    for (let depth = 1; depth < parts.length; depth++) {
+      const folder = parts.slice(0, depth).join("/");
+      if (folders.has(folder)) continue;
+      folders.add(folder);
+      rules.name(folder);
+    }
+    rules.name(entry.path);
+    if (entry.mode === "160000") refuseSubmodule(entry.path);
+    if (entry.mode === "120000") refuseLink(entry.path);
+    if (!entry.mode.startsWith("100")) refuse(`"${entry.path}" is not an ordinary file.`);
+    rules.file(entry.path, entry.size);
+    wanted.push(entry);
+  }
+  const manifest = wanted.find((entry) => entry.path === PLUGIN_MANIFEST_FILE) ?? refuse(`There is no ${PLUGIN_MANIFEST_FILE} in ${where}.`);
+  if (manifest.size > PLUGIN_MANIFEST_MAX_BYTES) refuse(`${PLUGIN_MANIFEST_FILE} is larger than ${PLUGIN_MANIFEST_MAX_BYTES / 1024} KB.`);
+  const contents = new Map<string, Buffer>();
+  const queue = [...wanted];
+  await Promise.all(Array.from({ length: GIT_READERS }, async () => {
+    for (let entry = queue.shift(); entry; entry = queue.shift()) contents.set(entry.path, await entry.read());
+  }));
+  const described = describeFiles([...contents].map(([path, data]) => ({ path, data })), where);
+  return { ...described, again: async () => async (file) => contents.get(file.path)! };
+}
+
+/**
+ * What a plugin's folder holds now, asked again and again while somebody edits it. Names, sizes
+ * and times are compared first, and the files are read only when one of those differs.
+ */
+export class PluginFolderLook {
+  private last: { found: FoundFile[]; folder: PluginFolder } | null = null;
+
+  constructor(private readonly path: string, private readonly avoid?: string) {}
+
+  /** Null when there is no folder there, such as a disk that is not connected. */
+  async read(): Promise<PluginFolder | null> {
+    const root = await realpath(this.path).catch(() => null);
+    if (!root || !(await lstat(root)).isDirectory()) return null;
+    // Listed before the files are read, so an edit made meanwhile shows as a difference next time.
+    const found = await walk(root, PLUGIN_FILE_LIMITS);
+    const last = this.last;
+    if (last && found.length === last.found.length
+      && found.every((file, index) => file.path === last.found[index]!.path && sameFile(file.stat, last.found[index]!.stat))) return last.folder;
+    const folder = await inspectPluginFolder(root, { avoid: this.avoid });
+    this.last = { found, folder };
+    return folder;
   }
 }
 
@@ -210,23 +322,22 @@ const UNFINISHED = ".incoming-";
 const REPLACED = ".replaced-";
 
 /**
- * Keep an exact copy of `folder` as `<store>/<fingerprint>/` and return that path. The copy is
+ * Keep an exact copy of a plugin's files as `<store>/<fingerprint>/` and return that path. The copy is
  * built beside its final place, read back and compared with the fingerprint, and only then given
  * its name, so a folder with that name is always complete. A copy already there is kept when it is
  * still exact and replaced when it is not.
  */
-export async function keepPluginCopy(folder: PluginFolder, store: string): Promise<string> {
+export async function keepPluginCopy(plugin: PluginFiles, store: string): Promise<string> {
   await mkdir(store, { recursive: true, mode: 0o700 });
-  const target = join(store, folder.fingerprint);
+  const target = join(store, plugin.fingerprint);
   const incoming = await uniqueFolder(store, UNFINISHED);
-  const changed = () => refuse("The folder changed while Mission Control was copying it. Add the plugin again.");
   try {
-    const found = new Map((await walk(folder.root, PLUGIN_FILE_LIMITS)).map((file) => [file.path, file]));
-    if (found.size !== folder.files.length) changed();
-    for (const file of folder.files) {
-      const source = found.get(file.path) ?? changed();
-      const data = await readFound(folder.root, source);
-      if (data.length !== file.size || sha256(data) !== file.sha256) changed();
+    const read = await plugin.again();
+    for (const file of plugin.files) {
+      const data = await read(file);
+      if (data.length !== file.size || sha256(data) !== file.sha256) {
+        refuse("The folder changed while Mission Control was copying it. Add the plugin again.");
+      }
       const copy = join(incoming, file.path);
       await mkdir(dirname(copy), { recursive: true, mode: 0o700 });
       const handle = await open(copy, "wx", 0o400);
@@ -237,10 +348,10 @@ export async function keepPluginCopy(folder: PluginFolder, store: string): Promi
         await handle.close();
       }
     }
-    if (!await new PluginCopyCheck(incoming, folder.files).exact()) {
+    if (!await new PluginCopyCheck(incoming, plugin.files).exact()) {
       refuse("Mission Control could not make an exact copy of this folder. Check the free disk space and add the plugin again.");
     }
-    if (await new PluginCopyCheck(target, folder.files).exact()) return target;
+    if (await new PluginCopyCheck(target, plugin.files).exact()) return target;
     const old = await uniqueFolder(store, REPLACED);
     try {
       await rename(target, join(old, "copy")).catch((error: unknown) => {

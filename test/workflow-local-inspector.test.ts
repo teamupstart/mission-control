@@ -580,10 +580,13 @@ test("reviewer evidence separates skipped checks and inherited submissions, scru
   assert.doesNotMatch(packet, /unsafe|PRIVATE KEY|partial-fixture/);
 });
 
-test("automatic Local Inspector distinguishes internal quota, query_budget, unsplittable, and token_exhausted reasons", async () => {
+test("automatic Local Inspector never refreshes snapshots for quota, capacity, deadline, authentication or provider failures", async () => {
   const input = preflight();
   const base = "1".repeat(40), head = "2".repeat(40), tree = "3".repeat(40);
   const cases = [
+    ["deadline", /deadline elapsed/],
+    ["authentication", /Refresh the configured provider login/],
+    ["provider_unavailable", /provider unavailable/],
     ["quota", /internal planning or storage quota/],
     ["query_budget", /exceeded its repository query budget/],
     ["unsplittable", /smallest review input still exceeds the provider limit/],
@@ -607,7 +610,30 @@ test("automatic Local Inspector distinguishes internal quota, query_budget, unsp
     });
     assert.equal(result.kind, "action_required");
     assert.match(result.reason, pattern);
+    assert.ok(!result.retryInspectorSnapshot);
     assert.match(result.reason, /Gap deadbeef1234\./);
+  }
+});
+
+test("a named snapshot refusal requests recapture only for automatic incompatible or object gaps", async () => {
+  const input = preflight();
+  const snapshot = { check: "synthetic_read" as const, gapId: "deadbeef1234", synthetic: true, headMoved: false };
+  for (const [reason, automatic, retry] of [
+    ["incompatible", true, true], ["object", true, true], ["incompatible", false, false],
+    ["deadline", true, false], ["quota", true, false], ["authentication", true, false],
+    ["capacity", true, false], ["provider_unavailable", true, false],
+  ] as const) {
+    const result = await runCheck({
+      ...input, reserveRun: () => ({ granted: true, spent: 0, release() {} }),
+      localInspector: {
+        ...input.localInspector!, automatic, captured: true, hasArtifact: () => true,
+        serial: async () => ({ kind: "incomplete", reason, gapIds: ["deadbeef12345678"], snapshot }),
+      },
+    });
+    assert.equal(result.kind, "action_required");
+    assert.deepEqual(result.inspectorSnapshot, snapshot, reason);
+    assert.equal(result.retryInspectorSnapshot, retry, reason);
+    assert.ok(result.reason.includes("(" + reason + "). Check synthetic_read failed."));
   }
 });
 

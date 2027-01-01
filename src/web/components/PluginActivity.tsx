@@ -3,6 +3,7 @@ import type { PluginOperationName } from "@shared/plugin-api/v1/operations.ts";
 import type { UiPluginActivity } from "@shared/ui-plugins.ts";
 import { api } from "../lib/api.ts";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /** Each change as Settings names it. */
 const ACTIONS: Record<PluginOperationName, string> = {
@@ -69,7 +70,9 @@ export function PluginActivity({ pluginId }: { pluginId: string }): React.JSX.El
   }, [open, pluginId]);
   return (
     <details className="plugin-activity" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Recent activity</summary>
+      <Tooltip label="Show or hide what this plugin changed, or was refused">
+        <summary>Recent activity</summary>
+      </Tooltip>
       {error && <p className="settings-error" role="alert">{error}</p>}
       {activity ? <PluginActivityTable activity={activity} /> : !error && <p className="settings-hint" role="status">Reading…</p>}
     </details>

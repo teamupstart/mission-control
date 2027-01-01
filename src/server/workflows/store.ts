@@ -11069,6 +11069,26 @@ export class WorkflowStore {
     ).get(runId) as { round: number }).round));
   }
 
+  /** A notification can fail only after the stop commits. Annotate that exact
+   * stop without changing its verdict, finish time or a newer run state. */
+  explainInspectorNoteFailure(runId: string, attemptId: string, reason: string): void {
+    this.transact(db => {
+      const run = this.getRunMetadata(runId);
+      if (!run) return;
+      const { detail, gate } = decodeWorkflowRunLifecycle(runLifecycleRecord(run));
+      if (detail.kind !== "command_action_required" || detail.block.failedAttemptId !== attemptId) return;
+      const error = detail.block.error + " Recovery note could not be queued at this stop because " + reason + ".";
+      const now = Date.now();
+      this.mutate(() => {
+        db.prepare("UPDATE workflow_node_attempts SET error=?, updated_at=? WHERE id=? AND state='error'")
+          .run(error, now, attemptId);
+      }, () => ({ kind: "attempt", id: attemptId, now }));
+      this.setRunState(runId, "blocked", "command_action_required", withInspectorGate({
+        nodeId: detail.block.nodeId, attempts: detail.block.attempts, failedAttemptId: attemptId, error,
+      }, gate), now);
+    });
+  }
+
   /** Whether this stop's note has already been queued. */
   recoveryNoteRecorded(runId: string, phase: string, round: number): boolean {
     return this.transact(db => db.prepare(

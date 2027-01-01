@@ -3,6 +3,7 @@ import type {
   ResidentLaunchAuthorization, ResidentLaunchAuthorizationMessage, ResidentLaunchAuthorizationReply,
   SessionControlAuthorization, SessionControlAuthorizationMessage, SessionControlAuthorizationReply,
   SessionSettingsAuthorization, SessionSettingsAuthorizationMessage, SessionSettingsAuthorizationReply,
+  UiPluginApproval, UiPluginApprovalMessage, UiPluginApprovalReply,
   WorkflowDecisionAuthorization, WorkflowDecisionAuthorizationMessage, WorkflowDecisionAuthorizationReply,
 } from "@shared/session-control-authorization.ts";
 
@@ -10,14 +11,15 @@ export type AuthorizeSessionControl = (input: SessionControlAuthorization) => Pr
 export type AuthorizeResidentLaunch = (input: ResidentLaunchAuthorization) => Promise<boolean>;
 export type AuthorizeSessionSettings = (input: SessionSettingsAuthorization) => Promise<boolean>;
 export type AuthorizeWorkflowDecision = (input: WorkflowDecisionAuthorization) => Promise<boolean>;
+export type AuthorizeUiPluginApproval = (input: UiPluginApproval) => Promise<boolean>;
 
 type ParentPort = NodeJS.Process["parentPort"];
 
 /** Ask the shell once, correlated by id; anything but its exact `granted: true` is a refusal. */
 function askShell(
   port: ParentPort,
-  message: SessionControlAuthorizationMessage | ResidentLaunchAuthorizationMessage | SessionSettingsAuthorizationMessage | WorkflowDecisionAuthorizationMessage,
-  replyType: (SessionControlAuthorizationReply | ResidentLaunchAuthorizationReply | SessionSettingsAuthorizationReply | WorkflowDecisionAuthorizationReply)["type"],
+  message: SessionControlAuthorizationMessage | ResidentLaunchAuthorizationMessage | SessionSettingsAuthorizationMessage | WorkflowDecisionAuthorizationMessage | UiPluginApprovalMessage,
+  replyType: (SessionControlAuthorizationReply | ResidentLaunchAuthorizationReply | SessionSettingsAuthorizationReply | WorkflowDecisionAuthorizationReply | UiPluginApprovalReply)["type"],
 ): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const finish = (granted: boolean): void => {
@@ -26,7 +28,7 @@ function askShell(
       resolve(granted);
     };
     const onMessage = (event: { data?: unknown }): void => {
-      const reply = event.data as SessionControlAuthorizationReply | ResidentLaunchAuthorizationReply | SessionSettingsAuthorizationReply | WorkflowDecisionAuthorizationReply | undefined;
+      const reply = event.data as SessionControlAuthorizationReply | ResidentLaunchAuthorizationReply | SessionSettingsAuthorizationReply | WorkflowDecisionAuthorizationReply | UiPluginApprovalReply | undefined;
       if (reply?.type === replyType && reply.id === message.id) finish(reply.granted === true);
     };
     const timer = setTimeout(() => finish(false), 15_000);
@@ -68,6 +70,18 @@ export function workflowDecisionAuthorization(
     port,
     { type: "mission:workflow-decision-authorization", id: randomUUID(), ...input },
     "mission:workflow-decision-authorization-reply",
+  );
+}
+
+/** Consume the operator's Approve click for one exact copy of one plugin. */
+export function uiPluginApproval(
+  port: ParentPort | undefined = process.parentPort,
+): AuthorizeUiPluginApproval {
+  if (!port) return async () => false;
+  return (input) => askShell(
+    port,
+    { type: "mission:plugin-approval", id: randomUUID(), ...input },
+    "mission:plugin-approval-reply",
   );
 }
 

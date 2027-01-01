@@ -193,7 +193,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       output: "", truncatedBytes: 0, artifacts: [], timeoutMs: null, note,
       localInspector: { ...provenance, status: "skipped", findingCount: 0 } },
   });
-  const block = (reason: string, findingCount = 0, condition: "permission" | "allowance" | "snapshot" = "snapshot"): CheckResult => ({
+  const block = (reason: string, findingCount = 0, condition: "permission" | "allowance" | "snapshot" = "snapshot"): Extract<CheckResult, { kind: "action_required" }> => ({
     kind: "action_required", reason, ...(local?.automatic && { inspectorCondition: condition }),
     localInspector: { ...provenance, status: "blocked", findingCount },
   });
@@ -253,6 +253,13 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       if (result.kind === "inspector_wait_persisted") {
         keepReservation = true;
         return result;
+      }
+      if (result.kind === "incomplete" && result.snapshot) {
+        const { check, gapId } = result.snapshot;
+        const reason = "Local Inspector could not verify the review (" + result.reason + "). Check " + check
+          + " failed. Merge remains on hold. Submit a fresh snapshot. Gap " + gapId + ".";
+        return { ...block(reason), inspectorSnapshot: result.snapshot,
+          retryInspectorSnapshot: local.automatic && (result.reason === "incompatible" || result.reason === "object") };
       }
       if (result.kind === "incomplete" && result.reason === "resolution") {
         return block("Local Inspector must verify the earlier finding with an audited worktree line or proof that the file is absent. " +

@@ -294,7 +294,7 @@ function renderFlags(): string {
 
 function renderSettings(): string {
   const parts = [
-    "Each category is a page at `#/settings/<id>`. Search the individual settings with `mission_settings` (`find`) rather than guessing a key.",
+    "Each category is a page at `#/settings/<id>`, with its id in brackets below. Search the individual settings with `mission_settings` (`find`) rather than guessing a key.",
   ];
   for (const group of SETTINGS_GROUPS) {
     const rows = SETTINGS_CATEGORIES
@@ -303,7 +303,7 @@ function renderSettings(): string {
       .map((category) => {
         const flag = settingsCategoryFlag(category.id);
         const gate = flag ? ` Shown only with the \`${flag}\` flag on.` : "";
-        return `- **${category.label}** (\`#/settings/${category.id}\`): ${cell(category.blurb)}.${gate}`;
+        return `- **${category.label}** (\`${category.id}\`): ${cell(category.blurb)}.${gate}`;
       });
     parts.push(`**${group.label}**\n\n${rows.join("\n")}`);
   }

@@ -14,7 +14,7 @@
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { ACHIEVEMENTS_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PLUGINS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 
 /**
  * The groups, in rail order, and the order the whole registry is read in.
@@ -217,6 +217,17 @@ export const SETTINGS_CATEGORIES = [
     group: "sessions",
     scope: "home",
     keywords: ["skill", "slash command", "symlink", "catalog"],
+  },
+  {
+    id: "plugins",
+    label: "Plugins",
+    icon: "⧉",
+    blurb: "Plugins you added, and which exact copies you approved",
+    group: "sessions",
+    scope: "machine",
+    keywords: ["plugin", "plugins", "extension", "add-on", "approve", "approval", "board", "page", "folder"],
+    // Drawn only while this preview flag is on - see `settingsCategoryAvailable`.
+    flag: PLUGINS_FLAG_ID,
   },
   {
     id: "standing-instructions",

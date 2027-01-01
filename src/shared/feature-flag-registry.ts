@@ -22,6 +22,8 @@ export const ONE_PRESS_SHORTCUTS_FLAG_ID = "one-press-shortcuts" as const;
 /** Preview for the Scouts reader's prompt divider and full reader view. */
 export const SCOUT_READER_LAYOUT_FLAG_ID = "scout-reader-layout" as const;
 export const WORKFLOWS_V2_FLAG_ID = "workflows-v2" as const;
+/** Gates the plugin system: Settings > Plugins, its routes and its live list. */
+export const PLUGINS_FLAG_ID = "plugins" as const;
 
 /** Preview for the top bar's figure of workflow runs with something running. */
 export const TOP_BAR_WORKFLOWS_FLAG_ID = "top-bar-workflows" as const;
@@ -991,6 +993,15 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Operator only: it changes who reviews a session's work.",
     keywords: ["workflow", "workflows", "v2", "engine", "judges", "review", "submit work", "preview"],
+  },
+  {
+    id: PLUGINS_FLAG_ID,
+    label: "Plugins",
+    description: "Add plugin folders in Settings > Plugins and approve each exact copy.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Operator only: an approved plugin acts with your authority.",
+    keywords: ["plugin", "plugins", "extension", "add-on", "approve", "preview"],
   },
   {
     id: TOP_BAR_WORKFLOWS_FLAG_ID,

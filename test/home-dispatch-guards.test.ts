@@ -342,7 +342,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // /api/workflows/config report `builtinDefaults`, the workflows new tasks follow, V1's by default.
   // Sharing V2 workflows adds GET /api/workflows/:id/share, which answers 503 without its managers, and
   // POST /api/workflows/import and /import/preview, which validate their bodies.
-  assert.equal(others.length, 681);
+  // Plugins Phase 1 adds GET and POST /api/plugins, POST /api/plugins/:id/approve, PUT /api/plugins/:id/enabled,
+  // DELETE /api/plugins/:id and POST /mcp/plugins, which answer 404 with `plugins` off.
+  assert.equal(others.length, 687);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -422,7 +424,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // adds `brief` to GET /api/reports/guidance in the default build.
   // The headless shortcuts add GET and PUT /api/headless/keybindings, which answer 404 with headless mode off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "24b5574d1df34181e283d8033ccdcad58cf2d7c2b1db86a5cde0c9a820779137");
+    "5bc619fcae91584b1398c966490634f933872dcd8b8d54431d1ebcd3b2808ace");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -639,6 +639,34 @@ does not widen either limit: a phone reaches cards only through its own token-gu
 `by: "foreman"` without the token, and `/api/reviews/:id/snooze` and `/wake` use the looser
 `reviewOperatorActor` test. They are not covered here.
 
+## Plugin approval
+
+Approving a [plugin](plugins.md) means trusting whoever wrote it with your authority in Mission Control. The
+approval window says so. This version runs no plugin code.
+
+**What an approval names.** One plugin and one fingerprint, a SHA-256 over every path and its contents. Changing
+one byte gives another fingerprint, which needs another approval. Mission Control runs from its own copy, reads
+all of it before approving and at each daemon start, and refuses a copy that differs.
+
+**Who can approve.** Only a real click in the desktop app's own window, over the same private channel as
+[session control](#delegated-session-control). The click is bound to the request, plugin and fingerprint, lasts 15 seconds
+and works once. A click inside a frame, a scripted click, a key passed on from another page and a browser tab
+arm nothing. If another copy replaces the waiting one while the window is open, the approval is refused.
+
+**Who can do the rest.** Adding, turning on or off and removing need a request from the dashboard
+(`isOperatorDashboardRequest`). A machine token, a session credential, a script with no browser headers and a page
+from another origin are refused. `POST /mcp/plugins` takes the machine token and can only add a waiting copy.
+
+**The background service** has no channel to the desktop app, so approving there is refused.
+
+**Copying is strict.** Links, special files, submodules and paths outside the folder are refused, and each file is
+opened without following a link and compared before and after it is read. Nothing in the folder is run.
+
+**What this does not stop.** The dashboard check is a context check, not authentication, as described under
+[Inbox card answers](#inbox-card-answers): a process on this machine that forges a same-origin browser request can
+add, turn on, turn off or remove a plugin. It cannot approve one. A process running as you can also edit the
+database and the copies directly, which no check inside Mission Control can prevent.
+
 ## Resident instruction changes
 
 A resident reads untrusted text as part of its work, so it cannot change its own standing role

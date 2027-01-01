@@ -175,6 +175,8 @@ follow the dashboard's feature and build gates.
 | `session-settings-access` | 1 | Protected | Installation consent `sessionSettings.access`, off until enabled in the desktop app's Settings > Trust. |
 | `trust-grants` | 3 | Protected | Foreman, Workflow, Inspector and Shipping `repoAllowlist` grants and effective Check execution. UI `trustStaged` is local matrix staging. |
 | `trusted-folders` | 3 | Protected | `trust.folders` (Trusted folders, offered while the `trusted-folders` flag is on) names the folder entries in the Foreman, Workflow and Inspector lists, and trusting a folder outside the index adds it to Repository Index `directories`. It is refused for reads and writes because a folder grant covers every repository that lands in it, including ones an agent clones. |
+| `plugins-add` | 3 | Protected | Adds a plugin folder as a waiting copy (`ui_plugins`), offered while the `plugins` flag is on. An agent uses `mctl plugin add`, which can only add. |
+| `plugins-list` | 3 | Protected | Approves, turns on or off and removes plugins (`ui_plugins`, `ui_plugin_versions`), offered while the `plugins` flag is on. An approved plugin acts with the operator's authority, so approving needs a click in the desktop app. |
 
 ## Controls without individual search entries
 

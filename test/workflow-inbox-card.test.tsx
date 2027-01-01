@@ -35,13 +35,15 @@ for (const [need, status, phase, labels] of [
     const render = (publishable: boolean) => renderToStaticMarkup(
       <WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
         moves={item.moves(resolved, { publishable, canMessage: true })}
-        onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}}
+        onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}}
         rules={{ onRemindLater: async () => null, onShowNow: async () => null }} />,
     );
     const html = render(true);
     for (const label of [...labels, session.name, "api", "Stopped", "Remind me later", "Dismiss", "Open run"]) {
       assert.ok(html.includes(label), label);
     }
+    // In the header, before anything that changes the run.
+    assert.match(html, /^<section[^>]*><header class="inbox-head">.*?>Open session<.*?<\/header>/s);
     assert.doesNotMatch(html, /role="dialog"/);
     if (need !== "failed") {
       assert.match(html, /Cancel and open PR/);
@@ -69,7 +71,7 @@ test("Stage ledger shows the failed judge and removes the legacy skip from dashb
   assert.ok(item?.kind === "workflow_run");
   const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
   const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
-    moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+    moves={moves} ledger={ledger} onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
   assert.match(html, /Stage progress.*Test Evidence Auditor.*Changes requested.*Failure evidence/s);
   assert.doesNotMatch(html, />More</);
   assert.doesNotMatch(html, /Skip judge|data-dialog-default/);
@@ -88,7 +90,7 @@ test("Stage evidence keeps a separate delivery stop cause when detail is ready o
   assert.ok(ledger);
   const render = (evidence: typeof ledger | "unavailable") => renderToStaticMarkup(
     <WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
-      moves={[]} ledger={evidence} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />,
+      moves={[]} ledger={evidence} onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}} />,
   );
   assert.match(render(ledger), /Delivery awaits confirmation.*Changes requested/s);
   assert.match(render("unavailable"), /Delivery awaits confirmation.*Stage evidence · Unavailable/s);
@@ -122,7 +124,7 @@ test("The selected ledger labels each artifact state and references only availab
     });
     assert.ok(ledger);
     const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
-      moves={[]} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+      moves={[]} ledger={ledger} onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
     assert.match(html, /<summary[^>]*>Failure evidence<\/summary>/);
     assert.deepEqual(html.match(/<p>stdout · [^<]+<\/p>/g), [`<p>stdout · ${label}</p>`], state);
     assert.equal(html.includes(" in run history"), state === "available", state);
@@ -144,7 +146,7 @@ test("The selected ledger default starts the next round and carries the shown st
   assert.ok(item?.kind === "workflow_run");
   const ledger = workflowStageLedger(detail, { redact: String, readArtifact: () => ({ state: "unavailable" }) })!;
   const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: "Review session", colorId: null }}
-    moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+    moves={moves} ledger={ledger} onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
   assert.match(html, /Why this run stopped.*aria-keyshortcuts="Meta\+Enter Control\+Enter"[^>]*>Start next round.*Open run.*Dismiss.*Stage progress/s);
   assert.equal(html.match(/btn-primary/g)?.length, 1);
 });
@@ -234,7 +236,7 @@ for (const { reason, scenario, change } of unavailabilityCases) {
     const dashboard = projectInboxStageLedger(reader, detail, "operator")!;
     const headless = projectInboxStageLedger(reader, detail, "session")!;
     const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
-      ledger={dashboard} moves={workflowAttentionMoves(detail, facts)} onOpenRun={() => {}} onLeave={() => {}} onDismiss={() => {}} />);
+      ledger={dashboard} moves={workflowAttentionMoves(detail, facts)} onOpenRun={() => {}} onOpenSession={() => {}} onLeave={() => {}} onDismiss={() => {}} />);
     const message = `Skip unavailable · ${reason}`;
     assert.ok(html.includes(message));
     assert.doesNotMatch(html, /<button[^>]*>Skip .* and rerun<\/button>/);
@@ -252,7 +254,7 @@ test("the repair budget counts repairs, not rounds, and marks a spent budget", (
     const [item] = foldAttention({ sessions: [session], ensembles: [], reviews: [], workflowRuns: [detail.summary] }).items;
     assert.ok(item?.kind === "workflow_run");
     return renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
-      moves={[]} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+      moves={[]} onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
   };
   for (const [round, max, words, marks, spent] of [
     [1, 5, "0 of 5 repairs used", 0, false],
@@ -304,7 +306,7 @@ test("only a single plain recovery move is the solid button, and it takes no sho
     ["a next round beside one plain move", [retry, next], ["Start next round"]],
   ] satisfies [string, WorkflowAttentionMove[], string[]][]) {
     const html = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
-      moves={moves} ledger={ledger} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+      moves={moves} ledger={ledger} onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
     const primary = [...html.matchAll(/<(?:button|a)[^>]*class="[^"]*btn-primary[^"]*"[^>]*>([^<]*)</g)].map(match => match[1]!.trim());
     assert.deepEqual(primary, solid, name);
     // Cmd+Enter belongs to the next round, never to a move that only looks like the way forward.
@@ -312,7 +314,7 @@ test("only a single plain recovery move is the solid button, and it takes no sho
   }
   // Cancel and publish sits among the moves, with or without the ledger, and never becomes the solid one.
   const plain = renderToStaticMarkup(<WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }}
-    moves={[publish]} onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
+    moves={[publish]} onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}} />);
   assert.match(plain, /class="btn"[^>]*>Move cancel-and-publish</);
   assert.doesNotMatch(plain, /btn-primary/);
 });
@@ -334,9 +336,11 @@ test("every action sits in the stop panel, in one order, with the default first"
   const message = (kind: "continue" | "push", label: string) => move(kind, label, { explanation: `Asks for ${kind}.` });
   const render = (moves: WorkflowAttentionMove[], evidence: typeof ledger | "loading" | undefined) => renderToStaticMarkup(
     <WorkflowRunContent item={item} subject={{ name: session.name, colorId: null }} moves={moves} ledger={evidence}
-      onOpenRun={() => {}} onDismiss={() => {}} onLeave={() => {}}
+      onOpenRun={() => {}} onOpenSession={() => {}} onDismiss={() => {}} onLeave={() => {}}
       rules={{ onRemindLater: async () => null, onShowNow: async () => null }} />);
-  const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([^<]*)/g)].map(match => match[1]!.trim());
+  // The header's Open session is not one of the run's actions.
+  const buttons = (html: string) => [...html.replace(/<header class="inbox-head">.*?<\/header>/s, "").matchAll(/<button[^>]*>([^<]*)/g)]
+    .map(match => match[1]!.trim());
   const aside = ["Open run", "Remind me later ▾", "Dismiss"];
 
   // The daemon's order does not matter: the default leads and ending the review comes last.

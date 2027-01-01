@@ -51,12 +51,28 @@ async function driveDashboard(window) {
   const click = async (x, y) => {
     for (const type of ["mousePressed", "mouseReleased"]) await send("dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   };
+  /**
+   * Click once in the plugin's page in `frame`. A page that was only just shown may not be under
+   * the pointer yet for the browser, which then gives the click to the dashboard behind it. So the
+   * pointer moves there first, until the page sees it. Moving is not input that counts as a click.
+   */
+  const clickPage = async (frame) => {
+    await frame.executeJavaScript(`window.pointerSeen = { mousemove: false, mousedown: false };
+      for (const type of Object.keys(pointerSeen)) addEventListener(type, () => { pointerSeen[type] = true; }, { capture: true, once: true }); 0`);
+    let moves = 0;
+    await until("the pointer is over the plugin's page", async () => {
+      await send("dispatchMouseEvent", { type: "mouseMoved", x: 400 + (moves++ % 2), y: 400 });
+      return frame.executeJavaScript("pointerSeen.mousemove");
+    });
+    await click(400, 400);
+    await until("the click is in the plugin's page", () => frame.executeJavaScript("pointerSeen.mousedown"));
+  };
   const press = async (key, modifiers = 0) => {
     const code = key.toUpperCase().charCodeAt(0);
     for (const type of ["rawKeyDown", "keyUp"]) await send("dispatchKeyEvent", { type, key, code: `Key${key.toUpperCase()}`, windowsVirtualKeyCode: code, modifiers });
   };
   const activeElement = () => dashboard("document.activeElement.tagName");
-  return { webContents, dashboard, pluginFrame, show, click, press, activeElement };
+  return { webContents, dashboard, pluginFrame, show, click, clickPage, press, activeElement };
 }
 
 /** Longer than the browser remembers a click for. */

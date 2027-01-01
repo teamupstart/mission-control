@@ -19,7 +19,7 @@ report(async () => {
       return granted;
     });
   }
-  const { dashboard, pluginFrame, show, click, press, activeElement } = await driveDashboard(window);
+  const { dashboard, pluginFrame, show, click, clickPage, press, activeElement } = await driveDashboard(window);
   const frame = await show(input.plugin, "page");
   const background = await until("the background page is there", () => pluginFrame("background"));
   await until("the background page has data", () => background.executeJavaScript("missionControl.data !== null"));
@@ -34,7 +34,7 @@ report(async () => {
     await touch();
     return until("the page has its answers", () => frame.executeJavaScript("window.answers"));
   };
-  const afterClick = (...calls) => afterInput(calls, () => click(400, 400));
+  const afterClick = (...calls) => afterInput(calls, () => clickPage(frame));
 
   await forgetClicks();
   answers.withoutClick = await ask(frame, "set-session-control", control);
@@ -56,7 +56,7 @@ report(async () => {
   const both = await afterClick(["set-session-control", control], ["set-session-settings", { enabled: false }]);
   // The click was in this plugin's own visible page, and its background page asks.
   await forgetClicks();
-  await click(400, 400);
+  await clickPage(frame);
   answers.background = await ask(background, "set-session-control", control);
   [answers.keyPress] = await afterInput([["set-session-control", { ...control, sessionId: "s2" }]], () => press("a"));
 

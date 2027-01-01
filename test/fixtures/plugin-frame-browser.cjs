@@ -15,7 +15,7 @@ ipcMain.handle("mission:open-external", (_event, url) => { opened.push(url); });
 ipcMain.on("mission:plugin-approval-click", (event, approval) => { armed.push(approval); event.returnValue = true; });
 
 async function run() {
-  const { webContents, dashboard, pluginFrame, show, click, press, activeElement } = await driveDashboard(await openWindow(origin));
+  const { webContents, dashboard, pluginFrame, show, click, clickPage, press, activeElement } = await driveDashboard(await openWindow(origin));
   const results = {};
 
   // A page that says it is ready before React has run the effects of the frame it is in.
@@ -59,7 +59,7 @@ async function run() {
   results.links.afterDashboardKey = await ask("dashboard-key");
   await click(50, 20);
   await sleep(1_500);
-  await click(400, 400);
+  await clickPage(frame);
   results.links.clickAfterDashboardClick = await until("the page has its answer", () => frame.executeJavaScript("window.clicked ?? null"));
 
   // Keys. The page that makes keys up is written without the helper script.
@@ -74,7 +74,7 @@ async function run() {
   await frame.executeJavaScript("focus(); forge('g')");
   await sleep(300);
   results.keys.forgedAlone = await dashboard("harness.keys.splice(0)");
-  await click(400, 400);
+  await clickPage(frame);
   await until("the click arrived", () => frame.executeJavaScript("window.clicked === true"));
   await frame.executeJavaScript("forge('Enter')");
   await until("a made-up key got through", () => dashboard("harness.keys.length > 0"));

@@ -78,7 +78,7 @@ import {
 } from "./marker.ts";
 import { bothAttempts, OBSERVATION_RETRY_DELAY_MS, pauseFor } from "./observation-retry.ts";
 import { observeSlotOrphan, type SlotOrphanEvidence } from "./orphan.ts";
-import { checkoutRegistration } from "./registration.ts";
+import { checkoutRegistration, folderIdentity, sameCheckoutDirectory, sameRegistration } from "./registration.ts";
 import { taskOwner } from "./owners.ts";
 import {
   inspectWorktreeOccupancy,
@@ -479,6 +479,7 @@ async function mapBounded<T, R>(items: readonly T[], limit: number, map: (item: 
   return output;
 }
 
+/** The directory at `path` right now, or null when nothing can be read there. */
 function bounded(value: string): string {
   return Buffer.from(value, "utf8").subarray(0, MAX_ERROR_BYTES).toString("utf8");
 }
@@ -829,6 +830,10 @@ export class WorktreeManager {
 
   private identity(repositoryPath: string): WorktreeRepositoryIdentity | null {
     return worktreeRepositoryIdentity(repositoryPath, this.deps.poolsDirectory);
+  }
+
+  private async physicalPoolsDirectory(): Promise<string> {
+    return join(await realpath(dirname(this.deps.poolsDirectory)), basename(this.deps.poolsDirectory));
   }
 
   private quarantine(
@@ -1533,7 +1538,8 @@ export class WorktreeManager {
           reservation.version,
           input.baseSha,
           this.deps.now(),
-          input.owner.kind === "task" ? checkoutRegistration(reservation.path, identity.gitCommonDirectory) : null,
+          // Every lease records which checkout it held, so Delete can refuse a folder that replaced it.
+          checkoutRegistration(reservation.path, identity.gitCommonDirectory),
         );
         if (!leased) {
           this.quarantine(reservation, "transition", "lease commit lost its slot compare-and-swap");
@@ -2500,7 +2506,7 @@ export class WorktreeManager {
       if (!stat?.isDirectory()) return;
       // The pool's durable path is physical (its identity resolves the pools directory's parent),
       // so it is compared with the pools directory spelled the same way.
-      const poolsDirectory = join(await realpath(dirname(this.deps.poolsDirectory)), basename(this.deps.poolsDirectory));
+      const poolsDirectory = await this.physicalPoolsDirectory();
       if (!pathContains(poolsDirectory, pool.poolPath) || resolve(pool.poolPath) === poolsDirectory) return;
       if ((await realpath(root)) !== resolve(root)) return;
       await removeTree(root);
@@ -3317,17 +3323,167 @@ export class WorktreeManager {
     return removed;
   }
 
-  /** One explicit Inbox deletion. Never return the dirty slot to the allocator between
-   * releasing its task and deleting it. Automatic terminal cleanup remains clean-only. */
-  async deleteCompletedTaskSlot(input: TerminalTaskRemoval): Promise<WorktreeRemoveResult> {
-    return this.removeSlotWithPolicy({
-      slotId: input.slotId, expectedVersion: input.expectedVersion, allowStaleLease: true,
-      allowDirty: "including-preserved", allowUnmerged: true, refuseMounts: true,
-    }, { ...input, deleteLeased: true });
+  /**
+   * The operator's Delete on the Inbox card: remove one slot and everything in it. Local files,
+   * commits on no branch, env files of unknown ownership and a quarantine do not stop it, because
+   * the card already named what is only here. What still stops it: somebody using the folder, a
+   * mounted volume, a Git lock, another owner, and a directory that is not the one this slot was
+   * leased with. `owner` releases a finished task's lease in the same transaction.
+   */
+  async discardSlot(input: {
+    slotId: string;
+    expectedVersion: number;
+    owner?: Pick<TerminalTaskRemoval, "leaseId" | "ownerKey" | "handoff">;
+    /** The folder's identity when the caller admitted the Delete. Read now when not given. */
+    admitted?: string | null;
+  }): Promise<WorktreeRemoveResult> {
+    // Read before the first wait: a folder put here from now on is not the one being deleted.
+    const path = this.store.slot(input.slotId)?.path;
+    const admitted = input.admitted !== undefined ? input.admitted : path ? folderIdentity(path) : null;
+    return this.withSlot(input.slotId, async (): Promise<WorktreeRemoveResult> => {
+      const refused = (reason: string): WorktreeRemoveResult => ({ outcome: "refused", reason });
+      const unknown = (reason: string): WorktreeRemoveResult => ({ outcome: "outcomeUnknown", reason: bounded(reason) });
+      const slot = this.store.slot(input.slotId);
+      if (!slot) return { outcome: "alreadyRemoved" };
+      if (slot.version !== input.expectedVersion) return { outcome: "conflict", reason: "slot version changed after preview" };
+      if (slot.state !== "leased" && slot.state !== "quarantined" && slot.state !== "available") {
+        return refused(`the pool is still ${slot.state} this slot`);
+      }
+      const active = activeReference(slot);
+      const prior = lastReference(slot);
+      if (active === "invalid" || prior === "invalid") return refused("the slot's lease record is incomplete");
+      if (active?.owner.kind === "warm") return refused("worktree maintenance holds this slot and returns it when it ends");
+      const { owner } = input;
+      // A finished task can hold its slot under the live lease, or under the one it last released
+      // before an interrupted return left the slot quarantined.
+      const held = owner && [active, prior].find(ref => ref && ref.owner.kind === "task" &&
+        ref.owner.key === owner.ownerKey && ref.leaseId === owner.leaseId);
+      if (owner && (!held || !owner.handoff.current())) {
+        return { outcome: "conflict", reason: "the task no longer holds this slot" };
+      }
+      const unreferenced = [active, prior].filter((ref): ref is WorktreeOwnerReference => ref !== null && ref !== held);
+      const ownershipBlocker = async (): Promise<WorktreeRemoveResult | null> => {
+        for (const reference of unreferenced) {
+          try {
+            if (await this.ownerReferenced(reference) !== false) return refused("something still references this lease");
+          } catch (error) {
+            return unknown(`domain ownership is unknown: ${String(error)}`);
+          }
+        }
+        return null;
+      };
+      const early = await ownershipBlocker() ?? await this.occupancyBlocker(slot.path);
+      if (early) return typeof early === "string" ? refused(early) : early;
+      // A slot can outlive its pool's row. Its folder is still `<pools>/<pool>/<ordinal>/<repository>`
+      // and the pool's marker still names the pool, so the same checks apply without the row.
+      const pool = this.store.poolForSlot(slot.id);
+      const poolPath = pool?.poolPath ?? dirname(dirname(slot.path));
+      if (slot.path !== join(poolPath, String(slot.ordinal), basename(slot.path)) ||
+          (!pool && dirname(poolPath) !== await this.physicalPoolsDirectory())) {
+        return refused("the slot's recorded folder is outside its pool");
+      }
+      const present = !(await pathAbsent(slot.path));
+      if (present) {
+        if (!(await physicalDirectory(slot.path))) return refused(ORPHAN_NOT_PHYSICAL);
+        if ((await readWorktreePoolMarker(poolPath))?.poolId !== slot.poolId) {
+          return refused("native pool marker is missing or does not match");
+        }
+      }
+      // Git speaks for the checkout only while the repository at the recorded root is still the
+      // pool's. A moved or deleted repository leaves a folder that is removed directly.
+      // Without the row, the checkout itself says which repository it belongs to.
+      const identity = this.identity(pool?.mainCheckoutRoot ?? slot.path);
+      const repository = identity && (pool ? exactSlotPath(pool, identity, slot) : identity.poolPath === poolPath)
+        ? identity : null;
+      const registered = async (): Promise<WorktreeRegistration | null> => {
+        const listed = await this.deps.git.list(repository!);
+        if (!listed.ok) throw new Error(listed.reason);
+        return registrationFor(listed.value, slot.path);
+      };
+      try {
+        if (repository && (await registered())?.locked) return refused("Git has this checkout locked");
+      } catch (error) {
+        return refused(`Git could not list its worktrees: ${bounded(String(error))}`);
+      }
+      const linked = repository && present ? checkoutRegistration(slot.path, repository.gitCommonDirectory) : null;
+      const recorded = this.store.leaseRegistration(slot);
+      const replaced = "this folder is not the checkout the slot was leased with";
+      // A folder swapped in after the Delete was admitted was never checked, even one with a Git
+      // link of its own, and whether or not the lease recorded which checkout it held.
+      const sameFolder = () => folderIdentity(slot.path) === admitted;
+      if (!sameFolder() || (present && recorded && !(linked ? sameRegistration(slot.path, recorded, linked)
+        : sameCheckoutDirectory(slot.path, recorded)))) {
+        return refused(replaced);
+      }
+      // What was checked above can be swapped out while the checks below wait, so this is asked
+      // again right before the removal starts.
+      const stillLinked = () => sameFolder() &&
+        (!linked || checkoutRegistration(slot.path, repository!.gitCommonDirectory) === linked);
+      let remove: PreparedWorktreeRemoval | null = null;
+      if (linked) {
+        const prepared = await this.deps.git.prepareTerminalRemoval(repository!, slot.path, true, stillLinked);
+        if (!prepared.ok) return prepared.outcomeUnknown ? unknown(prepared.reason) : refused(prepared.reason);
+        remove = prepared.value;
+      }
+      const mounted = present ? await this.mountBlocker(slot.path) : null;
+      if (mounted) return refused(mounted);
+      const blocker = await ownershipBlocker() ?? await this.occupancyBlocker(slot.path);
+      if (blocker) return typeof blocker === "string" ? refused(blocker) : blocker;
+      if (!stillLinked()) {
+        return linked && sameFolder()
+          ? { outcome: "conflict", reason: "checkout registration changed before removal" } : refused(replaced);
+      }
+      let intent: ReturnType<WorktreeStore["markPruning"]>;
+      try {
+        intent = this.store.markPruning(slot.id, slot.version, this.deps.now(), unreferenced,
+          active ? { leaseId: active.leaseId, ownerKind: active.owner.kind, ownerKey: active.owner.key, discard: true } : undefined,
+          owner && {
+            current: () => !this.pendingDomainLeases.has(owner.leaseId) && owner.handoff.current(),
+            releaseInTransaction: owner.handoff.releaseInTransaction,
+          });
+      } catch (error) {
+        return unknown(`prune ownership transaction failed: ${String(error)}`);
+      }
+      if (!intent) return { outcome: "conflict", reason: "slot or domain ownership changed before removal" };
+      const pruning = intent.slot;
+      const failed = (reason: string): WorktreeRemoveResult => {
+        this.quarantine(pruning, "transition", reason);
+        return unknown(reason);
+      };
+      try {
+        // Start the removal before notifying subscribers that the checkout was handed off.
+        let pending: Promise<unknown>;
+        try {
+          pending = remove ? remove().then((result) => {
+            if (!result.ok) throw new Error(result.reason);
+          }) : present ? removeTree(slot.path, { allowMissing: true }) : Promise.resolve();
+        } finally {
+          intent.publish?.();
+          this.publish();
+        }
+        await pending;
+        // A missing or directly removed checkout can leave Git's record of it behind.
+        if (repository && await registered()) {
+          // Git's removal takes whatever is at the path, so a folder put back while Git listed stays.
+          if (!(await pathAbsent(slot.path))) return failed("a folder appeared here during the Delete");
+          const pruned = await this.deps.git.remove(repository, slot.path, true);
+          if (!pruned.ok) return failed(pruned.reason);
+          if (await registered()) return failed("Git still lists the removed checkout");
+        }
+      } catch (error) {
+        return failed(`worktree removal failed: ${String(error)}`);
+      }
+      if (!(await pathAbsent(slot.path))) return failed("worktree removal could not be verified");
+      if (!this.store.removePruned(pruning.id, pruning.version)) return unknown("removed slot row could not be settled");
+      this.reportCheckoutChange(dirname(slot.path), "removed");
+      this.logSlot(slot, "slot_discarded", "operator deleted this worktree");
+      this.publish();
+      return { outcome: "removed" };
+    });
   }
 
   private async removeSlotWithPolicy(input: RemoveSlotOptions,
-    authority?: TerminalTaskRemoval & { deleteLeased?: true },
+    authority?: TerminalTaskRemoval,
   ): Promise<WorktreeRemoveResult> {
     // Its occupancy checks take the observation lock for the process read alone (see
     // `occupancyBlocker`). The Git removal itself is not under it: a slow `git worktree
@@ -3339,15 +3495,14 @@ export class WorktreeManager {
       if (input.expectedVersion !== undefined && slot.version !== input.expectedVersion) {
         return { outcome: "conflict", reason: "slot version changed after preview" };
       }
-      const taskState = authority?.deleteLeased ? "leased" : "quarantined";
-      if (slot.state !== "available" && slot.state !== taskState) {
+      if (slot.state !== "available" && slot.state !== "quarantined") {
         return { outcome: "refused", reason: `slot is ${slot.state}, not removable` };
       }
       if ((authority || input.refuseMounts) && slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) {
         return { outcome: "refused", reason: slot.quarantineReason ?? "The env files need operator review before removal" };
       }
       const active = activeReference(slot);
-      if (active !== null && (active === "invalid" || !input.allowStaleLease || slot.state !== taskState)) {
+      if (active !== null && (active === "invalid" || !input.allowStaleLease || slot.state !== "quarantined")) {
         return { outcome: "refused", reason: "slot still carries active lease identity" };
       }
       const prior = lastReference(slot);
@@ -3355,7 +3510,7 @@ export class WorktreeManager {
         return { outcome: "refused", reason: "last-released lease identity is incomplete" };
       }
       const reference = active ?? prior;
-      if (authority && (slot.state !== taskState || !reference || (active && prior) ||
+      if (authority && (slot.state !== "quarantined" || !reference || (active && prior) ||
           reference.owner.kind !== "task" || reference.owner.key !== authority.ownerKey ||
           reference.leaseId !== authority.leaseId || !authority.handoff.current())) {
         return { outcome: "conflict", reason: "terminal task ownership changed" };
@@ -3473,7 +3628,7 @@ export class WorktreeManager {
         intent = this.store.markPruning(slot.id, slot.version, this.deps.now(),
           unreferenced,
           active
-            ? { leaseId: active.leaseId, ownerKind: active.owner.kind, ownerKey: active.owner.key, deleteLeased: authority?.deleteLeased }
+            ? { leaseId: active.leaseId, ownerKind: active.owner.kind, ownerKey: active.owner.key }
             : undefined,
           authority ? {
             current: () => !this.pendingDomainLeases.has(authority.leaseId) && authority.handoff.current(),

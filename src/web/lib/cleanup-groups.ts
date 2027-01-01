@@ -5,11 +5,12 @@ import {
 import { formatBytes } from "./format.ts";
 
 /**
- * How the worktree cleanup card groups its cases: by what each one asks of the operator. Pure, and
- * read from the app's own blocker, so a group never disagrees with the reason inside a case.
+ * How the worktree cleanup card groups its cases. Under the recovery preview the question is whether
+ * the code shipped, because every finished worktree can be deleted. The older card groups by what
+ * Clean up would cost. Pure, so a group never disagrees with what its rows say.
  */
 
-export type CleanupGroupId = "repair" | "keep" | "inspect" | "locked";
+export type CleanupGroupId = "shipped" | "unmerged" | "stopped" | "keep" | "inspect" | "locked";
 export interface CleanupGroup {
   id: CleanupGroupId;
   title: string;
@@ -18,10 +19,10 @@ export interface CleanupGroup {
 }
 type GroupText = { id: CleanupGroupId; title: string; note: string };
 
-const INSPECT_GROUPS: GroupText[] = [
-  { id: "repair", title: "Can be repaired", note: "The records or the archive can be recovered. Review each one." },
-  { id: "keep", title: "Has work to keep", note: cleanupReasons.local },
-  { id: "inspect", title: "Inspect first", note: "Open a case to see what blocks it." },
+const SHIPPED_GROUPS: GroupText[] = [
+  { id: "shipped", title: "Shipped", note: "The pull request merged." },
+  { id: "unmerged", title: "Finished without a merged PR", note: "Check these before you delete them." },
+  { id: "stopped", title: "Stopped", note: "Cancelled or failed." },
   { id: "locked", title: "In use", note: cleanupReasons.locked },
 ];
 /** Without the recovery preview nothing can be repaired, and Clean up removes: say what that costs. */
@@ -88,56 +89,80 @@ function hasLocalWork(issue: WorktreeCleanupIssue): boolean {
 const SHORT_PRESENCE = {
   "missing": "Checkout missing",
   "missing-registered": "Checkout missing",
-  "registered": "No local work found",
+  "registered": "Nothing is only here",
   "unregistered": "No local work found",
   "unknown": "Couldn’t check for local work",
 } satisfies Record<NonNullable<WorktreeCleanupIssue["recovery"]>["presence"], string>;
 
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+const listed = (parts: readonly string[]) =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+
 /**
- * What deleting a case costs, in words. `loss` marks work that is nowhere else, or was not checked.
- * Ignored files are named but not marked: nearly every checkout has some, mostly installed packages.
+ * What deleting a case costs, in words. Delete asks for no confirmation, so this line is the only
+ * warning: `loss` marks work that is nowhere else, or was not checked. Ignored files are marked only
+ * when they are not build output: installed packages and builds are named without a warning.
  */
 export function cleanupCost(issue: WorktreeCleanupIssue): { text: string; loss: boolean } {
   const { recovery, blockingFilesTotal: files, unpushedCommitsTotal: commits, branch } = issue;
   if (!recovery) return { text: SHORT_PRESENCE.unknown, loss: true };
   if (ordinaryCleanupBlocker(issue) === "locked") return { text: "In use, so it is skipped", loss: false };
+  if (issue.targetKind === "holding-entry") return { text: "The held copy is only here", loss: true };
+  const { envFiles, ignoredPaths, ignoredOnlyHere, commitsOnBranch, localElsewhere, unarchived } = recovery.checkout ?? {};
+  const onBranch = !!branch || !!commitsOnBranch;
+  const local = files - (localElsewhere ?? 0);
   const only = [
-    files > 0 && `${files} local ${files === 1 ? "file" : "files"}`,
-    commits > 0 && !branch && `${commits} unpushed ${commits === 1 ? "commit" : "commits"}`,
+    local > 0 && plural(local, "local file"),
+    !!envFiles && plural(envFiles, "env file"),
+    commits > 0 && !onBranch && plural(commits, "unpushed commit"),
   ].filter((part) => typeof part === "string");
-  const kept = commits > 0 && branch
+  const kept = commits > 0 && onBranch
     ? commits === 1 ? "1 unpushed commit stays on its branch" : `${commits} unpushed commits stay on their branch` : null;
-  if (only.length > 0) {
-    const one = only.length === 1 && (files || commits) === 1;
-    return { text: [`${only.join(" and ")} ${one ? "is" : "are"} only here`, kept].filter(Boolean).join(". "), loss: true };
-  }
-  // A failed read also counts no files, and says nothing about local work.
-  const unread = !recovery.presence.startsWith("missing") && !recovery.previewKnown;
-  if (kept) return unread ? { text: `${kept}. ${SHORT_PRESENCE.unknown}`, loss: true } : { text: kept, loss: false };
-  const ignored = recovery.checkout?.ignoredPaths?.[0];
-  if (ignored) return { text: `Only ignored files, like ${ignored}`, loss: false };
-  return unread ? { text: SHORT_PRESENCE.unknown, loss: true }
-    : { text: SHORT_PRESENCE[recovery.presence], loss: recovery.presence === "unknown" };
+  const missing = recovery.presence.startsWith("missing");
+  // A failed read also counts no files, and says nothing about local work. Beside something that
+  // was counted, say it may not be all: a folder with no Git repository is listed one level deep.
+  const unread = !missing && (!recovery.previewKnown || recovery.presence === "unknown");
+  const unchecked = unread
+    ? only.length > 0 || kept ? "Couldn’t check for other local work" : SHORT_PRESENCE.unknown
+    : envFiles === null ? "Couldn’t check env files" : ignoredOnlyHere === null ? "Couldn’t check ignored files" : null;
+  const others = ignoredOnlyHere && ignoredOnlyHere.count > 1 ? ` and ${ignoredOnlyHere.count - 1} more` : "";
+  const ignored = ignoredOnlyHere && `Ignored ${ignoredOnlyHere.path}${others} may be only here`;
+  const warnings = [
+    only.length > 0 && `${listed(only)} ${only.length === 1 && (local || envFiles || commits) === 1 ? "is" : "are"} only here`,
+    ignored,
+    kept,
+    unchecked,
+    unarchived && "Its archive was never saved",
+  ].filter((part) => typeof part === "string");
+  const loss = only.length > 0 || !!ignored || unchecked !== null || !!unarchived;
+  if (missing) return { text: [SHORT_PRESENCE.missing, ...warnings].join(". "), loss };
+  if (warnings.length > 0) return { text: warnings.join(". "), loss };
+  return { text: files === 0 && ignoredPaths?.[0] ? `Only ignored files, like ${ignoredPaths[0]}` : SHORT_PRESENCE[recovery.presence], loss };
 }
 
-/** Whether Delete on the card can remove the case: the server verified its one finished-task checkout. */
+/** Whether Delete on the card can remove the case: the server saw that its owner has finished. */
 export function isIssueDeletable(issue: WorktreeCleanupIssue): boolean {
   return !!issue.recovery?.checkout;
 }
 
-function groupOf(issue: WorktreeCleanupIssue, inspect: boolean): CleanupGroupId {
-  if (!inspect) return !isIssueSelectable(issue) ? "locked" : hasLocalWork(issue) ? "keep" : "inspect";
-  const blocker = ordinaryCleanupBlocker(issue);
-  if (blocker === "locked") return "locked";
-  if (issue.recovery?.recoveryAction) return "repair";
-  // Asked of the case, not of `blocker`: an archive or holding hold outranks local work there.
-  return hasLocalWork(issue) ? "keep" : "inspect";
+/** "Shipped" means the task's pull request for this checkout merged. */
+function shippedGroupOf(issue: WorktreeCleanupIssue): CleanupGroupId {
+  if (ordinaryCleanupBlocker(issue) === "locked") return "locked";
+  const { ownership } = issue;
+  if (ownership.kind !== "task") return "unmerged";
+  if (ownership.prState === "merged") return "shipped";
+  return ownership.taskStatus === "cancelled" || ownership.taskStatus === "failed" ? "stopped" : "unmerged";
+}
+
+function removalGroupOf(issue: WorktreeCleanupIssue): CleanupGroupId {
+  return !isIssueSelectable(issue) ? "locked" : hasLocalWork(issue) ? "keep" : "inspect";
 }
 
 /** The groups that hold a case, in the order the card draws them. Cases keep the daemon's order. */
 export function cleanupGroups(issues: readonly WorktreeCleanupIssue[], inspect: boolean): CleanupGroup[] {
-  return (inspect ? INSPECT_GROUPS : REMOVAL_GROUPS)
-    .map((group) => ({ ...group, issues: issues.filter((issue) => groupOf(issue, inspect) === group.id) }))
+  const groupOf = inspect ? shippedGroupOf : removalGroupOf;
+  return (inspect ? SHIPPED_GROUPS : REMOVAL_GROUPS)
+    .map((group) => ({ ...group, issues: issues.filter((issue) => groupOf(issue) === group.id) }))
     .filter((group) => group.issues.length > 0);
 }
 

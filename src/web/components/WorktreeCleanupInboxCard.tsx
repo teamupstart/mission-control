@@ -1,4 +1,4 @@
-import { File, Lock, Search, Wrench, type LucideIcon } from "lucide-react";
+import { Check, File, Lock, Minus, Search, type LucideIcon } from "lucide-react";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CleanupSnoozeDelayId, WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import { askInboxWorktreeQuestion, cleanupInboxWorktrees } from "../lib/api.ts";
@@ -7,7 +7,7 @@ import { useDockClearance } from "../lib/dock-clearance.ts";
 import { relativeTime } from "../lib/format.ts";
 import { CleanupSnoozesContext } from "./CleanupCases.tsx";
 import { CleanupDismissMenu } from "./CleanupDismissMenu.tsx";
-import { CleanupOutcome, useCleanupChecks } from "./CleanupResults.tsx";
+import { CleanupOutcome, DeletionLine, rowFailures, useCleanupChecks, useDeletionResults } from "./CleanupResults.tsx";
 import { ForceCleanup } from "./ForceCleanup.tsx";
 import { Icon } from "./Icon.tsx";
 import { InboxHead } from "./InboxHead.tsx";
@@ -15,7 +15,13 @@ import { Markdown } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { WorktreeCaseRow } from "./WorktreeCaseRow.tsx";
 
-const GROUP_ICONS: Record<CleanupGroupId, LucideIcon> = { repair: Wrench, keep: File, inspect: Search, locked: Lock };
+const GROUP_ICONS: Record<CleanupGroupId, LucideIcon> = {
+  shipped: Check, unmerged: Check, stopped: Minus, keep: File, inspect: Search, locked: Lock,
+};
+
+/** A group's Delete, naming what it takes: exactly the rows of the group that can be deleted. */
+const groupDeleteLabel = (group: CleanupGroupId, count: number) =>
+  group === "shipped" ? `Delete shipped (${count})` : count === 1 ? "Delete this (1)" : `Delete these (${count})`;
 
 /** Only the older card ticks anything by itself. Under recovery a tick is one click from a delete. */
 const isPreChecked = (issue: WorktreeCleanupAttentionState["issues"][number]): boolean =>
@@ -167,11 +173,15 @@ export function WorktreeCleanupInboxCard({
     : `${visibleCases} ${noun[visibleCases === 1 ? 0 : 1]}`;
   const checks = useCleanupChecks(state, inspect, busy !== null, checking => setBusy(checking ? "cleaning" : null));
   const { snoozeCleanup } = useContext(CleanupSnoozesContext);
+  const deletion = useDeletionResults();
+  const failureOf = rowFailures(deletion.failures, state.issues);
   const locked = busy !== null || checks.pending || checks.deleting;
   const deletable = state.issues.filter(isIssueDeletable);
   const selectedDeletable = deletable.filter((issue) => selected.has(issue.id));
   const allSelected = cleanableIds.length > 0 && selectedCleanableIds.length === cleanableIds.length;
-  const skips = (count: number) => (count > 0 ? ` Skips ${count} that can’t be deleted here.` : "");
+  const skips = (count: number) => (count > 0 ? ` Leaves ${count} in use or waiting on recovery.` : "");
+  const deleteCases = (issues: readonly WorktreeCleanupAttentionState["issues"][number][]) =>
+    void checks.deleteCheckouts(issues.map((issue) => issue.id));
   const selectedWaiting = checks.waitingTip(selectedCleanableIds);
 
   const canAsk = question.trim().length > 0 && !locked && state.issues.length > 0;
@@ -281,9 +291,9 @@ export function WorktreeCleanupInboxCard({
             </Tooltip>
             <Tooltip label={deletable.length
               ? `Delete every finished worktree listed here, with its local files, right away. No undo.${skips(state.issues.length - deletable.length)}`
-              : "None of these worktrees can be deleted here"}>
+              : "Nothing here can be deleted right now"}>
               <button className="btn btn-danger-outline" type="button" disabled={locked || !deletable.length}
-                onClick={() => void checks.deleteCheckouts(state.issues.map((issue) => issue.id))}>Delete all ({deletable.length})</button>
+                onClick={() => deleteCases(deletable)}>Delete all ({deletable.length})</button>
             </Tooltip>
             <CleanupDismissMenu className="btn btn-ghost" text="Dismiss" label="Dismiss Worktree cleanup from the inbox"
               title="Hide this whole card for" change="Comes back when a worktree changes or a new one is flagged"
@@ -377,7 +387,7 @@ export function WorktreeCleanupInboxCard({
         </div>
       </div>}
 
-      <table className="wt-case-table" aria-label="Flagged worktrees">
+      <table className={`wt-case-table${inspect ? " is-inspect" : ""}`} aria-label="Flagged worktrees">
         <thead className="sr-only">
           <tr>
             <th scope="col">Select</th>
@@ -390,35 +400,45 @@ export function WorktreeCleanupInboxCard({
         </thead>
         {/* One body: a case that changes group moves as a sibling and keeps its open details. */}
         <tbody>
-          {groups.flatMap((group) => [
-            !inspect && <tr key={`group:${group.id}`} className={`wt-group-row is-${group.id}`}>
-              <th scope="row" colSpan={6}>
-                <div>
-                  <Icon icon={GROUP_ICONS[group.id]} />
-                  <strong>{group.title}</strong>
-                  <span className="wt-group-count">{group.issues.length}</span>
-                  <span className="wt-group-say">{group.note}</span>
-                </div>
-              </th>
-            </tr>,
-            ...group.issues.map((issue) => (
-              <WorktreeCaseRow
-                key={issue.id}
-                issue={issue}
-                inspect={inspect}
-                checked={isIssueSelectable(issue) && selected.has(issue.id)}
-                busy={locked}
-                onCheckout={checks.cleanupCheckout}
-                lastCheck={checks.lastCheck(issue.id)}
-                now={now}
-                onToggle={toggleIssue}
-                onDismiss={onDismissCases}
-                onSnooze={(ids, delay) => void snooze(ids, delay)}
-                onOpenSession={onOpenSession}
-                onOpenWorktreeSettings={onOpenWorktreeSettings}
-              />
-            )),
-          ])}
+          {groups.flatMap((group) => {
+            const removable = inspect ? group.issues.filter(isIssueDeletable) : [];
+            return [
+              <tr key={`group:${group.id}`} className={`wt-group-row is-${group.id}`}>
+                <th scope="row" colSpan={inspect ? 5 : 6}>
+                  <div>
+                    <Icon icon={GROUP_ICONS[group.id]} />
+                    <strong>{group.title}</strong>
+                    <span className="wt-group-count">{group.issues.length}</span>
+                    <span className="wt-group-say">{group.note}</span>
+                    {removable.length > 0 && <Tooltip
+                      label={`Delete ${removable.length === 1 ? "this worktree" : "these worktrees"}, with local files, right away. No undo.`}>
+                      <button type="button" className="btn btn-sm btn-danger-outline wt-group-delete" disabled={locked}
+                        onClick={() => deleteCases(removable)}>{groupDeleteLabel(group.id, removable.length)}</button>
+                    </Tooltip>}
+                  </div>
+                </th>
+              </tr>,
+              ...group.issues.map((issue) => (
+                <WorktreeCaseRow
+                  key={issue.id}
+                  issue={issue}
+                  inspect={inspect}
+                  checked={isIssueSelectable(issue) && selected.has(issue.id)}
+                  busy={locked}
+                  onSave={(id) => void checks.saveCheckout(id)}
+                  onDelete={(id) => void checks.deleteCheckouts([id])}
+                  failure={failureOf(issue)}
+                  lastCheck={checks.lastCheck(issue.id)}
+                  now={now}
+                  onToggle={toggleIssue}
+                  onDismiss={onDismissCases}
+                  onSnooze={(ids, delay) => void snooze(ids, delay)}
+                  onOpenSession={onOpenSession}
+                  onOpenWorktreeSettings={onOpenWorktreeSettings}
+                />
+              )),
+            ];
+          })}
         </tbody>
       </table>
       <div className="wt-list-foot">
@@ -468,6 +488,7 @@ export function WorktreeCleanupInboxCard({
           </div>
         )}
         {inspect && <CleanupOutcome checks={checks} state={state} />}
+        {inspect && deletion.summary && <DeletionLine result={deletion.summary} onDismiss={deletion.dismissSummary} />}
         {inspect ? (
           <ForceCleanup state={state} busy={locked} setBusy={checks.setChecking} report={checks.setResult}
             summary={selectedCleanableIds.length > 0 && <>
@@ -489,9 +510,9 @@ export function WorktreeCleanupInboxCard({
                 onUntilChange={() => onDismissCases?.(selectedCleanableIds)} />
               <Tooltip label={selectedDeletable.length
                 ? `Delete the selected worktrees with their local files, right away. No undo.${skips(selectedCleanableIds.length - selectedDeletable.length)}`
-                : "None of the selected worktrees can be deleted here"}>
+                : "Nothing selected can be deleted right now"}>
                 <button className="btn btn-danger" type="button" disabled={locked || !selectedDeletable.length}
-                  onClick={() => void checks.deleteCheckouts(selectedCleanableIds)}>Delete selected ({selectedDeletable.length})</button>
+                  onClick={() => deleteCases(selectedDeletable)}>Delete selected ({selectedDeletable.length})</button>
               </Tooltip>
             </>}
           </ForceCleanup>

@@ -1,11 +1,13 @@
 import { accessSync, constants, statSync } from "node:fs";
 import type { TaskHibernationCheckout } from "@shared/hibernation.ts";
+import { matchesRecordedDevice } from "../util/recorded-device.ts";
 
 /**
  * The checkout a hibernated conversation ran in, as the filesystem identifies it: the
  * directory's device and inode, which survive the directory being moved away and back but not
- * it being removed and something else created at the same path. Strings, because an inode is a
- * 64-bit number a JavaScript number cannot always hold.
+ * it being removed and something else created at the same path. A restart can change the device
+ * number alone (`matchesRecordedDevice`). Strings, because an inode is a 64-bit number a
+ * JavaScript number cannot always hold.
  *
  * That relies on the filesystem not handing a removed directory's inode number straight to the
  * next one. APFS, on the macOS Mission Control supports, does not reuse file ids that way.
@@ -58,7 +60,7 @@ export function checkoutMismatch(saved: TaskHibernationCheckout | null): string 
       : `its checkout ${saved.path} cannot be read by Mission Control`;
   }
   const now = read.identity;
-  if (now.dev !== saved.dev || now.ino !== saved.ino) {
+  if (now.ino !== saved.ino || !matchesRecordedDevice(saved.dev, saved.path, now.dev)) {
     return `the checkout at ${saved.path} is not the one it was hibernated in: that worktree was removed and another directory now stands at its path`;
   }
   return null;

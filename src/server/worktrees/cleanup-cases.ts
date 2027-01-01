@@ -3,8 +3,8 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { submissionDetails } from "../archives/submission-recovery.ts";
 import { worktreeRepositoryIdentity } from "../util/git.ts";
-import { taskOwnerKey } from "./owners.ts";
-import { checkoutRegistration } from "./registration.ts";
+import { taskOwner, taskOwnerKey } from "./owners.ts";
+import { checkoutRegistration, directoryId, isLegacyDirectoryId } from "./registration.ts";
 import { absentSlotIdentity } from "./marker.ts";
 import { WORKTREES_DIR } from "../config.ts";
 import { canonicalWorktreePath } from "./path.ts";
@@ -15,12 +15,12 @@ import {
   parseCleanupIssueId, slotCleanupIssueId, taskCleanupIssueId,
   RecoveryIssueSchema, type CleanupCase, type RecoveryIssue, type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { taskResourceGeneration } from "../task-resource-generation.ts";
+import { taskPositionGeneration, taskResourceGeneration } from "../task-resource-generation.ts";
 import { captureSourceRepos, type ArchiveCaptureJob, type ArchiveRepoSlot } from "../archives/capture-store.ts";
 import type { SweepFacts } from "./automatic-cleanup.ts";
 import {
-  finishIssues, mapLimit, NO_PULL_REQUEST, slotOwnerTaskId, taskIssueDraft,
-  type CleanupIssueDraft, type CleanupPreviewReader,
+  finishIssues, mapLimit, NO_PULL_REQUEST, slotHolder, slotOwnerTaskId, taskIssueDraft,
+  type CleanupIssueDraft, type CleanupPreviewReader, type TaskPullRequest,
 } from "./cleanup-attention.ts";
 import { runReadOnlyWorktreeGit } from "./cleanup-preview-facts.ts";
 
@@ -51,7 +51,9 @@ export function checkoutOffer(task: Task, path: string, slot: SweepFacts["slots"
 /** A stale button must not authorize a different list of local files or commits. */
 export function checkoutRevision(revision: string, issue: WorktreeCleanupIssue) {
   return digest(revision, issue.branch, issue.risks, issue.blockingFilesTotal, issue.blockingFiles,
-    issue.unpushedCommitsTotal, issue.unpushedCommits, issue.recovery?.checkout?.ignoredPaths);
+    issue.unpushedCommitsTotal, issue.unpushedCommits, issue.recovery?.checkout?.ignoredPaths,
+    issue.recovery?.checkout?.envFiles, issue.recovery?.checkout?.ignoredOnlyHere, issue.recovery?.checkout?.commitsOnBranch,
+    issue.recovery?.checkout?.localElsewhere);
 }
 
 function archiveIdentity(job: CaptureObligation, source: ArchiveRepoSlot | null) {
@@ -68,7 +70,7 @@ export function matchesArchiveCase(job: ArchiveCaptureJob, path: string, caseId:
 async function directory(path: string) {
   const stat = await lstat(path, { bigint: true });
   if (!stat.isDirectory()) throw new Error("Not a directory");
-  return digest(String(stat.dev), String(stat.ino));
+  return directoryId(stat);
 }
 
 // Git can silently search ancestors, so require the recorded checkout itself in a
@@ -160,6 +162,9 @@ function family(draft: CleanupIssueDraft): CleanupCase["blocker"] {
   return "inspection";
 }
 
+const taskIdOf = ({ ownership }: CleanupIssueDraft) =>
+  ownership.kind === "task" ? ownership.taskId : ownership.kind === "deleted-task" ? ownership.formerTaskId : null;
+
 export function asDraft(issue: WorktreeCleanupIssue): CleanupIssueDraft {
   return { ...issue, id: issue.recovery?.sourceId ?? issue.id, previews: [{ path: issue.path, label: issue.label }] };
 }
@@ -170,6 +175,7 @@ export async function classifyCleanupCases(
   drafts: CleanupIssueDraft[], facts: SweepFacts, captures: readonly CaptureObligation[],
   prior: readonly WorktreeCleanupIssue[], pending?: ReadonlyMap<string, CleanupCase>,
   hold?: (job: ArchiveCaptureJob) => ArchiveCaptureJob | null,
+  pullRequest?: (task: Task, position: number) => TaskPullRequest | null,
 ) {
   const tasks = new Map(facts.tasks.map(task => [task.id, task]));
   const slots = new Map(facts.slots.map(slot => [slot.id, slot]));
@@ -178,6 +184,10 @@ export async function classifyCleanupCases(
     const resource = digest(...parts);
     if (!sources.has(resource)) sources.set(resource, draft);
   };
+  // A row names the pull request of its own checkout's repository.
+  const located = (draft: CleanupIssueDraft, task: Task | undefined, position: number): CleanupIssueDraft =>
+    pullRequest && task && draft.ownership.kind === "task"
+      ? { ...draft, ownership: { ...draft.ownership, ...(pullRequest(task, position) ?? NO_PULL_REQUEST) } } : draft;
   // Retention reports the task-wide archive gate. The failed job's frozen
   // manifest, not today's task paths, determines which sources it covers.
   const jobs = new Map<string, ArchiveCaptureJob>();
@@ -207,9 +217,9 @@ export async function classifyCleanupCases(
       archiveOwners.add(job.taskId);
       const ref = sourceReference(task, path);
       const repoRoot = ref?.repoRoot ?? (recorded?.path === path ? recorded.repoRoot : null);
-      add({ ...draft, path, repoRoot, repoName: repoRoot ? basename(repoRoot) : source?.label ?? null,
+      add(located({ ...draft, path, repoRoot, repoName: repoRoot ? basename(repoRoot) : source?.label ?? null,
         sweepClass: ref?.worktreeLeaseId ? "pool-lease" : "task-checkout",
-        branch: ref?.branch ?? null, previews: [] }, ...identity);
+        branch: ref?.branch ?? null, previews: [] }, task, ref?.position ?? 0), ...identity);
     }
   }
   // Slots win over a retention alias only with the same position, lease, path and repository.
@@ -222,24 +232,26 @@ export async function classifyCleanupCases(
       if (!task) continue;
       const archive = family(draft) === "archive";
       if (archive && archiveOwners.has(key)) continue;
-      const generation = taskResourceGeneration(task);
       const refs = taskRepoRefs(task).filter(ref => ref.worktreePath);
-      if (!refs.length && archive) add(draft, "retention", key, generation);
+      if (!refs.length && archive) add(draft, "retention", key, taskResourceGeneration(task));
       for (const ref of refs) {
         const path = ref.worktreePath!;
         const slot = ref.worktreeLeaseId && facts.slots.find(s => s.activeLeaseId === ref.worktreeLeaseId &&
           s.activeOwnerKind === "task" && s.activeOwnerKey === key + ":" + ref.position && s.path === path);
         if (!archive && slot && slotDrafts.get(slotCleanupIssueId(slot.id))?.repoRoot === ref.repoRoot) continue;
-        add({ ...draft, path, branch: ref.branch, repoRoot: ref.repoRoot, repoName: basename(ref.repoRoot),
+        // Each position keeps its identity while a sibling is deleted.
+        add(located({ ...draft, path, branch: ref.branch, repoRoot: ref.repoRoot, repoName: basename(ref.repoRoot),
           diskBytes: refs.length === 1 ? draft.diskBytes : null, previews: [{ path, label: basename(ref.repoRoot) }] },
-        "task", key, generation, ref.position);
+        task, ref.position), "task", key, taskPositionGeneration(task, ref.position), ref.position);
       }
     } else if (draft.targetKind === "pool-slot") {
       const slot = slots.get(key);
       if (!slot) continue;
-      const task = tasks.get(slotOwnerTaskId(slot) ?? "");
-      add(draft, "slot", slot.poolId, key, slot.activeLeaseId, slot.activeOwnerKey,
-        task && taskResourceGeneration(task), draft.repoRoot, draft.path);
+      const holder = slotHolder(slot, id => tasks.get(id));
+      const task = tasks.get(slotOwnerTaskId(holder) ?? "");
+      const position = (holder.activeOwnerKey && taskOwner(holder.activeOwnerKey)?.position) || 0;
+      add(located(draft, task, position), "slot", slot.poolId, key, slot.activeLeaseId, slot.activeOwnerKey,
+        task && taskPositionGeneration(task, position), draft.repoRoot, draft.path);
     } else {
       if (draft.targetKind === "holding-entry") add(draft, "holding", key, draft.repoRoot);
       else add(draft, "leftover", key, draft.repoRoot, draft.path);
@@ -253,7 +265,10 @@ export async function classifyCleanupCases(
     if (root && !inventories.has(root)) inventories.set(root, inventory(root).catch(() => null));
     const path = draft.previews[0]?.path ?? draft.path;
     const observation = await observe(path, root ? inventories.get(root)! : null);
-    if (old?.repository && observation.repository && old.repository !== observation.repository) {
+    // Identities recorded with a device number cannot be compared after a restart renumbered
+    // the disk, so the first reading in the current form keeps the case it was.
+    const upgraded = !!old && [old.physical, old.repository].some(id => id !== null && isLegacyDirectoryId(id));
+    if (!upgraded && old?.repository && observation.repository && old.repository !== observation.repository) {
       // The recorded path now names another repository. Its inventory cannot
       // establish that an earlier checkout is gone.
       observation.presence = "unknown";
@@ -271,7 +286,7 @@ export async function classifyCleanupCases(
     const repository = observation.repository ?? old?.repository ?? null;
     // The frozen job identifies the obligation. Keep its original generation
     // through uncertain reads and path loss, but never across a new directory.
-    const generation = archive && old && physical === old.physical
+    const generation = old && (upgraded || archive && physical === old.physical)
       ? old.generation : digest(resource, physical, repository);
     const caseId = digest("case", resource);
     // A durable incident lasts until a complete observation omits this case.
@@ -311,10 +326,18 @@ export async function classifyCleanupCases(
         ? old.occurrence : digest(old.occurrence, materialFingerprint);
     }
     const id = digest(caseId, generation);
+    const unarchived = captures.some(job => job.status !== "published" && job.status !== "deleted" &&
+      captureSourceRepos(job).some(source => source.root === path));
     const candidate = draft.ownership.kind === "task" && draft.targetKind === "task-checkout" &&
       observation.presence === "registered" && !archive && blocker !== "occupancy" && tasks.get(draft.ownership.taskId);
-    const checkout = candidate && candidate.repoRoot === root && !captures.some(job => job.taskId === candidate.id) &&
+    const save = candidate && candidate.repoRoot === root && !captures.some(job => job.taskId === candidate.id) &&
       checkoutOffer(candidate, path, nativeSlot, occurrence);
+    // Delete is offered for everything whose owner has finished. Its removal repeats every use
+    // check, so a folder somebody still uses is refused there, with the reason.
+    const checkout = !locked && {
+      ...(save || { revision: digest("delete", occurrence, unarchived) }),
+      ...(unarchived && { unarchived: true as const }),
+    };
     cases.set(id, {
       ...(checkout && { checkout }),
       ...(!locked && repair && { recoveryAction: "repair" as const }),
@@ -330,6 +353,28 @@ export async function classifyCleanupCases(
     return { ...draft, id, path, reason, diskBytes: missing ? null : draft.diskBytes,
       previews: observation.physical ? [{ path, label: draft.label }] : [] };
   });
+  // One Delete per folder: a task's unfinished archive and its checkout are deleted together.
+  // While the folder exists they are one row. A second row stays only for a recovery or repair of
+  // its own, or for a folder already gone, and it carries no Delete.
+  const folders = new Map<string, CleanupIssueDraft[]>();
+  for (const draft of prepared) {
+    const taskId = taskIdOf(draft);
+    if (!taskId || !draft.path || cases.get(draft.id)!.actionability === "locked") continue;
+    const key = digest(taskId, draft.path);
+    folders.set(key, [...folders.get(key) ?? [], draft]);
+  }
+  const merged = new Set<string>();
+  const rank = ({ id }: CleanupIssueDraft) => {
+    const info = cases.get(id)!;
+    return (info.recoveryAction ? 0 : 2) + (info.blocker === "archive" ? 1 : 0);
+  };
+  for (const rows of folders.values()) {
+    for (const draft of rows.sort((a, b) => rank(a) - rank(b)).slice(1)) {
+      const info = cases.get(draft.id)!;
+      if (info.recoveryAction || info.presence !== "registered" && info.presence !== "unregistered") delete info.checkout;
+      else merged.add(draft.id);
+    }
+  }
   // A leftover can also be listed under its current owner or a holding
   // manifest during a handoff. Match both physical directory and repository.
   const owned = new Set<string>();
@@ -345,7 +390,7 @@ export async function classifyCleanupCases(
   }
   const distinct = prepared.filter(draft => {
     const identity = alias(draft);
-    return owner(draft) || !identity || !owned.has(identity);
+    return !merged.has(draft.id) && (owner(draft) || !identity || !owned.has(identity));
   });
   distinct.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const observations = new Map<string, CleanupCase>();
@@ -368,8 +413,13 @@ export async function previewCleanupCases(
     const recorded = drafts.find(draft => draft.id === issue.id)?.branch;
     const kept = issue.branch !== null || issue.unpushedCommitsTotal === 0;
     const offBranch = info.checkout?.provider === "git" && issue.branch !== recorded;
-    if (!info.previewKnown || !kept || offBranch) delete info.checkout;
-    else if (info.checkout) info.checkout = { ...info.checkout, revision: checkoutRevision(info.checkout.revision, issue) };
+    if (info.checkout) {
+      const { provider, ...rest } = info.checkout;
+      // Save is withdrawn where it cannot keep everything. Delete stays, and names the cost.
+      const savable = info.previewKnown && kept && !offBranch;
+      info.checkout = { ...rest, ...(savable && provider && { provider }),
+        revision: checkoutRevision(info.checkout.revision, issue) };
+    }
     // Commits no branch keeps come first: switching back would leave them behind.
     if (info.previewKnown && kept && offBranch) info.offBranch = true;
     const old = prior.find(item => !item.recovery && item.id === issue.recovery?.sourceId &&

@@ -2,11 +2,8 @@ import { cleanupCost, isIssueDeletable } from "../src/web/lib/cleanup-groups.ts"
 import assert from "node:assert/strict";
 import files from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import {
-  closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
-  statfsSync, statSync, symlinkSync, utimesSync, writeFileSync,
-} from "node:fs";
-import { basename, join } from "node:path";
+import fs, { type PathLike, type StatSyncOptions, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { CLEANUP_CASE_CLEARED } from "../src/shared/protocol.ts";
@@ -31,6 +28,8 @@ import {
   type WorktreeCleanupAttentionState,
   type WorktreeCleanupIssue,
   ordinaryCleanupBlocker,
+  type RecoveryIssue,
+  WORKTREE_CLEANUP_ISSUE_PREFIX,
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { ArchiveCaptureStore } from "../src/server/archives/capture-store.ts";
 import { verifyArchiveBundle } from "../src/server/archives/bundle.ts";
@@ -60,6 +59,7 @@ import { WorktreeHolding } from "../src/server/worktrees/holding.ts";
 import { WorktreeInboxCleanup } from "../src/server/worktrees/inbox-cleanup.ts";
 import { WorktreeLeftovers } from "../src/server/worktrees/leftovers.ts";
 import { LegacyTreehouseService } from "../src/server/worktrees/legacy-treehouse.ts";
+import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import { WorktreeManager } from "../src/server/worktrees/manager.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { WorktreeOperationsService } from "../src/server/worktrees/operations.ts";
@@ -73,6 +73,14 @@ import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { validReportHtml } from "./helpers/archive-fixture.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone, seedGitRepo } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { checkoutMismatch } from "../src/server/hibernation/checkout.ts";
+import { directoryStillGranted } from "../src/server/terminal/directory-grant.ts";
+import { matchesRecordedDevice } from "../src/server/util/recorded-device.ts";
+import { WORKTREE_POOL_MARKER } from "../src/server/worktrees/marker.ts";
+import { sameCheckoutDirectory } from "../src/server/worktrees/registration.ts";
+import { cardTaskPullRequest, recordedTaskPullRequest } from "../src/server/worktrees/task-pull-request.ts";
+import { discardCase } from "../src/server/worktrees/case-discard.ts";
+import { insertTaskOutcome } from "../src/server/outcome-ledger/store.ts";
 
 const db = openDb();
 const DAY = 24 * 60 * 60 * 1000;
@@ -303,6 +311,8 @@ function createHarness(
         };
       },
       cleanupTaskCheckout: tasks.cleanupTaskCheckout.bind(tasks),
+      discardTaskCheckout: tasks.discardTaskCheckout.bind(tasks),
+      leftoverUseBlocker: tasks.leftoverUseBlocker.bind(tasks),
       repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
       withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
       reclaim: (id) => tasks.reclaim(id),
@@ -351,6 +361,7 @@ function createHarness(
       };
     },
     checkRoot,
+    taskPr: recordedTaskPullRequest,
     leftovers: () => operations.leftoverInventoryForSweep(),
     runLeftover: (request, disposal, beforeRemove) => operations.automaticLeftover(request, disposal, beforeRemove),
     runRegistered: async () => ({ kind: "skipped", reasons: ["test seam"], targets: [] }),
@@ -3852,8 +3863,10 @@ const commitHere = (path: string) => {
 };
 
 for (const provider of ["mission", "git"] as const) {
-  test("a detached " + provider + " checkout never offers to delete its unpushed commit, or says a branch keeps it", async t => {
-    const { h, path, clone, service, request } = await checkoutActionFixture(t, provider);
+  // Delete needs no confirmation, so the card's words are the only warning: a commit no branch
+  // holds must read as only here, and a click made before it existed must not remove it.
+  test("a detached " + provider + " checkout names its unpushed commit as only here before Delete", async t => {
+    const { h, run, path, clone, service, request } = await checkoutActionFixture(t, provider);
     // Reviewed while the task's branch was checked out, then detached before the removal runs.
     const review = await service.prepare(request("delete"), "local");
     assert.equal(review.targets[0]?.outcome, "ready");
@@ -3866,9 +3879,11 @@ for (const provider of ["mission", "git"] as const) {
 
     const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
     assert.equal(row.branch, null);
-    assert.equal(row.recovery?.checkout, undefined, "Delete all and Delete selected skip it");
-    assert.equal(isIssueDeletable(row), false);
+    assert.equal(row.recovery?.checkout?.provider, undefined, "Save cannot keep a commit no branch holds");
+    assert.equal(isIssueDeletable(row), true);
     assert.deepEqual(cleanupCost(row), { text: "1 local file and 1 unpushed commit are only here", loss: true });
+    assert.equal((await run("delete")).outcome, "removed");
+    assert.equal(existsSync(path), false);
   });
 
   test("a " + provider + " checkout on another branch keeps its unpushed commit reachable", async t => {
@@ -3879,22 +3894,25 @@ for (const provider of ["mission", "git"] as const) {
     assert.equal(row.branch, "side-work", "the branch that holds the commit, not the task's recorded one");
     assert.notEqual(gitIn(clone, "rev-parse", id), commit);
     assert.deepEqual(cleanupCost(row), { text: "1 local file is only here. 1 unpushed commit stays on its branch", loss: true });
-    assert.equal(isIssueDeletable(row), provider === "mission", "a one-off checkout must be on its task's branch");
-    if (provider === "mission") assert.equal((await run("delete")).outcome, "removed");
-    assert.equal(existsSync(path), provider === "git");
+    assert.equal(isIssueDeletable(row), true);
+    assert.equal(!!row.recovery?.checkout?.provider, provider === "mission", "Save needs a one-off checkout on its task's branch");
+    assert.equal((await run("delete")).outcome, "removed");
+    assert.equal(existsSync(path), false);
     assert.equal(gitIn(clone, "rev-parse", "side-work"), commit);
   });
 }
 
 for (const away of [["switch", "--detach"], ["switch", "-c", "side-work"]]) {
+  // Save keeps files under the task's branch, so it is withdrawn off that branch and says so.
   test("a one-off checkout off its task's branch names the branch as the reason: " + away.join(" "), async t => {
     const { h, path, file, service, id } = await checkoutActionFixture(t, "git");
     const reason = async () => {
       const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
-      return isIssueDeletable(row) ? null : ordinaryCleanupBlocker(row);
+      assert.equal(isIssueDeletable(row), true);
+      return row.recovery?.checkout?.provider ? null : ordinaryCleanupBlocker(row);
     };
     gitIn(path, ...away);
-    assert.equal(await reason(), "branch", "local files alone never stop a delete, so they are not the reason");
+    assert.equal(await reason(), "branch", "local files alone never withdraw Save, so they are not the reason");
     rmSync(file);
     assert.equal(await reason(), "branch");
     const row = (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
@@ -3903,7 +3921,7 @@ for (const away of [["switch", "--detach"], ["switch", "-c", "side-work"]]) {
     const receipt = await service.execute({ requestId: check.requestId, action: "ordinary", token: check.token }, "local");
     assert.equal(receipt.targets[0]?.reason, "branch");
     gitIn(path, "switch", id);
-    assert.equal(await reason(), null, "back on its branch, Delete is offered again");
+    assert.equal(await reason(), null, "back on its branch, Save is offered again");
   });
 }
 
@@ -3916,7 +3934,9 @@ test("checkout removal itself refuses an unpushed commit on a detached HEAD, wha
     "checkout has unpublished commits on a detached HEAD");
 });
 
-test("checkout action rejects stale slot versions, mixed actions and attached repositories", async t => {
+// A stale or switched button must remove nothing. An attached repository limits a row to its
+// own checkout: Save is for single-repository tasks, and Delete leaves the sibling alone.
+test("checkout action rejects stale slot versions and mixed actions, and deletes one attached checkout", async t => {
   const { h, file, task, path, request, service, clone } = await checkoutActionFixture(t, "mission");
   const review = await service.prepare(request("save"), "local");
   await assert.rejects(service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local"), /changed/);
@@ -3924,11 +3944,24 @@ test("checkout action rejects stale slot versions, mixed actions and attached re
   const receipt = await service.execute({ requestId: review.requestId, action: "save", token: review.token }, "local");
   assert.equal(receipt.targets[0]?.outcome, "skipped");
   await assert.rejects(service.prepare(request("delete"), "local"), /changed/);
-  h.registry.upsertTask({ ...task, extraRepos: [{ repoRoot: clone, provider: "git", branch: "other",
-    worktreePath: mkLinkedWorktree(clone, "other", join(h.dir, "other")), worktreeLeaseId: null,
-    baseSha: null, prUrl: null, prState: null, mergedAt: null }] });
-  assert.equal((await h.sweep.revalidateAttention()).issues.some(i => i.recovery?.checkout), false);
-  assert.equal(existsSync(file), true);
+  const sibling = mkLinkedWorktree(clone, "other", join(h.dir, "other"));
+  const attached = { ...task, extraRepos: [{ repoRoot: clone, provider: "git" as const, branch: "other",
+    worktreePath: sibling, worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null }] };
+  h.registry.upsertTask(attached);
+  db.prepare("UPDATE task_worktree_retention SET generation=? WHERE task_id=?").run(taskResourceGeneration(attached), task.id);
+  const rows = (await h.sweep.revalidateAttention()).issues.filter(i => i.recovery?.checkout);
+  assert.deepEqual(rows.map(i => i.path).sort(), [path, sibling].sort());
+  assert.ok(rows.every(i => !i.recovery?.checkout?.provider), "an attached repository offers Delete, not Save");
+  const row = rows.find(i => i.path === path)!;
+  const ready = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+    checkoutRevision: row.recovery!.checkout!.revision,
+    targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+  const removed = await service.execute({ requestId: ready.requestId, action: "delete", token: ready.token }, "local");
+  assert.equal(removed.targets[0]?.outcome, "removed", JSON.stringify(removed.targets[0]));
+  assert.equal(existsSync(file), false);
+  assert.equal(existsSync(sibling), true);
+  assert.equal(getTask(task.id)?.worktreePath, null);
+  assert.equal(getTask(task.id)?.extraRepos[0]?.worktreePath, sibling);
 });
 
 test("checkout action previews ignored dependencies without archiving or deleting them", async t => {
@@ -3945,37 +3978,51 @@ test("checkout action previews ignored dependencies without archiving or deletin
   assert.deepEqual(store.forTask(id), []);
 });
 
-for (const action of ["save", "delete"] as const) {
-  test("checkout action retries a failed capture before " + action + " without restarting", async t => {
-    let fail = true;
-    const { run, file, path, store, id, root } = await checkoutActionFixture(t, "git", async (from, to) => {
-      if (fail) throw new Error("archive temporarily unavailable");
-      await files.rename(from, to);
-    });
-    assert.equal((await run("save")).outcome, "blocked");
-    const [failed] = store.forTask(id);
-    assert.equal(failed?.status, "failed");
-    const retry = await run(action);
-    assert.equal(retry.reason, "captureFailed");
-    assert.equal(store.forTask(id)[0]?.attempts, failed!.attempts + 1);
-    assert.equal(readFileSync(file, "utf8"), "r".repeat(36 * 1024));
-    fail = false;
-    // Even with writable storage, another file of the same size cannot satisfy the frozen job.
-    writeFileSync(file, "x".repeat(36 * 1024));
-    assert.equal((await run(action)).reason, "captureFailed");
-    assert.equal(readFileSync(file, "utf8"), "x".repeat(36 * 1024));
-    writeFileSync(file, "r".repeat(36 * 1024));
-    const done = await run(action);
-    assert.equal(done.outcome, "removed");
-    assert.equal(done.reason, action === "save" ? "saved" : "deleted");
-    assert.equal(existsSync(path), false);
-    const jobs = store.forTask(id);
-    assert.equal(jobs.length, 1);
-    assert.equal(jobs[0]?.operationKey, failed!.operationKey);
-    assert.equal(jobs[0]?.status, "published");
-    assert.equal((await verifyArchiveBundle(root, jobs[0]!)).kind, "verified");
+// Save must finish the archive it started before the files go.
+test("checkout action retries a failed capture before save without restarting", async t => {
+  let fail = true;
+  const { run, file, path, store, id, root } = await checkoutActionFixture(t, "git", async (from, to) => {
+    if (fail) throw new Error("archive temporarily unavailable");
+    await files.rename(from, to);
   });
-}
+  assert.equal((await run("save")).outcome, "blocked");
+  const [failed] = store.forTask(id);
+  assert.equal(failed?.status, "failed");
+  const retry = await run("save");
+  assert.equal(retry.reason, "captureFailed");
+  assert.equal(store.forTask(id)[0]?.attempts, failed!.attempts + 1);
+  assert.equal(readFileSync(file, "utf8"), "r".repeat(36 * 1024));
+  fail = false;
+  // Even with writable storage, another file of the same size cannot satisfy the frozen job.
+  writeFileSync(file, "x".repeat(36 * 1024));
+  assert.equal((await run("save")).reason, "captureFailed");
+  assert.equal(readFileSync(file, "utf8"), "x".repeat(36 * 1024));
+  writeFileSync(file, "r".repeat(36 * 1024));
+  const done = await run("save");
+  assert.equal(done.outcome, "removed");
+  assert.equal(done.reason, "saved");
+  assert.equal(existsSync(path), false);
+  const jobs = store.forTask(id);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0]?.operationKey, failed!.operationKey);
+  assert.equal(jobs[0]?.status, "published");
+  assert.equal((await verifyArchiveBundle(root, jobs[0]!)).kind, "verified");
+});
+
+// A failed archive must not hold a checkout the operator asked to delete, and must not stay
+// queued to read a folder that is gone.
+test("checkout action deletes past a failed capture and discards it", async t => {
+  const { run, path, store, id } = await checkoutActionFixture(t, "git", async () => {
+    throw new Error("archive unavailable");
+  });
+  assert.equal((await run("save")).outcome, "blocked");
+  assert.equal(store.forTask(id)[0]?.status, "failed");
+  const done = await run("delete");
+  assert.equal(done.outcome, "removed", JSON.stringify(done));
+  assert.equal(done.reason, "deleted");
+  assert.equal(existsSync(path), false);
+  assert.equal(store.forTask(id)[0]?.status, "deleted");
+});
 
 test("checkout action retains ignored files, failed captures and changes during archive verification", async t => {
   const { run, path, file, archives, id } = await checkoutActionFixture(t, "git");
@@ -4057,4 +4104,883 @@ test("checkout action accepts only a single displayed revision and cannot upgrad
   const check = await service.prepare({ targets: selection.targets, requestId: selection.requestId, action: "ordinary" }, "local");
   await assert.rejects(service.execute({ action: "delete", token: check.token, requestId: check.requestId }, "local"), /changed/);
   assert.ok(existsSync(file));
+});
+
+// A restart can renumber the disk. The lease record keeps the old number, and nothing else changes.
+for (const action of ["delete", "save"] as const) {
+  test(action + " works on a finished pool slot leased before the disk was renumbered", async t => {
+    const { h, run, path } = await checkoutActionFixture(t, "mission");
+    recordEarlierDevice(h, path);
+    const result = await run(action);
+    assert.ok(result.outcome === "removed" || result.outcome === "returned", JSON.stringify([result.outcome, result.reason]));
+  });
+
+  // Forgiving the device number must not let another checkout through. This one is a new worktree
+  // of the same branch at the same path, so only its identity on disk tells it apart.
+  test(action + " refuses another checkout at the path of a slot leased before the disk was renumbered", async t => {
+    const { h, service, path, id, clone } = await checkoutActionFixture(t, "mission");
+    recordEarlierDevice(h, path);
+    gitIn(clone, "worktree", "remove", "--force", path);
+    gitIn(clone, "worktree", "add", path, id);
+    writeFileSync(join(path, "unrelated.txt"), "someone else's");
+    // The card as it lists the folder now, so nothing is refused for being out of date.
+    const row = await rowAt(h, path);
+    const review = await service.prepare({ action, requestId: crypto.randomUUID(),
+      checkoutRevision: row.recovery!.checkout!.revision,
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    const result = review.targets[0]!.outcome !== "ready" ? review.targets[0]!
+      : (await service.execute({ requestId: review.requestId, action, token: review.token }, "local")).targets[0]!;
+    assert.equal(result.outcome, "blocked", JSON.stringify([result.outcome, result.reason, result.detail]));
+    assert.equal(existsSync(join(path, "unrelated.txt")), true);
+    assert.equal(h.manager.store.slotByPath(path)?.state, "leased");
+  });
+
+  // Another disk mounted at the path reports a device its parent directory does not have. That is
+  // not a renumbered disk, so the slot stays. The mounted disk is faked in what `lstat` reports.
+  test(action + " refuses a checkout on another disk, mounted at the path of a slot leased before the disk was renumbered", async t => {
+    const { h, service, path, file } = await checkoutActionFixture(t, "mission");
+    recordEarlierDevice(h, path);
+    const real = { lstatSync: fs.lstatSync, statSync: fs.statSync };
+    for (const name of ["lstatSync", "statSync"] as const) {
+      t.mock.method(fs, name, ((target: PathLike, options?: StatSyncOptions) => {
+        const stat = real[name](target, options as { bigint: true });
+        if (stat && typeof stat.dev === "bigint" && (String(target) === path || String(target).startsWith(path + "/"))) {
+          stat.dev += 9n;
+        }
+        return stat;
+      }) as typeof fs.statSync);
+    }
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const row = await rowAt(h, path);
+    const review = await service.prepare({ action, requestId: crypto.randomUUID(),
+      checkoutRevision: row.recovery!.checkout!.revision,
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    const result = review.targets[0]!.outcome !== "ready" ? review.targets[0]!
+      : (await service.execute({ requestId: review.requestId, action, token: review.token }, "local")).targets[0]!;
+    assert.equal(result.outcome, "blocked", JSON.stringify([result.outcome, result.reason, result.detail]));
+    if (action === "delete") assert.match(result.detail ?? "", /not the checkout the slot was leased with/);
+    assert.equal(existsSync(file), true);
+    assert.equal(h.manager.store.slotByPath(path)?.state, "leased");
+  });
+}
+
+/** Rewrites a slot's lease record as it reads after a restart has renumbered the disk. */
+function recordEarlierDevice(h: Harness, path: string): void {
+  const slot = h.manager.store.slotByPath(path)!;
+  const row = db.prepare("SELECT terminal_registration reg FROM worktree_slots WHERE id = ?").get(slot.id) as { reg: string };
+  const [admin, identities] = JSON.parse(row.reg);
+  const earlier = JSON.stringify([admin, identities.map((entry: unknown[]) => [String(BigInt(entry[0] as string) + 5n), ...entry.slice(1)])]);
+  db.prepare("UPDATE worktree_slots SET terminal_registration = ? WHERE id = ?").run(earlier, slot.id);
+}
+
+/** The case the card shows for one folder, after a fresh inspection. */
+const rowAt = async (h: Harness, path: string) =>
+  (await h.sweep.revalidateAttention()).issues.find(issue => issue.path === path)!;
+
+/** Delete as the operator clicks it: one row, its displayed revision, no confirmation. */
+async function clickDelete(service: OrdinaryCleanup, row: WorktreeCleanupIssue) {
+  const review = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+    checkoutRevision: row.recovery!.checkout!.revision,
+    targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+  const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+  return receipt.targets[0]!;
+}
+
+// Delete releases the task's lease before the files go. When removal then fails, the slot that
+// survives must still be that task's row, carry the reason, and delete on a second try.
+test("a Delete that fails after releasing the lease keeps the task's row, its reason and Try again", async t => {
+  const { h, path, task, service } = await checkoutActionFixture(t, "mission");
+  // A folder nothing can be removed from, as a root-owned folder left by a container is.
+  const stuck = join(path, "stuck");
+  mkdirSync(stuck);
+  writeFileSync(join(stuck, "kept.txt"), "kept");
+  chmodSync(stuck, 0o500);
+  t.after(() => { if (existsSync(stuck)) chmodSync(stuck, 0o700); });
+  const before = await rowAt(h, path);
+
+  const failed = await clickDelete(service, before);
+  assert.equal(failed.outcome, "uncertain", JSON.stringify(failed));
+  assert.match(failed.detail ?? "", /Permission denied|EACCES/);
+  assert.equal(h.manager.store.slotByPath(path)?.state, "quarantined");
+
+  const after = await rowAt(h, path);
+  assert.equal(after.label, task.title);
+  assert.equal(after.ownership.kind, "task");
+  assert.equal(after.recovery!.physical, before.recovery!.physical, "it is still the same folder");
+
+  chmodSync(stuck, 0o700);
+  const retried = await clickDelete(service, after);
+  assert.equal(retried.outcome, "removed", JSON.stringify([retried.outcome, retried.reason, retried.detail]));
+  assert.equal(existsSync(path), false);
+});
+
+// A removal that fails leaves the slot quarantined, and the background pass rebuilds quarantined
+// slots of finished tasks under the task's cleanup lock. Try again must wait for that pass, not be
+// refused for a cleanup the operator did not start.
+test("Try again waits for the background rebuild of the slot a failed Delete left behind", async t => {
+  const { h, path, service } = await checkoutActionFixture(t, "mission");
+  const stuck = join(path, "stuck");
+  mkdirSync(stuck);
+  writeFileSync(join(stuck, "kept.txt"), "kept");
+  chmodSync(stuck, 0o500);
+  t.after(() => { if (existsSync(stuck)) chmodSync(stuck, 0o700); });
+  const failed = await clickDelete(service, await rowAt(h, path));
+  assert.equal(failed.outcome, "uncertain", JSON.stringify(failed));
+  chmodSync(stuck, 0o700);
+  const after = await rowAt(h, path);
+  // Hold the background pass at its process scan, inside the task's cleanup lock.
+  const entered = deferred(), release = deferred();
+  let hold = true;
+  h.setOccupancy(async paths => {
+    if (hold) {
+      hold = false;
+      entered.resolve();
+      await release.promise;
+    }
+    return new Map(paths.map(folder => [folder, { status: "known" as const, occupants: [] }]));
+  });
+  const sweeping = h.tasks.destroyTerminalQuarantines();
+  await entered.promise;
+
+  const retried = clickDelete(service, after);
+  // A click that does not wait has answered well before this.
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  release.resolve();
+  await sweeping;
+
+  const result = await retried;
+  assert.doesNotMatch(result.detail ?? "", /has not ended/);
+  assert.equal(result.outcome, "removed", JSON.stringify([result.outcome, result.reason, result.detail]));
+  assert.equal(existsSync(path), false);
+});
+
+// A slot can stay quarantined after its task released it, and the task can then be deleted. No
+// task is left to own the Delete, so the slot's own checks have to take it.
+test("Delete removes a released quarantined slot whose task was deleted", async t => {
+  const { h, path, id, service } = await checkoutActionFixture(t, "mission");
+  db.prepare(`UPDATE worktree_slots SET state='quarantined', quarantine_category='transition',
+    last_released_lease_id=active_lease_id, last_released_owner_kind=active_owner_kind,
+    last_released_owner_key=active_owner_key, active_lease_id=NULL, active_owner_kind=NULL,
+    active_owner_key=NULL WHERE path=?`).run(path);
+  h.registry.removeTask(id);
+  db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+  const row = await rowAt(h, path);
+  assert.equal(isIssueDeletable(row), true, JSON.stringify(row));
+  const result = await clickDelete(service, row);
+  assert.equal(result.outcome, "removed", JSON.stringify([result.outcome, result.reason, result.detail]));
+  assert.equal(existsSync(path), false);
+});
+
+// An unfinished archive outlives its task. With no task and no pool slot, Delete discards the
+// archive, and the folder is left to the leftover list.
+test("Delete discards a deleted task's unfinished archive when no pool slot holds its folder", async t => {
+  const { h, store, path, task, id, service } = await checkoutActionFixture(t, "git");
+  failedReport(t, store, task, path);
+  h.registry.removeTask(id);
+  db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+  const row = await rowAt(h, path);
+  assert.equal(row.ownership.kind, "deleted-task", JSON.stringify(row));
+  assert.equal(isIssueDeletable(row), true, JSON.stringify(row));
+  const result = await clickDelete(service, row);
+  assert.equal(result.outcome, "removed", JSON.stringify([result.outcome, result.reason, result.detail]));
+  assert.equal(result.reason, "abandoned");
+  assert.ok(!(await h.sweep.revalidateAttention()).issues.some(i => i.recovery?.caseId === row.recovery!.caseId));
+});
+
+// A cancelled or failed task is finished too: its checkout must not sit on the card for ever.
+for (const [status, provider] of [["cancelled", "git"], ["failed", "mission"]] as const) {
+  test("Delete removes a " + status + " task's checkout", async t => {
+    const { h, task, path, run, id } = await checkoutActionFixture(t, provider);
+    const stopped = { ...task, status, outcome: null };
+    h.registry.upsertTask(stopped);
+    db.prepare("UPDATE task_worktree_retention SET generation=? WHERE task_id=?").run(taskResourceGeneration(stopped), id);
+    const row = await rowAt(h, path);
+    assert.ok(row.ownership.kind === "task" && row.ownership.taskStatus === status);
+    assert.equal(isIssueDeletable(row), true);
+    assert.equal((await run("delete")).outcome, "removed");
+    assert.equal(existsSync(path), false);
+    assert.equal(getTask(id)?.worktreePath, null);
+  });
+}
+
+// A quarantine says Mission Control will not reuse the slot. It must not stop the operator from
+// removing it, whether or not the lease was released before the quarantine.
+for (const [category, lease] of [["observation", "held"], ["observation", "released"],
+  ["env-ownership", "held"], ["env-ownership", "released"]] as const) {
+  test("Delete removes a slot quarantined as " + category + " with its lease " + lease, async t => {
+    const { h, path, service, id } = await checkoutActionFixture(t, "mission");
+    writeFileSync(join(path, ".gitignore"), ".env\n");
+    writeFileSync(join(path, ".env"), "only=here");
+    db.prepare("UPDATE worktree_slots SET state='quarantined', quarantine_category=?, quarantine_reason='held' WHERE path=?")
+      .run(category, path);
+    if (lease === "released") {
+      db.prepare(`UPDATE worktree_slots SET last_released_lease_id=active_lease_id, last_released_owner_kind=active_owner_kind,
+        last_released_owner_key=active_owner_key, active_lease_id=NULL, active_owner_kind=NULL, active_owner_key=NULL
+        WHERE path=?`).run(path);
+    }
+    const row = await rowAt(h, path);
+    // The env file is nowhere else, so the card has to know about it before the click.
+    assert.equal(row.recovery?.checkout?.envFiles, 1, JSON.stringify(row));
+    const result = await clickDelete(service, row);
+    assert.equal(result.outcome, "removed", JSON.stringify(result));
+    assert.equal(existsSync(path), false);
+    assert.equal(h.manager.store.slotByPath(path), null);
+    assert.equal(getTask(id)?.worktreePath, null);
+  });
+}
+
+// An env file the main checkout also has, byte for byte, is not lost by a Delete.
+test("an env file copied from the main checkout is not named as only in the worktree", async t => {
+  const { h, path, clone } = await checkoutActionFixture(t, "mission");
+  writeFileSync(join(path, ".gitignore"), ".env\n");
+  writeFileSync(join(clone, ".env"), "shared=1");
+  writeFileSync(join(path, ".env"), "shared=1");
+  assert.equal((await rowAt(h, path)).recovery?.checkout?.envFiles, undefined);
+  writeFileSync(join(path, ".env"), "shared=2");
+  assert.equal((await rowAt(h, path)).recovery?.checkout?.envFiles, 1);
+});
+
+// Delete asks for no confirmation, so an ignored file with no other copy is warned about too. Build
+// output, and files the main checkout also has, would only bury that warning.
+test("ignored files that are not build output and have no other copy are named as only in the worktree", async t => {
+  const { h, path, clone } = await checkoutActionFixture(t, "mission");
+  const put = (root: string, file: string, text: string) => {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  };
+  const only = async () => (await rowAt(h, path)).recovery?.checkout?.ignoredOnlyHere;
+  put(path, ".gitignore", "node_modules/\ndist/\n*.pyc\n.evidence/\n*.local\n");
+  put(path, "node_modules/pkg/index.js", "installed");
+  put(path, "tools/dist/out.js", "built");
+  put(path, "cached.pyc", "compiled");
+  put(clone, "shared.local", "same");
+  put(path, "shared.local", "same");
+  assert.equal(await only(), undefined);
+  put(path, ".evidence/shot.png", "proof");
+  put(path, "notes.local", "mine");
+  assert.deepEqual(await only(), { path: ".evidence/", count: 2 });
+  put(path, "shared.local", "edited");
+  assert.deepEqual(await only(), { path: ".evidence/", count: 3 });
+});
+
+// An archive that can no longer finish must not pin its checkout, and must not stay queued to read
+// a folder that is gone. The card says the archive was never saved before the click.
+test("Delete removes a checkout an unfinished archive still reads, and discards the archive", async t => {
+  const { h, task, store, path, run } = await checkoutActionFixture(t, "git");
+  const { job } = submittedReport(t, store, task, path);
+  assert.equal((await rowAt(h, path)).recovery?.checkout?.unarchived, true);
+  const result = await run("delete");
+  assert.equal(result.outcome, "removed", JSON.stringify(result));
+  assert.equal(existsSync(path), false);
+  assert.equal(store.get(job.operationKey)?.status, "deleted");
+});
+
+// A slot whose pool record no longer matches its repository has no other way off the disk.
+test("Delete removes an unowned slot whose pool record no longer matches its repository", async t => {
+  const { h, path, service } = await checkoutActionFixture(t, "mission");
+  const { clone } = mkOriginAndClone("damaged-pool-");
+  const stray = await h.manager.acquire({ repositoryPath: clone, baseSha: gitIn(clone, "rev-parse", "HEAD"), owner: { kind: "manual", key: "inbox-cleanup-damaged" } });
+  assert.equal(stray.outcome, "acquired", JSON.stringify(stray));
+  if (stray.outcome !== "acquired") return;
+  const { slotId, path: folder } = stray.lease;
+  db.prepare(`UPDATE worktree_slots SET state='quarantined', quarantine_category='state', active_lease_id=NULL,
+    active_owner_kind=NULL, active_owner_key=NULL WHERE id=?`).run(slotId);
+  db.prepare("UPDATE worktree_pools SET git_common_dir = git_common_dir || '-moved' WHERE id = (SELECT pool_id FROM worktree_slots WHERE id=?)")
+    .run(slotId);
+  const row = await rowAt(h, folder);
+  assert.equal(isIssueDeletable(row), true, JSON.stringify(row));
+  const result = await clickDelete(service, row);
+  assert.equal(result.outcome, "removed", JSON.stringify(result));
+  assert.equal(existsSync(folder), false);
+  assert.equal(h.manager.store.slot(slotId), null);
+  assert.ok(existsSync(path), "the other slot stays");
+});
+
+/** A finished task's slot, or one that nothing owns, whose pool row no longer exists. */
+/** A quarantined pool slot no task owns, leased by hand. Returns its folder. */
+async function unownedSlot(h: Harness): Promise<string> {
+  const { clone } = mkOriginAndClone("unowned-slot-");
+  const stray = await h.manager.acquire({ repositoryPath: clone, baseSha: gitIn(clone, "rev-parse", "HEAD"), owner: { kind: "manual", key: "inbox-cleanup-unowned" } });
+  if (stray.outcome !== "acquired") throw new Error(JSON.stringify(stray));
+  db.prepare(`UPDATE worktree_slots SET state='quarantined', quarantine_category='state', active_lease_id=NULL,
+    active_owner_kind=NULL, active_owner_key=NULL WHERE id=?`).run(stray.lease.slotId);
+  return stray.lease.path;
+}
+
+async function slotWithoutPoolRow(t: TestContext, owned: boolean) {
+  const fixture = await checkoutActionFixture(t, "mission");
+  const { h } = fixture;
+  const folder = owned ? fixture.path : await unownedSlot(h);
+  const slot = h.manager.store.slotByPath(folder)!;
+  db.prepare("DELETE FROM worktree_pools WHERE id = ?").run(slot.poolId);
+  return { ...fixture, folder, slot };
+}
+
+// The card still lists such a slot and counts it on Delete, so the slot's folder and the pool's
+// marker have to stand in for the lost row.
+for (const owned of [true, false]) {
+  test("Delete removes " + (owned ? "a finished task's" : "an unowned") + " slot whose pool row is gone", async t => {
+    const { h, folder, slot, service } = await slotWithoutPoolRow(t, owned);
+    const repository = dirname(gitIn(folder, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+    const row = await rowAt(h, folder);
+    assert.equal(isIssueDeletable(row), true, JSON.stringify(row));
+    const result = await clickDelete(service, row);
+    assert.equal(result.outcome, "removed", JSON.stringify([result.outcome, result.reason, result.detail]));
+    assert.equal(existsSync(folder), false);
+    assert.equal(h.manager.store.slot(slot.id), null);
+    assert.ok(!gitIn(repository, "worktree", "list", "--porcelain").includes(folder), "Git forgets the checkout too");
+  });
+}
+
+// Without the row, the marker is what says the folder is this pool's. Nothing else may be removed.
+test("Delete refuses a slot whose pool row is gone when its folder is another pool's", async t => {
+  const { h, folder, slot, service } = await slotWithoutPoolRow(t, false);
+  const marker = join(dirname(dirname(folder)), WORKTREE_POOL_MARKER);
+  writeFileSync(marker, JSON.stringify({ schemaVersion: 1, poolId: "another-pool" }) + "\n");
+  const result = await clickDelete(service, await rowAt(h, folder));
+  assert.equal(result.outcome, "blocked", JSON.stringify(result));
+  assert.match(result.detail ?? "", /marker/);
+  assert.ok(existsSync(folder));
+  assert.ok(h.manager.store.slot(slot.id));
+});
+
+// Losing the row loosens nothing else: a folder in use, or one that replaced the checkout, stays.
+test("Delete still refuses a slot whose pool row is gone when its folder is in use or was replaced", async t => {
+  // A task's slot: its lease recorded which checkout the folder held.
+  const { h, folder, slot, service } = await slotWithoutPoolRow(t, true);
+  const occupiedBy = (occupants: { pid: number; command: string }[]) => h.setOccupancy(async paths => new Map(paths.map(p => [p, {
+    status: "known" as const, occupants: occupants.map(o => ({ ...o, ppid: 1, startRaw: "now", startMs: 1, cwd: p, knownOwner: null })),
+  }])));
+  occupiedBy([{ pid: 4242, command: "vim" }]);
+  const busy = await clickDelete(service, await rowAt(h, folder));
+  assert.equal(busy.outcome, "blocked", JSON.stringify(busy));
+  assert.match(busy.detail ?? "", /vim/);
+  occupiedBy([]);
+  renameSync(folder, folder + "-moved-away");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "someone-elses.txt"), "keep\n");
+  const replaced = await clickDelete(service, await rowAt(h, folder));
+  assert.equal(replaced.outcome, "blocked", JSON.stringify(replaced));
+  assert.match(replaced.detail ?? "", /not the checkout/);
+  assert.ok(existsSync(join(folder, "someone-elses.txt")));
+  assert.ok(h.manager.store.slot(slot.id));
+});
+
+// A folder put where a checkout was is not that checkout, whoever leased the slot.
+test("Delete refuses a folder that replaced the checkout of a slot no task leased", async t => {
+  const { h, service } = await checkoutActionFixture(t, "mission");
+  const folder = await unownedSlot(h);
+  renameSync(folder, folder + "-moved-away");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "someone-elses.txt"), "keep\n");
+  const result = await clickDelete(service, await rowAt(h, folder));
+  assert.equal(result.outcome, "blocked", JSON.stringify(result));
+  assert.match(result.detail ?? "", /not the checkout/);
+  assert.ok(existsSync(join(folder, "someone-elses.txt")));
+});
+
+// A slot leased before every lease recorded its checkout has nothing to compare. It stays deletable.
+test("Delete removes a slot that has no record of its checkout", async t => {
+  const { h, service } = await checkoutActionFixture(t, "mission");
+  const folder = await unownedSlot(h);
+  db.prepare("UPDATE worktree_slots SET terminal_registration = NULL WHERE path = ?").run(folder);
+  const result = await clickDelete(service, await rowAt(h, folder));
+  assert.equal(result.outcome, "removed", JSON.stringify([result.outcome, result.reason, result.detail]));
+  assert.equal(existsSync(folder), false);
+});
+
+// In use is not finished. The row says why, so the operator can close what is using it and retry.
+for (const provider of ["mission", "git"] as const) {
+  test("Delete refuses a " + provider + " checkout a process is using, and names it", async t => {
+    const { h, path, run, file, id } = await checkoutActionFixture(t, provider);
+    h.setOccupancy(async paths => new Map(paths.map(p => [p, { status: "known" as const,
+      occupants: [{ pid: 4242, ppid: 1, startRaw: "now", startMs: 1, command: "vim", cwd: p, knownOwner: null }] }])));
+    const result = await run("delete");
+    assert.equal(result.outcome, "blocked", JSON.stringify(result));
+    assert.match(result.detail ?? "", /vim/);
+    assert.ok(existsSync(file));
+    assert.equal(getTask(id)?.worktreePath, path);
+  });
+}
+
+// The row is where the operator learns why a Delete failed, so a step that throws keeps its message.
+// Only a throw from the removal itself leaves open whether anything was removed.
+for (const step of ["inspection", "revision check", "removal"] as const) {
+  test("Delete keeps the reason when the " + step + " throws", async t => {
+    const { h, path, service } = await checkoutActionFixture(t, "mission");
+    const row = await rowAt(h, path);
+    const review = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+      checkoutRevision: row.recovery!.checkout!.revision,
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    const fail = () => { throw new Error("EACCES: permission denied, unlink '/private/var/someone/report.html'"); };
+    if (step === "inspection") t.mock.method(h.sweep, "revalidateAttention", async () => fail());
+    else if (step === "revision check") t.mock.method(h.operations, "cleanupRevision", fail);
+    else t.mock.method(h.manager, "discardSlot", async () => fail());
+    const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+    const target = receipt.targets[0]!;
+    assert.equal(target.outcome, step === "removal" ? "uncertain" : "failed", JSON.stringify(target));
+    assert.match(target.detail ?? "", /^EACCES: permission denied, unlink/);
+    assert.doesNotMatch(target.detail ?? "", /private|someone/);
+    assert.ok(existsSync(path));
+  });
+}
+
+test("a Delete preview that fails answers with its reason, without absolute paths", async t => {
+  const { h, path } = await checkoutActionFixture(t, "git");
+  const row = await rowAt(h, path);
+  t.mock.method(h.sweep, "revalidateAttention", async () => { throw new Error("unable to open /private/var/someone/state.db"); });
+  const response = await h.app.request("/api/worktrees/inbox-cleanup/preview", {
+    method: "POST", headers: LOOPBACK_HEADERS, body: JSON.stringify({ requestId: crypto.randomUUID(), action: "delete",
+      checkoutRevision: row.recovery!.checkout!.revision, targets: [{ id: row.id, generation: row.recovery!.generation }] }),
+  });
+  assert.equal(response.status, 503);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /^unable to open/);
+  assert.doesNotMatch(body.error, /private|someone/);
+});
+
+// A purge that fails after it started may have removed some files, so it cannot read as untouched.
+for (const started of [true, false]) {
+  test("a held copy whose purge fails " + (started ? "midway is uncertain" : "before it starts is not deleted"), async () => {
+    const content = realpathSync(tempDir("held-purge-"));
+    const result = await discardCase({ path: content, ownership: { kind: "unowned" },
+      recovery: { sourceId: WORKTREE_CLEANUP_ISSUE_PREFIX["holding-entry"] + ":100-deadbeef", physical: null } } as unknown as RecoveryIssue,
+    "request", () => true, {
+      manager: null as never, leftovers: null,
+      occupancy: async paths => new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }])),
+      holding: { forcePurge: async (_id, guard) => {
+        if (!started) throw new Error("the holding manifest could not be read");
+        await guard!(content, async () => { throw new Error("the stuck holding entry's files could not be removed"); });
+        return null as never;
+      } },
+    });
+    assert.equal(result.outcome, started ? "uncertain" : "blocked", JSON.stringify(result));
+    assert.match(result.detail ?? "", started ? /files could not be removed/ : /manifest could not be read/);
+  });
+}
+
+// Settling archives takes time, so the first look at who is using a folder can be stale by the time
+// it is removed. Delete looks again just before it removes anything.
+for (const linked of [true, false]) {
+  test("Delete refuses a one-off " + (linked ? "checkout" : "folder Git no longer registers") + " a process enters after the first look", async t => {
+    const { h, path, run, file, id } = await checkoutActionFixture(t, "git");
+    if (!linked) rmSync(join(path, ".git"));
+    let looks = 0;
+    h.setOccupancy(async paths => new Map(paths.map(p => [p, { status: "known" as const,
+      occupants: ++looks === 1 ? [] : [{ pid: 4242, ppid: 1, startRaw: "now", startMs: 1, command: "vim", cwd: p, knownOwner: null }] }])));
+    const result = await run("delete");
+    assert.equal(result.outcome, "blocked", JSON.stringify(result));
+    assert.match(result.detail ?? "", /vim/);
+    assert.ok(looks > 1);
+    assert.ok(existsSync(file));
+    assert.equal(getTask(id)?.worktreePath, path);
+  });
+}
+
+// A locked record outlives its folder. Reporting success would leave Git still holding the
+// checkout with nothing on the card to remove it from.
+test("Delete keeps a missing checkout whose Git record is locked, and says why", async t => {
+  const { h, path, service, id, clone } = await checkoutActionFixture(t, "git");
+  gitIn(clone, "worktree", "lock", path);
+  t.after(() => gitIn(clone, "worktree", "unlock", path));
+  rmSync(path, { recursive: true, force: true });
+  const result = await clickDelete(service, await rowAt(h, path));
+  assert.equal(result.outcome, "blocked", JSON.stringify(result));
+  assert.match(result.detail ?? "", /locked/);
+  assert.equal(getTask(id)?.worktreePath, path);
+  assert.ok(gitIn(clone, "worktree", "list", "--porcelain").includes(path));
+});
+
+test("Delete clears a missing checkout only once Git has forgotten it", async t => {
+  const { h, path, service, id, clone } = await checkoutActionFixture(t, "git");
+  rmSync(path, { recursive: true, force: true });
+  const result = await clickDelete(service, await rowAt(h, path));
+  assert.ok(result.outcome === "removed" || result.outcome === "absent", JSON.stringify([result.outcome, result.reason, result.detail]));
+  assert.equal(getTask(id)?.worktreePath, null);
+  assert.ok(!gitIn(clone, "worktree", "list", "--porcelain").includes(path));
+});
+
+// Git's removal takes whatever is at the path. A checkout put back while Delete waits on Git's
+// worktree list was never checked, so it has to survive.
+for (const provider of ["git", "mission"] as const) {
+  test("Delete leaves a " + provider + " checkout put back while Git was listing worktrees", async t => {
+    const { h, path, service, clone } = await checkoutActionFixture(t, provider);
+    rmSync(path, { recursive: true, force: true });
+    const row = await rowAt(h, path);
+    const review = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+      checkoutRevision: row.recovery!.checkout!.revision,
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    const list = NativeWorktreeGit.prototype.list;
+    let looks = 0;
+    // The first list looks for a lock. The second is the one the removal follows.
+    t.mock.method(NativeWorktreeGit.prototype, "list", async function (this: NativeWorktreeGit, identity: Parameters<typeof list>[0]) {
+      const listed = await list.call(this, identity);
+      if (++looks === 2) {
+        mkdirSync(path);
+        writeFileSync(join(path, "restored.txt"), "put back");
+      }
+      return listed;
+    });
+    const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+    assert.ok(looks >= 2, "the folder was put back");
+    assert.notEqual(receipt.targets[0]?.outcome, "removed", JSON.stringify(receipt.targets[0]));
+    assert.match(receipt.targets[0]?.detail ?? "", /appeared here/);
+    assert.equal(existsSync(join(path, "restored.txt")), true);
+    assert.ok(gitIn(clone, "worktree", "list", "--porcelain").includes(path));
+  });
+}
+
+// A checkout swapped for another registered one while Delete waits on Git has a Git link of its
+// own, so only the folder itself shows that it is not the one the operator clicked on.
+for (const [name, provider, recorded] of [["mission", "mission", true], ["git", "git", true],
+  ["legacy-lease", "mission", false]] as const) {
+  test("Delete leaves another checkout swapped in for a " + name + " one while Git was listing worktrees", async t => {
+    const { h, path, service, clone } = await checkoutActionFixture(t, provider);
+    // A slot leased before every lease recorded its checkout has nothing to compare against.
+    if (!recorded) db.prepare("UPDATE worktree_slots SET terminal_registration = NULL WHERE path = ?").run(path);
+    const row = await rowAt(h, path);
+    const review = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+      checkoutRevision: row.recovery!.checkout!.revision,
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    const list = NativeWorktreeGit.prototype.list;
+    let looks = 0;
+    t.mock.method(NativeWorktreeGit.prototype, "list", async function (this: NativeWorktreeGit, identity: Parameters<typeof list>[0]) {
+      if (++looks === 1) {
+        gitIn(clone, "worktree", "remove", "--force", path);
+        gitIn(clone, "worktree", "add", "--detach", path);
+        writeFileSync(join(path, "someone-elses.txt"), "not the one clicked");
+      }
+      return list.call(this, identity);
+    });
+    const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+    assert.ok(looks >= 1, "the checkout was swapped");
+    assert.equal(receipt.targets[0]?.outcome, "blocked", JSON.stringify(receipt.targets[0]));
+    assert.match(receipt.targets[0]?.detail ?? "", /replaced|not the checkout the slot was leased with/);
+    assert.equal(existsSync(join(path, "someone-elses.txt")), true);
+  });
+}
+
+// A finished task can still name a slot the pool has since leased to someone else and taken back.
+// Delete clears the task's stale record and leaves the pool's folder alone.
+test("Delete only forgets a task's stale record of a slot the pool has reused since", async t => {
+  const { h, path, id, service } = await checkoutActionFixture(t, "mission");
+  db.prepare(`UPDATE worktree_slots SET state='available', active_lease_id=NULL, active_owner_kind=NULL,
+    active_owner_key=NULL, last_released_lease_id=?, last_released_owner_kind='task',
+    last_released_owner_key='later-task:0' WHERE path=?`).run(crypto.randomUUID(), path);
+  writeFileSync(join(path, "pool-file.txt"), "not the task's");
+  const result = await clickDelete(service, await rowAt(h, path));
+  assert.equal(result.outcome, "removed", JSON.stringify([result.outcome, result.reason, result.detail]));
+  assert.equal(result.reason, "abandoned");
+  assert.equal(getTask(id)?.worktreePath, null);
+  assert.equal(h.manager.store.slotByPath(path)?.state, "available");
+  assert.equal(existsSync(join(path, "pool-file.txt")), true);
+});
+
+// The line is the only warning before a Delete, so a local file counts only when deleting the
+// checkout would lose it: not a deletion, and not a copy the main checkout holds byte for byte.
+test("the cost line counts only the local files the main checkout does not hold", async t => {
+  const { h, path, file, clone } = await checkoutActionFixture(t, "git");
+  const tracked = gitIn(path, "ls-files").split("\n")[0]!;
+  const cost = async () => cleanupCost(await rowAt(h, path)).text;
+  assert.equal(await cost(), "1 local file is only here");
+  writeFileSync(join(clone, "report.html"), readFileSync(file));
+  assert.equal(await cost(), "Nothing is only here");
+  writeFileSync(join(clone, "report.html"), "x".repeat(36 * 1024));
+  assert.equal(await cost(), "1 local file is only here", "the same size, other bytes");
+  rmSync(file);
+  writeFileSync(join(path, tracked), "edited\n");
+  writeFileSync(join(clone, tracked), "edited\n");
+  assert.equal(await cost(), "Nothing is only here");
+  chmodSync(join(path, tracked), 0o755);
+  assert.equal(await cost(), "1 local file is only here", "only this checkout made it executable");
+  chmodSync(join(clone, tracked), 0o755);
+  assert.equal(await cost(), "Nothing is only here");
+  // The staged version differs from the file, and only this checkout holds it.
+  gitIn(path, "add", tracked);
+  writeFileSync(join(path, tracked), "edited again\n");
+  writeFileSync(join(clone, tracked), "edited again\n");
+  assert.equal(await cost(), "1 local file is only here");
+  gitIn(path, "rm", "-q", "-f", tracked);
+  assert.equal(await cost(), "Nothing is only here", "a deletion holds nothing to lose");
+});
+
+// Delete keeps a branch, so a commit a branch holds is not only in the checkout, even with HEAD detached.
+for (const held of [true, false]) {
+  test("a detached commit " + (held ? "a branch holds stays on its branch" : "on no branch is only here"), async t => {
+    const { h, path, file } = await checkoutActionFixture(t, "git");
+    rmSync(file);
+    gitIn(path, "commit", "--allow-empty", "-m", "local only");
+    gitIn(path, ...(held ? ["switch", "--detach"] : ["switch", "--detach", "HEAD~0"]));
+    if (!held) gitIn(path, "commit", "--allow-empty", "-m", "on no branch");
+    const row = await rowAt(h, path);
+    assert.equal(row.recovery!.checkout!.commitsOnBranch ?? false, held, JSON.stringify(row.recovery!.checkout));
+  });
+}
+
+// The task can start again between the click and the removal.
+test("Delete refuses a task that is running again by the time it runs", async t => {
+  const { h, task, path, file, service } = await checkoutActionFixture(t, "git");
+  const row = await rowAt(h, path);
+  const review = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+    checkoutRevision: row.recovery!.checkout!.revision,
+    targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+  h.registry.upsertTask({ ...task, status: "running", completedAt: null });
+  const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+  assert.notEqual(receipt.targets[0]?.outcome, "removed", JSON.stringify(receipt.targets[0]));
+  assert.ok(existsSync(file));
+});
+
+// Ignoring the renumbered device number must not stop the lease from catching another checkout at
+// the same path: here a new folder, listed afresh, stands where the slot was leased.
+test("Delete refuses a folder that replaced the checkout a slot was leased with", async t => {
+  const { h, path, service } = await checkoutActionFixture(t, "mission");
+  renameSync(path, path + "-original");
+  t.after(() => rmSync(path + "-original", { recursive: true, force: true }));
+  mkdirSync(path);
+  writeFileSync(join(path, "unrelated.txt"), "someone else's");
+  const result = await clickDelete(service, await rowAt(h, path));
+  assert.equal(result.outcome, "blocked", JSON.stringify(result));
+  assert.match(result.detail ?? "", /not the checkout the slot was leased with/);
+  assert.ok(existsSync(join(path, "unrelated.txt")));
+  assert.ok(h.manager.store.slotByPath(path));
+});
+
+// Delete checks the folder, then waits on the process scan. A folder swapped in during that wait
+// was never checked, and with no Git pointer only the folder itself can tell them apart.
+for (const [name, provider, recorded] of [["mission", "mission", true], ["git", "git", true],
+  ["legacy-lease", "mission", false]] as const) {
+  test("Delete refuses a " + name + " folder with no Git pointer that is swapped during the last process scan", async t => {
+    const { h, path, service } = await checkoutActionFixture(t, provider);
+    // A slot leased before every lease recorded its checkout has nothing to compare against.
+    if (!recorded) db.prepare("UPDATE worktree_slots SET terminal_registration = NULL WHERE path = ?").run(path);
+    rmSync(join(path, ".git"));
+    const row = await rowAt(h, path);
+    const review = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+      checkoutRevision: row.recovery!.checkout!.revision,
+      targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+    t.after(() => rmSync(path + "-original", { recursive: true, force: true }));
+    let looks = 0;
+    const swapOnSecondLook = () => {
+      if (++looks !== 2) return;
+      renameSync(path, path + "-original");
+      mkdirSync(path);
+      writeFileSync(join(path, "unrelated.txt"), "someone else's");
+    };
+    if (provider === "mission") {
+      // A pool slot scans through its manager.
+      const manager = h.manager as unknown as { occupancyBlocker(path: string): Promise<string | null> };
+      const scan = manager.occupancyBlocker.bind(manager);
+      t.mock.method(manager, "occupancyBlocker", async (folder: string) => {
+        const found = await scan(folder);
+        swapOnSecondLook();
+        return found;
+      });
+    } else {
+      h.setOccupancy(async paths => {
+        swapOnSecondLook();
+        return new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }]));
+      });
+    }
+    const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+    assert.ok(looks >= 2, "the swap happened");
+    assert.equal(receipt.targets[0]?.outcome, "blocked", JSON.stringify(receipt.targets[0]));
+    assert.match(receipt.targets[0]?.detail ?? "", /not the checkout|was replaced/);
+    assert.ok(existsSync(join(path, "unrelated.txt")));
+  });
+}
+
+test("a folder swapped after the card listed it is not deleted", async t => {
+  const { h, path, service } = await checkoutActionFixture(t, "git");
+  const row = await rowAt(h, path);
+  const review = await service.prepare({ action: "delete", requestId: crypto.randomUUID(),
+    checkoutRevision: row.recovery!.checkout!.revision,
+    targets: [{ id: row.id, generation: row.recovery!.generation }] }, "local");
+  renameSync(path, path + "-original");
+  t.after(() => rmSync(path + "-original", { recursive: true, force: true }));
+  mkdirSync(path);
+  writeFileSync(join(path, "unrelated.txt"), "someone else's");
+  const receipt = await service.execute({ requestId: review.requestId, action: "delete", token: review.token }, "local");
+  assert.notEqual(receipt.targets[0]?.outcome, "removed", JSON.stringify(receipt.targets[0]));
+  assert.ok(existsSync(join(path, "unrelated.txt")));
+});
+
+// A renumbered disk changes the device of a folder and of the directory holding it together. A
+// folder whose device differs from its parent's is a mounted disk, whatever number was recorded.
+test("a recorded device number is forgiven only for an entry on its parent's disk", () => {
+  const dir = realpathSync(tempDir("recorded-device-"));
+  const path = join(dir, "checkout");
+  mkdirSync(path);
+  const stat = statSync(path, { bigint: true });
+  const current = String(stat.dev);
+  const earlier = String(stat.dev + 5n);
+  assert.equal(matchesRecordedDevice(earlier, path, current), true);
+  assert.equal(matchesRecordedDevice(current, path, current), true);
+  assert.equal(matchesRecordedDevice(earlier, path, String(stat.dev + 9n)), false, "on another disk than its parent");
+
+  const recorded = JSON.stringify(["admin", [[earlier, String(stat.ino), String(stat.birthtimeNs), null]]]);
+  assert.equal(sameCheckoutDirectory(path, recorded), true);
+  renameSync(path, path + "-original");
+  mkdirSync(path);
+  assert.equal(sameCheckoutDirectory(path, recorded), false, "another directory at the same path");
+
+  // Grants and hibernation records keep the device beside the inode, and follow the same rule.
+  const real = statSync(path, { bigint: true });
+  const grant = (device: bigint, inode: bigint) => ({ path, identity: JSON.stringify([path, String(device), String(inode)]) });
+  assert.equal(directoryStillGranted(grant(real.dev + 5n, real.ino)), true);
+  assert.equal(directoryStillGranted(grant(real.dev, real.ino + 1n)), false);
+  const saved = (device: bigint, inode: bigint) => ({ path, dev: String(device), ino: String(inode) });
+  assert.equal(checkoutMismatch(saved(real.dev + 5n, real.ino)), null);
+  assert.match(checkoutMismatch(saved(real.dev, real.ino + 1n)) ?? "", /not the one it was hibernated in/);
+});
+
+// A live session can report a merge that nothing recorded yet. The grouped card lists a row as
+// Shipped from the state it is given, so it gives none, and keeps the link.
+test("the grouped card does not take a merge from the live session alone", () => {
+  const url = "https://github.com/example/repo/pull/" + (7000 + ++seq);
+  const task = makeTask({ repoRoot: "/work/repo", worktreePath: null, sessionId: "live-session" });
+  const reports = (prState: "open" | "merged") => () => ({ prUrl: url, prNumber: 7, prState });
+  assert.deepEqual(cardTaskPullRequest(task, 0, reports("merged"), true), { prUrl: url, prNumber: 7, prState: null });
+  assert.deepEqual(cardTaskPullRequest(task, 0, reports("open"), true), { prUrl: url, prNumber: 7, prState: "open" });
+  // Without the grouped card nothing is listed as shipped, so the session's answer stands.
+  assert.equal(cardTaskPullRequest(task, 0, reports("merged"), false)?.prState, "merged");
+  assert.equal(cardTaskPullRequest(task, 1, reports("merged"), true), null, "the session speaks for the primary repository");
+});
+
+// A finished task has no session left to ask, so its row's pull request comes from the records
+// that outlive the session: merged only when one of them says so.
+test("a finished task's row reads its pull request from the durable merge records", async t => {
+  const { h, path, id, task } = await checkoutActionFixture(t, "git");
+  const url = "https://github.com/example/repo/pull/" + (7000 + ++seq);
+  const sibling = "https://github.com/example/other/pull/" + (7000 + ++seq);
+  t.after(() => {
+    db.prepare("DELETE FROM task_outcomes WHERE task_id=?").run(id);
+    db.prepare("DELETE FROM inspector_prs WHERE url=?").run(url);
+  });
+  assert.equal(recordedTaskPullRequest(task, 0), null);
+  insertTaskOutcome({ id: "outcome-" + id, taskId: id, completedAt: 1, episodeId: null, sessionId: null,
+    repoRoot: task.repoRoot, taskTitle: "A task", taskKind: "ship", origin: null, outcome: null, reason: "retro-pending",
+    retroReasons: [], reviewId: null, retroTaskId: null, workPrUrl: url, workMergedAt: null, workMergeSha: null, recordedAt: 1 });
+  assert.equal(recordedTaskPullRequest(task, 0)?.prState, "open");
+  db.prepare("UPDATE task_outcomes SET work_merged_at = 2 WHERE task_id=?").run(id);
+  assert.deepEqual(recordedTaskPullRequest(task, 0), { prUrl: url, prNumber: Number(url.split("/").at(-1)), prState: "merged" });
+  const row = await rowAt(h, path);
+  assert.ok(row.ownership.kind === "task" && row.ownership.prState === "merged", JSON.stringify(row.ownership));
+
+  // An attached repository reads its own pull request, and a closed one reads closed.
+  const attached = { ...task, extraRepos: [{ repoRoot: task.repoRoot, provider: "git" as const, branch: "other",
+    worktreePath: null, worktreeLeaseId: null, baseSha: null, prUrl: sibling, prState: "open" as const, mergedAt: null }] };
+  assert.equal(recordedTaskPullRequest(attached, 1)?.prState, "open");
+  db.prepare("UPDATE task_outcomes SET work_merged_at = NULL WHERE task_id=?").run(id);
+  db.prepare(`INSERT INTO inspector_prs (key, url, owner, repo, number, source, state, adopted_at, updated_at)
+    VALUES (?, ?, 'example', 'repo', 1, 'hook', 'closed', 1, 1)`).run("example/repo#" + id, url);
+  assert.equal(recordedTaskPullRequest(task, 0)?.prState, "closed");
+});
+
+// A folder with no task can fail part way too, on a permission error below it. Files may already be
+// gone by then, so the row must not claim nothing was deleted. Git also drops its registration with
+// a failed removal, while the card keeps listing the row as it was, so Try again has to finish it
+// whether or not the .git file went with the other files.
+test("a Delete of a folder with no task that fails part way is uncertain, and a retry finishes it", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  h.registry.sessionsObserved = () => true;
+  const { clone } = mkOriginAndClone("leftover-partial-");
+  h.registry.upsertTask(makeTask({ repoRoot: clone, worktreePath: null }));
+  const plain = join(h.taskRoot, "half-loose");
+  mkdirSync(plain);
+  const linked = mkLinkedWorktree(clone, "half-linked", join(h.taskRoot, "half-linked"));
+  const unlinked = mkLinkedWorktree(clone, "half-unlinked", join(h.taskRoot, "half-unlinked"));
+  const orphan = join(h.taskRoot, "half-orphan");
+  mkdirSync(orphan);
+  writeFileSync(join(orphan, ".git"), "gitdir: /nonexistent-old-clone/.git/worktrees/half-orphan\n");
+  const paths = [plain, linked, unlinked, orphan];
+  const stuck = paths.map(path => join(path, "stuck"));
+  for (const folder of stuck) {
+    mkdirSync(folder);
+    writeFileSync(join(folder, "kept.txt"), "kept");
+    chmodSync(folder, 0o500);
+  }
+  t.after(() => { for (const folder of stuck) if (existsSync(folder)) chmodSync(folder, 0o700); });
+  writeFileSync(join(plain, "draft.txt"), "draft");
+  for (const path of paths) utimesSync(path, HOUR_AGO, HOUR_AGO);
+  h.setIssues([
+    makeIssue({ id: leftoverCleanupIssueId("task/half-loose"), targetKind: "leftover", path: plain }),
+    makeIssue({ id: registeredCleanupIssueId("task/half-linked"), targetKind: "registered-leftover", path: linked }),
+    makeIssue({ id: registeredCleanupIssueId("task/half-unlinked"), targetKind: "registered-leftover", path: unlinked }),
+    makeIssue({ id: unknownRepoCleanupIssueId("task/half-orphan"), targetKind: "unknown-repository", path: orphan }),
+  ]);
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+
+  for (const path of paths) {
+    const failed = await clickDelete(service, await rowAt(h, path));
+    assert.equal(failed.outcome, "uncertain", JSON.stringify([path, failed.outcome, failed.detail]));
+    assert.match(failed.detail ?? "", /Permission denied|EACCES/);
+    assert.equal(existsSync(join(path, "stuck", "kept.txt")), true);
+  }
+  assert.equal(existsSync(join(plain, "draft.txt")), false, "removal had started");
+  assert.equal(existsSync(join(orphan, ".git")), false, "the file naming its missing repository went too");
+  assert.equal(gitIn(clone, "worktree", "list", "--porcelain").includes("half-"), false, "Git dropped both");
+
+  // Which files Git removed before it stopped varies, so both outcomes are set here.
+  writeFileSync(join(linked, ".git"), `gitdir: ${join(clone, ".git", "worktrees", "half-linked")}\n`);
+  rmSync(join(unlinked, ".git"), { force: true });
+  for (const folder of stuck) chmodSync(folder, 0o700);
+  for (const path of paths) utimesSync(path, HOUR_AGO, HOUR_AGO);
+  for (const path of paths) {
+    const row = await rowAt(h, path);
+    assert.ok(row, "no row for " + path);
+    const retried = await clickDelete(service, row);
+    assert.equal(retried.outcome, "removed", JSON.stringify([path, retried.outcome, retried.detail]));
+    assert.equal(existsSync(path), false);
+  }
+});
+
+// Delete records itself as running before it removes anything. A folder with no task goes to the
+// leftover owner, which must not read that record as an earlier removal that never finished.
+test("Delete removes a folder with no task, of every kind, also after an earlier uncertain delete", async t => {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const h = createHarness(t);
+  h.registry.sessionsObserved = () => true;
+  const plain = join(h.taskRoot, "loose-folder");
+  mkdirSync(plain);
+  writeFileSync(join(plain, "draft.txt"), "draft");
+  const orphan = join(h.taskRoot, "orphan-folder");
+  mkdirSync(orphan);
+  writeFileSync(join(orphan, ".git"), "gitdir: /nonexistent-old-clone/.git/worktrees/orphan-folder\n");
+  const { clone } = mkOriginAndClone("leftover-delete-");
+  // A task names the clone, so its worktrees are known leftovers.
+  h.registry.upsertTask(makeTask({ repoRoot: clone, worktreePath: null }));
+  const registered = mkLinkedWorktree(clone, "left-behind", join(h.taskRoot, "left-behind"));
+  for (const path of [plain, orphan, registered]) utimesSync(path, HOUR_AGO, HOUR_AGO);
+  h.setIssues([
+    makeIssue({ id: leftoverCleanupIssueId("task/loose-folder"), targetKind: "leftover", path: plain }),
+    makeIssue({ id: unknownRepoCleanupIssueId("task/orphan-folder"), targetKind: "unknown-repository", path: orphan }),
+    makeIssue({ id: registeredCleanupIssueId("task/left-behind"), targetKind: "registered-leftover", path: registered }),
+  ]);
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+
+  // An uncertain delete that has finished says what happened then. It is not a lock on the folder.
+  const earlier = crypto.randomUUID();
+  const before = await rowAt(h, plain);
+  db.prepare(`INSERT INTO worktree_cleanup_requests (request_id, operator, action, selection_digest, consent_digest,
+    started_at, finished_at, unresolved) VALUES (?, 'local', 'delete', 'fixture', 'fixture', 1, 2, 1)`).run(earlier);
+  db.prepare("INSERT INTO worktree_cleanup_targets VALUES (?, 0, ?, ?)").run(earlier, before.id, JSON.stringify({
+    id: before.id, generation: before.recovery!.generation, caseId: before.recovery!.caseId, path: plain,
+    repository: null, kind: before.targetKind, presence: "unknown", outcome: "uncertain", reason: "uncertain",
+    freedBytes: null, updatedAt: 2,
+  }));
+  t.after(() => {
+    db.prepare("DELETE FROM worktree_cleanup_targets WHERE request_id=?").run(earlier);
+    db.prepare("DELETE FROM worktree_cleanup_requests WHERE request_id=?").run(earlier);
+  });
+
+  for (const path of [plain, orphan, registered]) {
+    const row = await rowAt(h, path);
+    assert.equal(isIssueDeletable(row), true, path);
+    const result = await clickDelete(service, row);
+    assert.equal(result.outcome, "removed", JSON.stringify([row.targetKind, result.outcome, result.detail]));
+    assert.equal(existsSync(path), false);
+  }
+  assert.ok(gitIn(clone, "rev-parse", "left-behind"));
 });

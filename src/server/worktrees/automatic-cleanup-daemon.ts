@@ -19,7 +19,8 @@ import { REPORT_ONLY_ELIGIBLE } from "../task-worktree-retention.ts";
 import { removeTree } from "../util/remove-tree.ts";
 import { unref } from "../util/timers.ts";
 import { WorktreeSweep } from "./automatic-cleanup.ts";
-import { normalizePrState, prNumberFromUrl, slotOwnerTaskId } from "./cleanup-attention.ts";
+import { slotOwnerTaskId } from "./cleanup-attention.ts";
+import { cardTaskPullRequest } from "./task-pull-request.ts";
 import { getWorktreesConfig } from "./config.ts";
 import { WORKTREE_IGNORED_EVIDENCE_DIR } from "./disposable-ignored.ts";
 import { WorktreeHolding } from "./holding.ts";
@@ -148,13 +149,10 @@ export function createDaemonWorktreeSweep(input: {
     writeState: (state) => setAppConfig(APP_CONFIG_ENTRIES.worktreeSweep, state),
     // Tagged, so the retention nudger does not answer a sweep's own summary with another sweep.
     changed: () => input.registry.emitWorktreesChanged("automatic_cleanup"),
-    // The task row does not carry its primary pull request; its session does.
-    taskPr: (task) => {
-      const session = task.sessionId ? input.registry.getSession(task.sessionId) : undefined;
-      return session?.prUrl
-        ? { prUrl: session.prUrl, prNumber: session.prNumber ?? prNumberFromUrl(session.prUrl), prState: normalizePrState(session.prState) }
-        : null;
-    },
+    // Read from the durable merge records, so a finished task whose session is gone still says
+    // whether it shipped. A live session adds a pull request not recorded yet.
+    taskPr: (task, position) => cardTaskPullRequest(task, position, id => input.registry.getSession(id),
+      featureEnabled(WORKTREE_CLEANUP_RECOVERY_FLAG_ID)),
     attentionChanged: (state) => input.registry.emitWorktreeCleanupChanged(state),
   });
 }

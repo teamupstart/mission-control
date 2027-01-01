@@ -21,7 +21,7 @@ import { processBirth, processGone, psStartUpperBound } from "./util/process-bir
 import { confirmRetiredSdkProcessAbsence, retiredSdkChildrenDeparted } from "./sdk/child-lifetime.ts";
 import { getSdkSession, getSdkSessionProcess, recoverRetiredSdkDrivers, sdkRuntimeClosed } from "./sdk/store.ts";
 import { providerOwnsTaskCompletion } from "@shared/task.ts";
-import { directoryIdentity, type DirectoryGrant } from "./terminal/directory-grant.ts";
+import { directoryIdentity, directoryStillGranted, type DirectoryGrant } from "./terminal/directory-grant.ts";
 import { transferForSource, type SessionTransfer } from "./session-transfers/store.ts";
 
 function checkoutGenerations(task: Task): string[] {
@@ -296,7 +296,7 @@ export function validateEpisodeResume(e: ManagedEpisode): void {
   if (sessionWorkEpisodeFor(e.sessionId)?.episodeId !== e.id) throw new Error("Episode incarnation changed");
   if (e.state !== "recoverable" || e.receipt || e.refusal || e.disposition) throw new Error("This episode cannot start another resume");
   if (!e.source.agentSessionId || ![e.source.cwd, ...e.checkouts].every(path => e.grants.some(g => g.path === path)) ||
-      e.grants.some(g => !g.identity || directoryIdentity(g.path) !== g.identity))
+      e.grants.some(g => !directoryStillGranted(g)))
     throw new Error("The conversation or its original directory grant is unavailable");
   if (!ownedGenerationsMatch(e)) throw new Error("The task binding or reserved checkout generation changed");
 }

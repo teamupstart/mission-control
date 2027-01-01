@@ -13274,6 +13274,16 @@ export function primaryRepoPrForTask(taskId: string): TaskRepoPrRecord {
   return { prUrl: null, prState: null, mergedAt: null };
 }
 
+/** Whether any record says this pull request merged, or closed without merging. */
+export function recordedPullRequestEnd(url: string): "merged" | "closed" | null {
+  const row = openDb().prepare(`SELECT MAX(merged) AS merged, MAX(closed) AS closed FROM (
+      SELECT merged_at IS NOT NULL AS merged, closed_at IS NOT NULL AS closed
+        FROM work_episode_sibling_prs WHERE pr_url = ?
+      UNION ALL SELECT merged_at IS NOT NULL, state = 'closed' FROM inspector_prs WHERE url = ?)`)
+    .get(url, url) as { merged: number | null; closed: number | null };
+  return row.merged ? "merged" : row.closed ? "closed" : null;
+}
+
 /**
  * Pull-request posture used only to decide where a requested retro belongs.
  *

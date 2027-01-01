@@ -565,9 +565,16 @@ export async function readForceChoices() {
   return ForceChoices.safeParse(response).data ?? [];
 }
 
-const postCleanup = (step: string, data: unknown) => actionFetch(cleanupPath + step, {
+/**
+ * Removing and saving wait behind a running sweep and then do the work, which takes minutes for a
+ * large checkout. Giving up sooner would report a delete still in progress as unknown.
+ */
+const REMOVAL_REQUEST_MS = 5 * 60_000;
+const cleanupRequestMs = (action: CleanupReceipt["action"]) => action === "ordinary" ? 15_000 : REMOVAL_REQUEST_MS;
+
+const postCleanup = (step: string, data: unknown, timeoutMs = 15_000) => actionFetch(cleanupPath + step, {
   method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
+  body: JSON.stringify(data), signal: AbortSignal.timeout(timeoutMs),
 });
 
 export async function controlCleanupRetry(request: CleanupRetryControl) {
@@ -580,7 +587,8 @@ export async function checkCleanupAgain() {
 }
 
 export class CleanupPreviewError extends Error {
-  constructor(readonly status: number) {
+  /** `detail` is the daemon's own reason, when it sent one. */
+  constructor(readonly status: number, readonly detail?: string) {
     super("Review unavailable");
   }
 }
@@ -588,8 +596,11 @@ export class CleanupPreviewError extends Error {
 export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"],
   copy?: CleanupPreviewRequest["copy"], checkoutRevision?: string) {
   const requestId = newRequestId();
-  const preview = await postCleanup("preview", { requestId, action, targets, copy, checkoutRevision });
-  if (!preview.ok) throw new CleanupPreviewError(preview.status);
+  const preview = await postCleanup("preview", { requestId, action, targets, copy, checkoutRevision }, cleanupRequestMs(action));
+  if (!preview.ok) {
+    const body = await preview.json().catch(() => null) as { error?: unknown } | null;
+    throw new CleanupPreviewError(preview.status, typeof body?.error === "string" ? body.error : undefined);
+  }
   const review = CleanupReview.parse(await preview.json());
   if (review.action !== action || review.requestId !== requestId || review.targets.length !== targets.length ||
       review.targets.some((t, i) => t.id !== targets[i]?.id || t.generation !== targets[i]?.generation ||
@@ -610,7 +621,7 @@ export async function checkOrdinaryCleanup(targets: CleanupPreviewRequest["targe
 
 export async function executeCleanup({ requestId, action, token }: CleanupReview) {
   try {
-    const response = await postCleanup("execute", { requestId, action, token });
+    const response = await postCleanup("execute", { requestId, action, token }, cleanupRequestMs(action));
     if (response.ok) {
       const receipt = matchingReceipt(await response.json(), requestId, action);
       if (receipt) return receipt;

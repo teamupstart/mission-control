@@ -1,4 +1,5 @@
 import { cleanupOwned } from "./cleanup-receipts.ts";
+import { discardCase, type CaseDiscardDeps } from "./case-discard.ts";
 import { absentSlotIdentity } from "./marker.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { getTask, getTaskWorktreeRetention, taskWorkEpisodeForTask } from "../db.ts";
@@ -119,6 +120,8 @@ export class WorktreeOperationError extends Error {
 export interface WorktreeTaskOwner {
   withArchiveRecovery?: import("../tasks.ts").TaskManager["withArchiveRecovery"];
   cleanupTaskCheckout?: import("../tasks.ts").TaskManager["cleanupTaskCheckout"];
+  discardTaskCheckout?: import("../tasks.ts").TaskManager["discardTaskCheckout"];
+  leftoverUseBlocker?: import("../tasks.ts").TaskManager["leftoverUseBlocker"];
   repairMissingSlot?: import("../tasks.ts").TaskManager["repairMissingSlot"];
   get(id: string): WorktreeTaskView | null;
   reclaim(id: string): Promise<{ ok: boolean; error?: string }>;
@@ -527,6 +530,14 @@ export class WorktreeOperationsService {
 
   get cleanupTaskCheckout() {
     return this.deps.tasks.cleanupTaskCheckout;
+  }
+
+  /** The Inbox card's Delete, through whichever owner holds the case. */
+  discardCase(issue: RecoveryIssue, requestId: string, holding: CaseDiscardDeps["holding"], reviewed: () => boolean) {
+    return discardCase(issue, requestId, reviewed, {
+      manager: this.manager, leftovers: this.deps.leftovers, holding, occupancy: this.deps.occupancy,
+      discardTaskCheckout: this.deps.tasks.discardTaskCheckout, useBlocker: this.deps.tasks.leftoverUseBlocker,
+    });
   }
 
   async repairRecord(issue: RecoveryIssue, commit: boolean, current: () => boolean) {

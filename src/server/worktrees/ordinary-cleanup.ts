@@ -9,6 +9,7 @@ import { inTransaction } from "../db.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import type { ArchiveManager } from "../archives/manager.ts";
 import { taskOwner } from "./owners.ts";
+import { failureDetail } from "./case-discard.ts";
 import type { pinEmptyLeftover } from "./empty-leftover.ts";
 import type { WorktreeSweep } from "./automatic-cleanup.ts";
 import {
@@ -264,8 +265,11 @@ export class OrdinaryCleanup {
         const checkout = request.action === "save" || request.action === "delete";
         if (unresolvedCleanup(issue.path, "", request.action, issue.recovery)) changed();
         if (checkout) {
-          if (request.targets.length !== 1 || !request.checkoutRevision || !issue.recovery.previewKnown ||
-              issue.recovery.checkout?.revision !== request.checkoutRevision || !this.operations.cleanupTaskCheckout) changed();
+          if (request.targets.length !== 1 || !request.checkoutRevision ||
+              issue.recovery.checkout?.revision !== request.checkoutRevision) changed();
+          // Save copies what Git can list, through the checkout's own provider. Delete needs neither.
+          if (request.action === "save" && (!issue.recovery.previewKnown || !issue.recovery.checkout?.provider ||
+              !this.operations.cleanupTaskCheckout)) changed();
         } else if (issue.recovery.recoveryAction !== request.action) changed();
         const pause = pauseCleanupRetries(target.generation, () => this.prepared.get(request.requestId) === held, target.path);
         if (!pause) changed();
@@ -275,7 +279,11 @@ export class OrdinaryCleanup {
           this.enabled() && this.sweep.recoveryEnabled() && !this.operations.cleanupPending(issue.path) &&
           this.operations.cleanupRevision(issue) === held.revisions[0];
         let ready = false;
-        if (checkout) {
+        if (request.action === "delete") {
+          // Execution repeats every owner's use checks. An unfinished archive is discarded with the checkout.
+          ready = true;
+          target.reason = "verified";
+        } else if (checkout) {
           ready = !this.archives?.hasUnfinishedCapture(issue.path, issue.ownership.kind === "task" ? issue.ownership.taskId : undefined);
           target.reason = "archive";
         } else if (request.action === "repair") {
@@ -432,19 +440,24 @@ export class OrdinaryCleanup {
       using _resources = held.resources;
       this.sweep.receiptsChanged();
       let page: Map<string, RecoveryIssue> | undefined;
+      // A Delete that failed says why on its row, whichever step threw.
+      const why = (error: unknown) => held.selection.action === "delete" ? { detail: failureDetail(error) } : undefined;
+      let unread: ReturnType<typeof why>;
       try {
         await this.sweep.revalidateAttention();
         this.checkGate();
         if (this.sweep.cleanupEpoch === held.epoch) page = this.selectionPage(held.selection);
-      } catch {
+      } catch (error) {
         // An unavailable inspection proves neither absence nor a successful effect.
+        unread = why(error);
       }
       for (const [position, target] of held.review.targets.entries()) {
         let result: CleanupTargetResult;
         try {
           result = await this.admit(target, held, position, page);
-        } catch {
-          result = { ...target, presence: "unknown", outcome: "failed", reason: "inspection" };
+          if (!page && result.outcome === "failed") result = { ...result, ...unread };
+        } catch (error) {
+          result = { ...target, presence: "unknown", outcome: "failed", reason: "inspection", ...why(error) };
         }
         const final = { ...result, updatedAt: this.now() };
         const issue = page?.get(target.id);
@@ -491,8 +504,22 @@ export class OrdinaryCleanup {
     if (!page || !live()) return failed;
     const issue = page.get(target.id);
     if (!issue || this.operations.cleanupRevision(issue) !== held.revisions[position]) return skipped;
-    if (held.selection.action === "save" || held.selection.action === "delete") {
-      const { action, requestId, checkoutRevision } = held.selection;
+    if (held.selection.action === "delete") {
+      const { requestId, checkoutRevision } = held.selection;
+      const current = () => live() && !this.operations.cleanupPending(issue.path) &&
+        !unresolvedCleanup(issue.path, requestId, "delete") &&
+        this.visible().get(issue.id)?.recovery.checkout?.revision === checkoutRevision;
+      if (target.outcome !== "ready" || issue.recovery.checkout?.revision !== checkoutRevision || !current()) return skipped;
+      recordCleanupTarget(requestId, { ...target, outcome: "running", updatedAt: this.now() });
+      try {
+        return { ...target, ...await this.operations.discardCase(issue, requestId, this.sweep.holding, current) };
+      } catch (error) {
+        // Removal may have started, so the outcome stays uncertain. The row still says what failed.
+        return { ...target, outcome: "uncertain", reason: "uncertain", detail: failureDetail(error) };
+      }
+    }
+    if (held.selection.action === "save") {
+      const { requestId, checkoutRevision } = held.selection;
       const cleanup = this.operations.cleanupTaskCheckout;
       const taskId = issue.ownership.kind === "task" ? issue.ownership.taskId : undefined;
       const current = () => live() && !this.operations.cleanupPending(issue.path) &&
@@ -502,7 +529,7 @@ export class OrdinaryCleanup {
           target.outcome !== "ready" || !current()) return skipped;
       recordCleanupTarget(requestId, { ...target, outcome: "running", updatedAt: this.now() });
       try {
-        return await cleanup(issue, target, action, current);
+        return await cleanup(issue, target, current);
       } catch {
         return { ...target, outcome: "uncertain", reason: "uncertain" };
       }

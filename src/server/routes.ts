@@ -23,6 +23,7 @@ import type { WorktreeCleanupQaService } from "./worktrees/inbox-cleanup-qa.ts";
 import { HoldingRefusal } from "./worktrees/holding.ts";
 import { createDaemonWorktreeInboxCleanup, type WorktreeInboxCleanup } from "./worktrees/inbox-cleanup.ts";
 import { OrdinaryCleanup } from "./worktrees/ordinary-cleanup.ts";
+import { rowDetail } from "./worktrees/case-discard.ts";
 import { activeRetries, cleanupHistory, cleanupReceipt } from "./worktrees/cleanup-receipts.ts";
 import { AcknowledgeLegacyEvidenceRequestSchema, IGNORED_EVIDENCE_PAGE_SIZE, type IgnoredEvidencePage, CleanupRetryControl, CleanupExecutionRequest, CleanupPreviewRequest, CleanupRequestId, cleanupCaseItemId, cleanupCaseKey, HELD_PAGE_SIZE, InboxWorktreeCleanupRequestSchema, InboxWorktreeQuestionRequestSchema, SnoozeCleanupRequest, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
@@ -2617,7 +2618,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json(await ordinary.prepare(parsed.data, operatorContext(c)));
     } catch (error) {
       const failure = worktreeFailure(error);
-      return c.json(failure.body, failure.status);
+      // The card shows this message on the row it was preparing, so it carries no absolute paths.
+      return c.json({ ...failure.body, error: rowDetail(failure.body.error) }, failure.status);
     }
   });
   app.post("/api/worktrees/inbox-cleanup/execute", async c => {

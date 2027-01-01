@@ -4,7 +4,6 @@ import { survivingSelection } from "../src/server/worktrees/cleanup-attention.ts
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
-  CleanupTargetResult,
   WorktreeCleanupAttentionState,
   WorktreeCleanupIssue,
   RecoveryIssue,
@@ -14,8 +13,8 @@ import {
   reconcileWorktreeSelection,
   WorktreeCleanupInboxCard,
 } from "../src/web/components/WorktreeCleanupInboxCard.tsx";
-import { issueStatusBadge } from "../src/web/components/WorktreeCaseRow.tsx";
-import { Deletion } from "../src/web/components/CleanupResults.tsx";
+import { issueStatusBadge, WorktreeCaseRow } from "../src/web/components/WorktreeCaseRow.tsx";
+import { Deletion, rowFailures } from "../src/web/components/CleanupResults.tsx";
 import { cleanupCost, cleanupGroups, diskSize, visibleCaseKeys } from "../src/web/lib/cleanup-groups.ts";
 
 const NOW = 1_900_000_060_000;
@@ -340,40 +339,45 @@ test("inspection exposes dismissal and missing evidence without removal or infer
   assert.match(html, /<b>Check<\/b> looks again for local files, unpushed commits and running tasks\. It changes nothing\./);
   assert.match(html, /disabled=""[^>]*>Delete all \(0\)<\/button>/);
   assert.match(html, /disabled=""[^>]*>Delete selected \(0\)<\/button>/);
-  assert.match(html, /1 can’t be deleted here\. Archive incomplete/);
   assert.doesNotMatch(html, /Force remove selected|<b>Delete<\/b>|Check all displayed/, "nothing offers a removal that cannot run");
   assert.match(html, /Archive incomplete/);
   assert.match(html, /Git registration remains/);
   assert.match(html, /Couldn’t check files/);
   assert.match(html, /Copy path/);
-  assert.doesNotMatch(html, /<th scope="row"|Has work to keep/, "one line per worktree, with no group rows");
+  assert.doesNotMatch(html, /Delete shipped/, "a group with nothing to delete has no button");
   assert.doesNotMatch(html, /Clean up selected|permanent removal|No changes found/);
   assert.equal(initialWorktreeSelection({ ...state, issues: [{ ...issue, id: "replacement" }] }).size, 0);
 });
 
-test("cases group by what they ask of the operator, and only the recovery preview offers repair", () => {
+// Under the recovery preview every finished case can be deleted, so the groups answer whether the
+// code shipped. The older card still groups by what Clean up would cost.
+test("cases group by whether they shipped under recovery, and by cost without it", () => {
   const recovery = { caseId: "case", generation: "generation", occurrence: "a".repeat(64), sourceId: "task:t",
     presence: "registered", blocker: null, actionability: "inspect", previewKnown: true,
     physical: null, repository: null, resource: "r" } as unknown as NonNullable<WorktreeCleanupIssue["recovery"]>;
   const none = { blockingFiles: [], blockingFilesTotal: 0, unpushedCommits: [], unpushedCommitsTotal: 0, risks: [] };
+  const task = (over: Partial<Extract<WorktreeCleanupIssue["ownership"], { kind: "task" }>>) => ({
+    kind: "task" as const, taskId: "t", taskTitle: "t", taskStatus: "done" as const, completed: true, active: false,
+    terminal: true, sessionId: null, prUrl: null, prNumber: null, prState: null, ...over,
+  });
   const issues = [
-    makeIssue({ id: "local", recovery }),
-    makeIssue({ id: "clean", ...none, recovery }),
+    makeIssue({ id: "shipped", recovery }),
+    makeIssue({ id: "shipped-cancelled", recovery, ownership: task({ taskStatus: "cancelled", prState: "merged" }) }),
+    makeIssue({ id: "open-pr", ...none, recovery, ownership: task({ prState: "open", prNumber: 7 }) }),
+    makeIssue({ id: "failed", ...none, recovery, ownership: task({ taskStatus: "failed" }) }),
+    makeIssue({ id: "leftover", ...none, recovery, targetKind: "leftover", ownership: { kind: "unowned", origin: "worktrees" } }),
     makeIssue({ id: "locked", recovery: { ...recovery, actionability: "locked" }, cleanable: false }),
-    makeIssue({ id: "repair", ...none, recovery: { ...recovery, presence: "missing", actionability: "repair", recoveryAction: "repair" } }),
-    // An archive hold outranks local work as the blocker, and the files are still there to keep.
-    makeIssue({ id: "held", recovery: { ...recovery, blocker: "archive" } }),
   ];
   const shape = (inspect: boolean) => cleanupGroups(issues, inspect).map(group => [group.title, group.issues.map(issue => issue.id)]);
   assert.deepEqual(shape(true), [
-    ["Can be repaired", ["repair"]],
-    ["Has work to keep", ["local", "held"]],
-    ["Inspect first", ["clean"]],
+    ["Shipped", ["shipped", "shipped-cancelled"]],
+    ["Finished without a merged PR", ["open-pr", "leftover"]],
+    ["Stopped", ["failed"]],
     ["In use", ["locked"]],
   ]);
   assert.deepEqual(shape(false), [
-    ["Would lose work", ["local", "held"]],
-    ["No local work listed", ["clean", "repair"]],
+    ["Would lose work", ["shipped", "shipped-cancelled"]],
+    ["No local work listed", ["open-pr", "failed", "leftover"]],
     ["Skipped", ["locked"]],
   ]);
   assert.deepEqual(cleanupGroups([], true), []);
@@ -403,8 +407,8 @@ test("a registered checkout whose files could not be read never claims to hold n
       recovery: { caseId: "case", generation: "generation", occurrence: "a".repeat(64), sourceId: "task:t",
         presence: "registered", blocker: "inspection", actionability: "inspect", previewKnown,
         physical: null, repository: null, resource: "r" } })] }) }));
-  assert.match(row(true), /No local work found/);
-  assert.doesNotMatch(row(false), /No local work found/);
+  assert.match(row(true), /Nothing is only here/);
+  assert.doesNotMatch(row(false), /Nothing is only here/);
   assert.match(row(false), /<td class="wt-case-cost is-loss">Couldn’t check for local work<\/td>/);
 });
 
@@ -412,6 +416,26 @@ const recoveryOf = (over: Record<string, unknown> = {}) => ({ caseId: "case", ge
   sourceId: "task:t", presence: "registered", blocker: "local-work", actionability: "inspect", previewKnown: true,
   physical: null, repository: null, resource: "r", checkout: { provider: "git", revision: "b".repeat(64) }, ...over,
 }) as unknown as NonNullable<WorktreeCleanupIssue["recovery"]>;
+
+// Delete releases a task's lease before the files go, so a failed one comes back as a new case.
+// Its reason has to follow the folder there, and never onto a different folder put at that path.
+test("a failed delete's reason follows its folder to the row's new case", () => {
+  const failure = { reason: "Permission denied", uncertain: true, path: "/pool/1/app", folder: "v2:a" };
+  const failures = new Map([["old", failure]]);
+  const row = (caseId: string, physical: string | null) => makeIssue({ id: caseId, path: failure.path,
+    recovery: recoveryOf({ caseId, physical }) });
+  const found = (issue: WorktreeCleanupIssue, listed = [issue]) => rowFailures(failures, listed)(issue);
+
+  assert.equal(found(row("new", "v2:a")), failure);
+  // A folder that is already gone cannot be some other checkout.
+  assert.equal(found(row("new", null)), failure);
+  assert.equal(found(row("new", "v2:b")), undefined);
+  // While its own case is still listed, no other row at that path takes it.
+  const original = row("old", "v2:a");
+  const sibling = row("other", "v2:a");
+  assert.equal(found(original, [original, sibling]), failure);
+  assert.equal(found(sibling, [original, sibling]), undefined);
+});
 
 test("the cost line says what only the checkout holds, and marks nothing that survives a delete", () => {
   const clean = { blockingFiles: [], blockingFilesTotal: 0, unpushedCommits: [], unpushedCommitsTotal: 0, risks: [] };
@@ -424,16 +448,50 @@ test("the cost line says what only the checkout holds, and marks nothing that su
   assert.deepEqual(cost({ unpushedCommitsTotal: 1, branch: null }), { text: "1 unpushed commit is only here", loss: true });
   assert.deepEqual(cost({ blockingFilesTotal: 1, unpushedCommitsTotal: 2, branch: null }),
     { text: "1 local file and 2 unpushed commits are only here", loss: true });
-  assert.deepEqual(cost({}), { text: "No local work found", loss: false });
+  // Files the main checkout also holds are not counted, and do not leave the line naming ignored ones.
+  const copies = (localElsewhere: number) => recoveryOf({ presence: "registered",
+    checkout: { provider: "git", revision: "b".repeat(64), ignoredPaths: ["node_modules/"], localElsewhere } });
+  assert.deepEqual(cost({ blockingFilesTotal: 3 }, copies(2)), { text: "1 local file is only here", loss: true });
+  assert.deepEqual(cost({ blockingFilesTotal: 2 }, copies(2)), { text: "Nothing is only here", loss: false });
+  // A detached HEAD a branch still holds: the row names no branch, and Delete keeps the commit.
+  assert.deepEqual(cost({ unpushedCommitsTotal: 1, branch: null },
+    recoveryOf({ checkout: { provider: "git", revision: "b".repeat(64), commitsOnBranch: true } })),
+    { text: "1 unpushed commit stays on its branch", loss: false });
+  assert.deepEqual(cost({}), { text: "Nothing is only here", loss: false });
   assert.deepEqual(cost({}, recoveryOf({ checkout: { provider: "git", revision: "b".repeat(64), ignoredPaths: ["node_modules/", ".env"] } })),
     { text: "Only ignored files, like node_modules/", loss: false });
   assert.deepEqual(cost({}, recoveryOf({ previewKnown: false })), { text: "Couldn’t check for local work", loss: true });
   assert.deepEqual(cost({}, recoveryOf({ presence: "missing" })), { text: "Checkout missing", loss: false });
   assert.deepEqual(cost({ blockingFilesTotal: 4 }, recoveryOf({ actionability: "locked" })),
     { text: "In use, so it is skipped", loss: false });
+  // A folder with no Git repository reads "unknown": its counted files are not all that was looked for.
+  assert.deepEqual(cost({ blockingFilesTotal: 1 }, recoveryOf({ presence: "unknown" })),
+    { text: "1 local file is only here. Couldn’t check for other local work", loss: true });
+  assert.deepEqual(cost({}, recoveryOf({ presence: "unknown" })), { text: "Couldn’t check for local work", loss: true });
   // The commits were read and the files were not, so the line cannot call the delete free.
   assert.deepEqual(cost({ unpushedCommitsTotal: 1 }, recoveryOf({ previewKnown: false })),
-    { text: "1 unpushed commit stays on its branch. Couldn’t check for local work", loss: true });
+    { text: "1 unpushed commit stays on its branch. Couldn’t check for other local work", loss: true });
+});
+
+// Delete asks for no confirmation, so every kind of file with no other copy has to be named here.
+test("the cost line names env files, an unsaved archive and a held copy, and says when it could not check", () => {
+  const clean = { blockingFiles: [], blockingFilesTotal: 0, unpushedCommits: [], unpushedCommitsTotal: 0, risks: [] };
+  const offer = (over: Record<string, unknown>) => recoveryOf({ checkout: { revision: "b".repeat(64), ...over } });
+  const cost = (recovery: ReturnType<typeof recoveryOf>, over: Partial<WorktreeCleanupIssue> = {}) =>
+    cleanupCost(makeIssue({ id: "c", ...clean, recovery, ...over }));
+  assert.deepEqual(cost(offer({ envFiles: 2 })), { text: "2 env files are only here", loss: true });
+  assert.deepEqual(cost(offer({ envFiles: 1 }), { blockingFilesTotal: 1, unpushedCommitsTotal: 1, branch: null }),
+    { text: "1 local file, 1 env file and 1 unpushed commit are only here", loss: true });
+  assert.deepEqual(cost(offer({ envFiles: null })), { text: "Couldn’t check env files", loss: true });
+  assert.deepEqual(cost(offer({ ignoredPaths: ["node_modules/", ".evidence/"], ignoredOnlyHere: { path: ".evidence/", count: 1 } })),
+    { text: "Ignored .evidence/ may be only here", loss: true });
+  assert.deepEqual(cost(offer({ ignoredOnlyHere: { path: "notes.local", count: 3 } }), { blockingFilesTotal: 1 }),
+    { text: "1 local file is only here. Ignored notes.local and 2 more may be only here", loss: true });
+  assert.deepEqual(cost(offer({ ignoredOnlyHere: null })), { text: "Couldn’t check ignored files", loss: true });
+  assert.deepEqual(cost(offer({ unarchived: true })), { text: "Its archive was never saved", loss: true });
+  assert.deepEqual(cost(recoveryOf({ presence: "missing", checkout: { revision: "b".repeat(64), unarchived: true } })),
+    { text: "Checkout missing. Its archive was never saved", loss: true });
+  assert.deepEqual(cost(offer({}), { targetKind: "holding-entry" }), { text: "The held copy is only here", loss: true });
 });
 
 test("a recovery case is never ticked for the operator, on open or on live arrival", () => {
@@ -473,18 +531,18 @@ test("dismissing the whole card starts over when the cases change between pages,
   assert.equal(reads, 8, "the first read and three restarts, two pages each");
 });
 
-test("a bulk delete reports an unconfirmed removal apart from the worktrees it kept", () => {
-  const target = { id: "u", generation: "g", caseId: "c", path: "/tmp/worktrees/u", repository: "/repo", kind: "task-checkout",
-    presence: "unknown", stagingPath: "/tmp/holding/u", outcome: "uncertain", reason: "uncertain", freedBytes: null, updatedAt: NOW,
-  } as unknown as CleanupTargetResult;
-  const html = renderToStaticMarkup(createElement(Deletion, { result: { deleted: 1, freedBytes: 0,
-    uncertain: [{ id: "u", label: "Half gone", target }, { id: "v", label: "No answer" }],
-    kept: [{ id: "k", label: "Untouched", reason: "Needs review" }] } }));
-  assert.match(html, /Deleted 1 worktree</);
-  assert.match(html, /2 worktrees may be partly deleted/);
-  assert.match(html, /Half gone: .*Recovery location <code>\/tmp\/holding\/u<\/code>/);
-  assert.match(html, /No answer: Outcome unknown\. Check Cleanup history in Worktrees\./);
-  assert.match(html, /1 worktree not deleted<\/strong><div>Untouched: Needs review/);
+// The corner notice and the dock line only count: each reason is on its row.
+test("a delete reports what went, and points at the rows for what did not", () => {
+  const text = (result: Parameters<typeof Deletion>[0]["result"]) =>
+    renderToStaticMarkup(createElement(Deletion, { result })).replace(/<[^>]+>/g, "");
+  assert.equal(text({ deleted: 5, freedBytes: 2 * 1024 ** 3, kept: 1, uncertain: 0 }),
+    "Deleted 5 worktrees, 2.0 GiB freed. 1 was not deleted. The reason is on its row.");
+  assert.equal(text({ deleted: 1, freedBytes: 0, kept: 0, uncertain: 0 }), "Deleted 1 worktree. Branches were kept.");
+  assert.equal(text({ deleted: 0, freedBytes: 0, kept: 1, uncertain: 0 }), "No worktree was deleted. The reason is on its row.");
+  assert.equal(text({ deleted: 0, freedBytes: 0, kept: 0, uncertain: 2 }),
+    "No deletion was confirmed. 2 may be partly deleted. Each row gives its reason.");
+  assert.equal(text({ deleted: 1, freedBytes: 0, kept: 2, uncertain: 1 }),
+    "Deleted 1 worktree. 2 were not deleted. 1 may be partly deleted. Each row gives its reason.");
 });
 
 test("the header selects and deletes, and the selection's actions wait for a selection", () => {
@@ -501,12 +559,48 @@ test("the header selects and deletes, and the selection's actions wait for a sel
   const idle = render([], 1);
   assert.match(idle, />Select all \(3\)<\/button>/, "the locked one is left out");
   assert.match(idle, />Delete all \(2\)<\/button>/);
-  assert.match(idle, /Skips 2 that can’t be deleted here/);
+  assert.match(idle, />Delete shipped \(2\)<\/button>/);
+  assert.match(idle, /Leaves 2 in use or waiting on recovery/);
   assert.match(idle, /<b>Delete<\/b> removes the worktree and its local files right away, ignored files included, with no undo\. Branches stay\./);
   assert.doesNotMatch(idle, /selected<\/strong>|Check selected|Dismiss selected|Delete selected/);
   const picked = render(["first", "leftover"], 2);
   assert.match(picked, /<strong>2 selected<\/strong>/);
   assert.match(picked, />Delete selected \(1\)<\/button>/);
-  assert.match(picked, /Skips 1 that can’t be deleted here/);
+  assert.match(picked, /Leaves 1 in use or waiting on recovery/);
   assert.match(render(["first", "second", "leftover"], 3), />Clear selection<\/button>/);
+});
+
+// A refused delete explains itself where the operator clicked, with the daemon's own reason, and
+// offers to try again only while Delete is still offered.
+test("a failed delete shows its reason on the row, with Try again", () => {
+  const row = (checkout: boolean, failure: { reason: string; uncertain: boolean }) => renderToStaticMarkup(createElement(WorktreeCaseRow, {
+    issue: makeIssue({ id: "r", label: "Fix the login form",
+      recovery: recoveryOf(checkout ? {} : { checkout: undefined, actionability: "locked" }) }),
+    inspect: true, checked: false, busy: false, now: NOW, onToggle: () => {}, onDelete: () => {}, failure,
+  })).replace(/<tr id=.*$/s, "").replace(/<[^>]+>/g, "");
+  assert.match(row(true, { reason: "a terminal is open in this folder", uncertain: false }),
+    /Not deleted: a terminal is open in this folder\. Try again/);
+  assert.match(row(true, { reason: "Checkout or owner changed. Review the current case.", uncertain: false }),
+    /Not deleted: Checkout or owner changed\. Review the current case\. Try again/);
+  assert.match(row(true, { reason: "the folder could not be removed", uncertain: true }),
+    /May be partly deleted: the folder could not be removed\. Try again/);
+  const refused = row(false, { reason: "the task is still running", uncertain: false });
+  assert.match(refused, /Not deleted: the task is still running\./);
+  assert.doesNotMatch(refused, /Try again/);
+});
+
+// The row says whether the code shipped, from the pull request the daemon recorded for it.
+test("each row labels its pull request, or says there is none", () => {
+  const pill = (over: Partial<WorktreeCleanupIssue>) => /<(?:a|span) class="wt-case-pill (is-[a-z]+)"[^>]*>([^<]*)</.exec(
+    renderToStaticMarkup(createElement(WorktreeCaseRow, { issue: makeIssue({ id: "p", recovery: recoveryOf(), ...over }),
+      inspect: true, checked: false, busy: false, now: NOW, onToggle: () => {} })))?.slice(1);
+  const owned = (over: Record<string, unknown>) => ({ ownership: { ...makeIssue({ id: "p" }).ownership, ...over } as
+    WorktreeCleanupIssue["ownership"] });
+  assert.deepEqual(pill({}), ["is-merged", "PR #42 merged"]);
+  assert.deepEqual(pill(owned({ prState: "open", prNumber: 168 })), ["is-open", "PR #168 open"]);
+  assert.deepEqual(pill(owned({ prState: "closed", prNumber: 141 })), ["is-closed", "PR #141 closed"]);
+  assert.deepEqual(pill(owned({ prState: null, prNumber: null, prUrl: null })), ["is-none", "No PR"]);
+  assert.deepEqual(pill(owned({ prState: null, prNumber: null, prUrl: null, taskStatus: "cancelled" })), ["is-plain", "No PR"]);
+  assert.deepEqual(pill({ targetKind: "leftover", ownership: { kind: "unowned", origin: "worktrees" } }),
+    ["is-plain", "Unowned · Leftover"]);
 });

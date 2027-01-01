@@ -1057,34 +1057,101 @@ report history intact.
 ##### Cleanup recovery preview
 
 Enable **Worktree cleanup recovery** in Settings > Feature flags while automatic worktree
-cleanup is enabled. The card then lists one line per worktree: its name, what deleting it
-would cost, and its size. Work that exists nowhere else is highlighted. Open a line for its
-files, commits, path, task status and its own actions.
+cleanup is enabled. The card then lists one line per worktree: its name, its pull request, what
+deleting it would cost, and its size. Open a line for its files, commits, path, task status and
+its other actions.
+
+Lines are grouped by whether the code shipped. Each group with something to delete has its own
+button.
+
+| Group | What is in it | Group button |
+| --- | --- | --- |
+| **Shipped** | The task's pull request for that checkout merged. | **Delete shipped (n)** |
+| **Finished without a merged PR** | Finished work with an open, closed or no pull request, and checkouts with no task. | **Delete these (n)** |
+| **Stopped** | Cancelled or failed tasks whose pull request did not merge. | **Delete these (n)** |
+| **In use** | A running task. | None |
+
+A button over one worktree reads **Delete this (1)**, except **Delete shipped (1)**.
+
+The pull request label comes from records that outlive the session: the task's work episodes, the
+[outcome ledger](outcome-ledger.md), the attached repository's own record and Inspector. It reads
+merged only when one of them says so. A merge that only the task's live session reports shows the
+link with no state until it is recorded, so that line is not under **Shipped**. A squash merge can leave commits that look unpushed, so a
+merged label never says the checkout's own commits shipped. The cost line still counts them.
+
+**The cost line is the only warning.** Delete asks for no confirmation. The line is always
+visible, and work with no other copy is highlighted.
+
+| The line says | What Delete does |
+| --- | --- |
+| **local files**, **env files** or **unpushed commits** **are only here** | Loses them. Local files are changed or untracked files, and env files are ignored `.env` files, that are not in the main checkout or differ there in content or in being executable. A deletion is not counted. Past 100 changed files the rest are not compared and count. Commits are only here when no branch holds them. |
+| **Ignored … may be only here** | Loses them. These are ignored files and folders, other than build output and env files, that the main checkout does not have byte for byte. Folders are not compared. |
+| **unpushed commits stay on their branch** | Keeps them on the branch. |
+| **Couldn’t check for local work**, **Couldn’t check for other local work**, **Couldn’t check env files**, **Couldn’t check ignored files** | Removes whatever is there, unread. **Other** appears beside something that was counted, such as in a folder with no Git repository, which is listed one level deep. |
+| **Its archive was never saved** | Discards the unfinished archive with the checkout. |
+| **The held copy is only here** | Purges the [holding area](#automatic-worktree-cleanup) copy. |
+| **Only ignored files, like …** or **Nothing is only here** | Removes nothing that was listed as unique. |
+
+Build output never warns, even a file you put there yourself. That is anything inside
+`node_modules`, `bower_components`, `dist`, `build`, `.build`, `out`, `target`, `coverage`,
+`.next`, `.nuxt`, `.turbo`, `.cache`, `.parcel-cache`, `.gradle`, `.venv`, `venv`,
+`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `test-results`,
+`playwright-report` or `.artifacts`, and `.DS_Store`, `.pyc` and `.tsbuildinfo` files.
 
 | Card action | Result |
 | --- | --- |
 | **Select all** | Tick every listed worktree that is not in use. With all of them ticked it becomes **Clear selection**. It starts nothing. |
-| **Delete all** | Delete every listed worktree that can be deleted here. |
+| **Delete all** | Delete every listed worktree that can be deleted. |
 | **Check selected** | Look again for local files, unpushed commits and running tasks. It changes nothing in the worktree. |
-| **Delete selected** | Delete the ticked worktrees that can be deleted here. |
+| **Delete selected** | Delete the ticked worktrees that can be deleted. |
 | **Dismiss** and **Dismiss selected** | Hide the whole card, or the ticked worktrees, for as long as you choose. No files are touched. |
 
 The card never ticks a worktree for you. One flagged while the card is open arrives unticked, and
 ticks from the older card are not carried over when you turn the preview on. If the preview was
-already on, ticks saved by an earlier version are cleared once.
+already on, ticks saved by an earlier version are cleared once. The actions for a selection appear
+once something is ticked.
 
-The actions for a selection appear once something is ticked. **Delete all** and
-**Delete selected** start on one click, with no confirmation, backup or undo. Their counts
-include only finished tasks with a single verified checkout. Unpushed commits must be on a branch,
-which keeps them. A worktree with unpushed commits and no branch checked out is skipped, and its line
-says those commits are only there. So is a one-off Git worktree that is not on its task's branch. The reason shown tells you to switch
-it back. The rest are skipped too. The list is
-fixed at the click, so a worktree flagged later is never included. Each one goes through the
-same reviewed request as **Delete worktree** below, one at a time, and one that changed since
-it was listed is refused. A notice then says how many were deleted and names each one that
-was not, with the reason. A deletion that started but was not confirmed is listed separately, with
-where to recover its files when that is known. The batch keeps going if you close the Inbox, and the card shows
-its progress and stays locked when you reopen it.
+**What Delete covers.** One click removes the worktree with everything in it, with no
+confirmation, backup, holding copy or undo. Branches, remotes and the main checkout stay. Each
+button counts exactly what it can delete:
+
+- Checkouts of done, cancelled and failed tasks, and of deleted tasks.
+- One checkout of a task with attached repositories. Its sibling checkouts stay.
+- Quarantined pool slots, including after a Git timeout or over env files of unknown ownership.
+- Checkouts an unfinished archive still reads. Delete tries the archive once more, then discards it.
+  For a deleted task with no pool slot, Delete discards the archive, and a folder still there is then
+  listed as a leftover.
+- Slots whose pool record is missing or no longer matches the repository, leftover folders and holding
+  entries.
+
+Delete still refuses a worktree that is not finished or not what was listed: a running task, a live
+session, a process inside the folder, a mounted volume, a Git lock, or a folder that was replaced
+after it was leased or listed. A restart can give a disk a new device number, which alone never
+reads as a replacement. A checkout on another disk mounted at the path still does.
+
+Use is checked again just before anything is removed. A checkout whose folder is already gone is
+cleared only once Git has forgotten it, so a Git lock on it still refuses. A folder put back at
+that path while Delete runs is refused too. If the pool has taken a task's slot back and used it
+again, Delete only clears the task's old record of it and leaves the slot's files alone.
+
+A leased slot records which checkout it holds when the lease is granted. A slot leased before every
+lease recorded this, other than a task's, has nothing to compare, so a folder put in its place
+before you click is not detected until the slot is leased again. One swapped in while Delete runs is
+still refused.
+
+The list is fixed at the click, so a worktree flagged later is never included. Each one goes
+through the same reviewed request as **Delete worktree** below, one at a time. A worktree that
+was not deleted says why on its own line, with **Try again**. One whose removal started but could
+not be confirmed reads **May be partly deleted**, folders with no task included. A Delete can
+release a finished task's pool lease and then fail: the line stays that task's, and keeps the
+reason. A failed removal can also leave a registered folder that Git no longer registers, or a
+folder whose `.git` file is already gone. The line stays, and **Try again** still removes it.
+After a failure the daemon can rebuild the slot in the background: a Delete clicked meanwhile
+waits for that rebuild rather than being refused. The notice at the foot of the card only counts,
+for example "Deleted 5 worktrees, 1.9 GB freed. 1 was not deleted. The reason is on its row."
+The batch keeps going if you close the Inbox. The card shows its progress and stays locked when you
+reopen it, and the notice moves to the corner while the card is closed. The reasons on the lines
+last until the dashboard reloads. Cleanup history keeps each attempt.
 
 **Dismissing for a period.** Choose 1 day, 3 days, 1 week or 1 month, and the card or the
 worktrees stay hidden for that whole time, across windows and restarts, whatever changes
@@ -1099,8 +1166,10 @@ stays hidden with it until you end the card's period too. POST `snooze` under th
 `target`, `card` or a list of case IDs, and a `delay` of `1d`, `3d`, `1w` or `1mo`. A null
 `delay` ends the period. Only the operator can call it.
 
-A completed task with a single verified registered checkout offers these actions in its details.
-One click starts the operation on that worktree without another confirmation.
+A line's details offer these actions. One click starts the operation on that worktree without
+another confirmation. Save is offered only for a completed task with a single repository and a
+verified registered checkout whose files were read, whose unpushed commits are on its checked-out
+branch and, for a one-off checkout, which is on the task's branch.
 
 | Row action | Result |
 | --- | --- |
@@ -1117,18 +1186,18 @@ that a lease-owned environment file still matches its original before discarding
 On a one-off checkout, the row shows up to three ignored paths that block Save. Even a
 dependency directory can contain local edits. Move ignored files somewhere safe and recheck.
 
-If a checkout archive failed to publish, the next Save or Delete retries that capture
-using its original file list and digests. Cleanup stops if the retry fails or another
-archive is pending. Delete creates no new backup. A successful result stays available
-even if another window dismisses the remaining cases. Tab moves between the archive
-link and Dismiss after you close Inbox.
+If a checkout archive failed to publish, the next Save retries that capture using its original
+file list and digests, and stops if the retry fails or another archive is pending. Delete also
+retries it, then removes the checkout whether or not it published. Delete creates no new
+backup. A successful Save result stays available even if another window dismisses the remaining
+cases. Tab moves between the archive link and Dismiss after you close Inbox.
 
-Close editors and stop other writers before clicking. These actions use the Settings
-safeguards. The daemon reserves the checkout, checks use and registration again and
-holds the verified archive through cleanup. An outside writer can still change a file
-after the final check. Active sessions, unverified ownership, outstanding required
-archives, changed leases and attached repositories prevent cleanup. Neither operation
-falls back to a wider removal or retries automatically. Check history after an interruption.
+Close editors and stop other writers before clicking. The daemon reserves the checkout and checks
+use and registration again. Save also holds the verified archive through cleanup. An outside
+writer can still change a file after the final check. Active sessions, unverified ownership,
+outstanding required archives, changed leases and attached repositories prevent Save. Delete is
+stopped only by what [What Delete covers](#cleanup-recovery-preview) lists. Neither operation
+retries automatically. Check history after an interruption.
 
 For a read-only check, tick individual worktrees, or use **Select all** for the unlocked ones on
 this page, and choose **Check selected**. An active task stays locked. Old clients
@@ -1200,14 +1269,18 @@ GET `operations/:id` uses the request ID to retrieve an accepted attempt after a
 response. GET `history?offset=0` returns up to ten batches. Both preview gates must
 be on. The Inbox category controls visibility only.
 
-The row actions use separate `save` and `delete` previews with one target and its
-`checkoutRevision`. The revision binds the displayed evidence, task generation,
-Git pointers and any lease version. The token only executes the chosen action.
-A repeated request reads the original receipt. A changed target requires another click.
+The card's Save and Delete use separate `save` and `delete` previews with one target and its
+`checkoutRevision`. The revision binds the displayed evidence, the generation of that
+repository's checkout, Git pointers and any lease version. The token only executes the chosen
+action. A repeated request reads the original receipt. A changed target requires another click.
+The dashboard waits up to five minutes for a Save or Delete preview or execution, then reads the
+receipt of an execution that has not answered. It never sends the execution again.
+A refused or failed Delete's receipt carries `detail`, the reason from whatever owns the
+checkout or from the step that threw, with absolute paths removed. A preview that fails answers
+with its reason the same way, and the row shows it.
 
 **Force removal has a separate safety gate.** No shipped provider currently qualifies.
-Enabling both previews cannot override these limits. When several reasons block
-removal, expand **N can’t be deleted here** in Inbox to see each reason and the paths it affects.
+Enabling both previews cannot override these limits.
 **Force remove selected…** appears only when at least one listed path qualifies.
 
 | Storage and layout | Test result | Force removal |
@@ -1393,14 +1466,14 @@ and the daemon's desktop inbox figures fold the same state under the **Worktree 
 in **Settings > Inbox** (`inbox.categories.worktreeCleanup`, on by default while
 `automatic-worktree-cleanup` is on).
 
-In the Attention Inbox, the live card groups its cases by next step. Each case shows its task or
-worktree, task status, local files and unpushed commits, and size. The selection count, the
+In the Attention Inbox, the live card groups its cases. Each case shows its task or worktree,
+what it holds and its size. The selection count, the
 actions and the question box stay at the bottom of the pane while the cases scroll. In a narrow
 pane they follow the last case.
 
 | Mode | Groups |
 | --- | --- |
-| **Worktree cleanup recovery** on | **Can be repaired**, **Has work to keep**, **Inspect first**, **In use** |
+| **Worktree cleanup recovery** on | **Shipped**, **Finished without a merged PR**, **Stopped**, **In use** ([what each holds](#cleanup-recovery-preview)) |
 | **Worktree cleanup recovery** off | **Would lose work**, **No local work listed**, **Skipped** |
 
 With recovery off, the card works as follows:
@@ -1412,7 +1485,8 @@ With recovery off, the card works as follows:
   cleanup.
 - **Expandable details (zero LLM tokens):** Choosing a case opens it in place, in either mode, to
   show bounded blocking files, unpushed commit SHAs and subjects, the reason it was skipped and
-  the worktree path. In recovery mode it also holds that case's repair, check and **Dismiss**.
+  the worktree path. In recovery mode it also holds that case's repair, **Save**, **Delete
+  worktree** and **Dismiss**.
 - **Single-click direct cleanup:** **Clean up selected** and **Clean up all flagged (N)** call
   `POST /api/worktrees/inbox-cleanup` with the exact snapshot-bound list of rendered cleanable IDs
   (never a wildcard, and never touching newly flagged worktrees or active tasks). Removal executes
@@ -2750,7 +2824,10 @@ settlement must refer to the same dispatch, even if the task already cleared its
 reference. Cleanup compares the physical Git
 registration with the identity recorded at lease grant. A mismatch at the final
 check holds the checkout. Older leases without that record stay quarantined.
-Terminal cleanup can proceed after the remote default disappears. After the last
+That comparison allows for a restart giving the disk a new device number: every other identity
+must match, and the entry must be on the same disk as the folder holding it. A quarantined slot
+that stays held can still be removed with **Delete** on the
+[cleanup card](#cleanup-recovery-preview). Terminal cleanup can proceed after the remote default disappears. After the last
 Git preflight, the daemon rechecks checkout use before committing
 the handoff and starting removal. Git resolves the checkout path in the removal
 process. If an external process replaces the checkout after the daemon starts Git

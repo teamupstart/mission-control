@@ -59,15 +59,16 @@ obligation:
    **to answer** while issues remain and no read-only Q&A investigation is in flight, and
    auto-withdraws as soon as the last item is resolved.
    With [Worktree cleanup recovery](worktrees-and-checks.md#cleanup-recovery-preview) enabled,
-   each worktree is one line that says what deleting it would cost. **Select all** ticks them.
-   **Check selected** looks again and changes nothing. **Delete all** and **Delete selected**
-   delete the finished tasks' worktrees at once, ignored files included, without a backup or undo.
-   They skip the rest and say why. **Dismiss** hides the whole card and **Dismiss selected** a subset, for 1 day,
+   each worktree is one line with its pull request and what deleting it would cost, grouped by
+   whether the code shipped. **Select all** ticks them. **Check selected** looks again and changes
+   nothing. **Delete all**, **Delete selected** and each group's Delete remove finished worktrees at
+   once, ignored files included, without confirmation, backup or undo. One that could not be
+   removed says why on its line, with **Try again**. **Dismiss** hides the whole card and **Dismiss selected** a subset, for 1 day,
    3 days, 1 week or 1 month whatever changes, or until something changes. The Inbox and desktop count one ask while any case is visible and zero when
    all are hidden. Settings > Worktrees > Cleanup cases reverses a dismissal. The Inbox
    category can still hide the whole group.
    Open a line for **Save files & free slot**
-   (or **Save files & remove worktree** for one-off Git) and **Delete worktree**.
+   (or **Save files & remove worktree** for one-off Git), where Save can keep every file, and **Delete worktree**.
    **Force remove selected…** appears only where the storage can guarantee a safe removal, which
    no current storage does. A restart or a lost response never triggers a force retry.
    Temporary checks show the next time, remaining attempts, **Retry now** and

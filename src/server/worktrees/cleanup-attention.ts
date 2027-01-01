@@ -11,7 +11,9 @@ import {
   type CleanupCase, type SweepClass, type WorktreeBlockingFile, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
   type WorktreeCleanupOwnership, type WorktreeCleanupRiskFlag, type WorktreeCleanupTargetKind, type WorktreeUnpushedCommit,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { inspectUnpushedCommits, inspectWorktreeStatus, type WorktreeStatusPreview, type WorktreeUnpushedPreview } from "./cleanup-preview-facts.ts";
+import {
+  countHeldElsewhere, inspectEnvFiles, inspectIgnoredFiles, inspectUnpushedCommits, inspectWorktreeStatus, type WorktreeStatusPreview, type WorktreeUnpushedPreview,
+} from "./cleanup-preview-facts.ts";
 import type { StuckHoldingEntry } from "./holding.ts";
 import type { WorktreeSlotRow } from "./store.ts";
 
@@ -59,6 +61,10 @@ export const NO_PULL_REQUEST: TaskPullRequest = { prUrl: null, prNumber: null, p
 export interface CleanupPreviewReader {
   status: (path: string, includeIgnored?: boolean) => Promise<WorktreeStatusPreview>;
   unpushed: (path: string) => Promise<WorktreeUnpushedPreview>;
+  envFiles?: (path: string, mainCheckout: string | null) => Promise<number | null>;
+  ignored?: (path: string, mainCheckout: string | null, ignored: readonly string[]) => Promise<string[] | null>;
+  heldElsewhere?: (path: string, mainCheckout: string | null,
+    changes: NonNullable<WorktreeStatusPreview["changes"]>) => Promise<number>;
 }
 
 export const DEFAULT_CLEANUP_PREVIEW: CleanupPreviewReader = {
@@ -68,6 +74,9 @@ export const DEFAULT_CLEANUP_PREVIEW: CleanupPreviewReader = {
   unpushed: (path) => inspectUnpushedCommits(path, {
     limit: WORKTREE_CLEANUP_COMMIT_PREVIEW_LIMIT, includeStat: false, timeoutMs: CLEANUP_PREVIEW_TIMEOUT_MS,
   }),
+  envFiles: (path, mainCheckout) => inspectEnvFiles(path, mainCheckout, CLEANUP_PREVIEW_TIMEOUT_MS),
+  ignored: (path, mainCheckout, ignored) => inspectIgnoredFiles(path, mainCheckout, ignored, CLEANUP_PREVIEW_TIMEOUT_MS),
+  heldElsewhere: (path, mainCheckout, changes) => countHeldElsewhere(path, mainCheckout, changes, CLEANUP_PREVIEW_TIMEOUT_MS),
 };
 
 const LOCAL_CHANGES = /tracked change|untracked|uncommitted|hidden change|local work|local files|files no commit holds|dirty/i;
@@ -129,6 +138,22 @@ export function slotOwnerTaskId(slot: Pick<WorktreeSlotRow, "activeOwnerKind" | 
   if (slot.activeOwnerKind !== "task" || !slot.activeOwnerKey) return null;
   const colon = slot.activeOwnerKey.lastIndexOf(":");
   return (colon >= 0 ? slot.activeOwnerKey.slice(0, colon) : slot.activeOwnerKey) || null;
+}
+
+/**
+ * Whose checkout a slot's row is: the live lease's owner, or on a quarantined slot the finished
+ * task that held it last. A Delete releases the lease before the files go, so a slot it fails on
+ * is still that task's row.
+ */
+export function slotHolder(
+  slot: Pick<WorktreeSlotRow, "state" | "activeLeaseId" | "activeOwnerKind" | "activeOwnerKey" |
+    "lastReleasedOwnerKind" | "lastReleasedOwnerKey">,
+  findTask: (taskId: string) => Task | undefined,
+): Pick<WorktreeSlotRow, "activeOwnerKind" | "activeOwnerKey"> {
+  if (slot.state !== "quarantined" || slot.activeLeaseId !== null) return slot;
+  const last = { activeOwnerKind: slot.lastReleasedOwnerKind, activeOwnerKey: slot.lastReleasedOwnerKey };
+  const task = findTask(slotOwnerTaskId(last) ?? "");
+  return task && isTerminalTask(task.status) ? last : slot;
 }
 
 /** Why a pool slot needs the operator. */
@@ -283,10 +308,15 @@ export async function finishIssues(
   }
   return mapLimit(recovery ? unique : capIssues(unique), PREVIEW_CONCURRENCY, async (draft) => {
     const entry = recovery?.get(draft.id);
-    const { files, filesTotal, commits, commitsTotal, known, ignoredPaths, branch } =
-      await previewDraft(draft, preview, entry?.checkout?.provider === "git");
+    const { files, filesTotal, commits, commitsTotal, known, ignoredPaths, ignoredOnlyHere, envFiles, branch, held, localElsewhere } =
+      await previewDraft(draft, preview, !!entry?.checkout);
     const info = entry && { ...entry, previewKnown: known };
-    if (info?.checkout && ignoredPaths) info.checkout = { ...info.checkout, ignoredPaths };
+    if (info?.checkout) {
+      info.checkout = { ...info.checkout, ...(ignoredPaths && { ignoredPaths }), ...(envFiles !== 0 && { envFiles }),
+        ...(held && { commitsOnBranch: true as const }), ...(localElsewhere > 0 && { localElsewhere }),
+        ...(ignoredOnlyHere === null ? { ignoredOnlyHere }
+          : ignoredOnlyHere[0] && { ignoredOnlyHere: { path: ignoredOnlyHere[0].slice(0, 1024), count: ignoredOnlyHere.length } }) };
+    }
     const earlier = before.get(draft.id);
     return deriveIssueFlags({
       ...(info && { recovery: info }),
@@ -303,12 +333,18 @@ export async function finishIssues(
   });
 }
 
-async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewReader, includeIgnored: boolean): Promise<{
+/** `deletable` asks for what Delete would lose beyond the files Git lists. */
+async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewReader, deletable: boolean): Promise<{
   known: boolean; files: WorktreeBlockingFile[]; filesTotal: number; commits: WorktreeUnpushedCommit[]; commitsTotal: number;
-  ignoredPaths?: string[]; branch?: string | null;
+  ignoredPaths?: string[]; ignoredOnlyHere: string[] | null; envFiles: number | null; branch?: string | null; held?: true;
+  localElsewhere: number;
 }> {
   let ignoredPaths: string[] | undefined;
+  let localElsewhere = 0;
+  let envFiles: number | null = 0;
+  let ignoredOnlyHere: string[] | null = [];
   let branch: string | null | undefined;
+  let held: true | undefined;
   const files: WorktreeBlockingFile[] = [];
   const commits: WorktreeUnpushedCommit[] = [];
   let known = draft.previews.length > 0;
@@ -318,12 +354,27 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
   const prefixed = draft.previews.length > 1;
   for (const target of draft.previews) {
     const [status, unpushed] = await Promise.all([
-      preview.status(target.path, includeIgnored).catch(() => null),
+      preview.status(target.path, deletable).catch(() => null),
       preview.unpushed(target.path).catch(() => null),
     ]);
     if (!status || status.source !== "git" || !unpushed || unpushed.unavailable) known = false;
     if (status) {
-      if (includeIgnored) ignoredPaths = status.ignoredPaths;
+      if (deletable) {
+        ignoredPaths = status.ignoredPaths;
+        // Only one checkout has one main checkout to compare it with.
+        if (!prefixed && status.source === "git" && preview.heldElsewhere) {
+          localElsewhere = await preview.heldElsewhere(target.path, draft.repoRoot, status.changes ?? []).catch(() => 0);
+        }
+        if (status.source === "git" && preview.envFiles) {
+          const found = await preview.envFiles(target.path, draft.repoRoot).catch(() => null);
+          envFiles = envFiles === null || found === null ? null : envFiles + found;
+        }
+        if (status.source === "git" && preview.ignored) {
+          const found = await preview.ignored(target.path, draft.repoRoot, status.ignored ?? []).catch(() => null);
+          ignoredOnlyHere = ignoredOnlyHere === null || found === null ? null
+            : [...ignoredOnlyHere, ...found.map(path => prefixed ? `${target.label}/${path}` : path)];
+        }
+      }
       filesTotal += status.total;
       for (const file of status.files) {
         if (files.length >= WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT) break;
@@ -331,7 +382,7 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
       }
     }
     if (unpushed) {
-      if (!prefixed) branch = unpushed.branch;
+      if (!prefixed) ({ branch, held } = unpushed);
       commitsTotal += unpushed.total;
       for (const commit of unpushed.commits) {
         if (commits.length >= WORKTREE_CLEANUP_COMMIT_PREVIEW_LIMIT) break;
@@ -339,7 +390,7 @@ async function previewDraft(draft: CleanupIssueDraft, preview: CleanupPreviewRea
       }
     }
   }
-  return { files, filesTotal, commits, commitsTotal, known, ignoredPaths, branch };
+  return { files, filesTotal, commits, commitsTotal, known, ignoredPaths, ignoredOnlyHere, envFiles, branch, held, localElsewhere };
 }
 
 export async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {

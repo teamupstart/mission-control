@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { WorktreeOwnerReference } from "./manager.ts";
 import { nativeWorktreeOwnerReferenced, releasedTaskDispatch } from "./owners.ts";
 import { isLeaseEnvPath } from "./lease-env.ts";
+import { sameRegistration } from "./registration.ts";
 
 export const WORKTREE_SLOT_STATES = [
   "provisioning",
@@ -147,7 +148,7 @@ export interface TerminalTaskHandoff {
   releaseInTransaction(db: DatabaseSync): (() => void) | void;
 }
 
-type StaleLease = { leaseId: string; ownerKind: string; ownerKey: string; deleteLeased?: true };
+type StaleLease = { leaseId: string; ownerKind: string; ownerKey: string; discard?: true };
 
 export interface WorktreePoolRow {
   id: string;
@@ -613,9 +614,15 @@ export class WorktreeStore {
 
   /** Only the lease grant can establish this identity. Legacy grants have no proof. */
   matchesLeaseRegistration(slot: WorktreeSlotRow, registration: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM worktree_slots
-      WHERE id = ? AND version = ? AND state IN ('leased', 'quarantined') AND terminal_registration = ?`)
-      .get(slot.id, slot.version, registration);
+    const recorded = this.leaseRegistration(slot);
+    return recorded !== null && sameRegistration(slot.path, recorded, registration);
+  }
+
+  /** The checkout identity recorded at this slot version's lease grant, or null when none was. */
+  leaseRegistration(slot: WorktreeSlotRow): string | null {
+    const row = this.db.prepare(`SELECT terminal_registration AS registration FROM worktree_slots
+      WHERE id = ? AND version = ? AND state IN ('leased', 'quarantined')`).get(slot.id, slot.version);
+    return typeof row?.registration === "string" ? row.registration : null;
   }
 
   markReturning(slotId: string, version: number, targetSha: string, now: number): WorktreeSlotRow | null {
@@ -814,8 +821,8 @@ export class WorktreeStore {
     this.db.exec("BEGIN IMMEDIATE;");
     try {
       let result: T | null = null;
-      const leased = staleLease?.deleteLeased && staleLease.ownerKind === "task" && !!handoff;
-      const allowedState = leased ? "state = 'leased'" : staleLease
+      // The operator's Delete takes a lease in either state. Nothing else prunes a leased slot.
+      const allowedState = staleLease?.discard ? "state IN ('leased', 'quarantined')" : staleLease
         ? "state = 'quarantined'" : "state IN ('available', 'quarantined')";
       if ((!handoff || handoff.current()) && unreferenced.every((reference) => !nativeWorktreeOwnerReferenced(reference, this.db))) {
         const changed = this.db

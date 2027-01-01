@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { sanitizeReason } from "../util/sanitize-reason.ts";
 import { asDraft, classifyCleanupCases, previewCleanupCases, type CaptureObligation } from "./cleanup-cases.ts";
 import { cleanupFrontPage, type CleanupProjection, type LegacyCleanupSnapshot } from "./cleanup-projection.ts";
 import { taskResourceGeneration } from "../task-resource-generation.ts";
@@ -26,7 +27,7 @@ import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
 import { pathContains } from "./occupancy.ts";
 import {
   attentionMoved, capIssues, deriveIssueFlags, finishIssues, holdingIssueDraft, leftoverIssueDraft, mapLimit, NO_PULL_REQUEST, sameAttention, slotIssueDraft,
-  slotNeedsOperator, slotOwnerTaskId, slotOwnership, survivingSelection, taskCheckouts, taskIssueDraft, taskOwnership, taskPullRequest, withIssues,
+  slotHolder, slotNeedsOperator, slotOwnerTaskId, slotOwnership, survivingSelection, taskCheckouts, taskIssueDraft, taskOwnership, taskPullRequest, withIssues,
   type CleanupIssueDraft, type CleanupPreviewReader, type TaskPullRequest,
 } from "./cleanup-attention.ts";
 
@@ -111,6 +112,8 @@ export interface ReclaimedTask {
   poolOnly: boolean;
 }
 
+export { sanitizeReason };
+
 /** Accumulates one sweep's result. */
 export class SweepTallies {
   readonly reclaimed = emptyClassTally();
@@ -139,20 +142,6 @@ export class SweepTallies {
       .sort((a, b) => Number(b.needsOperator) - Number(a.needsOperator) || b.count - a.count)
       .slice(0, 64);
   }
-}
-
-/** Reasons are stored and shown: keep them bounded and free of absolute paths. */
-export function sanitizeReason(reason: string): string {
-  // An absolute or home path goes. A path with spaces in it is several runs, so a run holding a
-  // slash that continues one goes too, and no folder name survives into history, the summary or
-  // a notice. A relative path inside a checkout, such as `.evidence/bin/pnpm`, is the operator's
-  // clue and stays.
-  let out = reason.replace(/(^|[\s(:'"`])[/~][^\s'"`),;:]*/g, "$1…");
-  for (let previous = ""; previous !== out;) {
-    previous = out;
-    out = out.replace(/…\s+[^\s'"`(),;:]*\/[^\s'"`(),;:]*/g, "…");
-  }
-  return out.replace(/\s+/g, " ").trim().slice(0, 200) || "no reason was given";
 }
 
 function holdsOnlyPoolSlots(task: Task): boolean {
@@ -212,7 +201,7 @@ export function classifyOwnedCheckouts(facts: SweepFacts, tallies: SweepTallies,
         : "quarantined until Reconcile re-proves it";
       tallies.skip("pool-lease", reason, operator);
       if (operator && issues) {
-        const ownerTaskId = slotOwnerTaskId(slot);
+        const ownerTaskId = slotOwnerTaskId(slotHolder(slot, (id) => tasks.get(id)));
         const owner = ownerTaskId ? tasks.get(ownerTaskId) ?? null : null;
         issues.drafts.push(slotIssueDraft({
           slot, ownerTaskId, task: owner, pr: owner ? issues.pr(owner) : NO_PULL_REQUEST, repoRoot: pools.get(slot.poolId) ?? null,
@@ -376,8 +365,9 @@ export interface WorktreeSweepDeps {
   readState: () => SweepState;
   writeState: (state: SweepState) => void;
   changed: () => void;
-  /** A task's own pull request, which the task row does not carry. Absent reads secondaries only. */
-  taskPr?: (task: Task) => TaskPullRequest | null;
+  /** The pull request of one of a task's checkouts, which the task row does not carry for the
+   * primary repository. Absent reads secondaries only. */
+  taskPr?: (task: Task, position: number) => TaskPullRequest | null;
   /** The bounded read-only previews of a flagged worktree. Defaults to Git. */
   preview?: CleanupPreviewReader;
   /** Called with the whole attention state whenever it changes, for the registry to broadcast. */
@@ -426,8 +416,11 @@ async function mergeInventory<T extends Pick<CleanupIssueDraft, "id" | "path" | 
     const key = parseCleanupIssueId(issue.id)?.key;
     if (!key) return recovery;
     if (listed.has(key)) {
-      if (issue.targetKind === "unknown-repository") return recovery && listed.get(key) === "unknown-repository";
-      return !tried?.has(key);
+      if (issue.targetKind !== "unknown-repository") return !tried?.has(key);
+      // A Delete that failed part way can take the `.git` file that named the missing repository.
+      // The folder is then listed as a plain one, and this row still stands for it.
+      const kind = listed.get(key);
+      return recovery && (kind === "unknown-repository" || (!tried?.has(key) && (kind === "residue" || kind === "empty")));
     }
     const root = parseLeftoverCheckoutId(key)?.root;
     const status = root && view.roots[root];
@@ -596,7 +589,7 @@ export class WorktreeSweep {
       const task = tasks.get(row.taskId);
       return task && row.generation === taskResourceGeneration(task);
     });
-    const sink: CleanupIssueSink = { drafts: [], pr: task => taskPullRequest(task, this.deps.taskPr?.(task) ?? null) };
+    const sink: CleanupIssueSink = { drafts: [], pr: task => taskPullRequest(task, this.deps.taskPr?.(task, 0) ?? null) };
     classifyOwnedCheckouts(facts, new SweepTallies(), "dry-run", sink);
     // A task can resume while its refusal is outstanding. Keep the inspection
     // locked to the owner while it is running, even without a pool alias.
@@ -637,7 +630,8 @@ export class WorktreeSweep {
     }
     sink.drafts.push(...extras);
     const classified = await classifyCleanupCases(sink.drafts, facts, this.deps.captures?.() ?? [], prior, this.pendingObservations,
-      job => ticket === this.observation && this.recoveryEnabled() ? this.deps.holdCapture?.(job) ?? null : null);
+      job => ticket === this.observation && this.recoveryEnabled() ? this.deps.holdCapture?.(job) ?? null : null,
+      this.deps.taskPr);
     if (ticket !== this.observation || !this.recoveryEnabled()) return this.attentionState();
     // A newer inspection may overtake slow file previews. Chain its occurrences
     // from confirmed blockers without publishing any of the stale preview data.
@@ -738,7 +732,7 @@ export class WorktreeSweep {
     const stuck = before.issues.some((issue) => issue.targetKind === "holding-entry")
       ? await this.deps.holding.listStuck().then((entries) => new Set(entries.map((entry) => entry.id)), () => null)
       : null;
-    const pr = (task: Task) => taskPullRequest(task, this.deps.taskPr?.(task) ?? null);
+    const pr = (task: Task) => taskPullRequest(task, this.deps.taskPr?.(task, 0) ?? null);
     const kept: WorktreeCleanupIssue[] = [];
     for (const issue of before.issues) {
       const parsed = parseCleanupIssueId(issue.id);
@@ -763,7 +757,7 @@ export class WorktreeSweep {
           if (!slot) continue;
           // The same rule the sweep flagged it by: a slot that no longer meets it is resolved.
           if (!slotNeedsOperator(slot, (id) => tasks.has(id))) continue;
-          const ownerId = slotOwnerTaskId(slot);
+          const ownerId = slotOwnerTaskId(slotHolder(slot, (id) => tasks.get(id)));
           const owner = ownerId ? tasks.get(ownerId) ?? null : null;
           kept.push(deriveIssueFlags({ ...issue, ownership: slotOwnership(ownerId, owner, owner ? pr(owner) : NO_PULL_REQUEST) }));
           break;
@@ -1168,7 +1162,7 @@ export class WorktreeSweep {
     const facts: SweepFacts = {
       ...this.deps.facts(), now: startedAt, reclaimed, sizes: this.sizes,
     };
-    const issues: CleanupIssueSink = { drafts: [], pr: (task) => taskPullRequest(task, this.deps.taskPr?.(task) ?? null) };
+    const issues: CleanupIssueSink = { drafts: [], pr: (task) => taskPullRequest(task, this.deps.taskPr?.(task, 0) ?? null) };
     const { quarantined, departed } = classifyOwnedCheckouts(facts, tallies, mode, issues);
     for (let i = 0; i < (recovered?.unrepaired ?? 0); i += 1) {
       tallies.skip("task-checkout", "a held checkout's move was interrupted and Git could not repair its registration; it is kept as it is and retried at each sweep", true);

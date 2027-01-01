@@ -46,9 +46,9 @@ function Confirmation({ review, cancel, confirm, running }: {
 }
 
 /**
- * The card's action row for its selection, and under it what force removal can reach, with why the
- * rest cannot be deleted here. Force removal is offered only where the storage allows it, and keeps
- * its own selection: a case ticked in the list is never carried into it.
+ * The card's action row for its selection, and under it what force removal can reach. Force removal
+ * is offered only where the storage allows it, and keeps its own selection: a case ticked in the
+ * list is never carried into it.
  */
 export function ForceCleanup({ state, busy, setBusy, report, summary, notes, children }: {
   state: WorktreeCleanupAttentionState; busy: boolean; setBusy: (busy: boolean) => void;
@@ -85,16 +85,13 @@ export function ForceCleanup({ state, busy, setBusy, report, summary, notes, chi
     return () => { stale = true; };
   }, [state.revision]);
   // Until the daemon answers for a case, or when it cannot, the case is not eligible.
-  const rows = state.issues.filter(issue => !issue.recovery?.checkout).map(issue => {
+  const rows = state.issues.map(issue => {
     const choice = choices.find(c => c.id === issue.id && c.generation === issue.recovery?.generation);
     return { issue, blocker: choice ? choice.blocker : ordinaryCleanupBlocker(issue) };
   });
   const eligible = rows.filter(row => row.blocker === null);
   const targets = eligible.flatMap(({ issue }) => selection.includes(issue.id) && issue.recovery
     ? [{ id: issue.id, generation: issue.recovery.generation }] : []);
-  // The case's own blocker, which its details and the notice after a delete also give.
-  const reasons = [...new Set(rows.map(row => ordinaryCleanupBlocker(row.issue)))];
-  const undeletable = `${rows.length} can’t be deleted here.`;
 
   async function prepare() {
     if (busy || !targets.length) return;
@@ -147,21 +144,7 @@ export function ForceCleanup({ state, busy, setBusy, report, summary, notes, chi
       </Tooltip>}
       {children}
     </div>}
-    <div className="wt-dock-notes">
-      {notes}
-      {rows.length > 0 && !eligible.length && (reasons.length > 1 ? <details className="wt-dock-scroll">
-        <Tooltip label="Show each reason and the paths it affects">
-          <summary>{undeletable} See the {reasons.length} reasons</summary>
-        </Tooltip>
-        <ul>{reasons.map(reason => {
-          const affected = rows.filter(row => ordinaryCleanupBlocker(row.issue) === reason);
-          return <li key={reason}>
-            <strong>{cleanupReasons[reason]} ({affected.length})</strong>
-            {affected.map(({ issue }) => <code key={issue.id}>{issue.path || issue.label}</code>)}
-          </li>;
-        })}</ul>
-      </details> : <span>{undeletable} {cleanupReasons[reasons[0]!]}</span>)}
-    </div>
+    <div className="wt-dock-notes">{notes}</div>
     {eligible.length > 0 && <div className="wt-force wt-dock-scroll">
       <Tooltip label="Select all eligible worktrees on this page for review">
         <label>

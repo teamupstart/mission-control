@@ -105,7 +105,8 @@ export type DirectLeftoverGit = (
 /** Outcome of one domain-owned direct leftover removal. */
 export type DirectLeftoverRemovalResult =
   | { ok: true; path: string }
-  | { ok: false; code: "occupied" | "not-found" | "git-error" | "fs-error"; error: string };
+  /** `partial`: removal had started and did not finish, so some files may already be gone. */
+  | { ok: false; code: "occupied" | "not-found" | "git-error" | "fs-error"; error: string; partial?: true };
 
 async function defaultLeftoverGit(
   cwd: string,
@@ -125,7 +126,7 @@ export interface LeftoverDeps {
   tasks: () => readonly Task[];
   ordinaryUseBlocker?: (path: string) => string | null;
   /** A journaled removal still needs reconciliation, regardless of active sessions. */
-  unresolvedCleanup: (path: string) => boolean;
+  unresolvedCleanup: (path: string, ownRequest?: string, action?: "delete") => boolean;
   unfinishedArchive: (path: string) => boolean;
   /** The paths, of those given, that a check lease row names. */
   checkOwned: (paths: readonly string[]) => ReadonlySet<string>;
@@ -1214,6 +1215,7 @@ export class WorktreeLeftovers {
   private async resolveDirectTarget(
     root: LeftoverCheckoutRoot,
     name: string,
+    cardRequest?: string,
   ): Promise<
     | { ok: true; targetPath: string; reservation: Disposable }
     | { ok: false; code: "occupied" | "not-found" | "fs-error"; error: string }
@@ -1253,7 +1255,9 @@ export class WorktreeLeftovers {
     if (this.ownedPaths([targetPath]).has(canonicalWorktreePath(targetPath))) {
       return { ok: false, code: "fs-error", error: "folder is owned by a task, check, slot, or managed session" };
     }
-    if (this.deps.unresolvedCleanup(targetPath)) {
+    // The Inbox card's Delete is journaled as running before it gets here, so it names its own
+    // request. As on the card, a finished delete that ended uncertain does not block another try.
+    if (this.deps.unresolvedCleanup(targetPath, cardRequest, cardRequest ? "delete" : undefined)) {
       return { ok: false, code: "occupied", error: "a previous removal needs reconciliation" };
     }
     const reservation = reserveWorktreeCleanup([targetPath]);
@@ -1285,18 +1289,18 @@ export class WorktreeLeftovers {
     try {
       await this.deps.remove(targetPath);
     } catch (error) {
-      return { ok: false, code: "fs-error", error: error instanceof Error ? error.message : String(error) };
+      return { ok: false, code: "fs-error", error: error instanceof Error ? error.message : String(error), partial: true };
     }
     if ((await absent(targetPath)) !== true) {
-      return { ok: false, code: "fs-error", error: `removal of ${label} could not be verified` };
+      return { ok: false, code: "fs-error", error: `removal of ${label} could not be verified`, partial: true };
     }
     this.sizes.delete(targetPath);
     return { ok: true, path: targetPath };
   }
 
   /** Remove a plain ownerless leftover (`empty`, `residue`, or known-repo `orphaned`) directly without archiving. */
-  async removeDirectLeftover(root: LeftoverCheckoutRoot, name: string): Promise<DirectLeftoverRemovalResult> {
-    const resolved = await this.resolveDirectTarget(root, name);
+  async removeDirectLeftover(root: LeftoverCheckoutRoot, name: string, cardRequest?: string): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name, cardRequest);
     if (!resolved.ok) return resolved;
     using _reservation = resolved.reservation;
     const { targetPath } = resolved;
@@ -1327,8 +1331,8 @@ export class WorktreeLeftovers {
    * falls back to containment-verified `removeTree` + `git worktree prune` only when admin
    * metadata is broken.
    */
-  async removeRegisteredLeftover(root: LeftoverCheckoutRoot, name: string): Promise<DirectLeftoverRemovalResult> {
-    const resolved = await this.resolveDirectTarget(root, name);
+  async removeRegisteredLeftover(root: LeftoverCheckoutRoot, name: string, cardRequest?: string): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name, cardRequest);
     if (!resolved.ok) return resolved;
     using _reservation = resolved.reservation;
     const { targetPath } = resolved;
@@ -1363,7 +1367,10 @@ export class WorktreeLeftovers {
     const adminBroken = brokenMetadata || !gitEntry?.isFile() ||
       /not a working tree|not a git repository|validation failed|bad gitdir|does not exist|not a valid|missing/i.test(removed.detail);
     if (!adminBroken) {
-      return { ok: false, code: "git-error", error: removed.detail || "git worktree remove failed" };
+      // With `--force`, Git refuses a lock before it removes anything. Its other failures come from
+      // removing the files, and it drops the registration even then.
+      return { ok: false, code: "git-error", error: removed.detail || "git worktree remove failed",
+        ...(/locked working tree/i.test(removed.detail) ? {} : { partial: true as const }) };
     }
     const fallback = await this.removeVerified(targetPath, "registered leftover");
     if (!fallback.ok) return fallback;
@@ -1372,8 +1379,8 @@ export class WorktreeLeftovers {
   }
 
   /** Remove an ownerless `unknown-repository` folder directly inside a worktree root via symlink-safe `removeTree`. */
-  async removeUnknownRepositoryLeftover(root: LeftoverCheckoutRoot, name: string): Promise<DirectLeftoverRemovalResult> {
-    const resolved = await this.resolveDirectTarget(root, name);
+  async removeUnknownRepositoryLeftover(root: LeftoverCheckoutRoot, name: string, cardRequest?: string): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name, cardRequest);
     if (!resolved.ok) return resolved;
     using _reservation = resolved.reservation;
     const { targetPath } = resolved;

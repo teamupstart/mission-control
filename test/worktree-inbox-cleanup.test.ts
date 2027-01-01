@@ -4490,6 +4490,37 @@ test("Delete removes a slot that has no record of its checkout", async t => {
   assert.equal(existsSync(folder), false);
 });
 
+// A hibernated task's worktree is kept for Resume, so no Delete takes it: not when the task holds
+// the folder at the click, and not when it starts to while Delete is still checking.
+const hibernateOn = (h: Harness, repoRoot: string, path: string) => h.registry.upsertTask(makeTask({
+  id: "hibernated-" + crypto.randomUUID(), title: "Paused work", repoRoot, worktreePath: path,
+  status: "hibernated", completedAt: null }));
+
+for (const provider of ["mission", "git"] as const) {
+  test("Delete refuses a " + provider + " checkout a hibernated task holds", async t => {
+    const { h, path, clone, id, file } = await checkoutActionFixture(t, provider);
+    hibernateOn(h, clone, path);
+    const result = await h.tasks.discardTaskCheckout(id, path, () => true);
+    assert.equal(result.outcome, "blocked", JSON.stringify(result));
+    assert.match(result.detail ?? "", /hibernated task "Paused work"/);
+    assert.equal(existsSync(file), true);
+  });
+}
+
+test("Delete refuses a slot a task hibernates in while Delete is still checking it", async t => {
+  const { h, clone } = await checkoutActionFixture(t, "mission");
+  const folder = await unownedSlot(h);
+  const slot = h.manager.store.slotByPath(folder)!;
+  h.setOccupancy(async paths => {
+    hibernateOn(h, clone, folder);
+    return new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }]));
+  });
+  const result = await h.manager.discardSlot({ slotId: slot.id, expectedVersion: slot.version });
+  assert.equal(result.outcome, "refused", JSON.stringify(result));
+  assert.match(result.outcome === "refused" ? result.reason : "", /hibernated task "Paused work"/);
+  assert.equal(existsSync(folder), true);
+});
+
 // In use is not finished. The row says why, so the operator can close what is using it and retry.
 for (const provider of ["mission", "git"] as const) {
   test("Delete refuses a " + provider + " checkout a process is using, and names it", async t => {

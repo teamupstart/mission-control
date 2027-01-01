@@ -8486,6 +8486,8 @@ export class TaskManager {
     const blocker = (): string | null => {
       const task = getDurableTask(taskId);
       if (!task || task.status !== original.status || taskResourceGeneration(task) !== generation || !reviewed()) return changed;
+      const hibernated = hibernatedTaskOwningAny({ taskId, slot, paths: [path] });
+      if (hibernated) return hibernatedWorktreeRefusal(hibernated);
       if (transferForTask(taskId)) return "a session transfer still reserves this task";
       if (taskOwesWorktreeReturn(task)) return "the task is still handing off its finished work";
       const ledger = getTaskWorktreeRetention(taskId);

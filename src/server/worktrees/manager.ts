@@ -3396,6 +3396,8 @@ export class WorktreeManager {
       }
       const unreferenced = [active, prior].filter((ref): ref is WorktreeOwnerReference => ref !== null && ref !== held);
       const ownershipBlocker = async (): Promise<WorktreeRemoveResult | null> => {
+        const hibernated = hibernatedTaskOwningSlot(slot, this.db);
+        if (hibernated) return refused(hibernatedWorktreeRefusal(hibernated));
         for (const reference of unreferenced) {
           try {
             if (await this.ownerReferenced(reference) !== false) return refused("something still references this lease");

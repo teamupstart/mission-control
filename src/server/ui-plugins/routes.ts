@@ -1,6 +1,8 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { JSON_UTF8_MAX_BYTES_PER_CHAR } from "@shared/workflow.ts";
 import { PLUGINS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { PluginStorageKeySchema } from "@shared/plugin-api/v1/messages.ts";
+import { PLUGIN_STORAGE_MAX_BYTES, PluginStorageKeySchema } from "@shared/plugin-api/v1/messages.ts";
 import {
   AddUiPluginSchema, ApproveUiPluginSchema, SetUiPluginEnabledSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
   UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, type UiPluginsReply,
@@ -124,7 +126,9 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     return asked instanceof Response ? asked : c.json({ value: readPluginStorage(asked.id, asked.key) });
   });
 
-  app.put("/api/plugins/:id/storage/:key", feature, operator, async (c) => {
+  // Six bytes for one is the most JSON can add, so this refuses nothing that would have fitted.
+  const storageBody = bodyLimit({ maxSize: PLUGIN_STORAGE_MAX_BYTES * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024, onError: (c) => c.json({ error: UI_PLUGIN_STORAGE_FULL }, 413) });
+  app.put("/api/plugins/:id/storage/:key", feature, operator, storageBody, async (c) => {
     const parsed = await parseBody(c, SetUiPluginStorageSchema);
     if (!parsed.ok) return parsed.res;
     const asked = await storage(c);

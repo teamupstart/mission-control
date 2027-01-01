@@ -92,7 +92,15 @@ async function endPluginProcesses(waitMs = 5_000): Promise<boolean> {
 
 /** Try again, for any window showing the dashboard. Never for a frame, or a plugin's page in a window of its own. */
 export function servePluginFrameRestart(ipc: Pick<IpcMain, "handle">): void {
-  ipc.handle("mission:restart-plugin-frames", ({ sender, senderFrame }) =>
-    sealed.has(sender) && senderFrame !== null && senderFrame === sender.mainFrame && pluginFiles(senderFrame.url) === null
-      ? endPluginProcesses() : false);
+  ipc.handle("mission:restart-plugin-frames", async ({ sender, senderFrame }) => {
+    if (!sealed.has(sender) || senderFrame === null || senderFrame !== sender.mainFrame || pluginFiles(senderFrame.url) !== null) return false;
+    const ended = await endPluginProcesses();
+    // The window that asked has its answer. Any other has just lost its plugin's page as well.
+    if (ended) {
+      for (const contents of webContents.getAllWebContents()) {
+        if (contents !== sender && sealed.has(contents) && !contents.isDestroyed()) contents.send("mission:plugin-frames-restarted");
+      }
+    }
+    return ended;
+  });
 }

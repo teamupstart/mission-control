@@ -53,6 +53,7 @@ interface Results {
   direct: Record<string, string>;
   opened: string[];
   restarts: Record<string, boolean>;
+  firstWindowAnswers: number;
 }
 let results: Results;
 /** What reached the outside, as the first line of each connection. */
@@ -233,6 +234,7 @@ test("a page stuck in a loop leaves the dashboard quick, and Try again ends its 
 
 test("any dashboard window can end a stuck page, and nothing else can", () => {
   assert.deepEqual(results.restarts, { pluginAlone: false, unknownWindow: false, secondDashboard: true });
+  assert.equal(results.firstWindowAnswers, 2, "the other windows load their page again");
 });
 
 test("leaving a stuck page does not stop the next plugin's page from loading", () => {

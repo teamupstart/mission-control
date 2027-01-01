@@ -153,6 +153,12 @@ if (!process.isMainFrame) {
   // End the process every plugin's page shares, so a page stuck in a loop can be loaded again.
   // False when it could not be ended.
   restartPluginFrames: (): Promise<boolean> => ipcRenderer.invoke("mission:restart-plugin-frames"),
+  // Another window did that, so this window's plugin page is gone too.
+  onPluginFramesRestarted: (callback: () => void): (() => void) => {
+    const listener = () => callback();
+    ipcRenderer.on("mission:plugin-frames-restarted", listener);
+    return () => ipcRenderer.removeListener("mission:plugin-frames-restarted", listener);
+  },
   // Report whether the Board is claiming ⌘0/⌘-/⌘= for its card jump shortcuts, so the
   // native View menu can hold those zoom accelerators whenever it is not. One boolean
   // rather than the live slot set: see `main/menu-template.ts` for why the answer follows

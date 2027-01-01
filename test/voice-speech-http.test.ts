@@ -1569,7 +1569,10 @@ for (const playing of [false, true]) test("a launcher crash after an accepted st
     assert.equal((await peer.poll()).capture, false);
   }
   replacement.retryPendingExits(home, report);
-  await t.waitFor(() => assert.throws(() => statSync(file), { code: "ENOENT" }));
+  // The record goes only after the signed exit is durable: about fifteen fsyncs of records and
+  // their parent directories, on the runner's disk and beside other test files. A latency spike
+  // there outlasts waitFor's 1s default, so wait within the test's own timeout instead.
+  await t.waitFor(() => assert.throws(() => statSync(file), { code: "ENOENT" }), { timeout: 8_000 });
   assert.throws(() => statSync(scratch), { code: "ENOENT" });
   assert.equal(readFileSync(join(sibling, "other"), "utf8"), "another launch");
   assert.deepEqual(reports, [start.instance]);
@@ -1673,7 +1676,10 @@ test("a failed gate write rejects launch and the OS exit retires it in the origi
     return Reflect.apply(write, this, args);
   });
   const reports: string[] = [];
-  await assert.rejects(supervisor.launch(alias, process.execPath, ["--version"], {}, async (_instance, state) => {
+  // The closed gate exits before exec, so the target never runs. Name a small OS binary: endpoint
+  // security agents scan an executable named in a new process's argv, and for the Node binary
+  // (over 100 MB) that scan delays the gate's exit by most of waitFor's one-second default.
+  await assert.rejects(supervisor.launch(alias, "/usr/bin/true", [], {}, async (_instance, state) => {
     reports.push(state);
     if (state === "started") { rmSync(alias); symlinkSync(replacement, alias); }
   }), /fixture gate closed/);

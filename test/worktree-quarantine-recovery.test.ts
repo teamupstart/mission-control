@@ -1860,6 +1860,9 @@ test("terminal task quarantine recovers capacity after Git removal fails followi
   await tasks.destroyTerminalQuarantines();
   assert.equal(manager.store.slot(lease.slotId), null);
   assert.equal(existsSync(lease.path), false);
+  // The rebuild provisions the pool's warm replacement in the background, and while its lease
+  // holds the only slot an acquire is refused capacity. The recovered capacity is that slot.
+  await manager.settleReplacements();
   const next = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "after-retry" } }));
   assert.equal(next.poolId, lease.poolId);
   assert.notEqual(next.slotId, lease.slotId);

@@ -1,7 +1,8 @@
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { DEFAULT_SETTINGS_CATEGORY } from "@shared/settings-registry.ts";
 import type { PLUGIN_OPEN_PAGES, PluginKey } from "@shared/plugin-api/v1/messages.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
+import { watchDashboardInput } from "./click.ts";
 import { pluginQuestions, type PluginSources } from "./data.ts";
 import type { PluginHost } from "./PluginFrame.tsx";
 import type { PluginPage } from "./pages.ts";
@@ -25,6 +26,7 @@ export function usePluginHost({ sessions, tasks, workflowRuns, inbox, residents,
   openInbox: (entryKey: string) => void;
   onKey: (key: PluginKey) => void;
 }): PluginHost {
+  useLayoutEffect(watchDashboardInput, []);
   // Its identity tells the frames that something changed.
   const sources = useMemo<PluginSources>(
     () => ({ sessions, tasks, workflowRuns, inbox, residents, spokenNames }),

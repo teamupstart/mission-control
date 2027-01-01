@@ -5,6 +5,7 @@ import type { UiPluginsReply, UiPluginView } from "@shared/ui-plugins.ts";
 import { authorizePluginApproval } from "../../src/web/lib/session-control-authorization.ts";
 import type { MissionRoute } from "../../src/web/workflows/useWorkflowRoute.ts";
 import { PluginsPage } from "../../src/web/ui-plugins/PluginsPage.tsx";
+import { watchDashboardInput } from "../../src/web/ui-plugins/click.ts";
 import type { PluginHost } from "../../src/web/ui-plugins/PluginFrame.tsx";
 import { pluginPages, type PluginsRoute } from "../../src/web/ui-plugins/pages.ts";
 
@@ -13,6 +14,7 @@ import { pluginPages, type PluginsRoute } from "../../src/web/ui-plugins/pages.t
  * key a plugin passes on also tries to approve a plugin, which it must never manage to do.
  */
 
+watchDashboardInput();
 const keys: string[] = [];
 const approvals: { by: "click" | "key"; approved: boolean }[] = [];
 const approve = (by: "click" | "key"): void => {

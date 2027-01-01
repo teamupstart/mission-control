@@ -35,7 +35,7 @@ test("a plugin's page opens from the title bar, the palette and a link, and show
 
   await pages(dashboard).getByRole("button", { name: "Fleet" }).click();
   await expect(dashboard.locator("iframe")).toHaveCount(0);
-  await dashboard.keyboard.press("ControlOrMeta+k");
+  await dashboard.keyboard.press("Meta+k");
   const palette = dashboard.getByRole("dialog", { name: "Search everything" });
   await palette.getByRole("combobox").fill("acme board");
   await palette.getByRole("option", { name: /Stats/ }).first().click();
@@ -84,7 +84,7 @@ test("a shortcut pressed inside the page works, except while typing in it, and a
   await approvePlugin(daemon, sampleFolder(daemon));
   await pages(dashboard).getByRole("button", { name: "Stats" }).click();
   await heading(dashboard).click();
-  await dashboard.keyboard.press("ControlOrMeta+k");
+  await dashboard.keyboard.press("Meta+k");
   const palette = dashboard.getByRole("dialog", { name: "Search everything" });
   await expect(palette.getByRole("combobox")).toBeFocused();
   await dashboard.keyboard.type("run");

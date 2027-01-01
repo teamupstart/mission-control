@@ -6,13 +6,25 @@ import { awaitPluginClick, type PluginClickFacts } from "@shared/ui-plugin-click
  * never reaches these listeners, which is exactly what tells the two apart.
  */
 
-let dashboardInputAt: number | null = null;
+const INPUTS = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "touchend", "keydown", "keyup"];
+/** While nothing is listening, any input may have been the dashboard's, so none counts as a plugin's. */
+const UNKNOWN = Number.POSITIVE_INFINITY;
+let dashboardInputAt = UNKNOWN;
 const note = (event: Event): void => { if (event.isTrusted) dashboardInputAt = Date.now(); };
-// On capture, so nothing in the dashboard can hide its own click by stopping the event.
-if (typeof window !== "undefined") {
-  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "touchend", "keydown", "keyup"]) {
-    window.addEventListener(type, note, { capture: true, passive: true });
-  }
+
+/**
+ * Listen from when the dashboard opens, not from when a frame does: the click that opened the page
+ * is one to remember. In an effect and not as this file loads, where an error would stop the whole
+ * dashboard from starting.
+ */
+export function watchDashboardInput(): () => void {
+  dashboardInputAt = Date.now();
+  // On capture, so nothing in the dashboard can hide its own click by stopping the event.
+  for (const type of INPUTS) window.addEventListener(type, note, { capture: true, passive: true });
+  return () => {
+    for (const type of INPUTS) window.removeEventListener(type, note, { capture: true });
+    dashboardInputAt = UNKNOWN;
+  };
 }
 
 const facts = (frame: HTMLIFrameElement): PluginClickFacts => ({

@@ -26,7 +26,7 @@ test("a page that stops answering leaves Mission Control usable, says so, and go
   // A browser tab cannot end the page's process, so it says what does.
   await expect(notice).toContainText("close this tab and open Mission Control in a new one");
   await expect(notice.getByRole("button", { name: "Try again" })).toHaveCount(0);
-  await dashboard.keyboard.press("ControlOrMeta+k");
+  await dashboard.keyboard.press("Meta+k");
   await expect(dashboard.getByRole("dialog", { name: "Search everything" })).toBeVisible();
   await dashboard.keyboard.press("Escape");
 

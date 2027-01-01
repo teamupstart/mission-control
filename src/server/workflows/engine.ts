@@ -21,7 +21,7 @@ import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
 import { capturedHead, matchesCapturedHead } from "./commit-id.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { liveInspectorGrants, localInspectorDenial, reviewerEvidence } from "./local-inspector.ts";
-import { runSerialInspector, type SerialInspectorOptions } from "./local-inspector-serial.ts";
+import { runSerialInspector, type SerialInspectorOptions, type SnapshotRefusal } from "./local-inspector-serial.ts";
 import { RepositoryReview, RepositoryWorkloadFailure } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_INFRASTRUCTURE_AUTO_RETRY_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -205,6 +205,8 @@ export interface WorkflowEngineOptions {
   claudeLogin?: ClaudeLoginSource;
   /** Inject serial review options for tests. In production, a captured recovery policy selects serial review. */
   serialInspector?: SerialInspectorOptions;
+  /** After the failed attempt commits, the manager owns fresh capture or publication of the hold. */
+  onInspectorSnapshotGap?: (runId: string, attempt: WorkflowNodeAttempt, snapshot: SnapshotRefusal) => Promise<void>;
   commandArtifacts?: WorkflowCommandArtifactService;
   /**
    * Stacked pull requests: the verified base a stacked task's review compares against, for
@@ -591,6 +593,7 @@ export class WorkflowEngine {
   private readonly stackDiffBase: NonNullable<WorkflowEngineOptions["stackDiffBase"]>;
   private readonly repositoryReview: RepositoryReview;
   private readonly inspectorLogins: InspectorLoginRecovery;
+  private readonly onInspectorSnapshotGap: WorkflowEngineOptions["onInspectorSnapshotGap"];
   private readonly serialInspector: WorkflowEngineOptions["serialInspector"];
   private readonly commandArtifacts?: WorkflowCommandArtifactService;
   private stopped = true;
@@ -622,11 +625,12 @@ export class WorkflowEngine {
 
   constructor(
     readonly store: WorkflowStore,
-    private readonly onRunChanged: (runId: string) => void = () => {},
+    private readonly onRunChanged: (runId: string, snapshotStop?: string) => void = () => {},
     options: WorkflowEngineOptions = {},
   ) {
     this.commandArtifacts = options.commandArtifacts;
     this.serialInspector = options.serialInspector;
+    this.onInspectorSnapshotGap = options.onInspectorSnapshotGap;
     this.limit = options.schedule
       ?? createReviewScheduler(options.concurrency ?? DEFAULT_REVIEW_CONCURRENCY);
     this.now = options.now ?? Date.now;
@@ -2495,7 +2499,7 @@ export class WorkflowEngine {
             onReviewStart: limitMs => this.startStepLimit(claimed.id, limitMs),
             runId: run.id, nodeId: node.id, attemptId: claimed.id, submissionId: submission.id,
             spendContext: () => this.localInspectorSpend(run, submission, claimed),
-            repoRoot: binding.sessionRepoRoot!, round: submission.round, segment: submission.segment,
+            repoRoot: binding.sessionRepoRoot!, checkout: binding.sessionCwd ?? undefined, round: submission.round, segment: submission.segment,
             authorized: serialAuthorized, commandArtifacts: this.commandArtifacts,
           }, input),
           review: (prompt, timeoutMs, offDiffFindings) => this.limit(async () => this.reviewLocally(
@@ -2602,9 +2606,17 @@ export class WorkflowEngine {
       return;
     }
     if (result.kind === "action_required") {
-      const park = () => this.handleCheckActionRequired(claimed, run.id, result.reason, { ...result, ...executionError });
-      if (automatic && node.slot === "inspector") this.store.transact(park);
-      else park();
+      const park = () => this.handleCheckActionRequired(claimed, run.id, result.reason, { ...result, ...executionError }, false);
+      const transactional = automatic && node.slot === "inspector";
+      const parked = transactional ? this.store.transact(park) : park();
+      // Publishing queues a recovery note in its own transaction. Never publish a
+      // temporary hold while a fresh submission can still take ownership.
+      if (parked && transactional && result.retryInspectorSnapshot && result.inspectorSnapshot
+          && this.onInspectorSnapshotGap && serialAuthorized()) {
+        await this.onInspectorSnapshotGap(run.id, claimed, result.inspectorSnapshot);
+      } else if (parked) {
+        this.onRunChanged(run.id, transactional && result.inspectorSnapshot ? claimed.id : undefined);
+      }
       return;
     }
     if (result.kind === "infrastructure") {
@@ -3277,16 +3289,18 @@ export class WorkflowEngine {
     attempt: WorkflowNodeAttempt,
     runId: string,
     reason: string,
-    details?: { inspectorCondition?: string; localInspector?: LocalInspectorReview; setup?: boolean; codeRabbitExecutionError?: true; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
-  ): void {
+    details?: { inspectorSnapshot?: SnapshotRefusal; inspectorCondition?: string; localInspector?: LocalInspectorReview; setup?: boolean; codeRabbitExecutionError?: true; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
+    publish = true,
+  ): boolean {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
     if (run?.status !== "running" || submission?.status !== "running") {
       this.store.finishAttempt(attempt.id, { state: "cancelled", error: reason }, this.now());
       this.onRunChanged(runId);
-      return;
+      return false;
     }
     this.store.finishAttempt(attempt.id, { state: "error", error: reason, output: details ? jsonValue({
+      ...(details.inspectorSnapshot && { inspectorSnapshot: details.inspectorSnapshot }),
       ...(details.inspectorCondition && { inspectorCondition: details.inspectorCondition }),
       ...(details.setup ? { setup: true } : {}),
       ...(details.codeRabbitExecutionError ? { codeRabbitExecutionError: true } : {}),
@@ -3294,7 +3308,7 @@ export class WorkflowEngine {
       ...(details.review ? { review: details.review } : {}),
       ...(details.artifacts ? { artifacts: details.artifacts } : {}),
     }) : undefined }, this.now());
-    if (this.blockedByUnresolvedLease(attempt, runId, reason)) return;
+    if (this.blockedByUnresolvedLease(attempt, runId, reason)) return false;
     this.store.setSubmissionState(submission.id, "failed", this.now());
     this.store.setRunState(runId, "blocked", "command_action_required", {
       nodeId: attempt.nodeId,
@@ -3305,9 +3319,11 @@ export class WorkflowEngine {
     this.store.appendEvent(runId, "command_action_required", {
       nodeId: attempt.nodeId,
       attemptId: attempt.id,
+      ...details?.inspectorSnapshot,
       error: reason,
     }, this.now());
-    this.onRunChanged(runId);
+    if (publish) this.onRunChanged(runId);
+    return true;
   }
 
   /**

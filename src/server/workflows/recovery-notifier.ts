@@ -12,7 +12,7 @@ import {
 } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
-import { workflowLog } from "./log.ts";
+import { workflowErrorCode, workflowLog } from "./log.ts";
 import type { WorkflowStore } from "./store.ts";
 
 /** The outbox the hidden note is queued into: `PendingTurnManager`, bound at daemon start. */
@@ -59,11 +59,11 @@ export class WorkflowRecoveryNotifier {
   }
 
   /** Evaluate one run. Never throws: the state change it reports has already committed. */
-  consider(runId: string): void {
+  consider(runId: string): string | undefined {
     try {
       const cards = featureEnabled(WORKFLOW_INBOX_CARDS_FLAG_ID);
       if (cards) this.withdrawReplaced();
-      if (!this.enabled()) return;
+      if (!this.enabled()) return "session recovery is disabled";
       // Cheap reads first: publication runs on every state change of every run, and the full
       // detail is only worth building for a stopped run or one with a question still open.
       // Metadata only: `getRun` also parses the run's frozen intent, which can be megabytes, and
@@ -76,24 +76,28 @@ export class WorkflowRecoveryNotifier {
       // Every session's questions for this run, not only the owner's: a session with Control other
       // sessions files its question in its own inbox, and it must go when the dashboard answers.
       const questions = cards ? [] : this.openQuestionsFor(run.id);
-      if (!(run.status === "blocked" && sessionId) && questions.length === 0) return;
+      if (questions.length === 0 && run.status !== "blocked") return;
+      if (questions.length === 0 && !sessionId) return "the owning session is unavailable";
       // Nothing to withdraw, and no note this evaluation could send: there is no outbox, or this
       // stop's note is already queued. Return before building the run detail, which reads every
       // submission's payload, because a blocked run is published on every sweep and state change.
-      if (questions.length === 0 && (!this.deps.outbox()
-        || workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState ?? null })?.state === "pending"
+      if (questions.length === 0 && !this.deps.outbox()) return "the session outbox is unavailable";
+      if (questions.length === 0 && (workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState ?? null })?.state === "pending"
         || this.deps.store.recoveryNoteRecorded(run.id, run.currentPhase, this.deps.store.currentRound(run.id)))) return;
       const result = this.deps.run(runId);
-      if (result.kind !== "found") return;
+      if (result.kind !== "found") return "the workflow details are unavailable";
       const choices = recoveryChoicesFor(result.detail, cards, workflowStageLedgerEnabled());
       if (!cards) this.withdrawStale(run.id, questions, choices?.ask ? choices.key : null);
-      if (choices?.choices.length && sessionId) this.noteOnce(sessionId, result.detail, choices);
+      if (!sessionId) return "the owning session is unavailable";
+      if (!choices?.choices.length) return "there are no available recovery moves";
+      return this.noteOnce(sessionId, result.detail, choices);
     } catch (error) {
       workflowLog("warn", {
         event: "recovery_note_failed",
         run: runId,
-        error: error instanceof Error ? error.message : String(error),
+        error: workflowErrorCode(error),
       });
+      return "the recovery check failed";
     }
   }
 
@@ -114,22 +118,28 @@ export class WorkflowRecoveryNotifier {
       : [];
   }
 
-  private noteOnce(sessionId: string, detail: WorkflowRunDetail, choices: RecoveryChoices): void {
+  private noteOnce(sessionId: string, detail: WorkflowRunDetail, choices: RecoveryChoices): string | undefined {
     const { run } = detail;
     if (this.deps.store.recoveryNoteRecorded(run.id, choices.phase, choices.round)) return;
     const outbox = this.deps.outbox();
-    let sent = false;
+    if (!outbox) return "the session outbox is unavailable";
     try {
-      sent = outbox?.submitWorkflowRecoveryNote(sessionId, recoveryNoteText(choices, detail.summary.workflowName)).ok === true;
+      const sent = outbox.submitWorkflowRecoveryNote(sessionId, recoveryNoteText(choices, detail.summary.workflowName));
+      if (!sent.ok) {
+        workflowLog("warn", { event: "recovery_note_unsent", run: run.id, error: "outbox_refused" });
+        return sent.error === "pending turns are still starting" ? "the session outbox is starting"
+          : "the session outbox refused the message";
+      }
     } catch (error) {
-      workflowLog("warn", { event: "recovery_note_unsent", run: run.id, error: error instanceof Error ? error.message : String(error) });
+      workflowLog("warn", { event: "recovery_note_unsent", run: run.id, error: workflowErrorCode(error) });
+      return "the session outbox failed to save the message";
     }
     // Recorded only once the note is in the durable outbox, never before. A crash between the two
     // repeats the note after a restart (at least once), where recording first would lose it for
     // good. Evaluation is synchronous, so nothing else can queue this stop's note in between.
     // A note not queued (no outbox yet, session unable to take a message) leaves no record, so
     // the next evaluation tries again.
-    if (sent) this.deps.store.claimRecoveryNote(run.id, choices.phase, choices.round);
+    this.deps.store.claimRecoveryNote(run.id, choices.phase, choices.round);
   }
 
   /**

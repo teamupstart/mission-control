@@ -77,6 +77,8 @@ export interface CheckInfrastructureFailure {
 export interface CheckActionRequiredFailure {
   localInspector?: LocalInspectorReview;
   kind: "action_required";
+  inspectorSnapshot?: import("./local-inspector-serial.ts").SnapshotRefusal;
+  retryInspectorSnapshot?: boolean;
   inspectorCondition?: "permission" | "allowance" | "snapshot";
   reason: string;
   setup?: boolean;

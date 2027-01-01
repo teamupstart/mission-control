@@ -16,8 +16,15 @@ import type { ReviewComparison } from "./review-comparison.ts";
 
 export type Failure = "incompatible" | "enumeration" | "object" | "patch" | "quota" | "deadline" |
   "capacity" | "unsplittable" | "policy" | "redaction" | "binary" | "lfs" | "gitlink";
+export type SnapshotCheck = "submission" | "digest_format" | "artifact_digest" | "view_digest" | "policy_version"
+  | "missing_base" | "comparison_error" | "comparison_head" | "view_head" | "base_tip" | "tree_id" | "head_id"
+  | "base_id" | "view_head_id" | "base_tip_id" | "id_width" | "merge_base" | "publication_tree"
+  | "commit_body" | "commit_size" | "base_tree_id" | "base_tree" | "commit_tree" | "synthetic_parent" | "comparison_empty"
+  | "blob_digest" | "blob_offset" | "blob_missing" | "synthetic_head" | "synthetic_read"
+  | "commit_hash" | "blob_hash" | "commit_missing" | "object_missing";
+
 export class InventoryGap extends Error {
-  constructor(readonly reason: Failure, readonly entryId?: string) { super(reason); }
+  constructor(readonly reason: Failure, readonly entryId?: string, readonly check?: SnapshotCheck) { super(reason); }
 }
 
 export interface Subject {
@@ -78,8 +85,12 @@ export interface Entry extends Pair {
 
 function verifyObject(type: string, id: string, data: Buffer) {
   if (createHash(id.length === 40 ? "sha1" : "sha256").update(type + " " + data.length + "\0")
-    .update(data).digest("hex") !== id) throw new InventoryGap("object");
+    .update(data).digest("hex") !== id) throw new InventoryGap("object", undefined, type === "commit" ? "commit_hash" : "blob_hash");
   return data;
+}
+
+export function incompatible(check: SnapshotCheck, entryId?: string): never {
+  throw new InventoryGap("incompatible", entryId, check);
 }
 
 // Only the sequence number is a storage key. Bind every field of the packed unit.
@@ -89,9 +100,11 @@ const unitDigest = (unit: NumberedUnit) => sha256(JSON.stringify(unit));
 export function openInventory(subject: Subject) {
   const { lease } = subject;
   const { identity, descriptor: view } = lease;
-  if (!identity.submissionId || identity.submissionId !== subject.submissionId || !/^[a-f0-9]{64}$/.test(identity.digest) ||
-      identity.digest !== subject.artifactDigest || view.snapshotDigest !== identity.digest || view.policyVersion !== 1)
-    throw new InventoryGap("incompatible");
+  if (!identity.submissionId || identity.submissionId !== subject.submissionId) incompatible("submission");
+  if (!/^[a-f0-9]{64}$/.test(identity.digest)) incompatible("digest_format");
+  if (identity.digest !== subject.artifactDigest) incompatible("artifact_digest");
+  if (view.snapshotDigest !== identity.digest) incompatible("view_digest");
+  if (view.policyVersion !== 1) incompatible("policy_version");
   const directory = openSync(lease.objectDirectory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   let root: number;
   try { root = openObjectRoot(directory); } finally { closeSync(directory); }
@@ -159,7 +172,7 @@ export function openInventory(subject: Subject) {
         close() { db.close(); closeSync(root); },
         async read(type: "blob" | "commit", id: string, signal: AbortSignal) {
           const result = await readLoose(root, id, type, false, signal);
-          if (!result) throw new InventoryGap("object");
+          if (!result) throw new InventoryGap("object", undefined, type === "commit" ? "commit_missing" : "object_missing");
           return verifyObject(type, id, result.data);
         },
       };
@@ -197,19 +210,31 @@ export async function enumerate(subject: Subject, store: Inventory) {
   const { lease, comparison, publicationTree: tree, reviewedCommit: head, signal } = subject;
   const view = lease.descriptor;
   const base = comparison.mergeBase;
-  if (!base || comparison.error || comparison.head !== head || !view.head || !comparison.baseTip ||
-      [tree, head, base, view.head, comparison.baseTip].some(id => !FULL_SHA.test(id) || id.length !== tree.length) ||
-      view.base !== base ||
-      (view.worktreeTree !== tree && view.worktreeDiffTree !== tree)) throw new InventoryGap("incompatible");
+  if (!base) incompatible("missing_base");
+  if (comparison.error) incompatible("comparison_error");
+  if (comparison.head !== head) incompatible("comparison_head");
+  if (!view.head) incompatible("view_head");
+  if (!comparison.baseTip) incompatible("base_tip");
+  if (!FULL_SHA.test(tree)) incompatible("tree_id");
+  if (!FULL_SHA.test(head)) incompatible("head_id");
+  if (!FULL_SHA.test(base)) incompatible("base_id");
+  if (!FULL_SHA.test(view.head)) incompatible("view_head_id");
+  if (!FULL_SHA.test(comparison.baseTip)) incompatible("base_tip_id");
+  if ([head, base, view.head, comparison.baseTip].some(id => id.length !== tree.length)) incompatible("id_width");
+  if (view.base !== base) incompatible("merge_base");
+  if (view.worktreeTree !== tree && view.worktreeDiffTree !== tree) incompatible("publication_tree");
   const baseBody = await store.read("commit", base, signal);
   const oldTree = baseBody.toString("latin1", 5, 5 + tree.length);
   const synthetic = head !== view.head;
   const commit = synthetic ? subject.snapshotCommit : await store.read("commit", head, signal);
-  if (!commit || (synthetic && commit.length > 1 << 20) ||
-      !FULL_SHA.test(oldTree) || !baseBody.subarray(0, 6 + tree.length).equals(Buffer.from("tree " + oldTree + "\n")) ||
-      !commit.subarray(0, 6 + tree.length).equals(Buffer.from("tree " + tree + "\n")) ||
-      (synthetic && !commit.toString("latin1", 6 + tree.length, 80 + tree.length).startsWith("parent " + view.head + "\n")) ||
-      comparison.empty !== (tree === oldTree)) throw new InventoryGap("incompatible");
+  if (!commit) incompatible("commit_body");
+  if (synthetic && commit.length > 1 << 20) incompatible("commit_size");
+  if (!FULL_SHA.test(oldTree)) incompatible("base_tree_id");
+  if (!baseBody.subarray(0, 6 + tree.length).equals(Buffer.from("tree " + oldTree + "\n"))) incompatible("base_tree");
+  if (!commit.subarray(0, 6 + tree.length).equals(Buffer.from("tree " + tree + "\n"))) incompatible("commit_tree");
+  if (synthetic && !commit.toString("latin1", 6 + tree.length, 80 + tree.length).startsWith("parent " + view.head + "\n"))
+    incompatible("synthetic_parent");
+  if (comparison.empty !== (tree === oldTree)) incompatible("comparison_empty");
   if (synthetic) verifyObject("commit", head, commit);
 
   const git = await locateExecutable("git");

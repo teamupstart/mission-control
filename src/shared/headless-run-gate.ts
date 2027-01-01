@@ -196,7 +196,7 @@ export function approvesPreview(text: string): boolean {
 const START_STEPS = [
   "Preview first: call run_task with dryRun true, adding only the settings their words imply (kind, agent, model, effort, repo, workStream when they name a work stream, and workflowId: null for no After work, or the workflow they name).",
   "Show them the whole preview, including the full prompt verbatim, then end your turn and wait for their typed reply.",
-  "If they approve, make the one real call with exactly the previewed values (the ids the preview lists, not natural names); it then files an approval card in their attention inbox and waits for them to answer it there. If they ask for a change, preview again. If they withdraw, stop.",
+  "If they approve, make the one real call with exactly the previewed values (the ids the preview lists, not natural names); for a session Mission Control tracks it then files an approval card in their attention inbox and waits for them to answer it there; for one it does not track the preview says so and the call starts the task. If they ask for a change, preview again. If they withdraw, stop.",
 ];
 
 /** How to save a task: `create_task`, with no preview. */

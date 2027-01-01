@@ -651,6 +651,51 @@ test("review repairs 6: deferring the save is not a request to start now", () =>
   assert.equal(startModeIn("don't shelve it"), "now");
 });
 
+test("a real call that created nothing keeps the approval, within the turn and for a typed try again", () => {
+  const failed = "Could not reach Mission Control: TypeError: fetch failed. Nothing was created, so this call can be made again.";
+  approvedPreview();
+  runGateTaskResult(REAL, failed, true);
+  assert.equal(runGateTaskRefusal(REAL), null, "the same turn may retry");
+
+  runGateTurnComplete("It could not reach Mission Control.", undefined);
+  assert.equal(runGatePrompt(typed("try again")), null);
+  assert.equal(runGateTaskRefusal(REAL), null, "the operator's try again approves the same values");
+
+  runGateTaskResult(REAL, failed, true);
+  runGateTurnComplete("Still unreachable.", undefined);
+  runGatePrompt(typed("try again with opus"));
+  assert.notEqual(runGateTaskRefusal(REAL), null, "a change is not an approval");
+});
+
+test("an error that does not confirm nothing was created drops the approval", () => {
+  for (const error of ["MCP error -32000: Connection closed", "harness timeout", "Mission Control refused: boom. The task may already exist."]) {
+    approvedPreview();
+    runGateTaskResult(REAL, error, true);
+    runGateTurnComplete("It failed.", undefined);
+    runGatePrompt(typed("try again"));
+    assert.notEqual(runGateTaskRefusal(REAL), null, error);
+  }
+});
+
+test("try again approves only the failed call's preview, not a later one", () => {
+  const failed = "Mission Control refused: Live delivery is off. Nothing was created.";
+  // A fresh request after the failure.
+  approvedPreview();
+  runGateTaskResult(REAL, failed, true);
+  runGatePrompt(typed("run another task in mission control now"));
+  runGateTaskResult(PREVIEW, previewText(), false);
+  runGateTurnComplete("Here is the preview.", undefined);
+  runGatePrompt(typed("try again"));
+  assert.notEqual(runGateTaskRefusal(REAL), null);
+  // A replacement preview in the same turn.
+  approvedPreview();
+  runGateTaskResult(REAL, failed, true);
+  runGateTaskResult(PREVIEW, previewText(), false);
+  runGateTurnComplete("Here is a new preview.", undefined);
+  runGatePrompt(typed("try again"));
+  assert.notEqual(runGateTaskRefusal(REAL), null);
+});
+
 test("text a shell only carries is not a run: heredoc bodies, comments and quoted mentions", () => {
   for (const command of [
     "cat > brief.md <<'EOF'\nOperators run `mctl run` to start work.\nEOF",

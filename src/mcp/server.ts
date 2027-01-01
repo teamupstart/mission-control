@@ -150,6 +150,9 @@ import { RUN_TASK_APPROVE_LABEL, RUN_TASK_DECLINE_LABEL, RunTaskAnswerSchema, Ru
 const MISSION_SESSION_ID = process.env[MISSION_SESSION_ID_ENV];
 const ENV = MISSION_SESSION_ID === undefined ? captureTerminalEnv() : {};
 const SESSION_ID = MISSION_SESSION_ID ?? process.env[MISSION_AGENT_SESSION_ID_ENV] ?? process.env.CLAUDE_SESSION_ID ?? null;
+// `run_task` alone also reads the id Claude Code gives an MCP server, to find a tracked session for
+// its approval card. Every other tool keeps treating an absent id as "no session".
+const RUN_TASK_SESSION_ID = SESSION_ID ?? process.env.CLAUDE_CODE_SESSION_ID ?? null;
 const PIPELINE_CALLER_CREDENTIAL = readPipelineCallerCredential();
 const PRODUCT_ISSUE_CLIENT = productIssueClientFromEnvironment(
   process.env[PRODUCT_ISSUE_CLIENT_ENV],
@@ -249,10 +252,12 @@ async function postReview(input: {
   bodyIsContext?: boolean;
   /** The filed plan form this one revises (`request_plan_decisions`). */
   revises?: string;
+  /** The filing session, when a tool knows it better than `SESSION_ID` (`run_task`). */
+  sessionId?: string | null;
 }): Promise<CreatedReview> {
   const res = await http(input.managedPlan ? "/mcp/v2/reviews" : "/mcp/reviews", "POST", {
     env: ENV,
-    sessionId: SESSION_ID,
+    sessionId: input.sessionId ?? SESSION_ID,
     cwd: process.cwd(),
     kind: input.kind,
     title: input.title,
@@ -341,7 +346,7 @@ class WaitServiceUnavailable extends Error {}
  * away whatever it returns, so an abandoned ask left a poller hammering the daemon for the
  * rest of the session's life. Aborting the in-flight fetch ends it at the cancellation.
  */
-async function waitForResolution(id: string, call?: BlockingCall, convertible = false): Promise<ReviewWaitResponse> {
+async function waitForResolution(id: string, call?: BlockingCall, convertible = false, sessionId = SESSION_ID): Promise<ReviewWaitResponse> {
   const beat = heartbeat(call);
   const retryDelays = [250, 500, 1000, 2000, 4000, 8000];
   let failures = 0;
@@ -385,7 +390,7 @@ async function waitForResolution(id: string, call?: BlockingCall, convertible = 
       const response = await http(
         `/mcp/reviews/${id}/detach`,
         "POST",
-        { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() },
+        { env: ENV, sessionId, cwd: process.cwd() },
         false,
         AbortSignal.timeout(2_000),
       );
@@ -1404,31 +1409,50 @@ server.registerTool(
       "and never ask whether they meant it. It is for operators; use create_task for backlog authoring (plan inputs, work units, dependency chains). " +
       "Always PREVIEW FIRST: call with dryRun true. That creates nothing and returns the fully resolved plan: the exact prompt, repo, kind, " +
       "agent, model, effort, After work, start now or backlog, trust state, and what Mission Control adds at launch, each marked as set by the " +
-      "operator or a default. Show the operator the WHOLE preview, including the full prompt verbatim. Do not ask them to approve it in this chat: " +
-      "then make the real call (dryRun false or omitted) with exactly the previewed values (the preview ends with a " +
+      "operator or a default. Show the operator the WHOLE preview, including the full prompt verbatim. The end of the preview says how it is approved: " +
+      "an attention-inbox card, or, for a session Mission Control does not track, only their typed reply in this chat, which you must wait for. " +
+      "Then make the real call (dryRun false or omitted) with exactly the previewed values (the preview ends with a " +
       "\"confirm with\" block to pass back unchanged; send ids, not natural names). A value that is no longer valid is refused, never substituted. " +
-      "The real call files a card in the operator's Mission Control attention inbox showing the whole start (trust included) and waits there. " +
+      "For a tracked session the real call files a card in the operator's Mission Control attention inbox showing the whole start (trust included) and waits there. " +
       "Their answer on that card is the approval: nothing is trusted or created before it, and a decline ends the call. Tell the operator to answer the card in Mission Control. " +
+      "For an untracked session the real call starts the task at once with no card, so never make it until they have said yes to this preview. " +
       "Write the prompt as a standalone brief, because the worker sees nothing of this conversation: the outcome wanted, the relevant files, and the verification bar. " +
       "Leave out any secret, token or credential, and tell the operator you did. " +
       "Agent and model take natural names (\"codex\", \"gpt 6.2 sol\"); case, spaces and hyphens do not matter, and an ambiguous name is refused with the choices. " +
       "Repo defaults to the repository holding this session's directory; if there is none the preview lists nearby repositories and the real call is refused until the operator names one. " +
-      "If the preview says the repository is not trusted, starting needs trustRepo true, which trusts it for workflows; it is in the confirm block and the inbox card the real call files names it, so the operator's approval of the card covers it. " +
+      "If the preview says the repository is not trusted, starting needs trustRepo true, which trusts it for workflows; it is in the confirm block. An inbox card names it, so approving the card covers it; with no card, pass it only after the operator has typed an explicit yes to trusting that repository. " +
       "run_task cannot turn on Live delivery; if the After work needs it and it is off, the preview refuses and says where to turn it on. " +
       "It starts now unless shelve is true (save to the backlog). Name the task to the operator by its title or call sign, never by an id.",
     inputSchema: {
-      ...RunTaskRequestSchema.omit({ cwd: true, approvalId: true }).shape,
+      ...RunTaskRequestSchema.omit({ cwd: true, approvalId: true, sessionId: true, env: true }).shape,
       prompt: z.string().min(1).describe("The task's brief, as a standalone brief for a worker that sees nothing of this conversation. No secrets."),
-      dryRun: z.boolean().optional().describe("true previews and creates nothing. Preview first, show it, then make the real call: the operator approves on the attention-inbox card it files."),
+      dryRun: z.boolean().optional().describe("true previews and creates nothing. Preview first, show it, then make the real call once it is approved the way the preview says."),
     },
   },
   async (input, extra) => {
-    try {
-      let res = await http("/dispatch/run-task", "POST", { ...input, cwd: process.cwd() }, false, AbortSignal.timeout(60_000));
-      let text = await res.text();
+    const real = input.dryRun !== true;
+    // True only while a request that can file a task has no answer yet.
+    let unanswered = false;
+    const send = async (approval: { approvalId?: string } = {}) => {
+      unanswered = real;
+      const res = await http("/dispatch/run-task", "POST", {
+        ...input,
+        ...approval,
+        cwd: process.cwd(),
+        ...(RUN_TASK_SESSION_ID === null ? {} : { sessionId: RUN_TASK_SESSION_ID }),
+        // A session Mission Control launched never claims to be untracked.
+        ...(MISSION_SESSION_ID === undefined ? { env: ENV } : {}),
+      }, false, AbortSignal.timeout(60_000));
+      const text = await res.text();
+      // A 5xx may come after creation began; anything else says what happened.
+      unanswered = real && res.status >= 500;
       let body: unknown;
       try { body = JSON.parse(text); } catch { body = null; }
-      // A real call needs the operator's approval in the attention inbox, bound to these exact values.
+      return { res, text, body };
+    };
+    try {
+      let { res, text, body } = await send();
+      // A real call from a tracked session needs the operator's approval in the attention inbox, bound to these exact values.
       const ask = res.status === 202 ? RunTaskApprovalAskSchema.safeParse(body) : null;
       if (ask?.success) {
         const card = requestInputReview({
@@ -1436,26 +1460,31 @@ server.registerTool(
           context: ask.data.context,
           options: [{ label: RUN_TASK_APPROVE_LABEL, recommended: true }, { label: RUN_TASK_DECLINE_LABEL }],
         });
-        const created = await postReview({ kind: card.kind, title: card.title, ...(card.question ? { question: card.question } : {}), ...(card.bodyIsContext ? { bodyIsContext: true } : {}), body: card.body, decisions: card.decisions });
-        const review = await waitForResolution(created.id, extra);
+        const cardSession = ask.data.sessionId ?? RUN_TASK_SESSION_ID;
+        const created = await postReview({ kind: card.kind, title: card.title, ...(card.question ? { question: card.question } : {}), ...(card.bodyIsContext ? { bodyIsContext: true } : {}), body: card.body, decisions: card.decisions, sessionId: cardSession });
+        const review = await waitForResolution(created.id, extra, false, cardSession);
         const choice = review.selections?.[0];
         const approved = review.status === "answered" && choice?.other === null && choice.selected.length === 1 && choice.selected[0] === "o0";
         if (!approved) return textResult("The operator did not approve the start in Mission Control. Nothing was created and nothing was trusted.", true);
-        res = await http("/dispatch/run-task", "POST", { ...input, cwd: process.cwd(), approvalId: created.id }, false, AbortSignal.timeout(60_000));
-        text = await res.text();
-        try { body = JSON.parse(text); } catch { body = null; }
+        ({ res, text, body } = await send({ approvalId: created.id }));
       }
       if (!res.ok) {
         const reason = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : text;
         const trusted = body && typeof body === "object" && "trustedRepo" in body && body.trustedRepo === true;
-        return textResult(`Mission Control refused: ${reason}${res.status === 404 && /disabled/i.test(text) ? " Turn on Headless mode in Settings > Feature flags." : ""} ${trusted ? "The repository was trusted before the failure." : res.status < 500 ? "Nothing was created." : "The task may already exist: check the backlog before running this again."}`, true);
+        // The mod keeps the operator's approval only on "Nothing was created".
+        const outcome = trusted ? "The repository was trusted before the failure. Nothing was created."
+          : unanswered ? "The task may already exist: check the backlog before running this again."
+          : /Nothing was created/.test(reason) ? "" : "Nothing was created.";
+        return textResult(`Mission Control refused: ${reason}${res.status === 404 && /disabled/i.test(text) ? " Turn on Headless mode in Settings > Feature flags." : ""} ${outcome}`.trimEnd(), true);
       }
       const preview = RunTaskPreviewSchema.safeParse(body);
       if (preview.success) {
         return textResult(
           renderRunTaskPreview(preview.data) +
             (preview.data.ready
-              ? "\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; " + RUN_TASK_CONFIRM_MARKER + JSON.stringify(preview.data.confirm, null, 2)
+              ? (preview.data.approval === "chat"
+                ? "\n\nMission Control does not track this session, so no approval card is filed and the real call starts the task at once. Wait for the operator's typed yes in this chat, then call run_task again with exactly the values below; "
+                : "\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; ") + RUN_TASK_CONFIRM_MARKER + JSON.stringify(preview.data.confirm, null, 2)
               : "\n\nThe real call will be refused until the blocker above is resolved."),
         );
       }
@@ -1464,12 +1493,19 @@ server.registerTool(
         const name = answer.data.task.callSign ?? answer.data.task.title;
         const waiting = answer.data.waitingOn?.length ? ` It waits on ${answer.data.waitingOn.map((task) => task.name).join(", ")} and starts when they finish.` : "";
         const headline = answer.data.shelved ? "Saved to the backlog" : answer.data.waiting ? "Saved as waiting (not started yet)" : "Started";
-        return textResult(`${headline}: ${name}.${answer.data.trustedRepo ? ` Trusted ${answer.data.plan.repo.name} for workflows.` : ""}${waiting}`);
+        const repeated = answer.data.repeated ? " This repeats an identical call from the last few minutes, so no second task was created." : "";
+        return textResult(`${headline}: ${name}.${answer.data.trustedRepo ? ` Trusted ${answer.data.plan.repo.name} for workflows.` : ""}${waiting}${repeated}`);
       }
       return textResult(text);
     } catch (err) {
-      if (err instanceof AskRefused) return textResult(err.message, true);
-      return textResult(`Could not reach Mission Control: ${String(err)}. If this was the real call, the task may already exist: check the backlog before running this again.`, true);
+      if (err instanceof AskRefused) return textResult(`${err.message} Nothing was created.`, true);
+      // Only a request that left this process and got no answer can have filed a task: a refused
+      // connection, a missing token or a failed approval card cannot.
+      const sent = err instanceof TypeError || (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"));
+      const refused = err instanceof TypeError && (err.cause as { code?: unknown } | undefined)?.code === "ECONNREFUSED";
+      return textResult(`Could not reach Mission Control: ${String(err)}. ${unanswered && sent && !refused
+        ? "The task may already exist: check the backlog before running this again."
+        : "Nothing was created, so this call can be made again."}`, true);
     }
   },
 );

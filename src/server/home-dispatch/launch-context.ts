@@ -22,14 +22,12 @@ import { repoTaskSkillHeading, repoTaskSkillLead, repoTaskSkillPath } from "../i
 import { launchPresentationFor, resolveLaunchMarker } from "../launch-presentation.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { utf8Bytes } from "../util/utf8.ts";
-import { missionMcpCredential } from "../copilot/caller.ts";
-import { verifyScoutSubmissionCredential } from "../scouts/submission-auth.ts";
 import { taskAfterWorkForReads } from "../shaping/reads.ts";
 import { resolveCaller } from "./caller.ts";
 import { composeParts, launchCandidates } from "./launch-context-parts.ts";
 import { reach } from "./chat.ts";
 import { repoNameOf } from "./inbox.ts";
-import { workerRefusal } from "./sessions.ts";
+import { callerWorkerRefusal } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // "Added by Mission Control" (headless mode): what a dispatched task was given at launch, for the
@@ -527,19 +525,7 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
   if (!parts.ok) return refuseTask(c, 400, `invalid query: unknown part ${parts.unknown.join(", ")}; the parts are ${LAUNCH_CONTEXT_PARTS.join(", ")}`, "invalid_query");
   // Fail closed: with neither, the caller cannot be shown not to be a worker.
   if (!session && !cwd) return refuseTask(c, 400, "invalid query: send session or cwd so the daemon can tell a worker from an operator", "invalid_query");
-  // A managed MCP caller carries a signed credential. One that is present but does not verify is
-  // refused, never read as "no credential"; one that verifies and names a task is a worker; one
-  // that names only a session is that session, checked as any other. Only a request with no
-  // credential at all (a hand-started session, `mctl`) is judged by the `session` and `cwd` it claims.
-  const credential = missionMcpCredential(c);
-  let worker: ReturnType<typeof workerRefusal> = null;
-  if (credential) {
-    const authority = verifyScoutSubmissionCredential(credential);
-    if (!authority) return refuseTask(c, 403, "the caller's session credential did not verify", TASK_LAUNCH_CONTEXT_CODES.workerRefused);
-    if (authority.taskId) return refuseTask(c, 403, "not available inside a Mission Control worker: this session's credential is bound to a Mission Control task", TASK_LAUNCH_CONTEXT_CODES.workerRefused);
-    if (authority.sessionId) worker = workerRefusal(deps, authority.sessionId, authority.cwd);
-  }
-  worker = worker ?? workerRefusal(deps, session ?? "", cwd);
+  const worker = callerWorkerRefusal(deps, c, { sessionId: session ?? "", cwd });
   if (worker) return refuseTask(c, worker.status as 403, worker.reason, TASK_LAUNCH_CONTEXT_CODES.workerRefused);
   const tasks = deps.registry.listTasks();
   if (name === undefined || name.trim() === "") return c.json(composeCandidates(tasks, "missing", "No task was named. Ask which one, then call again with its call sign or id."));

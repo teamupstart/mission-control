@@ -192,7 +192,7 @@ export function PluginRow({ plugin, busy, checking, error, onReview, onEnabled, 
       )}
       {plugin.changes && (
         <details className="plugin-changes">
-          <summary>{changesTitle(plugin.changes)}</summary>
+          <Tooltip label="Show or hide the files that are added, changed or removed"><summary>{changesTitle(plugin.changes)}</summary></Tooltip>
           <ChangedFiles changes={plugin.changes} />
         </details>
       )}

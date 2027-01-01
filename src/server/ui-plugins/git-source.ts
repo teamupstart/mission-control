@@ -260,7 +260,8 @@ export class GitPlugins {
   }
 
   private async files(repo: string, commit: string, { subfolder }: UiPluginGitSource, { signal }: Job): Promise<PluginFiles> {
-    const env = offlineGitEnv({ ...process.env, ...await ownGitEnv() });
+    const own = await ownGitEnv();
+    const env = offlineGitEnv({ ...process.env, ...own });
     const entries = await gitTreeEntries(repo, subfolder ? `${commit}:${subfolder}` : commit, {
       signal, submodules: true,
       run: (bin, args, options) => run(bin, args, { ...options, env }),
@@ -271,7 +272,7 @@ export class GitPlugins {
     return inspectGitFiles([...entries].map(([path, { mode, oid, size }]) => ({
       path, mode, size,
       read: async () => {
-        const data = await gitBlobPrefix(repo, oid, size, { signal, offline: true });
+        const data = await gitBlobPrefix(repo, oid, size, { signal, offline: true, env: own });
         return data?.length === size ? data : refuse(`Mission Control could not read "${path}" from this repository.`);
       },
     })), where, this.deps.fileLimits);

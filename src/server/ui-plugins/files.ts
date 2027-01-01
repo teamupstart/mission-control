@@ -55,6 +55,12 @@ const refuse: (problem: string) => never = (problem) => { throw new PluginFilesE
 const megabytes = (bytes: number): string => `${bytes / (1024 * 1024)} MB`;
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code;
 
+/** A refusal as it is, and any other failure to read `root` as one. */
+const refuseUnreadable = (root: string, error: unknown): never => {
+  if (error instanceof PluginFilesError) throw error;
+  return refuse(`Mission Control cannot read ${root}${errorCode(error) ? ` (${errorCode(error)})` : ""}.`);
+};
+
 const isLeftOut = (path: string, name: string): boolean => name === ".DS_Store" || path === ".git";
 const refuseLink = (path: string): never => refuse(`"${path}" is a link. Plugins can only contain ordinary files.`);
 const refuseSubmodule = (path: string): never => refuse(`"${path}" is another Git repository. Plugins cannot include submodules.`);
@@ -230,8 +236,7 @@ export async function inspectPluginFolder(
     for (const file of found) contents.push({ path: file.path, data: await readFound(root, file) });
     return { root, ...describeFiles(contents, root), again: () => readFolderAgain(root, found.length) };
   } catch (error) {
-    if (error instanceof PluginFilesError) throw error;
-    return refuse(`Mission Control cannot read ${root}${errorCode(error) ? ` (${errorCode(error)})` : ""}.`);
+    return refuseUnreadable(root, error);
   }
 }
 
@@ -305,9 +310,15 @@ export class PluginFolderLook {
   /** Null when there is no folder there, such as a disk that is not connected. */
   async read(): Promise<PluginFolder | null> {
     const root = await realpath(this.path).catch(() => null);
-    if (!root || !(await lstat(root)).isDirectory()) return null;
-    // Listed before the files are read, so an edit made meanwhile shows as a difference next time.
-    const found = await walk(root, PLUGIN_FILE_LIMITS);
+    if (!root) return null;
+    let found: FoundFile[];
+    try {
+      if (!(await lstat(root)).isDirectory()) return null;
+      // Listed before the files are read, so an edit made meanwhile shows as a difference next time.
+      found = await walk(root, PLUGIN_FILE_LIMITS);
+    } catch (error) {
+      return refuseUnreadable(root, error);
+    }
     const last = this.last;
     if (last && found.length === last.found.length
       && found.every((file, index) => file.path === last.found[index]!.path && sameFile(file.stat, last.found[index]!.stat))) return last.folder;

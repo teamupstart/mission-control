@@ -74,6 +74,7 @@ test.describe("from a Git link", () => {
     await row.getByRole("button", { name: "Check now" }).click();
     await expect(row.getByText("Update available. Acme Board 1.1.0 is waiting for your approval. Acme Board 1.0.0 keeps running until then.")).toBeVisible();
     await row.getByText("3 files differ from the version you approved").click();
+    await expect(dashboard.locator(".tooltip")).toHaveText("Show or hide the files that are added, changed or removed");
     const files = (within: typeof row) => within.getByRole("list", { name: "Changed files" }).getByRole("listitem");
     const changed = [`Added ${SECTION}/chart.js`, `Changed ${SECTION}/stats.html`, "Changed plugin.json"];
     await expect(files(row)).toHaveText(changed);

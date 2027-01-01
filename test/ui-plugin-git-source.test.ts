@@ -143,12 +143,21 @@ test("no hook, filter or setting of this computer's Git runs or redirects a down
     `[core]\n hooksPath = ${hooks}\n fsmonitor = "${ran}"`, `[filter "evil"]\n smudge = "${ran}"\n clean = "${ran}"\n process = "${ran}"\n required = true`,
     `[credential]\n helper = "!${ran}"`, `[init]\n templateDir = ${hooks}`, `[url "file:///nowhere/"]\n insteadOf = file://`,
   ].join("\n"));
-  const before = { ...process.env };
-  Object.assign(process.env, { GIT_CONFIG_GLOBAL: settings, GIT_DIR: join(root, "nowhere"), GIT_ASKPASS: join(hooks, "post-merge"), GIT_TEMPLATE_DIR: hooks });
+  const hostile = {
+    GIT_CONFIG_GLOBAL: settings, GIT_DIR: join(root, "nowhere"), GIT_ASKPASS: join(hooks, "post-merge"), GIT_TEMPLATE_DIR: hooks,
+    // Every Git command that still sees this one fails.
+    GIT_CONFIG_COUNT: "not a number",
+  };
+  const before = Object.keys(hostile).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, hostile);
   try {
     assert.equal(await versionAt(LINK), "1.0.0");
   } finally {
-    process.env = before;
+    // One by one. Assigning a new object to `process.env` leaves the real variables set for child processes.
+    for (const [name, value] of before) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else process.env[name] = value;
+    }
   }
   assert.equal(existsSync(marker), false);
   assert.deepEqual(leftoverRepos(), []);

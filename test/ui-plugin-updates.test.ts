@@ -257,6 +257,13 @@ test("changes in a folder are noticed, and loading them copies and approves exac
   // Going back leaves the folder holding the version kept beside it, which is not news.
   await back(id);
   assert.deepEqual(await store.folderNow(id), { state: "same" });
+  const closed = join(folder, PLUGIN_SECTION);
+  chmodSync(closed, 0o000);
+  try {
+    assert.deepEqual(await store.folderNow(id), { state: "broken", problems: [`Mission Control cannot read ${realpathSync(folder)} (EACCES).`] });
+  } finally {
+    chmodSync(closed, 0o700);
+  }
   writeFiles(folder, { "plugin.json": "{" });
   assert.deepEqual(await store.folderNow(id), { state: "broken", problems: ["plugin.json is not valid JSON."] });
   rmSync(join(folder, "plugin.json"));

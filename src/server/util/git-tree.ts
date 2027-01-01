@@ -139,20 +139,23 @@ export async function gitBlobPrefix(
     signal?: AbortSignal;
     /** Read with no network (`OFFLINE_GIT_ARGS`, `OFFLINE_GIT_ENV`), so a missing blob is a failure. */
     offline?: boolean;
+    /** Laid over the environment Git was found with. A name set to undefined is removed from it. */
+    env?: NodeJS.ProcessEnv;
     /** Called with the spawned git child, for a caller that must end or await exactly that process. */
     onSpawn?: (child: ChildProcess) => void;
   } = {},
 ): Promise<Buffer | null> {
-  const { signal, offline = false, onSpawn } = options;
+  const { signal, offline = false, env, onSpawn } = options;
   if (signal?.aborted) return null;
   const executable = await locateExecutable("git");
   if (!executable || signal?.aborted) return null;
+  const gitEnv = { ...executable.env, ...env };
   return await new Promise((resolveBlob) => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(executable.path, [...(offline ? OFFLINE_GIT_ARGS : []), "-C", repoRoot, "cat-file", "blob", oid], {
         stdio: ["ignore", "pipe", "ignore"],
-        env: offline ? offlineGitEnv(executable.env) : executable.env,
+        env: offline ? offlineGitEnv(gitEnv) : gitEnv,
       });
     } catch {
       resolveBlob(null);

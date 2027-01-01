@@ -79,7 +79,7 @@ test("a plugin from Git shows its repository, folder and commit, and what an upd
   assert.match(text(html), /From github\.com\/acme\/boards, folder plugins\/board, commit 1111111/);
   assert.match(text(html), /Updates Once a day from main \. Checked 2h ago\./);
   assert.match(text(html), /Update available\. Acme Board 1\.1\.0 is waiting for your approval\. Acme Board 1\.0\.0 keeps running until then\./);
-  assert.match(text(html), /5 files differ from the version you approved Added a\.html Removed b\.html and 3 more/);
+  assert.match(text(html), /5 files differ from the version you approved Show or hide the files that are added, changed or removed Added a\.html Removed b\.html and 3 more/);
   assert.deepEqual(buttons(html), ["Review", "Turn off", "Check now", "Remove"]);
   assert.match(text(approval({ plugin: update, version: update.waiting! })), /From: github\.com\/acme\/boards, folder plugins\/board, commit 2222222.*5 files differ/);
   assert.match(row(update, true), /disabled=""[^>]*>Checking…/);

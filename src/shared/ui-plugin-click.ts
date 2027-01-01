@@ -19,6 +19,8 @@
 export const PLUGIN_CLICK_MS = 5_000;
 /** Added to the wait, because our clock and the browser's need not agree to the millisecond. */
 const MARGIN_MS = 100;
+/** How long the browser may take to tell a busy dashboard about a click the plugin already has. */
+const SETTLE_MS = 250;
 
 export interface PluginClickFacts {
   /** `navigator.userActivation.isActive` in the dashboard, which a click in any of its frames sets. */
@@ -50,16 +52,25 @@ export function pluginClick(facts: PluginClickFacts): PluginClickAnswer {
 /**
  * `pluginClick`, waited out. Each look reads the facts afresh, so a click on the dashboard during
  * the wait starts it again and one inside the plugin that has expired by then no longer counts.
+ *
+ * The first no is looked at again. The plugin's request and the browser's word that there was a
+ * click arrive separately, and on a busy computer the request can come first. This accepts nothing
+ * new: all the rules must still hold in one look, and a page could as well have asked twice.
  */
 export async function awaitPluginClick(
   read: () => PluginClickFacts,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   looks = 3,
 ): Promise<boolean> {
+  let settled = false;
   for (let look = 0; look < looks; look++) {
     const found = pluginClick(read());
-    if (found.answer !== "wait") return found.answer === "yes";
-    await sleep(found.ms);
+    if (found.answer === "yes") return true;
+    if (found.answer === "no") {
+      if (settled) return false;
+      settled = true;
+    }
+    await sleep(found.answer === "wait" ? found.ms : SETTLE_MS);
   }
   return false;
 }

@@ -87,8 +87,8 @@ export async function discardCase(
       const card: CardRemoval = {
         request: requestId,
         refusal: async (folder) => (await deps.manager.rebuildsBlockedByMounts([folder])).size
-          ? "a volume is mounted inside this folder"
-          : folderIdentity(folder) === admitted ? null : REPLACED,
+          ? "a volume is mounted inside this folder" : null,
+        replaced: (folder) => folderIdentity(folder) === admitted ? null : REPLACED,
       };
       let removed = source.targetKind === "leftover"
         ? await deps.leftovers.removeDirectLeftover(target.root, target.name, card)

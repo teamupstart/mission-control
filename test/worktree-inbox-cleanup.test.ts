@@ -5107,6 +5107,32 @@ for (const kind of Object.keys(LEFTOVER_REMOVERS) as LeftoverKind[]) {
     assert.equal(existsSync(file), true);
   });
 
+  // A process can start while the card is still checking mounts and locks. The folder is then in
+  // use, and stays.
+  test("Delete keeps a " + kind + " folder a process entered during the card's checks", async t => {
+    const { h, file, service, row } = await leftoverFixture(t, kind);
+    let armed = false, entered = false;
+    const remover = LEFTOVER_REMOVERS[kind];
+    const remove = h.leftovers[remover].bind(h.leftovers);
+    t.mock.method(h.leftovers, remover, (...[root, name, card]: Parameters<WorktreeLeftovers["removeDirectLeftover"]>) => {
+      armed = true;
+      return remove(root, name, card);
+    });
+    const mounted = h.manager.rebuildsBlockedByMounts.bind(h.manager);
+    t.mock.method(h.manager, "rebuildsBlockedByMounts", async (...args: Parameters<typeof mounted>) => {
+      const blocked = await mounted(...args);
+      entered ||= armed;
+      return blocked;
+    });
+    h.setOccupancy(async paths => new Map(paths.map(p => [p, { status: "known" as const,
+      occupants: entered ? [{ pid: 4242, ppid: 1, startRaw: "now", startMs: 0, command: "vim", cwd: p, knownOwner: null }] : [] }])));
+    const result = await clickDelete(service, row);
+    assert.equal(entered, true);
+    assert.equal(result.outcome, "blocked", JSON.stringify([result.outcome, result.reason, result.detail]));
+    assert.match(result.detail ?? "", /4242/);
+    assert.equal(existsSync(file), true);
+  });
+
   // The remover takes time to look for processes. A folder put at the path meanwhile, even one that
   // looks the same, is not the folder the row listed.
   test("Delete keeps a folder swapped in while it was checking a " + kind, async t => {

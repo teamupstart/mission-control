@@ -160,8 +160,10 @@ export interface LeftoverDeps {
 export interface CardRemoval {
   /** The card's journaled request, which must not block its own removal. */
   request: string;
-  /** Why the folder at `path` must not be removed now, or null. Asked just before each removal. */
+  /** Why the folder at `path` must not be removed now, or null. Asked before the last process check. */
   refusal: (path: string) => Promise<string | null>;
+  /** Why it is not the folder the row listed, or null. Nothing is awaited from here to the removal. */
+  replaced: (path: string) => string | null;
 }
 
 /** One ownerless directory, with the facts a preview binds itself to. */
@@ -1315,10 +1317,13 @@ export class WorktreeLeftovers {
 
   /** Re-check guards, remove `targetPath` without following symlinks, verify absence, and clear cached size. */
   private async removeVerified(targetPath: string, label: string, card?: CardRemoval): Promise<DirectLeftoverRemovalResult> {
-    const guard = await this.recheckDirectGuard(targetPath);
-    if (guard) return { ok: false, ...guard };
     const kept = await card?.refusal(targetPath);
     if (kept) return { ok: false, code: "occupied", error: kept };
+    // The process check comes last: one can start in the folder during the card's checks.
+    const guard = await this.recheckDirectGuard(targetPath);
+    if (guard) return { ok: false, ...guard };
+    const replaced = card?.replaced(targetPath);
+    if (replaced) return { ok: false, code: "occupied", error: replaced };
     try {
       await this.deps.remove(targetPath);
     } catch (error) {
@@ -1380,13 +1385,15 @@ export class WorktreeLeftovers {
     if (!repoRoot) {
       return { ok: false, code: "git-error", error: "could not determine the Git repository registering this worktree" };
     }
+    const kept = card && (await this.lockRefusal(repoRoot, targetPath) ?? await card.refusal(targetPath));
+    if (kept) return { ok: false, code: "occupied", error: kept };
+    // The process check comes last, as in `removeVerified`.
     const guard = await this.recheckDirectGuard(targetPath);
     if (guard) return { ok: false, ...guard };
+    const replaced = card?.replaced(targetPath);
+    if (replaced) return { ok: false, code: "occupied", error: replaced };
 
-    if (card) {
-      const kept = await this.lockRefusal(repoRoot, targetPath) ?? await card.refusal(targetPath);
-      if (kept) return { ok: false, code: "occupied", error: kept };
-    } else if (locked || brokenMetadata) {
+    if (!card && (locked || brokenMetadata)) {
       await this.deps.git(repoRoot, ["worktree", "unlock", targetPath]).catch(() => null);
     }
     let removed = await this.deps.git(repoRoot, ["worktree", "remove", "--force", targetPath]);

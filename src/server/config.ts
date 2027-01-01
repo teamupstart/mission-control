@@ -198,6 +198,16 @@ export function copilotDocsIndexPath(): string {
 }
 
 /**
+ * The helper script and stylesheet plugin pages load (`src/plugin-sdk/`, built to
+ * `dist/plugin-sdk/v1/` and served from `/api/plugins/sdk/v1/`). Here beside `mcpServerPath()`
+ * for the same bundling reason, and overridable (`MISSION_PLUGIN_SDK_DIR`) so a test can serve
+ * files of its own without a build.
+ */
+export function pluginSdkDir(): string {
+  return envVar("PLUGIN_SDK_DIR") ?? fileURLToPath(new URL("../../dist/plugin-sdk/v1", import.meta.url));
+}
+
+/**
  * The bundled voice practice agent (`dist/server/voice-practice-agent.mjs`): the scripted
  * player the Agent SDK runtime starts in place of `claude` for a practice task. Here beside
  * `mcpServerPath()` for the same bundling reason, and overridable as it is

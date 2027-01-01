@@ -44,7 +44,17 @@ function authorizeControlClick(capability: string, channel: string, input: unkno
   return ipcRenderer.sendSync(channel, input) === true;
 }
 
-contextBridge.exposeInMainWorld("missionDesktop", {
+// The window runs this file in its frames too, for one reason: to take WebRTC away before a
+// frame's own scripts start. The content policy that seals a plugin's page does not cover it
+// (`src/main/plugin-frames.ts`). No frame ever gets the bridge.
+if (!process.isMainFrame) {
+  contextBridge.executeInMainWorld({
+    func: () => {
+      const page = globalThis as unknown as Record<string, unknown>;
+      for (const name of Object.getOwnPropertyNames(page)) if (/^(webkit)?RTC/.test(name)) delete page[name];
+    },
+  });
+} else contextBridge.exposeInMainWorld("missionDesktop", {
   isDesktop: true,
   showVoiceCardNotice: (input: VoiceCardNotice): Promise<VoiceCardNoticeResult> => ipcRenderer.invoke("mission:voice-card-notice", input),
   dismissVoiceCardNotice: (id: string) => ipcRenderer.send("mission:voice-card-dismiss", id),
@@ -139,6 +149,15 @@ contextBridge.exposeInMainWorld("missionDesktop", {
     answerDialog: (id: string, choice: UpdateDialogChoice): void => {
       ipcRenderer.send("mission:update-dialog-choice", { id, choice });
     },
+  },
+  // End the process every plugin's page shares, so a page stuck in a loop can be loaded again.
+  // False when it could not be ended.
+  restartPluginFrames: (): Promise<boolean> => ipcRenderer.invoke("mission:restart-plugin-frames"),
+  // Another window did that, so this window's plugin page is gone too.
+  onPluginFramesRestarted: (callback: () => void): (() => void) => {
+    const listener = () => callback();
+    ipcRenderer.on("mission:plugin-frames-restarted", listener);
+    return () => ipcRenderer.removeListener("mission:plugin-frames-restarted", listener);
   },
   // Report whether the Board is claiming ⌘0/⌘-/⌘= for its card jump shortcuts, so the
   // native View menu can hold those zoom accelerators whenever it is not. One boolean

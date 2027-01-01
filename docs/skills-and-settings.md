@@ -817,7 +817,8 @@ draws. A live preview of the real bar sits above its two lists and redraws as yo
   Settings → Cost, and the pulse's **to answer** count is not on the list: it is the only way
   into the attention inbox.
 - **Expanded or minimized** covers the controls that are always on the bar: the **Fleet**,
-  **Library**, **Runs** and **Scouts** page buttons, **Recurring missions** and **Foreman**.
+  **Library**, **Runs** and **Scouts** page buttons, the button for
+  [plugin pages](ui.md#plugin-pages) while that preview is on, **Recurring missions** and **Foreman**.
   **Minimized** hides the control's text label at every window width, the way the bar does
   when it runs out of room, and keeps its glyph. A page button also drops its shortcut keycap,
   and Foreman drops its mode chip (`live`, `off`). Counts stay visible: the Recurring missions

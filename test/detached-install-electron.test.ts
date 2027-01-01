@@ -128,6 +128,13 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
     mkdirSync(dirname(join(resources, path)), {recursive: true});
     writeFileSync(join(resources, path), 'throw new Error("Fixture must not start a daemon or agent");');
   }
+  // The new build's database step has to answer before the swap. There is no database here, so this
+  // stand-in says it was asked and is ready; `database-upgrade-space.test.ts` covers the real one.
+  writeFileSync(join(resources, 'dist/server/prepare-database.mjs'), `
+    import {appendFileSync} from 'node:fs';
+    appendFileSync(process.env.MISSION_HOME + '/fixture-database-steps', process.argv[2] + '\\n');
+    console.log(JSON.stringify({missionDatabasePreparation: 1, result: 'ready'}));
+  `);
   for (const path of UPDATE_HELPER_FILES) {
     mkdirSync(dirname(join(resources, path)), {recursive: true});
     copyFileSync(path, join(resources, path));
@@ -146,7 +153,9 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
       appendFileSync(path, JSON.stringify({event: 'show', message}) + '\\n');
       return () => appendFileSync(path, JSON.stringify({event: 'close'}) + '\\n');
     }))`));
+  // The shipped updater is CommonJS. This copy is a module, so its CommonJS packages need a `require`.
   buildSync({entryPoints: ['src/main/updater.ts'], bundle: true, platform: 'node', format: 'esm',
+    banner: {js: 'import { createRequire as __mcCreateRequire } from "node:module"; const require = __mcCreateRequire(import.meta.url);'},
     alias: {'@shared': './src/shared'}, outfile: join(resources, 'updater-fixture.mjs')});
   if (binary) prepareBinaryFixtureRuntime(root, resources);
   const pkg = {name: 'mission-control-fixture', version: '1.26.0', main: 'fixture-main.cjs', missionCommit: 'a'.repeat(40),
@@ -367,6 +376,7 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
     await waitWithDiagnostic(state, () => existsSync(join(state, 'update-outcome.json'))
       && JSON.parse(readFileSync(join(state, 'update-outcome.json'), 'utf8')).result === 'failure',
     'failed readiness did not record recovery', {timeout: 120_000});
+    assert.match(readFileSync(join(state, 'fixture-error.txt'), 'utf8'), /dist\/native\/state-lock\.node/, 'readiness failed on the addon this mode removes');
   }
   await boundedMigrationWait(() => {
     if (mode !== 'readiness-failure' && existsSync(join(state, 'fixture-error.txt'))) throw new Error(readFileSync(join(state, 'fixture-error.txt'), 'utf8'));
@@ -395,6 +405,7 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
     assert.equal(progress.at(-1).event, 'close', 'successful installation closes the progress display');
   }
   assert.equal(readFileSync(join(state, 'fixture-state-sentinel'), 'utf8'), 'existing user state');
+  assert.match(readFileSync(join(state, 'fixture-database-steps'), 'utf8'), /^--prepare$/m, 'the new build backed up the database before the swap');
   if (binaryFixture) {
     const prepared = JSON.parse(readFileSync(join(state, 'binary-prepared.json'), 'utf8'));
     assert.deepEqual(ready.receipt, prepared.descriptor.receipt, 'transaction commits the binary worker receipt unchanged');

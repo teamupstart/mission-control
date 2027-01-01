@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
@@ -7,6 +7,7 @@ import { enableVoice, sendHello } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { approvePlugin, sampleFolder } from "../fixtures/plugins.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -427,6 +428,34 @@ test("the bar never stacks until it has nothing left to shed, at any width", asy
     `the wide bar still holds the narrow bar's rungs ("${back.rung}" after "${narrow.rung}")`,
   ).toBeLessThan(narrow.rung.split(" ").filter(Boolean).length);
   await expectDrawn(pulseWords, true, "the pulse's words never came back when the room did");
+});
+
+/**
+ * A plugin's page adds an item to the page segment, named by the plugin. A long name is the
+ * plugin's choice, so the ladder has to absorb it as it does everything else.
+ */
+test("a plugin's page in the title bar never stacks it while rungs remain", async ({ dashboard, daemon }) => {
+  const folder = sampleFolder(daemon);
+  const manifest = join(folder, "plugin.json");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace('"title": "Stats"', '"title": "Everything the team shipped this week"'));
+  await seedCost(daemon);
+  await approvePlugin(daemon, folder);
+  await busyFleet(dashboard, daemon);
+  const item = dashboard.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Everything the team shipped" });
+  await expect(item).toBeVisible();
+
+  const stacked: string[] = [];
+  for (let width = 1900; width >= 760; width -= 20) {
+    await dashboard.setViewportSize({ width, height: 900 });
+    const bar = await readBar(dashboard);
+    if (bar.rows > 1 && bar.rung !== "1 2 3 4 5") stacked.push(`${width}px (rungs applied: "${bar.rung}")`);
+  }
+  expect(stacked, "the bar stacked while it still had rungs in hand").toEqual([]);
+
+  // Down to its icon, and still the way in.
+  await dashboard.setViewportSize({ width: 1000, height: 900 });
+  await item.click();
+  await expect(dashboard).toHaveURL(/#\/plugins\//);
 });
 
 /**

@@ -104,7 +104,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKFLOWS_V2_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, COST_DASHBOARD_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_SCOUT_REPORTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PLUGINS_FLAG_ID, SYSTEM_NOTIFICATIONS_FLAG_ID, TOP_BAR_WORKFLOWS_FLAG_ID, WORKFLOW_INBOX_CARDS_FLAG_ID, WORK_STREAMS_FLAG_ID, WORKFLOWS_V2_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, WORKTREES_SPLIT_VIEW_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WORKTREE_CLEANUP_ANCHOR } from "./lib/worktree-view.ts";
 import { WORK_STREAM_COLORS, type WorkStreamSummary } from "@shared/work-stream.ts";
 import {
@@ -130,6 +130,9 @@ import { WorkStreamCompleteModal } from "./components/work-streams/WorkStreamCom
 import type { ActiveWorkStreamContext } from "./components/layouts/types.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
+import { pluginPages, pluginsTopbarItem } from "./ui-plugins/pages.ts";
+import { PluginsPage } from "./ui-plugins/PluginsPage.tsx";
+import { usePluginHost } from "./ui-plugins/usePluginHost.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
 import { AchievementCelebrations } from "./achievements/Celebrations.tsx";
 import { useAchievements } from "./achievements/store.ts";
@@ -502,6 +505,9 @@ interface TourBinding {
 
 /** Shown in place of a disabled voice card. One object, so effects keyed on `route` hold still. */
 const VOICE_DISABLED_ROUTE: MissionRoute = { page: "fleet" };
+/** The part of a key press the shortcuts read, so one a plugin passes on takes the same path. */
+type ShortcutKey = Pick<KeyboardEvent,
+  "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "repeat" | "target" | "defaultPrevented" | "preventDefault">;
 
 type ResolvedVoiceHost =
   | { desiredHost: VoiceFocusHostId; host: "floating-pill" }
@@ -672,7 +678,10 @@ export function App(): React.JSX.Element {
   const costDashboardOn = resolveFeatureFlag(COST_DASHBOARD_FLAG_ID, featureFlags);
   const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
   const disabledWorkStreamsRoute = requestedRoute.page === "work-streams" && hasSnapshot && !workStreamsOn;
-  const route = disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
+  const pluginsOn = resolveFeatureFlag(PLUGINS_FLAG_ID, featureFlags);
+  const pluginScreens = useMemo(() => (pluginsOn ? pluginPages(uiPlugins) : []), [pluginsOn, uiPlugins]);
+  const disabledPluginsRoute = requestedRoute.page === "plugins" && hasSnapshot && !pluginsOn;
+  const route = disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute || disabledPluginsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
   // A successful acknowledgment can remove the card via SSE before its HTTP response.
   const currentRoute = useRef(route);
   useLayoutEffect(() => { currentRoute.current = route; }, [route]);
@@ -686,7 +695,7 @@ export function App(): React.JSX.Element {
       && hasLiveSnapshot() && availableCardCategory(card, confirmedFlags.current) === category;
   }
   useEffect(() => {
-    if (disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute) {
+    if (disabledVoiceRoute || disabledAchievementsRoute || disabledWorkStreamsRoute || disabledPluginsRoute) {
       replace({ page: "fleet" });
     } else if (
       requestedRoute.page === "fleet" &&
@@ -707,6 +716,7 @@ export function App(): React.JSX.Element {
     disabledVoiceRoute,
     disabledAchievementsRoute,
     disabledWorkStreamsRoute,
+    disabledPluginsRoute,
     requestedRoute,
     hasSnapshot,
     workStreamsOn,
@@ -972,7 +982,8 @@ export function App(): React.JSX.Element {
     if (route.page === "voice-card") return;
     // Achievements are kept out of telemetry: their page and Settings category record no visit,
     // and leaving the previous page here ends its visit without recording anything.
-    if (isAchievementsRoute(route)) { endFeatureVisit("page"); return; }
+    // A plugin's page is the operator's own, and its address names the plugin: not recorded either.
+    if (isAchievementsRoute(route) || route.page === "plugins") { endFeatureVisit("page"); return; }
     const feature: FeatureId = route.page === "fleet" ? "board" : route.page === "scouts" ? "archives"
       : route.page === "settings" ? "settings" : route.page === "library" ? "library"
       : route.page === "ensembles" ? "ensembles" : route.page === "shipped" ? "reports"
@@ -2471,6 +2482,7 @@ export function App(): React.JSX.Element {
       featureFlags,
       achievements: achievementsOn,
       copilot: copilotOn,
+      pluginPages: pluginScreens,
       ...(workStreamsOn
         ? {
             workStreams: {
@@ -2493,6 +2505,7 @@ export function App(): React.JSX.Element {
     [
       achievementsOn,
       copilotOn,
+      pluginScreens,
       featureFlags,
       workStreamsOn,
       workStreamsCatalogue.totals,
@@ -5657,12 +5670,12 @@ export function App(): React.JSX.Element {
   // Read through effect events rather than listed below: `boardColumns` is rebuilt on every
   // session event and `focusSession` on every render, so listing either would re-install the
   // listener for each, and the key handler only needs their values at the moment a key lands.
+  const runShortcut = useRef<(e: ShortcutKey, typing: boolean) => void>(() => {});
   const currentBoardColumns = useEffectEvent((): string[][] => boardColumns);
   const focusSessionFromKey = useEffectEvent((sessionId: string): void => focusSession(sessionId));
   useEffect(() => {
-    function onKey(e: KeyboardEvent): void {
+    function onKey(e: ShortcutKey, typing = isTypingTarget(e.target)): void {
       const target = e.target as HTMLElement | null;
-      const typing = isTypingTarget(e.target);
       const chord = chordFromEvent(e);
       if (!chord) return; // a lone modifier press
       // An embedded session surface can own navigation without being a screen-owning
@@ -5785,7 +5798,8 @@ export function App(): React.JSX.Element {
           deleteBinding: bindings.delete,
           diffBinding: bindings.diff,
         })
-        && activateDeleteShortcut(e.target)
+        // A key passed on by a plugin has no target, and must never press one of these buttons.
+        && target && activateDeleteShortcut(target)
       ) {
         e.preventDefault();
         return;
@@ -6456,6 +6470,7 @@ export function App(): React.JSX.Element {
       setBoardOpen(true);
     }
     window.addEventListener("keydown", onKey);
+    runShortcut.current = onKey;
     return () => window.removeEventListener("keydown", onKey);
     // No `overlays` entry: the guards read `overlaysRef`, so this listener does not need
     // re-subscribing when an overlay opens - and, more to the point, its correctness no
@@ -6469,6 +6484,44 @@ export function App(): React.JSX.Element {
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
   }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openConversationInbox, copilotOn]);
+
+  /** Open a task where it can be seen: its session, its editor, or the sitrep. False when it is unknown. */
+  const openTask = (taskId: string): boolean => {
+    const task = tasks.find((candidate) => candidate.id === taskId);
+    if (!task) return false;
+    const liveSession = task.sessionId
+      ? sessions.find((session) => session.id === task.sessionId)
+      : sessions.find((session) => session.task?.id === taskId);
+    if (liveSession) {
+      navigate({ page: "fleet" });
+      setFilter("");
+      setSelectedId(liveSession.id);
+      if (layout === "board") setBoardOpen(true);
+    } else if (task.status === "backlog") {
+      openTaskEditor(taskId);
+    } else {
+      navigate({ page: "fleet" });
+      setReportOpen(true);
+    }
+    return true;
+  };
+  const pluginsItem = pluginsTopbarItem(pluginScreens);
+  const pluginHost = usePluginHost({
+    sessions,
+    tasks,
+    workflowRuns,
+    inbox: attention.items,
+    residents: residentRuns,
+    spokenNames,
+    search: filter,
+    pages: pluginScreens,
+    navigate,
+    openSession: openSessionFromDock,
+    openTask,
+    openInbox: (focusEntryKey) => setInbox({ focusSessionId: null, focusEntryKey }),
+    onKey: ({ typing, ...key }) => runShortcut.current(
+      { ...key, target: null, defaultPrevented: false, preventDefault: () => {} }, typing),
+  });
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this
@@ -6984,6 +7037,7 @@ export function App(): React.JSX.Element {
           dispatchRef={dispatchTourRef}
           onOpenFeedback={openFeedback}
           {...(achievementsOn ? { onOpenAchievements: () => navigate({ page: "achievements" }) } : {})}
+          {...(pluginsItem ? { plugins: { ...pluginsItem, onOpen: () => navigate(pluginsItem.route) } } : {})}
           gearDot={gearDot}
           gearPhrase={gearPhrase}
           onGear={() =>
@@ -7154,26 +7208,7 @@ export function App(): React.JSX.Element {
                   ...(ensembleId ? { ensembleId } : {}),
                 })}
                 onOpenSession={openSessionOnFleet}
-                onOpenTask={(taskId) => {
-                  const task = tasks.find((candidate) => candidate.id === taskId);
-                  if (!task) return;
-                  const liveSession = task.sessionId
-                    ? sessions.find((session) => session.id === task.sessionId)
-                    : sessions.find((session) => session.task?.id === taskId);
-                  if (liveSession) {
-                    navigate({ page: "fleet" });
-                    setFilter("");
-                    setSelectedId(liveSession.id);
-                    if (layout === "board") setBoardOpen(true);
-                    return;
-                  }
-                  if (task.status === "backlog") {
-                    openTaskEditor(taskId);
-                    return;
-                  }
-                  navigate({ page: "fleet" });
-                  setReportOpen(true);
-                }}
+                onOpenTask={openTask}
                 onOpenWorkflowRun={openWorkflowRun}
               />
             </ExecutionPage>
@@ -7240,6 +7275,10 @@ export function App(): React.JSX.Element {
               onLoadMoreOpen={() => void workStreamsCatalogue.loadMoreOpen()}
               onLoadMoreArchived={() => void workStreamsCatalogue.loadMoreArchived()}
             />
+          ) : null}
+          plugins={route.page === "plugins" && pluginsOn ? (
+            <PluginsPage route={route} pages={pluginScreens} plugins={uiPlugins} loaded={hasSnapshot}
+              host={pluginHost} covered={overlays.anyOpen} navigate={navigate} />
           ) : null}
           voice-practice={route.page === "voice-practice" ? (
             <VoicePracticePage

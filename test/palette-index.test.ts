@@ -777,3 +777,13 @@ test("a live resident is found by name or label and opens its detail", () => {
   assert.deepEqual(row.target, { kind: "open-resident", sessionId: "s-res" });
   assert.match(paletteRowHint(row), /resident's conversation/);
 });
+
+test("each plugin page is found by its own name or its plugin's, and opens that page", () => {
+  const screen = { id: "stats", kind: "page" as const, title: "Stats", entry: "stats.html" };
+  const pluginPages = [{ pluginId: "00112233445566ff", pluginName: "Acme Board", fingerprint: "a".repeat(64), screen }];
+  for (const query of ["stats", "acme"]) {
+    const row = searchPalette(query, stores({ pluginPages })).rows.find(({ id }) => id === "plugin-page:00112233445566ff/stats");
+    assert.deepEqual(row?.target, { kind: "route", route: { page: "plugins", pluginId: "00112233445566ff", screen: "stats" } }, query);
+  }
+  assert.ok(!paletteRows(stores()).some(({ id }) => id.startsWith("plugin-page:")));
+});

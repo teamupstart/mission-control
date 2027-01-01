@@ -147,9 +147,9 @@ export function PluginRow({ plugin, busy, error, onReview, onEnabled, onRemove }
       {shown && <PluginNotes notes={shown.notes} />}
       {removing ? (
         <div className="plugin-row-actions" role="group" aria-label={`Remove ${plugin.name}`}>
-          <span>Remove {plugin.name}? Its own folder is not touched.</span>
+          <span>Remove {plugin.name}? What it saved in Mission Control is deleted. Its own folder is not touched.</span>
           <Tooltip label="Keep this plugin"><button type="button" className="btn btn-ghost" ref={keep} onClick={() => setRemoving(false)}>Keep it</button></Tooltip>
-          <Tooltip label="Delete Mission Control's copies and your approval">
+          <Tooltip label="Delete Mission Control's copies, your approval and what it saved">
             <button type="button" className="btn btn-danger" disabled={busy} onClick={onRemove}>Remove plugin</button>
           </Tooltip>
         </div>
@@ -264,7 +264,7 @@ export function PluginsPanel({ plugins }: { plugins: readonly UiPluginView[] }):
     <section className="settings-section plugins-settings" aria-label="Plugins">
       <p className="settings-hint settings-blurb">
         A plugin adds screens to Mission Control. Nothing in it runs until you approve that exact copy, and any
-        change to its files needs a new approval. This version can add and approve plugins, and cannot run them yet.
+        change to its files needs a new approval. A plugin's pages open from the title bar and the command palette.
       </p>
       <form className="plugins-add" data-anchor="plugins/add" onSubmit={(event) => { event.preventDefault(); void add(); }}>
         <label htmlFor="plugin-folder">Plugin folder</label>

@@ -85,6 +85,8 @@ function barProps(layout: Layout, scheduleAttentionCount = 0): BarProps {
       onOpenFeedback: noop,
       // Present while achievements are shown, which is the only time the ✦ glyph can draw.
       onOpenAchievements: noop,
+      // Present while a plugin adds a page.
+      plugins: { label: "Plugins", hint: "Plugins", onOpen: noop },
       gearDot: null,
       gearPhrase: null,
       onGear: noop,
@@ -118,6 +120,7 @@ const COMPACT_MARKERS: Record<string, RegExp> = {
       new RegExp(`<button class="page-seg-btn[^"]*"[^>]*>(?:(?!</button>).)*>${label}</span>`),
     ]),
   ),
+  plugins: /<button class="page-seg-btn page-seg-plugins[^"]*"/,
   missions: /<button class="ghost-btn missions-btn[^"]*"/,
   foreman: /<button class="ghost-btn foreman-btn[^"]*"/,
   residents: /<button class="ghost-btn residents-btn[^"]*"/,
@@ -130,7 +133,7 @@ test("the registry is the two lists the request names, and nothing else", () => 
   );
   assert.deepEqual(
     TOPBAR_ITEMS.filter((item) => item.kind === "compactable").map((item) => item.id),
-    ["fleet", "library", "runs", "scouts", "missions", "foreman", "residents"],
+    ["fleet", "library", "runs", "scouts", "plugins", "missions", "foreman", "residents"],
   );
   // Every id is unique, so one stored id can only ever mean one item.
   assert.equal(new Set(TOPBAR_ITEMS.map((item) => item.id)).size, TOPBAR_ITEMS.length);
@@ -224,6 +227,11 @@ test("the panel offers a checkbox per optional item and a size choice per contro
       assert.doesNotMatch(html, /aria-label="Achievements"/, "the glyph row is listed while achievements are off");
       continue;
     }
+    // The same for the button a plugin's page gets, whose flag is off unless somebody turns it on.
+    if (item.id === "plugins") {
+      assert.doesNotMatch(html, /Top bar: Plugins|page-seg-plugins/);
+      continue;
+    }
     if (item.kind === "optional") {
       const box = html.match(new RegExp(`<input type="checkbox"[^>]*aria-label="${item.label}"[^>]*>`))?.[0];
       assert.ok(box, `no checkbox for ${item.label}`);
@@ -264,6 +272,20 @@ test("the workflow figure stands apart from working, and is gone at zero and wit
   assert.equal(figure(draw({ workflows: undefined })), undefined);
   const panel = renderToStaticMarkup(createElement(TopbarPanel));
   assert.doesNotMatch(panel, /aria-label="In workflows"|in workflows</, "the preview is off by default");
+});
+
+test("a plugin's page gets one button after Scouts, by the name it is given", async () => {
+  const draw = (over: Partial<BarProps>): string => renderToStaticMarkup(createElement(Topbar, { ...barProps(DEFAULT_TOPBAR_LAYOUT), ...over }));
+  const pages = (html: string): string[] => [...html.slice(html.indexOf('aria-label="Pages"'), html.indexOf("</nav>")).matchAll(/class="tb-label">([^<]+)</g)].map(([, label]) => label!);
+  assert.deepEqual(pages(draw({ plugins: undefined })), ["Fleet", "Library", "Runs", "Scouts"]);
+  const named = draw({ page: "plugins", plugins: { label: "Stats", hint: "Stats", onOpen: noop } });
+  assert.deepEqual(pages(named), ["Fleet", "Library", "Runs", "Scouts", "Stats"]);
+  assert.match(named, /class="page-seg-btn page-seg-plugins is-current"[^>]*aria-current="page"/);
+  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+  const panel = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider,
+    { value: { enableAll: false, overrides: { plugins: true } } }, createElement(TopbarPanel)));
+  assert.match(panel, /aria-label="Top bar: Plugins"/);
+  assert.match(panel, /page-seg-plugins/, "the preview draws it too");
 });
 
 test("minimizing Foreman hides its mode chip but never its issue count", () => {

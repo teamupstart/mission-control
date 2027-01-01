@@ -152,6 +152,18 @@ export interface LeftoverDeps {
   git?: DirectLeftoverGit;
 }
 
+/**
+ * The Inbox card's Delete. It removes with one click, so it keeps what the explicit
+ * unlock-and-remove actions may discard: a Git lock, a mounted volume, and a folder that is no
+ * longer the one its row listed.
+ */
+export interface CardRemoval {
+  /** The card's journaled request, which must not block its own removal. */
+  request: string;
+  /** Why the folder at `path` must not be removed now, or null. Asked just before each removal. */
+  refusal: (path: string) => Promise<string | null>;
+}
+
 /** One ownerless directory, with the facts a preview binds itself to. */
 interface Entry {
   view: LeftoverCheckoutView;
@@ -1226,7 +1238,7 @@ export class WorktreeLeftovers {
   private async resolveDirectTarget(
     root: LeftoverCheckoutRoot,
     name: string,
-    cardRequest?: string,
+    card?: CardRemoval,
   ): Promise<
     | { ok: true; targetPath: string; reservation: Disposable }
     | { ok: false; code: "occupied" | "not-found" | "fs-error"; error: string }
@@ -1272,7 +1284,7 @@ export class WorktreeLeftovers {
     }
     // The Inbox card's Delete is journaled as running before it gets here, so it names its own
     // request. As on the card, a finished delete that ended uncertain does not block another try.
-    if (this.deps.unresolvedCleanup(targetPath, cardRequest, cardRequest ? "delete" : undefined)) {
+    if (this.deps.unresolvedCleanup(targetPath, card?.request, card ? "delete" : undefined)) {
       return { ok: false, code: "occupied", error: "a previous removal needs reconciliation" };
     }
     const reservation = reserveWorktreeCleanup([targetPath]);
@@ -1302,9 +1314,11 @@ export class WorktreeLeftovers {
   }
 
   /** Re-check guards, remove `targetPath` without following symlinks, verify absence, and clear cached size. */
-  private async removeVerified(targetPath: string, label: string): Promise<DirectLeftoverRemovalResult> {
+  private async removeVerified(targetPath: string, label: string, card?: CardRemoval): Promise<DirectLeftoverRemovalResult> {
     const guard = await this.recheckDirectGuard(targetPath);
     if (guard) return { ok: false, ...guard };
+    const kept = await card?.refusal(targetPath);
+    if (kept) return { ok: false, code: "occupied", error: kept };
     try {
       await this.deps.remove(targetPath);
     } catch (error) {
@@ -1318,8 +1332,8 @@ export class WorktreeLeftovers {
   }
 
   /** Remove a plain ownerless leftover (`empty`, `residue`, or known-repo `orphaned`) directly without archiving. */
-  async removeDirectLeftover(root: LeftoverCheckoutRoot, name: string, cardRequest?: string): Promise<DirectLeftoverRemovalResult> {
-    const resolved = await this.resolveDirectTarget(root, name, cardRequest);
+  async removeDirectLeftover(root: LeftoverCheckoutRoot, name: string, card?: CardRemoval): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name, card);
     if (!resolved.ok) return resolved;
     using _reservation = resolved.reservation;
     const { targetPath } = resolved;
@@ -1341,17 +1355,17 @@ export class WorktreeLeftovers {
     } else if (!resolveDanglingLinkRepo(link.gitDir, known)) {
       return { ok: false, code: "fs-error", error: "folder belongs to an unknown repository" };
     }
-    return await this.removeVerified(targetPath, "leftover folder");
+    return await this.removeVerified(targetPath, "leftover folder", card);
   }
 
   /**
-   * Remove an ownerless leftover that Git still registers (including dirty, unpushed, or locked
+   * Remove an ownerless leftover that Git still registers (including dirty or unpushed
    * worktrees). Unlocks if locked, runs `git -C <repoRoot> worktree remove --force <path>`, and
    * falls back to containment-verified `removeTree` + `git worktree prune` only when admin
-   * metadata is broken.
+   * metadata is broken. The card's Delete keeps a locked checkout instead of unlocking it.
    */
-  async removeRegisteredLeftover(root: LeftoverCheckoutRoot, name: string, cardRequest?: string): Promise<DirectLeftoverRemovalResult> {
-    const resolved = await this.resolveDirectTarget(root, name, cardRequest);
+  async removeRegisteredLeftover(root: LeftoverCheckoutRoot, name: string, card?: CardRemoval): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name, card);
     if (!resolved.ok) return resolved;
     using _reservation = resolved.reservation;
     const { targetPath } = resolved;
@@ -1369,10 +1383,17 @@ export class WorktreeLeftovers {
     const guard = await this.recheckDirectGuard(targetPath);
     if (guard) return { ok: false, ...guard };
 
-    if (locked || brokenMetadata) {
+    if (card) {
+      const kept = await this.lockRefusal(repoRoot, targetPath) ?? await card.refusal(targetPath);
+      if (kept) return { ok: false, code: "occupied", error: kept };
+    } else if (locked || brokenMetadata) {
       await this.deps.git(repoRoot, ["worktree", "unlock", targetPath]).catch(() => null);
     }
     let removed = await this.deps.git(repoRoot, ["worktree", "remove", "--force", targetPath]);
+    // A lock taken since the card looked still holds: Git refuses it before it removes anything.
+    if (card && !removed.ok && /locked working tree/i.test(removed.detail)) {
+      return { ok: false, code: "occupied", error: removed.detail };
+    }
     if (!removed.ok && !locked && /locked/i.test(removed.detail)) {
       // Registration became locked between inspection and remove: unlock once and retry.
       await this.deps.git(repoRoot, ["worktree", "unlock", targetPath]).catch(() => null);
@@ -1391,15 +1412,15 @@ export class WorktreeLeftovers {
       return { ok: false, code: "git-error", error: removed.detail || "git worktree remove failed",
         ...(/locked working tree/i.test(removed.detail) ? {} : { partial: true as const }) };
     }
-    const fallback = await this.removeVerified(targetPath, "registered leftover");
+    const fallback = await this.removeVerified(targetPath, "registered leftover", card);
     if (!fallback.ok) return fallback;
     await this.deps.git(repoRoot, ["worktree", "prune"]).catch(() => null);
     return fallback;
   }
 
   /** Remove an ownerless `unknown-repository` folder directly inside a worktree root via symlink-safe `removeTree`. */
-  async removeUnknownRepositoryLeftover(root: LeftoverCheckoutRoot, name: string, cardRequest?: string): Promise<DirectLeftoverRemovalResult> {
-    const resolved = await this.resolveDirectTarget(root, name, cardRequest);
+  async removeUnknownRepositoryLeftover(root: LeftoverCheckoutRoot, name: string, card?: CardRemoval): Promise<DirectLeftoverRemovalResult> {
+    const resolved = await this.resolveDirectTarget(root, name, card);
     if (!resolved.ok) return resolved;
     using _reservation = resolved.reservation;
     const { targetPath } = resolved;
@@ -1422,7 +1443,15 @@ export class WorktreeLeftovers {
           : "whether a known repository registers this folder could not be verified",
       };
     }
-    return await this.removeVerified(targetPath, "unknown-repository folder");
+    return await this.removeVerified(targetPath, "unknown-repository folder", card);
+  }
+
+  /** Why Git's own record keeps this checkout. Read from the repository, so a broken `.git` file hides no lock. */
+  private async lockRefusal(repoRoot: string, targetPath: string): Promise<string | null> {
+    const listed = await this.deps.git(repoRoot, ["worktree", "list", "--porcelain"]);
+    if (!listed.ok) return listed.detail || "Git could not list this repository's worktrees";
+    const own = porcelainBlock(porcelainBlocks(listed.stdout), canonicalWorktreePath(targetPath));
+    return own?.some(isLockLine) ? "Git has this checkout locked" : null;
   }
 
   /** Locate the main repository root that registers `targetPath`, plus lock/broken-metadata signals. */
@@ -1434,14 +1463,10 @@ export class WorktreeLeftovers {
     if (hasGitFile) {
       const listed = await this.deps.git(targetPath, ["worktree", "list", "--porcelain"]);
       if (listed.ok) {
-        const blocks = listed.stdout.split("\n\n").map((block) => block.split("\n").filter(Boolean));
+        const blocks = porcelainBlocks(listed.stdout);
         const main = blocks[0]?.find((line) => line.startsWith("worktree "))?.slice("worktree ".length) ?? null;
-        const own = blocks.find((block) => block.some((line) =>
-          line.startsWith("worktree ") && canonicalWorktreePath(line.slice("worktree ".length)) === canonicalTarget));
-        if (main && own) {
-          const locked = own.some((line) => line === "locked" || line.startsWith("locked "));
-          return { repoRoot: main, locked, brokenMetadata: false };
-        }
+        const own = porcelainBlock(blocks, canonicalTarget);
+        if (main && own) return { repoRoot: main, locked: own.some(isLockLine), brokenMetadata: false };
       }
       // Admin metadata may be broken while `.git` still points under `<commonDir>/worktrees/<name>`.
       const text = await readGitdirFile(join(targetPath, ".git")).catch(() => null);
@@ -1470,6 +1495,14 @@ export class WorktreeLeftovers {
     return { repoRoot: null, locked: false, brokenMetadata: true };
   }
 }
+
+/** `git worktree list --porcelain` as one list of lines per worktree. */
+const porcelainBlocks = (stdout: string) => stdout.split("\n\n").map((block) => block.split("\n").filter(Boolean));
+
+const porcelainBlock = (blocks: string[][], canonicalTarget: string) => blocks.find((block) => block.some((line) =>
+  line.startsWith("worktree ") && canonicalWorktreePath(line.slice("worktree ".length)) === canonicalTarget));
+
+const isLockLine = (line: string) => line === "locked" || line.startsWith("locked ");
 
 /** A leftover removal that refused. The operations service reports it as a stale, changed state. */
 export class LeftoverRefusal extends Error {}

@@ -1126,8 +1126,11 @@ button counts exactly what it can delete:
 
 Delete still refuses a worktree that is not finished or not what was listed: a running task, a live
 session, a process inside the folder, a mounted volume, a Git lock, or a folder that was replaced
-after it was leased or listed. A restart can give a disk a new device number, which alone never
-reads as a replacement. A checkout on another disk mounted at the path still does.
+after it was leased or listed. A legacy Treehouse checkout goes back through Treehouse, so Delete also
+refuses one with local changes. A restart can give a disk a new device number, which alone never
+reads as a replacement. A checkout on another disk mounted at the path still does. The new number is
+checked against the folder holding the entry, not against a volume ID, so a copy of a whole volume
+mounted above both, keeping the same file numbers and times, reads as the same checkout.
 
 Use is checked again just before anything is removed. A checkout whose folder is already gone is
 cleared only once Git has forgotten it, so a Git lock on it still refuses. A folder put back at
@@ -1146,6 +1149,8 @@ not be confirmed reads **May be partly deleted**, folders with no task included.
 release a finished task's pool lease and then fail: the line stays that task's, and keeps the
 reason. A failed removal can also leave a registered folder that Git no longer registers, or a
 folder whose `.git` file is already gone. The line stays, and **Try again** still removes it.
+A sweep already running when you click does not clear the line. A later one, with automatic
+cleanup On, may move what is left to the holding area, and the line then goes with the folder.
 After a failure the daemon can rebuild the slot in the background: a Delete clicked meanwhile
 waits for that rebuild rather than being refused. The notice at the foot of the card only counts,
 for example "Deleted 5 worktrees, 1.9 GB freed. 1 was not deleted. The reason is on its row."

@@ -32,6 +32,11 @@ const REMOVAL_GROUPS: GroupText[] = [
   { id: "locked", title: "Skipped", note: "Clean up leaves these alone." },
 ];
 
+/** A task that ended without finishing: its row goes under Stopped, and "No PR" is expected there. */
+export function isStoppedTask(task: Extract<WorktreeCleanupIssue["ownership"], { kind: "task" }>): boolean {
+  return task.taskStatus === "cancelled" || task.taskStatus === "failed";
+}
+
 export function isIssueCleanable(issue: WorktreeCleanupIssue): boolean {
   if (!issue.cleanable) return false;
   if (issue.ownership.kind === "task") {
@@ -153,7 +158,7 @@ function shippedGroupOf(issue: WorktreeCleanupIssue): CleanupGroupId {
   const { ownership } = issue;
   if (ownership.kind !== "task") return "unmerged";
   if (ownership.prState === "merged") return "shipped";
-  return ownership.taskStatus === "cancelled" || ownership.taskStatus === "failed" ? "stopped" : "unmerged";
+  return isStoppedTask(ownership) ? "stopped" : "unmerged";
 }
 
 function removalGroupOf(issue: WorktreeCleanupIssue): CleanupGroupId {

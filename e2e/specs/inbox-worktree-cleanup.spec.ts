@@ -2219,6 +2219,31 @@ test("a Delete the daemon cannot prepare says the daemon's reason on its row, wi
   await expect.poll(() => existsSync(join(root, "alpha-notes")), { timeout: DELETE_MS }).toBe(false);
 });
 
+// A Git lock says "keep this checkout". The card's one-click Delete honors it on a leftover folder
+// with no task, as on every other row, and the row says why.
+test("Delete keeps a leftover checkout Git has locked and says so on its row", async ({ dashboard, daemon }) => {
+  test.setTimeout(360_000);
+  const { root } = await seedFinishedCheckouts(dashboard, daemon, ["alpha-notes"], true, (_, folder) => {
+    const locked = join(folder, "locked-folder");
+    git(daemon.repo, "worktree", "add", "-b", "locked-folder", locked);
+    writeFileSync(join(locked, "notes.txt"), "kept for later");
+    git(daemon.repo, "worktree", "lock", locked);
+    settle(locked);
+  });
+  const locked = join(root, "locked-folder");
+  await dashboard.setViewportSize({ width: 1400, height: 960 });
+  await inboxMark(dashboard, 1).click();
+  const card = dashboard.getByRole("region", { name: "Worktree cleanup" });
+  const row = card.getByRole("row").filter({ has: dashboard.getByRole("button", { name: "locked-folder", exact: true }) });
+  await card.getByRole("checkbox", { name: "Select locked-folder for inspection or dismissal" }).check();
+  await card.getByRole("button", { name: "Delete selected (1)" }).click();
+  await expect(row).toContainText("Not deleted: Git has this checkout locked.", { timeout: DELETE_MS });
+  await expect(row.getByRole("button", { name: "Try again" })).toBeVisible();
+  expect(existsSync(join(locked, "notes.txt"))).toBe(true);
+  expect(git(daemon.repo, "worktree", "list", "--porcelain")).toContain("locked");
+  await shoot(dashboard, "delete-locked-leftover");
+});
+
 test("Delete selected removes only what the operator ticked, and a closed Inbox does not lose the batch", async ({ dashboard, daemon }) => {
   test.setTimeout(360_000);
   const { root, recheck } = await seedFinishedCheckouts(dashboard, daemon, ["alpha-notes", "beta-notes", "late-notes"]);

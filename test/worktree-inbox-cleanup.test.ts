@@ -2,7 +2,7 @@ import { cleanupCost, isIssueDeletable } from "../src/web/lib/cleanup-groups.ts"
 import assert from "node:assert/strict";
 import files from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import fs, { type PathLike, type StatSyncOptions, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { type PathLike, type StatSyncOptions, chmodSync, closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, WORKTREE_CLEANUP_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
@@ -41,6 +41,7 @@ import {
   getTaskWorktreeRetention,
   listTaskWorktreeRetention,
   openDb,
+  recordedPullRequestEnd,
 } from "../src/server/db.ts";
 import { featureEnabled } from "../src/server/feature-flags/index.ts";
 import { QueueManager } from "../src/server/queue.ts";
@@ -52,6 +53,7 @@ import { taskResourceGeneration } from "../src/server/task-resource-generation.t
 import { REPORT_ONLY_ELIGIBLE } from "../src/server/task-worktree-retention.ts";
 import { CheckLeaseManager, CheckLeaseStore } from "../src/server/workflows/check-lease.ts";
 import { WorktreeSweep } from "../src/server/worktrees/automatic-cleanup.ts";
+import { automaticRegisteredLeftover } from "../src/server/worktrees/registered-leftover.ts";
 import { subscribeCleanupAttention } from "../src/server/worktrees/automatic-cleanup-daemon.ts";
 import { cleanupDismissals, cleanupSnoozed } from "../src/server/worktrees/cleanup-projection.ts";
 import { cleanupSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeCleanup } from "../src/server/attention-snoozes.ts";
@@ -237,7 +239,8 @@ interface Harness {
 
 function createHarness(
   t: TestContext,
-  opts: { archives?: ArchiveManager; homeAbsent?: (task: Task) => Promise<boolean> } = {},
+  opts: { archives?: ArchiveManager; homeAbsent?: (task: Task) => Promise<boolean>; mountPoints?: () => Promise<string[]>;
+    runRegistered?: ConstructorParameters<typeof WorktreeSweep>[0]["runRegistered"] } = {},
 ): Harness {
   const dir = realpathSync(tempDir("inbox-cleanup-"));
   const taskRoot = join(dir, "worktrees");
@@ -256,6 +259,7 @@ function createHarness(
   const manager = new WorktreeManager(db, {
     occupancy,
     resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null }),
+    mountPoints: opts.mountPoints,
   });
   // Fixture clones can live outside dir. Their pools are registration sources
   // and must not carry into the next test in this worker.
@@ -364,7 +368,7 @@ function createHarness(
     taskPr: recordedTaskPullRequest,
     leftovers: () => operations.leftoverInventoryForSweep(),
     runLeftover: (request, disposal, beforeRemove) => operations.automaticLeftover(request, disposal, beforeRemove),
-    runRegistered: async () => ({ kind: "skipped", reasons: ["test seam"], targets: [] }),
+    runRegistered: opts.runRegistered ?? (async () => ({ kind: "skipped", reasons: ["test seam"], targets: [] })),
     holding,
     measure: async () => 2048,
     departedBlocker: () => null,
@@ -4906,6 +4910,15 @@ test("a finished task's row reads its pull request from the durable merge record
   db.prepare(`INSERT INTO inspector_prs (key, url, owner, repo, number, source, state, adopted_at, updated_at)
     VALUES (?, ?, 'example', 'repo', 1, 'hook', 'closed', 1, 1)`).run("example/repo#" + id, url);
   assert.equal(recordedTaskPullRequest(task, 0)?.prState, "closed");
+
+  // Somebody else merged it: Inspector records no merge time, only what it last saw. The records
+  // may also spell the repository's owner with other capitals than the task's record does.
+  db.prepare("UPDATE inspector_prs SET observed_state='MERGED', url=? WHERE url=?")
+    .run(url.replace("/example/", "/Example/"), url);
+  t.after(() => db.prepare("DELETE FROM inspector_prs WHERE key=?").run("example/repo#" + id));
+  assert.equal(recordedTaskPullRequest(task, 0)?.prState, "merged");
+  // A pull request whose number only starts with the same digits is another pull request.
+  assert.equal(recordedPullRequestEnd(url.slice(0, -1)), null);
 });
 
 // A folder with no task can fail part way too, on a permission error below it. Files may already be
@@ -5014,4 +5027,192 @@ test("Delete removes a folder with no task, of every kind, also after an earlier
     assert.equal(existsSync(path), false);
   }
   assert.ok(gitIn(clone, "rev-parse", "left-behind"));
+});
+
+const LEFTOVER_REMOVERS = {
+  leftover: "removeDirectLeftover",
+  "registered-leftover": "removeRegisteredLeftover",
+  "unknown-repository": "removeUnknownRepositoryLeftover",
+} as const;
+type LeftoverKind = keyof typeof LEFTOVER_REMOVERS;
+
+/** A leftover folder the card lists, holding one local file, and the card's Delete over it. */
+async function leftoverFixture(t: TestContext, kind: LeftoverKind,
+  beforeListing: (path: string, clone: string) => void = () => {},
+  runRegistered?: ConstructorParameters<typeof WorktreeSweep>[0]["runRegistered"]) {
+  overrideFeatureFlag(t, WORKTREE_CLEANUP_RECOVERY_FLAG_ID, true);
+  const mounts: string[] = [];
+  const h = createHarness(t, { mountPoints: async () => mounts, runRegistered });
+  h.registry.sessionsObserved = () => true;
+  const { clone } = mkOriginAndClone("card-leftover-");
+  const path = join(h.taskRoot, "kept-" + kind);
+  if (kind === "registered-leftover") {
+    mkLinkedWorktree(clone, "leftover-" + crypto.randomUUID(), path);
+    // A task in the repository keeps it known when the folder's own Git link is gone.
+    h.registry.upsertTask(makeTask({ id: "inbox-cleanup-" + crypto.randomUUID(), repoRoot: clone, worktreePath: null }));
+  } else {
+    mkdirSync(path);
+    if (kind === "unknown-repository") writeFileSync(join(path, ".git"), "gitdir: /nonexistent-old-clone/.git/worktrees/gone\n");
+  }
+  const file = join(path, "notes.txt");
+  writeFileSync(file, "uncommitted local work\n");
+  mkdirSync(join(path, "data"));
+  beforeListing(path, clone);
+  utimesSync(path, HOUR_AGO, HOUR_AGO);
+  const service = new OrdinaryCleanup(h.sweep, h.operations, () => true);
+  const issueId = { leftover: leftoverCleanupIssueId, "registered-leftover": registeredCleanupIssueId,
+    "unknown-repository": unknownRepoCleanupIssueId }[kind]("task/kept-" + kind);
+  h.setIssues([makeIssue({ id: issueId, targetKind: kind, path, risks: [],
+    ...(kind === "registered-leftover" && { repoRoot: clone }) })]);
+  // The first inspection fills in what the listed row lacks, which changes its revision.
+  await rowAt(h, path);
+  const row = await rowAt(h, path);
+  assert.equal(row?.targetKind, kind, JSON.stringify(row));
+  return { h, clone, path, file, mounts, service, row };
+}
+
+// A Git lock says "keep this checkout". Only the explicit unlock-and-remove actions may release
+// one, so the card's one-click Delete leaves the folder and the lock, whether or not `.git` works.
+for (const link of ["intact", "missing"] as const) {
+  test("Delete keeps a locked registered leftover whose Git link is " + link, async t => {
+    const { clone, path, file, service, row } = await leftoverFixture(t, "registered-leftover", (folder, repo) => {
+      gitIn(repo, "worktree", "lock", folder);
+      if (link === "missing") rmSync(join(folder, ".git"));
+    });
+    t.after(() => gitIn(clone, "worktree", "unlock", path));
+    const result = await clickDelete(service, row);
+    assert.equal(result.outcome, "blocked", JSON.stringify([result.outcome, result.reason, result.detail]));
+    assert.match(result.detail ?? "", /Git has this checkout locked/);
+    assert.equal(existsSync(file), true);
+    assert.match(gitIn(clone, "worktree", "list", "--porcelain"), /\nlocked/);
+  });
+}
+
+// A broken `.git` file is not a lock: such a leftover must stay deletable from the card.
+test("Delete removes an unlocked registered leftover whose Git link is missing", async t => {
+  const { path, service, row } = await leftoverFixture(t, "registered-leftover", folder => rmSync(join(folder, ".git")));
+  const result = await clickDelete(service, row);
+  assert.equal(result.outcome, "removed", JSON.stringify([result.outcome, result.reason, result.detail]));
+  assert.equal(existsSync(path), false);
+});
+
+for (const kind of Object.keys(LEFTOVER_REMOVERS) as LeftoverKind[]) {
+  // Removing a folder crosses mount points, which would delete another volume's files.
+  test("Delete keeps a " + kind + " folder with a volume mounted inside it", async t => {
+    const { path, file, mounts, service, row } = await leftoverFixture(t, kind);
+    mounts.push(join(path, "data"));
+    const result = await clickDelete(service, row);
+    assert.equal(result.outcome, "blocked", JSON.stringify([result.outcome, result.reason, result.detail]));
+    assert.match(result.detail ?? "", /volume is mounted/);
+    assert.equal(existsSync(file), true);
+  });
+
+  // The remover takes time to look for processes. A folder put at the path meanwhile, even one that
+  // looks the same, is not the folder the row listed.
+  test("Delete keeps a folder swapped in while it was checking a " + kind, async t => {
+    const { h, path, service, row } = await leftoverFixture(t, kind);
+    let armed = false;
+    const remover = LEFTOVER_REMOVERS[kind];
+    const remove = h.leftovers[remover].bind(h.leftovers);
+    t.mock.method(h.leftovers, remover, (...[root, name, card]: Parameters<WorktreeLeftovers["removeDirectLeftover"]>) => {
+      armed = true;
+      return remove(root, name, card);
+    });
+    h.setOccupancy(async paths => {
+      if (armed) {
+        armed = false;
+        renameSync(path, path + "-moved");
+        cpSync(path + "-moved", path, { recursive: true });
+        writeFileSync(join(path, "theirs.txt"), "somebody else's work\n");
+      }
+      return new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }]));
+    });
+    const result = await clickDelete(service, row);
+    assert.equal(result.outcome, "blocked", JSON.stringify([result.outcome, result.reason, result.detail]));
+    assert.match(result.detail ?? "", /replaced/);
+    assert.equal(existsSync(join(path, "theirs.txt")), true);
+  });
+}
+
+// A removal can fail part way and take `.git` with it. If the second try is then refused, files are
+// still gone, so the row keeps saying so, with the reason the removal failed.
+for (const second of ["refused", "also part way"] as const) {
+  test("a leftover Delete whose second try is " + second + " still reads as partly deleted", async () => {
+    const content = realpathSync(tempDir("partial-leftover-"));
+    const result = await discardCase({ path: content, ownership: { kind: "unowned" },
+      recovery: { sourceId: registeredCleanupIssueId("task/partial"), physical: null } } as unknown as RecoveryIssue,
+    "request", () => true, {
+      manager: null as never, holding: null as never,
+      occupancy: async paths => new Map(paths.map(p => [p, { status: "known" as const, occupants: [] }])),
+      leftovers: {
+        removeRegisteredLeftover: async () => ({ ok: false, code: "git-error", error: "permission denied on a file", partial: true }),
+        removeDirectLeftover: async () => second === "refused"
+          ? { ok: false, code: "git-error", error: "a known repository still registers this folder" }
+          : { ok: false, code: "fs-error", error: "permission denied on another file", partial: true },
+        removeUnknownRepositoryLeftover: async () => { throw new Error("not this kind"); },
+      },
+    });
+    assert.equal(result.outcome, "uncertain", JSON.stringify(result));
+    assert.match(result.detail ?? "", second === "refused" ? /on a file/ : /on another file/);
+  });
+}
+
+// A sweep can list a folder as a registered checkout and judge it only after a Delete has failed
+// part way and taken its registration. That stale listing proves nothing about the folder, so the
+// sweep must not clear the row that says what went wrong.
+test("a sweep that listed a checkout before its Delete failed part way keeps the row", async t => {
+  let deleteNow: (() => Promise<string>) | null = null;
+  let deleted = "";
+  const { h, path, service, row } = await leftoverFixture(t, "registered-leftover", folder => {
+    mkdirSync(join(folder, "stuck"));
+    writeFileSync(join(folder, "stuck", "kept.txt"), "kept");
+    chmodSync(join(folder, "stuck"), 0o500);
+  }, async (entry, hold) => {
+    deleted = await deleteNow!();
+    return automaticRegisteredLeftover({ entry, hold,
+      inventory: () => h.operations.leftoverInventoryForSweep(),
+      // The proof stops at the listing, before it reads anything through these.
+      deps: null as never });
+  });
+  // Restored here: the harness removes its folder before a hook of this test would run.
+  try {
+    deleteNow = async () => (await clickDelete(service, row)).outcome;
+
+    await h.sweep.run("manual");
+
+    assert.equal(deleted, "uncertain");
+    assert.equal(existsSync(join(path, "stuck", "kept.txt")), true);
+    assert.ok(h.sweep.attentionState().issues.some(issue => issue.path === path),
+      JSON.stringify(h.sweep.attentionState().issues.map(issue => [issue.targetKind, issue.path])));
+  } finally {
+    chmodSync(join(path, "stuck"), 0o700);
+  }
+});
+
+// The same race for a plain folder: the sweep listed it as removable, a Delete then failed part
+// way through it, and the sweep's preview now finds it changed. Its row stays.
+test("a sweep that listed a plain folder before its Delete failed part way keeps the row", async t => {
+  const { h, path, service, row } = await leftoverFixture(t, "leftover", folder => {
+    mkdirSync(join(folder, "stuck"));
+    writeFileSync(join(folder, "stuck", "kept.txt"), "kept");
+    chmodSync(join(folder, "stuck"), 0o500);
+  });
+  // Restored here: the harness removes its folder before a hook of this test would run.
+  try {
+    let deleted = "";
+    const preview = h.operations.automaticLeftover.bind(h.operations);
+    t.mock.method(h.operations, "automaticLeftover", async (...args: Parameters<typeof preview>) => {
+      deleted = (await clickDelete(service, row)).outcome;
+      return preview(...args);
+    });
+
+    await h.sweep.run("manual");
+
+    assert.equal(deleted, "uncertain");
+    assert.equal(existsSync(join(path, "stuck", "kept.txt")), true);
+    assert.ok(h.sweep.attentionState().issues.some(issue => issue.path === path),
+      JSON.stringify(h.sweep.attentionState().issues.map(issue => [issue.targetKind, issue.path])));
+  } finally {
+    chmodSync(join(path, "stuck"), 0o700);
+  }
 });

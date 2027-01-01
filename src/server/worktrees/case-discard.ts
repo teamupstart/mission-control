@@ -9,11 +9,11 @@ import { getTask } from "../db.ts";
 import type { TaskManager } from "../tasks.ts";
 import { sanitizeReason } from "../util/sanitize-reason.ts";
 import { HoldingRefusal, type WorktreeHolding } from "./holding.ts";
-import type { WorktreeLeftovers } from "./leftovers.ts";
+import type { CardRemoval, WorktreeLeftovers } from "./leftovers.ts";
 import type { WorktreeManager, WorktreeRemoveResult } from "./manager.ts";
 import { worktreeOccupancyBlocker, type WorktreeOccupancy } from "./occupancy.ts";
 import { taskOwner } from "./owners.ts";
-import { directoryId, isLegacyDirectoryId } from "./registration.ts";
+import { directoryId, folderIdentity, isLegacyDirectoryId } from "./registration.ts";
 import { reserveWorktreeCleanup } from "./use-reservation.ts";
 
 /**
@@ -57,6 +57,7 @@ export interface CaseDiscardDeps {
 }
 
 const BUSY = "a launch, resume or cleanup is using this folder";
+const REPLACED = "this folder was replaced after the card listed it";
 
 export async function discardCase(
   issue: RecoveryIssue, requestId: string, reviewed: () => boolean, deps: CaseDiscardDeps,
@@ -68,7 +69,7 @@ export async function discardCase(
   if (source.targetKind !== "holding-entry" && recovery.physical && !isLegacyDirectoryId(recovery.physical)) {
     const stat = await lstat(path, { bigint: true }).catch(() => null);
     if (stat && directoryId(stat) !== recovery.physical) {
-      return refusedDiscard("this folder was replaced after the card listed it", "changed");
+      return refusedDiscard(REPLACED, "changed");
     }
   }
   switch (source.targetKind) {
@@ -80,16 +81,27 @@ export async function discardCase(
       const target = parseLeftoverCheckoutId(source.key);
       if (!target || !deps.leftovers) return refusedDiscard("leftover checkouts are unavailable", "inspection");
       if (!reviewed()) return refusedDiscard("the worktree changed after you clicked", "changed");
-      // Each of these takes its own reservation and repeats its own occupancy and ownership checks.
+      // Each of these takes its own reservation and repeats its own occupancy and ownership checks,
+      // then asks the card again just before it removes anything.
+      const admitted = recovery.physical && !isLegacyDirectoryId(recovery.physical) ? recovery.physical : folderIdentity(path);
+      const card: CardRemoval = {
+        request: requestId,
+        refusal: async (folder) => (await deps.manager.rebuildsBlockedByMounts([folder])).size
+          ? "a volume is mounted inside this folder"
+          : folderIdentity(folder) === admitted ? null : REPLACED,
+      };
       let removed = source.targetKind === "leftover"
-        ? await deps.leftovers.removeDirectLeftover(target.root, target.name, requestId)
+        ? await deps.leftovers.removeDirectLeftover(target.root, target.name, card)
         : source.targetKind === "registered-leftover"
-          ? await deps.leftovers.removeRegisteredLeftover(target.root, target.name, requestId)
-          : await deps.leftovers.removeUnknownRepositoryLeftover(target.root, target.name, requestId);
+          ? await deps.leftovers.removeRegisteredLeftover(target.root, target.name, card)
+          : await deps.leftovers.removeUnknownRepositoryLeftover(target.root, target.name, card);
       // A removal that failed part way can take the `.git` file with it, while the row keeps its old
       // kind. The plain-folder remover then takes it, and still refuses what a repository registers.
-      if (!removed.ok && source.targetKind !== "leftover" && !await lstat(join(path, ".git")).catch(() => null)) {
-        removed = await deps.leftovers.removeDirectLeftover(target.root, target.name, requestId);
+      if (!removed.ok && source.targetKind !== "leftover" && removed.code !== "occupied"
+        && !await lstat(join(path, ".git")).catch(() => null)) {
+        const retried = await deps.leftovers.removeDirectLeftover(target.root, target.name, card);
+        // A refused second try does not undo what the first one had already removed.
+        if (retried.ok || retried.partial || !removed.partial) removed = retried;
       }
       if (removed.ok) return discarded();
       return removed.partial ? uncertainDiscard(removed.error)

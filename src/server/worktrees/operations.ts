@@ -787,7 +787,10 @@ export class WorktreeOperationsService {
         return { kind: "skipped", reasons: ["Inbox cleanup is pending"], targets: [], inconclusive: true };
       }
       if (part.blockers.length > 0) {
-        const inconclusive = part.risks.some((risk) => risk.key === "unknown-occupancy");
+        // The sweep plans only folders its listing called removable. One that no longer is has
+        // changed since, as when a Delete failed part way through it, so this proved nothing.
+        const inconclusive = part.plan.some((planned) => !planned.entry.view.removable) ||
+          part.risks.some((risk) => risk.key === "unknown-occupancy");
         return { kind: "skipped", reasons: part.blockers, targets: [], ...(inconclusive ? { inconclusive } : {}) };
       }
       // Files no commit holds are uncommitted work. An operator's removal archives them after an

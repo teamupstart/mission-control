@@ -3,7 +3,6 @@ import { cleanupOwned } from "./worktrees/cleanup-receipts.ts";
 import type { CleanupTargetResult, RecoveryIssue } from "@shared/worktree-automatic-cleanup.ts";
 import { cleanupReservedCheckout } from "./worktrees/task-checkout-cleanup.ts";
 import { discarded, discardedSlot, refusedDiscard, uncertainDiscard, type DiscardResult } from "./worktrees/case-discard.ts";
-import { NativeWorktreeGit } from "./worktrees/git.ts";
 import { checkoutRegistration, directoryId, folderIdentity } from "./worktrees/registration.ts";
 import { removeTree } from "./util/remove-tree.ts";
 import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
@@ -177,7 +176,7 @@ import {
 } from "./worktrees/orphaned-task-checkout.ts";
 import type { CheckoutPreservation } from "./archives/manager.ts";
 import { exactTaskSlots, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
-import { pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
+import { forgetRemovedCheckout, pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
 import { ENV_COPY_OWNERSHIP_QUARANTINE, type TerminalTaskHandoff, type WorktreeSlotRow } from "./worktrees/store.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 import {
@@ -8592,7 +8591,7 @@ export class TaskManager {
       return discarded();
     }
     const repository = worktreeRepositoryIdentity(ref.repoRoot);
-    const git = new NativeWorktreeGit();
+    const { git } = this.worktrees;
     /** Git's own record of the checkout, or why Git could not say. */
     const recorded = async () => {
       const listed = await git.list(repository!);
@@ -8638,14 +8637,11 @@ export class TaskManager {
     // A missing or directly removed checkout can leave Git's record of it behind. The task keeps
     // the checkout until that record is gone too.
     if (repository) {
-      const record = await recorded();
-      // Git's removal takes whatever is at the path, so a folder put back while Git listed stays.
-      if (record.ok && record.entry && !await pathAbsent(path)) {
-        const back = "a folder appeared here during the Delete";
-        return present ? uncertainDiscard(back) : refusedDiscard(back, "changed");
+      const forgotten = await forgetRemovedCheckout(git, repository, path);
+      if (!forgotten.ok) {
+        return present ? uncertainDiscard(forgotten.reason)
+          : refusedDiscard(forgotten.reason, forgotten.reappeared ? "changed" : "inspection");
       }
-      const gone = !record.ok ? record : record.entry ? await git.remove(repository, path, true) : { ok: true as const };
-      if (!gone.ok) return present ? uncertainDiscard(gone.reason) : refusedDiscard(gone.reason, "inspection");
     }
     if (!await pathAbsent(path)) return uncertainDiscard("the folder could not be removed");
     release();

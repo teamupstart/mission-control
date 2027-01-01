@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 import {
   cleanupReasons, ordinaryCleanupBlocker, type CleanupSnoozeDelayId, type CleanupTargetResult, type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { cleanupCost, isIssueSelectable } from "../lib/cleanup-groups.ts";
+import { cleanupCost, isIssueSelectable, isStoppedTask } from "../lib/cleanup-groups.ts";
 import { useCopyFeedback } from "../lib/clipboard.ts";
 import { formatBytes, relativeTime } from "../lib/format.ts";
 import { presence } from "./CleanupCases.tsx";
@@ -84,8 +84,7 @@ function shippedPill(issue: WorktreeCleanupIssue): { text: string; tone: string;
     const number = task.prNumber === null ? "PR" : `PR #${task.prNumber}`;
     return { text: task.prState ? `${number} ${task.prState}` : number, tone: task.prState ?? "plain", url: task.prUrl };
   }
-  const stopped = task.taskStatus === "cancelled" || task.taskStatus === "failed";
-  return { text: "No PR", tone: stopped ? "plain" : "none", url: null };
+  return { text: "No PR", tone: isStoppedTask(task) ? "plain" : "none", url: null };
 }
 
 const RECOVERY_NOTES = {

@@ -486,7 +486,6 @@ async function mapBounded<T, R>(items: readonly T[], limit: number, map: (item: 
   return output;
 }
 
-/** The directory at `path` right now, or null when nothing can be read there. */
 function bounded(value: string): string {
   return Buffer.from(value, "utf8").subarray(0, MAX_ERROR_BYTES).toString("utf8");
 }
@@ -537,6 +536,28 @@ function registrationFor(
   path: string,
 ): WorktreeRegistration | null {
   return registrations.find((registration) => registration.path === path) ?? null;
+}
+
+/**
+ * Drop Git's record of a checkout whose folder is gone, for a Delete. Git's removal takes whatever
+ * is at the path, so a folder put back while Git listed stays.
+ */
+export async function forgetRemovedCheckout(
+  git: Pick<NativeWorktreeGit, "list" | "remove">, repository: WorktreeRepositoryIdentity, path: string,
+): Promise<{ ok: true } | { ok: false; reason: string; reappeared?: true }> {
+  const record = async () => {
+    const listed = await git.list(repository);
+    return listed.ok ? { ok: true as const, entry: registrationFor(listed.value, path) } : listed;
+  };
+  const before = await record();
+  if (!before.ok) return { ok: false, reason: before.reason };
+  if (!before.entry) return { ok: true };
+  if (!(await pathAbsent(path))) return { ok: false, reason: "a folder appeared here during the Delete", reappeared: true };
+  const removed = await git.remove(repository, path, true);
+  if (!removed.ok) return { ok: false, reason: removed.reason };
+  const after = await record();
+  if (!after.ok) return { ok: false, reason: after.reason };
+  return after.entry ? { ok: false, reason: "Git still lists the removed checkout" } : { ok: true };
 }
 
 function referenceFrom(
@@ -833,6 +854,11 @@ export class WorktreeManager {
     } finally {
       if (batch.pending) this.deliverPublish(publishChanged);
     }
+  }
+
+  /** The Git adapter removals run through, for a Delete of a checkout no pool slot holds. */
+  get git(): WorktreeManagerDeps["git"] {
+    return this.deps.git;
   }
 
   private identity(repositoryPath: string): WorktreeRepositoryIdentity | null {
@@ -3498,12 +3524,9 @@ export class WorktreeManager {
         }
         await pending;
         // A missing or directly removed checkout can leave Git's record of it behind.
-        if (repository && await registered()) {
-          // Git's removal takes whatever is at the path, so a folder put back while Git listed stays.
-          if (!(await pathAbsent(slot.path))) return failed("a folder appeared here during the Delete");
-          const pruned = await this.deps.git.remove(repository, slot.path, true);
-          if (!pruned.ok) return failed(pruned.reason);
-          if (await registered()) return failed("Git still lists the removed checkout");
+        if (repository) {
+          const forgotten = await forgetRemovedCheckout(this.deps.git, repository, slot.path);
+          if (!forgotten.ok) return failed(forgotten.reason);
         }
       } catch (error) {
         return failed(`worktree removal failed: ${String(error)}`);

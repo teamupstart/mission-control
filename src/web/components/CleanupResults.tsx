@@ -10,6 +10,7 @@ import {
 } from "../lib/api.ts";
 import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
 import { formatBytes } from "../lib/format.ts";
+import { isIssueDeletable } from "../lib/cleanup-groups.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useClickToDismiss } from "./VoiceCardView.tsx";
@@ -363,7 +364,7 @@ export function useCleanupChecks(
    * confirmation: the row already says what is only there.
    */
   async function deleteCheckouts(ids: readonly string[]) {
-    const targets = state.issues.filter(issue => ids.includes(issue.id)).flatMap(({ id, path, recovery }) =>
+    const targets = state.issues.filter(issue => ids.includes(issue.id) && isIssueDeletable(issue)).flatMap(({ id, path, recovery }) =>
       recovery?.checkout ? [{ id, path, folder: recovery.physical, caseId: recovery.caseId,
         generation: recovery.generation, revision: recovery.checkout.revision }] : []);
     if (busy || deleting || pending || !targets.length) return;

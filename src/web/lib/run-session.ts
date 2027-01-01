@@ -9,8 +9,7 @@ export type RunSession =
 
 /**
  * The session the first of these keys finds, live or hibernated. A key is a session id or a note
- * key (the conversation id), and they are read in order, so the run's own current session is
- * found before an older one a card was filed on.
+ * key (the conversation id), and they are read in order.
  */
 export function findRunSession(
   keys: readonly (string | null | undefined)[],
@@ -31,7 +30,8 @@ export function findRunSession(
 
 /**
  * The session a Workflows V2 card's run is in now. The card names the session it was filed on,
- * and the run may have gone on in another one since.
+ * and the run may have gone on in another one since, so that name counts only when no run
+ * matches. A matched run whose session has ended reads as ended, never as the older session.
  */
 export function cardRunSession(
   review: Pick<ReviewItem, "id" | "sessionId">,
@@ -40,5 +40,5 @@ export function cardRunSession(
   tasks: readonly Task[],
 ): RunSession {
   const run = runs.find((candidate) => candidate.attention?.stopKey === review.id);
-  return findRunSession([run?.sessionId, run?.noteKey, review.sessionId], sessions, tasks);
+  return findRunSession(run ? [run.sessionId, run.noteKey] : [review.sessionId], sessions, tasks);
 }

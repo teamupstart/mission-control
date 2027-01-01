@@ -50,6 +50,11 @@ test("a V2 card opens the session its run is in now, not the one it was filed on
   assert.deepEqual(cardRunSession(card, [run], [filedOn, wentOn], []), { state: "live", sessionId: "second" });
   assert.deepEqual(cardRunSession(card, [], [filedOn, wentOn], []), { state: "live", sessionId: "first" });
   assert.deepEqual(cardRunSession(card, [], [], []), { state: "ended" });
+
+  // The run's session has ended while the one that asked is still here: never fall back to it.
+  const gone = mkSession({ id: "second", state: "exited" });
+  assert.deepEqual(cardRunSession(card, [run], [filedOn, gone], []), { state: "ended" });
+  assert.deepEqual(cardRunSession(card, [{ ...run, sessionId: null }], [filedOn], []), { state: "ended" });
 });
 
 test("the session button opens, resumes, or says why it cannot", () => {

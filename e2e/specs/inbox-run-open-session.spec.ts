@@ -257,8 +257,19 @@ test("a V2 card whose run went on in another session opens that one, from the ca
   await openButton(await row()).click();
   await expectSessionOpened(page, "Carry on the parser");
 
-  // The session it went on in is hibernated, while the one that asked is still here.
+  // The session it went on in has ended, while the one that asked is still here. Neither the
+  // card nor its row may fall back to that older one.
   await send({ type: "session_remove", id: other.id });
+  const gone = await row();
+  await expect(gone).toContainText("Session ended");
+  await expect(openButton(gone)).toBeDisabled();
+  await send({ type: "review_upsert", review: card });
+  await openInbox(page, daemon);
+  await expect(pane(page)).toContainText("Session ended");
+  await expect(openButton(pane(page))).toBeDisabled();
+  await send({ type: "review_upsert", review: snoozedCard(card) });
+
+  // That session is hibernated instead.
   await send({
     type: "task_upsert",
     task: {

@@ -180,7 +180,8 @@ state directory inside the temp dir.
 The state is one of:
 
 - "Sending to the configured telemetry collector";
-- "Waiting for the network", when the gateway's network edge refuses this network;
+- "Waiting for the network", when the gateway's network edge refuses this network, or when this
+  Mac's managed settings do not match the gateway yet;
 - "Stopped sending to the configured telemetry collector", when the daemon paused the destination after a
   refusal, with the reason and **Try again** below it;
 - "Removing your organization's telemetry settings", when the Mac has left Upstart's management but the
@@ -226,6 +227,6 @@ own metrics to Upstart's telemetry gateway. A managed policy outranks `~/.claude
 so sessions you start yourself in a terminal never report their cost to Mission Control, even
 with the Cost switch on. Mission Control does not override the policy. Instead, **Settings >
 Cost** says "Your organization's managed Claude Code policy sends metrics to
-`corp-otel-staging-1.upstart.com`, so the estimate covers only sessions Mission Control runs."
-Sessions Mission Control runs are still counted. Only the host is read out of the policy. See
+`corp-otel.upstart.com`, so the estimate covers only sessions Mission Control runs."
+Sessions Mission Control runs are still counted. Only the host is shown from the policy. See
 [When a managed policy decides where metrics go](sessions.md#when-a-managed-policy-decides-where-metrics-go).

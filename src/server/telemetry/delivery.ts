@@ -21,6 +21,8 @@ import {
   type TelemetrySignal,
   type TelemetryTransportOutcome,
 } from "@shared/telemetry.ts";
+import { readManagedOtlpHeader, type ManagedOtlpHeader } from "../environment/claude-managed.ts";
+import { currentOrganization } from "../environment/organization.ts";
 import { getTelemetryConfig, profileIsExporting } from "./config.ts";
 import { credentialSurvivesRedirect, safeEndpointLabel, signalUrl } from "./endpoint.ts";
 import {
@@ -74,6 +76,8 @@ export interface DeliveryDeps {
    * recorded the run as having ended cleanly.
    */
   abort: AbortSignal | null;
+  /** The managed policy's header for a URL. Injected so a test never reads a real policy. */
+  managedHeader?: (target: string) => Promise<ManagedOtlpHeader | null>;
 }
 
 const defaultDeps: DeliveryDeps = {
@@ -508,7 +512,14 @@ export async function send(
   deps: DeliveryDeps,
   networkGate: TelemetryDestination["networkGate"] = "none",
 ): Promise<TelemetryTransportOutcome> {
-  const secret = telemetryTransaction((d) => getSecret(d, profile));
+  const managed = usesManagedHeader(profile);
+  const secret = managed
+    ? await (deps.managedHeader ?? readManagedOtlpHeader)(url)
+    : telemetryTransaction((d) => getSecret(d, profile));
+  // A Mac whose policy has not arrived, or still names another endpoint, has nothing to send
+  // with. Sending anyway would earn a refusal that pauses the lane, and nobody on a managed Mac
+  // can edit it, so the batch waits for the policy exactly as it waits for the network.
+  if (managed && secret === null) return waitingForManagedHeader();
   let target = url;
   let carryCredential = secret !== null;
   const started = deps.now();
@@ -557,10 +568,30 @@ export async function send(
       continue;
     }
 
+    // The policy's header was refused: this Mac holds an older policy than the endpoint
+    // expects. The next request reads the policy again, so this too clears by itself.
+    if (managed && response.status === 401) return waitingForManagedHeader();
+
     return classify(response, signal, started, deps.now(), networkGate);
   }
 
   return { kind: "rejected", detail: "too many redirects" };
+}
+
+/** Whether this destination is the managed lane of an organization whose preset asks for it. */
+function usesManagedHeader(profile: TelemetryProfileId): boolean {
+  if (profile !== "product") return false;
+  const organization = currentOrganization();
+  // A forced organization only ever sends to a collector on this machine.
+  return organization !== null && !organization.forced && organization.entry.preset.usesManagedPolicyHeader;
+}
+
+function waitingForManagedHeader(): TelemetryTransportOutcome {
+  return {
+    kind: "waiting",
+    detail: "Waiting for this Mac's managed settings",
+    retryAfterMs: null,
+  };
 }
 
 async function classify(

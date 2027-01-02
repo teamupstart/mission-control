@@ -177,6 +177,7 @@ export async function runTelemetryProbe(
     // An operator-initiated probe is not part of the export cycle, so shutdown's cancellation
     // does not reach it. Its own request timeout is the bound.
     abort: deps.abort ?? null,
+    managedHeader: deps.managedHeader,
   };
   // Under the destination's export shape, so the probe arrives with the same constant host
   // attribute its batches do and never mints a host of its own.

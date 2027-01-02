@@ -34,6 +34,7 @@ import {
   measureProfileClockOffsetUs,
   pruneLoopStallReports,
   type InspectorSessionLike,
+  type LoopStallMessage,
   type LoopStallReport,
 } from "../src/server/loop-watchdog-capture.ts";
 import { startLoopWatchdog, type LoopStallRecord } from "../src/server/loop-watchdog.ts";
@@ -1446,47 +1447,57 @@ console.log("started");`;
   assert.ok(Date.now() - started < 10_000, `it exited on its own, after ${Date.now() - started}ms`);
 });
 
-test("a stall result the worker posted before shutdown is still logged and recorded, exactly once", async () => {
+test("a stall result the worker posted before shutdown is still logged and recorded, exactly once", async (t) => {
   const reportDir = join(tempDir("mission-loop-watchdog-shutdown-drain-"), "loop-stalls");
+  const startedAt = Date.now();
+  const reportPath = join(reportDir, loopStallReportName(startedAt, process.pid));
+  const result = {
+    type: "stall", startedAt, blockedMs: 4_500, capture: "captured",
+    reportPath, topFrame: null, error: null,
+  } satisfies LoopStallMessage;
+  const posted = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  // Exercise the real Worker message queue without waiting for inspector capture. The report
+  // can be visible while the worker is still pruning files, before it posts the result.
+  const worker = new workerThreads.Worker(`
+    const { parentPort, workerData: { posted, result } } = require("node:worker_threads");
+    parentPort.on("message", () => {
+      parentPort.postMessage(result);
+      Atomics.store(posted, 0, 1);
+      Atomics.notify(posted, 0);
+    });
+    parentPort.postMessage({ type: "ready" });
+  `, { eval: true, execArgv: [], workerData: { posted, result } });
+  const workerConstructor = t.mock.method(workerThreads, "Worker", function () { return worker; });
+  syncBuiltinESMExports();
+  t.after(() => {
+    workerConstructor.mock.restore();
+    syncBuiltinESMExports();
+  });
   const stalls: LoopStallRecord[] = [];
   const lines: string[] = [];
   const watchdog = startLoopWatchdog({
     thresholdMs: 3_000, reportDir, onStall: (r) => stalls.push(r), log: (l) => lines.push(l), workerLogsToStdout: false,
   });
-  assert.equal(await watchdog.ready, true);
-  blockTheMainThreadSynchronously(4_500);
-  // One turn of the loop: the overdue heartbeat fires, so the worker sees the stall end.
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  // Busy again, for less than the threshold, until the worker has finished the capture: it posts
-  // its result while this thread cannot run the message handler. The wait stays synchronous - an
-  // await would let the handler run and skip the shutdown path - and it spins in short chunks of
-  // the plain spin, which keeps taking the inspector interrupts the worker's finish needs.
-  const finishedReport = (): { name: string; report: LoopStallReport } | null => {
-    const name = readdirSync(reportDir).find((n) => n.endsWith(".json"));
-    if (!name) return null;
-    const report = JSON.parse(readFileSync(join(reportDir, name), "utf8")) as LoopStallReport;
-    return report.endedAt ? { name, report } : null;
-  };
-  const waitUntil = Date.now() + 2_800;
-  let finished = finishedReport();
-  while (!finished && Date.now() < waitUntil) {
-    blockTheMainThreadSynchronously(50);
-    finished = finishedReport();
+  const stallLines = () => lines.filter((l) => l.startsWith("[watchdog] event_loop_blocked"));
+  try {
+    assert.equal(await watchdog.ready, true);
+    worker.postMessage("post stall");
+    // Wait without yielding the main thread: an await could deliver the message before stop().
+    Atomics.wait(posted, 0, 0, 2_800);
+    assert.equal(Atomics.load(posted, 0), 1, "the worker posted the result before shutdown");
+    assert.equal(stalls.length, 0, "the main thread has not handled the result yet");
+    assert.deepEqual(stallLines(), []);
+    await watchdog.stop();
+    assert.equal(stalls.length, 1, "the posted result was delivered during shutdown");
+    assert.equal(stalls[0]!.reportPath, reportPath);
+    assert.equal(stallLines().length, 1, JSON.stringify(lines));
+    await watchdog.stop();
+    await settle(300);
+    assert.equal(stalls.length, 1, "and only once, however often stop is called");
+    assert.equal(stallLines().length, 1, JSON.stringify(lines));
+  } finally {
+    await watchdog.stop();
   }
-  assert.ok(finished, "the worker finished the capture within the wait, still under the threshold");
-  // The result is posted right after the final report write.
-  blockTheMainThreadSynchronously(100);
-  const reportName = finished.name;
-  assert.equal(stalls.length, 0, "and the main thread has not handled it yet");
-  // Shutdown starts before the handler runs.
-  const stopping = watchdog.stop();
-  await stopping;
-  assert.equal(stalls.length, 1, "the posted result was delivered during shutdown");
-  assert.equal(stalls[0]!.reportPath, join(reportDir, reportName));
-  assert.equal(lines.filter((l) => l.startsWith("[watchdog] event_loop_blocked")).length, 1, JSON.stringify(lines));
-  await watchdog.stop();
-  await settle(300);
-  assert.equal(stalls.length, 1, "and only once, however often stop is called");
 });
 
 test("without the worker, the heartbeat's own drift still records a stall, with no stack", async () => {

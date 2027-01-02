@@ -82,6 +82,10 @@ const EXEMPT: Record<string, { because: string; declares: RegExp }> = {
     because: "pointer-events: none - it never receives a click to begin with",
     declares: /pointer-events:\s*none/,
   },
+  "plugin-background": {
+    because: "pointer-events: none - it holds plugins' background pages, which nobody can see or click",
+    declares: /pointer-events:\s*none/,
+  },
   "workflow-alignment-guide": {
     because: "pointer-events: none - it is a visual canvas guide, never a control",
     declares: /pointer-events:\s*none/,

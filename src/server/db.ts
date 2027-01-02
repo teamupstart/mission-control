@@ -253,6 +253,7 @@ import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLa
 import { parseClosedHibernation, parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt, ThinkingLevel } from "@shared/types.ts";
+import type { PluginRef } from "@shared/ui-plugins.ts";
 import type { LlmSpendContext } from "@shared/llm-spend.ts";
 import { billedEffort } from "@shared/model.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
@@ -627,6 +628,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 199: what each plugin keeps for itself (`ui_plugin_storage`). Empty after an upgrade.
 // 200: when a plugin from Git was last checked and why that failed (`ui_plugins`), and the commit
 //      each copy was read from (`ui_plugin_versions`). All null after an upgrade.
+// 201: what plugins did (`ui_plugin_activity`), which turns they sent (`ui_plugin_messages`), and
+//      nullable `reviews.via_plugin` and `pending_turns.via_plugin`, the plugin an answer or a
+//      queued message came through. No backfill: nothing older came from a plugin.
 // The number itself lives in `database-schema-version.ts`.
 export { CURRENT_DATABASE_SCHEMA_VERSION };
 
@@ -8239,6 +8243,13 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * Schema 200 adds what a plugin from Git needs: `last_checked_at` and `check_error` are about its
  * last look for a newer version, and `commit_oid` is where a copy's files came from. A commit
  * never stands for an approval.
+ *
+ * `ui_plugin_activity` (schema 201) is one row per change a plugin asked for, written before the
+ * change is made and given its result after. Written only by `ui-plugins/activity.ts`. It holds no
+ * message text. `ui_plugin_messages` ties each message a plugin sent to its turn in the
+ * conversation, like `session_delegated_turns`, and is written only through its delivery ledger.
+ * It names the plugin as it was then and outlives it, so removing a plugin leaves its labels. Old
+ * rows of a conversation no live session holds are dropped (`prunePluginMessages`), labels and all.
  */
 function migrateUiPlugins(d: DatabaseSync): void {
   d.exec(`
@@ -8267,10 +8278,37 @@ function migrateUiPlugins(d: DatabaseSync): void {
       value      TEXT NOT NULL,
       PRIMARY KEY (plugin_id, key)
     );
+    CREATE TABLE IF NOT EXISTS ui_plugin_activity (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      plugin_id    TEXT NOT NULL REFERENCES ui_plugins(id) ON DELETE CASCADE,
+      request_id   TEXT NOT NULL,
+      operation    TEXT NOT NULL,
+      target       TEXT,                 -- what it was done to, as the operator reads it
+      state        TEXT NOT NULL CHECK (state IN ('started', 'done', 'refused', 'unknown')),
+      result       TEXT,                 -- the reply a repeated request id gets, as JSON
+      at           INTEGER NOT NULL,
+      UNIQUE (plugin_id, request_id)
+    );
+    CREATE TABLE IF NOT EXISTS ui_plugin_messages (
+      id                TEXT PRIMARY KEY,
+      note_key          TEXT NOT NULL,   -- the conversation's noteKeyFor(s)
+      fingerprint       TEXT NOT NULL,   -- injectionFingerprint of the delivered text
+      plugin_id         TEXT NOT NULL,
+      plugin_name       TEXT NOT NULL,   -- its name when it sent the message
+      delivered_at      INTEGER NOT NULL,
+      transcript_offset INTEGER,         -- transcript size at send; NULL if unknown, and then never bound
+      contested         INTEGER NOT NULL DEFAULT 0, -- 1: another send of the same words raced it
+      message_id        TEXT,            -- native id of the bound turn, NULL until seen
+      message_ts        INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_ui_plugin_messages_key ON ui_plugin_messages(note_key, fingerprint);
+    CREATE INDEX IF NOT EXISTS idx_ui_plugin_messages_age ON ui_plugin_messages(delivered_at);
   `);
   addColumn(d, "ui_plugins", "last_checked_at", "INTEGER");
   addColumn(d, "ui_plugins", "check_error", "TEXT");
   addColumn(d, "ui_plugin_versions", "commit_oid", "TEXT");
+  addColumn(d, "reviews", "via_plugin", "TEXT");
+  addColumn(d, "pending_turns", "via_plugin", "TEXT");
 }
 
 /**
@@ -8916,6 +8954,7 @@ interface ReviewRow {
   revises_review_id?: string | null;
   revision?: number | null;
   via?: string | null;
+  via_plugin?: string | null;
 }
 
 function rowToReview(r: ReviewRow): ReviewItem {
@@ -8963,6 +9002,7 @@ function rowToReview(r: ReviewRow): ReviewItem {
       ? { revision: { number: r.revision, previousId: r.revises_review_id } } : {}),
     // Spread only when it parses, so a row answered from the dashboard decodes as it always did.
     ...(() => { const via = parseReviewVia(r.via); return via ? { via } : {}; })(),
+    ...viaPluginOf(r.via_plugin),
     createdAt: r.created_at,
     resolvedAt: r.resolved_at,
   };
@@ -9224,6 +9264,22 @@ function parseReviewVia(raw: string | null | undefined): ReviewVia | null {
  */
 export function updateReviewVia(id: string, via: ReviewVia): void {
   openDb().prepare("UPDATE reviews SET via = ? WHERE id = ?").run(JSON.stringify(via), id);
+}
+
+/** Write which plugin the operator answered with. Inside the settle's transaction, like `via`. */
+export function updateReviewViaPlugin(id: string, plugin: PluginRef): void {
+  openDb().prepare("UPDATE reviews SET via_plugin = ? WHERE id = ?").run(JSON.stringify(plugin), id);
+}
+
+/** A stored `via_plugin`, spread into the item it belongs to. Absent when there was no plugin, or it is unreadable. */
+function viaPluginOf(stored: string | null | undefined): { viaPlugin?: PluginRef } {
+  if (!stored) return {};
+  try {
+    const value = JSON.parse(stored) as Partial<PluginRef> | null;
+    return typeof value?.id === "string" && typeof value.name === "string" ? { viaPlugin: { id: value.id, name: value.name } } : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -21014,6 +21070,7 @@ interface PendingTurnRow {
   delivery_mode: string;
   deadline_at: number | null;
   interrupt_attempted_at: number | null;
+  via_plugin?: string | null;
 }
 
 const PENDING_TURN_STATE_SET = new Set<PendingTurnState>(["queued", "sending", "uncertain"]);
@@ -21030,6 +21087,7 @@ function rowToPendingTurn(row: PendingTurnRow): PendingTurn {
     ...(row.spoken_words != null && { spokenWords: row.spoken_words }),
     ...(row.answer_command != null && { answerCommand: !!row.answer_command }),
     ...(row.answer_choice != null && { answerChoice: !!row.answer_choice }),
+    ...viaPluginOf(row.via_plugin),
     text: row.text,
     state,
     revision: row.revision,
@@ -21092,6 +21150,8 @@ export function createPendingTurn(input: {
   spokenWords?: string;
   spokenSessionId?: string;
   conversationIdentity?: string;
+  /** The plugin the operator sent this with. */
+  viaPlugin?: PluginRef;
   id: string;
   noteKey: string;
   text: string;
@@ -21124,9 +21184,10 @@ export function createPendingTurn(input: {
       .get(input.noteKey) as unknown as { seq: number };
     d.prepare(
       `INSERT INTO pending_turns
-         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity)
-       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?)`,
-    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null);
+         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity, via_plugin)
+       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?, ?)`,
+    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null,
+      input.viaPlugin ? JSON.stringify(input.viaPlugin) : null);
     if (input.operatorTarget) {
       // The outbox owns the operation ID until a confirmed handoff. A recall drops its
       // recipient binding with the row. Legacy and internally generated rows keep NULL.
@@ -21154,6 +21215,7 @@ export function createPendingTurn(input: {
       ...(input.operatorTarget?.answerChoice !== undefined && { answerChoice: input.operatorTarget.answerChoice }),
       ...(input.operatorTarget?.answerCommand !== undefined && { answerCommand: input.operatorTarget.answerCommand }),
       ...(input.spokenWords != null && { spokenWords: input.spokenWords }),
+      ...(input.viaPlugin && { viaPlugin: input.viaPlugin }),
       text: input.text,
       state: "queued",
       revision: 0,

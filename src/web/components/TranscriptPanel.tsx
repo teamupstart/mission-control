@@ -38,6 +38,7 @@ import { chordFromEvent, formatChord, useKeybindings } from "../lib/keybindings.
 import { sdkDeliveryConfirmation } from "../lib/sdk-delivery.ts";
 import { revealPaneDialog } from "../lib/pane-dialog-anchor.ts";
 import { PendingMessageDelivery } from "./MessageDelivery.tsx";
+import { SentWithPlugin } from "./SentWithPlugin.tsx";
 import {
   latestEditablePendingTurn,
   PENDING_TURN_HELD_REASON,
@@ -2207,6 +2208,7 @@ export function PendingTurnView({
     >
       <div className="turn-role pending-turn-role">
         <span>You</span>
+        <SentWithPlugin plugin={turn.viaPlugin} />
         {voiceEnabled && turn.spokenWords !== undefined && <small className="turn-spoken">Spoken</small>}
         {inFlight && <span className="in-flight-pulse" aria-hidden />}
         <span className="pending-turn-state" role="status">
@@ -2298,6 +2300,7 @@ export function SteeredTurnView({ turn, agentLabel, now }: {
     <div className="turn turn-user pending-turn is-steered" data-in-flight={turn.id}>
       <div className="turn-role pending-turn-role">
         <span>You</span>
+        <SentWithPlugin plugin={turn.viaPlugin} />
         <span className="in-flight-pulse" aria-hidden />
         <span className="pending-turn-state" role="status">
           steered · waiting for {agentLabel} to read it
@@ -2396,6 +2399,7 @@ function Turn({
       <div className="turn-role">
         {m.origin === "session" && m.originSession ? <DelegatedByline source={m.originSession} /> : who}
         {m.origin === "remote" && <span className="turn-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
+        <SentWithPlugin plugin={m.viaPlugin} />
         {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
         {receivedBy && <span className="turn-received" role="status">✓ received by {receivedBy}</span>}
         <ConversationTimestamp at={m.ts} className="turn-time" />
@@ -2664,6 +2668,7 @@ function TerminalTurn({
             </span>
           )}
           {remote && <span className="pty-remote-tag">{remoteTurnTag(m.clientPlatform)}</span>}
+          <SentWithPlugin plugin={m.viaPlugin} />
           {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
           {!foreman && <ConversationTimestamp at={m.ts} className="pty-time" />}
         </p>

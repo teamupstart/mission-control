@@ -6,7 +6,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { InlineLinks, ReviewTitleText } from "./InlineLinks.tsx";
 import { plainLinkText } from "@shared/inbox-links.ts";
 import { remoteAnsweredLine } from "@shared/remote-inbox.ts";
-import { answeredDecisions, reviewAnswerVerb } from "../lib/reviews.ts";
+import { answeredDecisions, pluginAnsweredLine, reviewAnswerVerb } from "../lib/reviews.ts";
 
 /**
  * What the human answered, replayed in the conversation where they answered it.
@@ -41,6 +41,7 @@ export function ReviewAnswerCard({
   delivery?: ReviewCardDelivery;
 }): React.JSX.Element {
   const answered = answeredDecisions(review);
+  const viaPlugin = pluginAnsweredLine(review);
   // Namespaced by review id (a UUID) because a conversation draws many of these into one
   // document, and by POSITION rather than decision id - a decision id is agent-supplied and
   // may contain spaces, which would silently break the space-separated `aria-labelledby`.
@@ -93,6 +94,7 @@ export function ReviewAnswerCard({
           <span className="review-answer-via-prompt">“{review.via.promptText}”</span>
         </p>
       )}
+      {viaPlugin && <p className="review-answer-via is-plugin"><b>{viaPlugin}</b></p>}
       {delivery && <ReviewDeliveryNote delivery={delivery} />}
     </div>
   );

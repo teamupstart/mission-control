@@ -1,5 +1,5 @@
 import type { WhatsNewCard } from "./whats-new.ts";
-import type { UiPluginView } from "./ui-plugins.ts";
+import type { PluginRef, UiPluginView } from "./ui-plugins.ts";
 import type { RepoSetupChangedEvent } from "./repo-setup.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
@@ -200,6 +200,8 @@ export interface PendingTurn {
   answerChoice?: boolean;
   answerCommand?: boolean;
   spokenWords?: string;
+  /** The plugin the operator sent this with. Absent on a message from Mission Control itself. */
+  viaPlugin?: PluginRef;
   id: string;
   /** Stable conversation key (`agentSessionId ?? session.id`), never a transient pane id. */
   noteKey: string;
@@ -239,6 +241,8 @@ export interface SteeredTurn {
   text: string;
   /** When the driver accepted the steer. A transcript turn older than this is not it. */
   acceptedAt: number;
+  /** The plugin the operator sent it with. */
+  viaPlugin?: PluginRef;
 }
 
 /**
@@ -3616,6 +3620,11 @@ export interface ReviewItem {
    * absent on every other row.
    */
   via?: ReviewVia | null;
+  /**
+   * The plugin the operator answered with. `resolvedBy` is still `human`, so every reader that
+   * counts the operator's answer counts this one. Persisted (`reviews.via_plugin`, JSON).
+   */
+  viaPlugin?: PluginRef;
   createdAt: number; // epoch ms
   resolvedAt: number | null;
 }
@@ -5085,6 +5094,11 @@ export interface TranscriptMessage {
    * on the turn's row (`clientPlatform`: `android`, `ios`, `web`). Present only beside that origin.
    */
   clientPlatform?: string;
+  /**
+   * The plugin the operator sent this turn with (`ui_plugin_messages`). It carries no `origin`:
+   * the words are the operator's own everywhere they are counted.
+   */
+  viaPlugin?: PluginRef;
   /**
    * True when this user turn may be a delegated message whose sender could not be established
    * (its words raced another send, or the send boundary was unknown). It carries no `origin`,

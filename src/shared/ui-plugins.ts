@@ -1,5 +1,9 @@
 import { z } from "zod";
 import type { PluginManifest } from "./plugin-api/v1/manifest.ts";
+import {
+  PLUGIN_OPERATION_NAMES, type PluginOperationInput, type PluginOperationName, type PluginRefusalCode,
+} from "./plugin-api/v1/operations.ts";
+import type { ProductIssueRequest } from "./product-issues.ts";
 
 /** Plugins Mission Control can hold at once, whether or not they are approved. */
 export const UI_PLUGIN_LIMIT = 50;
@@ -37,6 +41,15 @@ export function pluginSourceLabel(source: UiPluginSource): string {
   if (source.kind === "folder") return source.path;
   const repository = source.address.replace(/^https:\/\//, "").replace(/\.git$/, "");
   return source.subfolder ? `${repository}, folder ${source.subfolder}` : repository;
+}
+
+/**
+ * The plugin the operator answered or sent a message with. The change itself is the operator's
+ * own. The name is kept as it was, so it still shows once the plugin is renamed or removed.
+ */
+export interface PluginRef {
+  id: string;
+  name: string;
 }
 
 /** One exact copy of a plugin, as a window shows it. */
@@ -123,6 +136,40 @@ export const ApproveUiPluginSchema = z.strictObject({
 });
 export type ApproveUiPlugin = z.infer<typeof ApproveUiPluginSchema>;
 export const SetUiPluginStorageSchema = z.strictObject({ value: z.string() });
+
+/** One change a plugin's page asks for. Who asks is the route's own business, never the body's. */
+export const RunUiPluginOperationSchema = z.strictObject({
+  /** The copy the page was loaded from. */
+  fingerprint: UiPluginFingerprintSchema,
+  /** One id for one change, the same on every retry of it. */
+  requestId: z.uuid(),
+  operation: z.enum(PLUGIN_OPERATION_NAMES),
+  input: z.unknown(),
+});
+export type RunUiPluginOperation = z.input<typeof RunUiPluginOperationSchema>;
+export type UiPluginOperationReply =
+  | { ok: true; result: unknown }
+  | { ok: false; code: PluginRefusalCode; error: string };
+
+/** The report a plugin asks to publish. The desktop app arms the click for exactly these words. */
+export const pluginIssueRequest = (
+  { type, title, details }: PluginOperationInput<"report-issue">, requestId: string,
+): ProductIssueRequest => ({ type, title: title.trim(), details: details.trim(), attachmentUploadIds: [], requestId, client: "electron" });
+
+/** One change a plugin made or was refused, as Settings lists it. */
+export interface UiPluginActivity {
+  id: string;
+  operation: PluginOperationName;
+  /** What it was done to, by the name it had then. */
+  target: string | null;
+  /** `unknown` when Mission Control cannot say whether it happened. */
+  state: "started" | "done" | "refused" | "unknown";
+  /** Why it was not done. */
+  reason: string | null;
+  at: number;
+}
+export interface UiPluginActivityReply { activity: UiPluginActivity[] }
+
 export const SetUiPluginEnabledSchema = z.strictObject({ enabled: z.boolean() });
 
 /** Shown from the moment plugins turn on until an approved copy has been read. */

@@ -3,11 +3,14 @@ import { createRoot } from "react-dom/client";
 import type { PluginKey } from "@shared/plugin-api/v1/messages.ts";
 import type { UiPluginsReply, UiPluginView } from "@shared/ui-plugins.ts";
 import { authorizePluginApproval } from "../../src/web/lib/session-control-authorization.ts";
+import type { ResidentProfile } from "@shared/residents.ts";
 import type { MissionRoute } from "../../src/web/workflows/useWorkflowRoute.ts";
+import { retryPluginBackground } from "../../src/web/ui-plugins/background.ts";
+import { PluginBackground } from "../../src/web/ui-plugins/PluginBackground.tsx";
 import { PluginsPage } from "../../src/web/ui-plugins/PluginsPage.tsx";
 import { watchDashboardInput } from "../../src/web/ui-plugins/click.ts";
 import type { PluginHost } from "../../src/web/ui-plugins/PluginFrame.tsx";
-import { pluginPages, type PluginsRoute } from "../../src/web/ui-plugins/pages.ts";
+import { pluginBackgroundPages, pluginPages, type PluginsRoute } from "../../src/web/ui-plugins/pages.ts";
 
 /**
  * The real plugin page and frame, with a dashboard around them that is only two buttons. Every
@@ -26,11 +29,17 @@ const nothing = () => false;
 const host: PluginHost = {
   sources: { sessions: [], tasks: [], workflowRuns: [], inbox: [], residents: [], spokenNames: false },
   search: "",
+  residents: [{ id: "resident-1", name: "Night Watch", revision: 3, archivedAt: null } as unknown as ResidentProfile],
   open: { session: nothing, task: nothing, question: nothing, page: () => {}, screen: nothing },
   onKey: ({ key }: PluginKey) => { keys.push(key); approve("key"); },
 };
 
-function Dashboard({ plugins }: { plugins: UiPluginView[] }): React.JSX.Element {
+const read = async (): Promise<UiPluginView[]> => (await (await fetch("/api/plugins")).json() as UiPluginsReply).plugins;
+let refresh: () => Promise<void> = async () => {};
+
+function Dashboard({ first }: { first: UiPluginView[] }): React.JSX.Element {
+  const [plugins, setPlugins] = useState(first);
+  refresh = async () => setPlugins(await read());
   const [route, setRoute] = useState<PluginsRoute>({ page: "plugins" });
   show = setRoute;
   return (
@@ -41,10 +50,12 @@ function Dashboard({ plugins }: { plugins: UiPluginView[] }): React.JSX.Element 
       </div>
       <PluginsPage route={route} pages={pluginPages(plugins)} plugins={plugins} loaded host={host} covered={false}
         navigate={(next: MissionRoute) => { if (next.page === "plugins") setRoute(next); }} />
+      <PluginBackground pages={pluginBackgroundPages(plugins)} host={host} />
     </div>
   );
 }
 
-const { plugins } = await (await fetch("/api/plugins")).json() as UiPluginsReply;
-createRoot(document.getElementById("root")!).render(<Dashboard plugins={plugins} />);
-Object.assign(window, { harness: { keys, approvals, show: (route: PluginsRoute) => show(route) } });
+createRoot(document.getElementById("root")!).render(<Dashboard first={await read()} />);
+Object.assign(window, { harness: {
+  keys, approvals, retryBackground: retryPluginBackground, refresh: () => refresh(), show: (route: PluginsRoute) => show(route),
+} });

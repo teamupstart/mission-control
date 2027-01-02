@@ -67,6 +67,8 @@ import {
   stampReviewDeliveryHandoff,
 } from "./review-deliveries.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
+import type { PluginRef } from "@shared/ui-plugins.ts";
+import { followPluginMessages, releasePluginMessage, reservePluginMessage } from "./ui-plugins/messages.ts";
 import { detachedResidentTurn, getResidentRun, recoverEndedResidentTurns, residentMove, residentTurnBinding, retainStaleResidentTurn, RESIDENT_OPENING_PREFIX, RESIDENT_REQUEST_PREFIX } from "./residents/store.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
 import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
@@ -291,10 +293,11 @@ export function daemonAuthorOf(turn: PendingTurn): DeliveredTurnOrigin | null {
  * (`review-deliveries.ts`), which is what lets the conversation draw its turn as answer cards
  * and what keeps its prompt-hook echo out of the Goal, across a restart too. It is deliberately
  * NOT also noted as another send: that record would contest the very delivery it describes.
+ * A message the operator sent with a plugin reserves one too, so its turn keeps the plugin's name.
  * Every other row is noted as a send that contests a recorded delivery of the same words.
  */
 type OutboxSend =
-  | { kind: "review"; noteKey: string; id: string }
+  | { kind: "review" | "plugin"; noteKey: string; id: string }
   | { kind: "spoken"; words: string; reservationId: string | null }
   | { kind: "other"; handle: OtherSendHandle };
 
@@ -303,6 +306,7 @@ function recordOutboxSend(session: Session, turn: PendingTurn): OutboxSend {
     return { kind: "spoken", words: turn.spokenWords, reservationId: null };
   }
   const conversation = { key: noteKeyFor(session), transcript: sessionMessages(session) };
+  if (turn.viaPlugin) return { kind: "plugin", noteKey: conversation.key, id: reservePluginMessage(conversation, turn.text, turn.viaPlugin) };
   // Only a row the daemon queued about a review: an operator's message that happens to begin
   // with the marker line is the operator's, and is noted like any other send.
   const id = isReviewMessageTurn(turn) ? reserveReviewDelivery(conversation, turn.text, session.workCycle) : null;
@@ -331,6 +335,7 @@ function handoffSpokenTurn(send: OutboxSend, session: Session, turn: PendingTurn
 /** Positive evidence that nothing landed: give the record back. */
 function withdrawOutboxSend(send: OutboxSend): void {
   if (send.kind === "review") releaseReviewDelivery(send.noteKey, send.id);
+  else if (send.kind === "plugin") releasePluginMessage(send.noteKey, send.id);
   else if (send.kind === "other") withdrawOtherSend(send.handle);
   // Spoken reservations are withdrawn in the same transaction that requeues the claim.
 }
@@ -563,9 +568,9 @@ export class PendingTurnManager {
     if (session) this.scheduleDrain(noteKeyFor(session));
   }
 
-  /** Queue one message in the operator's words. */
-  submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand);
+  /** Queue one message in the operator's words, sent with `viaPlugin` when they used one. */
+  submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, viaPlugin?: PluginRef): PendingTurnSubmitResult {
+    return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand, undefined, undefined, viaPlugin);
   }
 
   submitResidentHandoff(sessionId: string, text: string, joinQueue: () => void, runId: string): PendingTurnSubmitResult {
@@ -654,7 +659,8 @@ export class PendingTurnManager {
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
   private queueMessage(sessionId: string, text: string, idPrefix: string, utteranceId?: string,
-    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, handoff?: { runId: string; joinQueue: () => void }, scope?: "conversation"): PendingTurnSubmitResult {
+    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, handoff?: { runId: string; joinQueue: () => void }, scope?: "conversation",
+    viaPlugin?: PluginRef): PendingTurnSubmitResult {
     if (!this.started) {
       return {
         ok: false,
@@ -686,6 +692,7 @@ export class PendingTurnManager {
     const answerPolicy = scope ?? (operatorRequest ? operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) : null);
     const pendingTurn = createPendingTurn({
       ...(conversationIdentity && { conversationIdentity }),
+      ...(viaPlugin && { viaPlugin }),
       joinQueue: handoff?.joinQueue,
       ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
         answerPolicy, answerLevel: scope ? null : operatorAnswerLevel(text, answerPolicy) } }),
@@ -1063,6 +1070,7 @@ export class PendingTurnManager {
       this.registry.moveSteeredTurns(previousKey, key);
       // Review deliveries follow a session id becoming its native key, never a `/clear`.
       followNativeConversationKey(session.id, previousKey, key);
+      followPluginMessages(session.id, previousKey, key);
       const scan = this.steerScans.get(previousKey);
       if (scan) {
         this.steerScans.delete(previousKey);
@@ -1825,6 +1833,21 @@ export class PendingTurnManager {
     }
   }
 
+  /** Record the send before it is made. When that fails nothing was sent, so the turn goes back to the queue. */
+  private openOutboxSend(
+    session: Session, turn: ClaimedPendingTurn, author: DeliveredTurnOrigin | null, personSend: PersonDelivery | null,
+  ): OutboxSend | null {
+    try {
+      return recordOutboxSend(session, turn);
+    } catch (error) {
+      if (author) releaseInjection(session.id, turn.text);
+      withdrawPersonDelivery(personSend);
+      this.releaseRefused(turn, null, errorMessage(error));
+      this.registry.refreshPendingTurns(turn.noteKey);
+      return null;
+    }
+  }
+
   private operatorCallerIdentity(session: Session, turn: ClaimedPendingTurn): string | null {
     if (turn.operatorSessionId !== session.id || turn.operatorWords === undefined) return null;
     if (session.runtime === "sdk" && !session.agentSessionId) return AWAITING_INITIAL_SDK_IDENTITY;
@@ -1853,7 +1876,8 @@ export class PendingTurnManager {
     const personSend = announced.personSend;
     // The operator's queued words may race a delegated send of the same ones. Every path below
     // that releases the row is positive evidence nothing landed, so it withdraws this record.
-    const outboxSend = recordOutboxSend(session, turn);
+    const outboxSend = this.openOutboxSend(session, turn, author, personSend);
+    if (!outboxSend) return;
     // A recorded review message is the daemon's text whoever's answer it carries: no door
     // captures it as a Goal revision, and its echo is owed on the delivery row instead.
     const reviewMessage = outboxSend.kind === "review";
@@ -2242,6 +2266,7 @@ export class PendingTurnManager {
             text: turn.text,
             operatorWords: turn.operatorWords,
             acceptedAt: this.deps.now(),
+            ...(turn.viaPlugin && { viaPlugin: turn.viaPlugin }),
           });
         }
         if (turn.spokenWords === undefined) publish();
@@ -2299,7 +2324,8 @@ export class PendingTurnManager {
     const announced = this.announceTurn(session, turn, author);
     if (!announced) return;
     const personSend = announced.personSend;
-    const outboxSend = recordOutboxSend(session, turn);
+    const outboxSend = this.openOutboxSend(session, turn, author, personSend);
+    if (!outboxSend) return;
     let boundaryCrossed = false;
     let releaseSubmission: (() => void) | undefined;
     let spokenRefusal: string | null = null;

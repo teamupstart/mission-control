@@ -59,12 +59,14 @@ import {
   snoozeReviewRow,
   updateReviewStatus,
   updateReviewVia,
+  updateReviewViaPlugin,
   markReviewAnswerDeliveredInCall,
   wakeReviewRow,
   isStoredIntentCard,
 } from "./db.ts";
 import { unref } from "./util/timers.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
+import type { PluginRef } from "@shared/ui-plugins.ts";
 import { isRewordedRetry } from "./review-retry.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
 import { forgetWorkflowAttention, forgetSessionAttention, releaseAttentionSnoozes, snoozeSweepIntervalMs } from "./attention-snoozes.ts";
@@ -97,13 +99,15 @@ export const PARALLEL_ASK_WINDOW_MS = 30_000;
 export type ReviewAction = "approve" | "reject" | "answer" | "dismiss";
 
 /**
- * An answer given from a Remote Control turn (`remote_inbox_answer`): `via` is recorded on the
- * review, and `deliveredInCall` says the answering agent is the asking one, so the answer is not
- * also queued to it as a message.
+ * An answer that reached Mission Control some other way than its own dashboard. From a Remote
+ * Control turn (`remote_inbox_answer`), `via` is recorded on the review, and `deliveredInCall`
+ * says the answering agent is the asking one, so the answer is not also queued to it as a message.
+ * From a plugin, `viaPlugin` is recorded.
  */
 export interface RemoteAnswer {
   via?: ReviewVia;
   deliveredInCall?: boolean;
+  viaPlugin?: PluginRef;
 }
 
 type Waiter = { convertible: boolean; finish: (r: ReviewWaitResponse) => void };
@@ -1399,16 +1403,18 @@ export class ReviewManager {
     remote: RemoteAnswer = {},
   ): ReviewItem {
     const resolvedAt = Date.now();
-    const { via, deliveredInCall } = remote;
+    const { via, deliveredInCall, viaPlugin } = remote;
     const write = () => {
       updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
       if (via) updateReviewVia(cur.id, via);
+      if (viaPlugin) updateReviewViaPlugin(cur.id, viaPlugin);
       if (deliveredInCall) markReviewAnswerDeliveredInCall(cur.id, resolvedAt);
     };
-    if (persistWith || via || deliveredInCall) inTransaction(() => { write(); persistWith?.(); });
+    if (persistWith || via || viaPlugin || deliveredInCall) inTransaction(() => { write(); persistWith?.(); });
     else write();
     const updated = { ...cur, status, response, resolvedAt, resolvedBy, selections,
       ...(via ? { via } : {}),
+      ...(viaPlugin ? { viaPlugin } : {}),
       ...(workflowDecisionVerified === "recovery" ? { workflowDecisionEligible: false, workflowDecisionVerified: true } : {}) };
     if (!afterCommit) return this.publishSettled(updated);
     return this.registry.publishCommittedReview(cur.id, () => {

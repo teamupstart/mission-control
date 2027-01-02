@@ -52,10 +52,9 @@ test("reads the plan's example and names what it adds", () => {
   });
   assert.deepEqual(describeParts(read!), ["a board", "a page called Stats", "background work"]);
   // Pages can be opened. What cannot be used yet is listed, so approving promises nothing more.
-  assert.deepEqual(SUPPORTED_PARTS, ["page"]);
+  assert.deepEqual(SUPPORTED_PARTS, ["page", "background"]);
   assert.deepEqual(notes, [
     'Not used by this version: the board "Acme Board"',
-    "Not used by this version: background work",
   ]);
 });
 

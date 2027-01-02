@@ -2304,6 +2304,10 @@ is on top, the page takes no keys or clicks.
 | "Files changed." above the page | The plugin came from a folder whose files have changed. **Load changes** approves and loads them, in the desktop app. See [Updates](plugins.md#updates) |
 | "This plugin is turned off." | An address or an open page of a plugin that is not running, with the way to **Settings > Plugins** |
 
+Under each approved plugin, **Settings > Plugins** has **Recent activity**: what it changed, when, on what and what
+came of it. When a plugin's [background work](plugins.md#background-work) has stopped, the same page says so, with
+**Try again**.
+
 ## Keyboard shortcuts
 
 The dashboard is keyboard-driven - use the arrow keys to navigate Board, to walk

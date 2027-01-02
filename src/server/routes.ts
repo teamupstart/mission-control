@@ -46,7 +46,7 @@ import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isForemanCaller, isIntentOperator, reviewOperatorActor, reviewResolveRefusal } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
-import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
+import { decideWaitMode, heldBySnoozedPlan, isOutstandingReview } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { grantCloneTrust, registerTrustedFolderRoutes, type TrustedFolderRouteDeps } from "./trust/folder-routes.ts";
@@ -60,6 +60,8 @@ import { copilotCaller, missionMcpCredential, systemResidentCredential } from ".
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
+import { pluginCaller } from "./ui-plugins/caller.ts";
+import { QUESTION_SETTLED } from "./ui-plugins/operations.ts";
 import { registerUiPluginRoutes } from "./ui-plugins/routes.ts";
 import { registerGuidanceSetupRoutes } from "./shaping/guidance/routes.ts";
 import type { SpokenChoice } from "./voice/conversation-questions.ts";
@@ -128,7 +130,7 @@ import type { ReplyManager } from "./voice-replies.ts";
 import { getVoiceConfig } from "./voice/config.ts";
 import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, followUpKind } from "@shared/reports.ts";
 import type { FollowUpTaskPort } from "./follow-ups.ts";
-import type { ReportManager } from "./reports.ts";
+import { sessionReportAuthor, type ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { BriefedSpokenReplyInputSchema } from "@shared/protocol.ts";
 import { postRecovery } from "./workflows/recovery-move.ts";
@@ -6558,6 +6560,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, ResolveReviewSchema);
     if (!parsed.ok) return parsed.res;
     const by = sessionControlActor(c.req.raw) ?? parsed.data.by;
+    const viaPlugin = pluginCaller(c.req.raw);
     const id = c.req.param("id");
     const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
     const target = registry.getReview(id);
@@ -6633,8 +6636,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // An exact workflow retry does not change the requirements it asks to retry.
     const retryOnly = workflowDecisionVerified && review && response && featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)
       && isRecoveryRetryAnswer(review, parsed.data.selections, response, workflowManager());
+    // A settled question answers with the answer it has, which a plugin would take for its own.
+    // Nothing is awaited from here to the write, so two sent at once cannot both pass.
+    const settled = viaPlugin && registry.getReview(id);
+    if (settled && !isOutstandingReview(settled)) return c.json({ error: QUESTION_SETTLED }, 409);
     const result = resolveReview(id, parsed.data, by, {
       desktopConfirmed: confirmed, workflowDecisionVerified: retryOnly ? "recovery" : workflowDecisionVerified, intent,
+      ...(viaPlugin && { remote: { viaPlugin } }),
     });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
@@ -6697,7 +6705,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   function submitComposerMessage(manager: PendingTurnManager, c: Context, sessionId: string,
     data: { text: string; answerAloud?: boolean; answerCommand?: boolean; recalledTurnId?: string }) {
     const operator = sessionControlCallerRefusal(c) === null;
-    if (!operator || !data.recalledTurnId) return manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand);
+    if (!operator || !data.recalledTurnId) {
+      return manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand, pluginCaller(c.req.raw));
+    }
     const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand);
     // As the spoken deliverer does: queued speech can convert an open question now, not at its next poll.
     if (result.pendingTurn?.spokenWords !== undefined) reviews.tryFileForQueuedSpeech(sessionId);
@@ -10435,7 +10445,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerGuidanceSetupRoutes(app, { registry, authed });
 
   // The operator's plugins, behind their preview flag. See docs/plugins.md.
-  registerUiPluginRoutes(app, { authed, authorize: authorizeUiPluginApproval });
+  registerUiPluginRoutes(app, {
+    authed, authorize: authorizeUiPluginApproval,
+    operations: {
+      review: (id) => registry.getReview(id),
+      names: {
+        session: (id) => {
+          const session = registry.getSession(id);
+          return session ? sessionReportAuthor(registry, session).name : null;
+        },
+        task: (id) => tasks.get(id)?.title ?? null,
+        resident: (id) => registry.listResidentProfiles().find((profile) => profile.id === id)?.settings.identity.name ?? null,
+        run: (id) => registry.workflowRunSummaries().find((run) => run.id === id)?.workflowName ?? null,
+      },
+    },
+  });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.

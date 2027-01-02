@@ -206,6 +206,9 @@ export function startGoalRefiner(registry: Registry, options: GoalRefinerOptions
         // And delegated-turn senders, one row per message a controller sent a conversation.
         const delegated = registry.pruneDelegatedTurns(now - GOAL_PRUNE_AGE_MS);
         if (delegated > 0) console.log(`[goal] pruned ${delegated} orphaned delegated-turn sender(s)`);
+        // And the plugin names on messages sent with one.
+        const plugins = registry.prunePluginMessages(now - GOAL_PRUNE_AGE_MS);
+        if (plugins > 0) console.log(`[goal] pruned ${plugins} orphaned plugin message(s)`);
         // And review-message deliveries that never found their turn (`review-deliveries.ts`).
         // Isolated: this prune walks transcripts, and a failure there must not skip the cleanup
         // below, which `lastPrune` has already scheduled away until the next window.

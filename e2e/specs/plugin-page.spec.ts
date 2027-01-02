@@ -125,9 +125,10 @@ test("Try again in the desktop app loads the page afresh", async ({ dashboard, d
   await dashboard.reload();
   await waitForDashboardReady(dashboard);
   await approvePlugin(daemon, sampleFolder(daemon));
-  // Without the helper script the page never says it is ready.
+  // Without the helper script the page never says it is ready. Its background page keeps it: that
+  // one failing too would load both again, and give this one its ten seconds afresh.
   const helper = "**/api/plugins/sdk/v1/mission-control.js";
-  await dashboard.route(helper, (route) => route.abort());
+  await dashboard.route(helper, (route) => (route.request().frame().url().endsWith("/stats.html") ? route.abort() : route.continue()));
   await pages(dashboard).getByRole("button", { name: "Stats" }).click();
   await expect(dashboard.getByRole("status").filter({ hasText: "Loading Stats" })).toBeVisible();
   const notice = dashboard.getByRole("alert", { name: "Plugin stopped responding" });

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo } from "react";
 import { DEFAULT_SETTINGS_CATEGORY } from "@shared/settings-registry.ts";
+import type { ResidentProfile } from "@shared/residents.ts";
 import type { PLUGIN_OPEN_PAGES, PluginKey } from "@shared/plugin-api/v1/messages.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import { watchDashboardInput } from "./click.ts";
@@ -18,6 +19,7 @@ const OPEN_PAGES: Record<(typeof PLUGIN_OPEN_PAGES)[number], MissionRoute> = {
 /** What App lends every plugin screen: its live state and its own ways of opening things. */
 export function usePluginHost({ sessions, tasks, workflowRuns, inbox, residents, spokenNames, ...app }: PluginSources & {
   search: string;
+  residentProfiles: readonly ResidentProfile[];
   pages: readonly PluginPage[];
   navigate: (route: MissionRoute) => void;
   openSession: (id: string) => void;
@@ -35,6 +37,7 @@ export function usePluginHost({ sessions, tasks, workflowRuns, inbox, residents,
   return {
     sources,
     search: app.search,
+    residents: app.residentProfiles,
     onKey: app.onKey,
     open: {
       session: (id) => {

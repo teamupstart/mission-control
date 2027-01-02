@@ -1,11 +1,10 @@
 # Plugins
 
-A plugin adds screens to Mission Control. This is a preview behind the opt-in `plugins` flag, turned on
+A plugin adds screens to Mission Control, and can act in it for you. This is a preview behind the opt-in `plugins` flag, turned on
 in **Settings > Feature flags**. Enable all and Alpha updates leave it off.
 
-**This version runs a plugin's pages.** Boards, conversation windows and background pages are listed as not
-used yet, and so is changing anything in Mission Control. The full design is in the
-[plugin system plan](plans/plugin-system/plan.md).
+**This version runs a plugin's pages and its background work.** Boards and conversation windows are listed as
+not used yet. The full design is in the [plugin system plan](plans/plugin-system/plan.md).
 
 ## Add and approve a plugin
 
@@ -94,6 +93,32 @@ pages share one process, so any other plugin page on screen loads again too. A b
 the plugin off, or close the tab and open Mission Control in a new one. A page that was only busy comes back by
 itself.
 
+## What a plugin can change
+
+An approved plugin can send and interrupt messages, manage tasks and answer questions, including a plan's
+approval. Each counts as your own, exactly as if you had used Mission Control, and shows the plugin's name:
+**Sent with Acme Board** beside the message, **Answered by Acme Board** on the answer. The name stays after the
+plugin is removed. It cannot merge or approve a pull request, and it cannot approve a plugin.
+
+**Settings > Plugins > Recent activity**, under each plugin, lists the newest 500 changes it asked for: when, what,
+on what, and what came of it. It holds no message text. Removing the plugin deletes the list.
+
+A plugin can make 60 changes a minute. Opening a page and saving its own settings are not counted or listed.
+
+Five actions also need a click or key press inside the plugin's own visible page, and the desktop app: changing
+session control, changing session settings access, launching a resident, recording a workflow decision, and
+reporting an issue. See [what a plugin can do](security.md#what-a-plugin-can-do).
+
+## Background work
+
+A plugin with a `background` page works in the desktop app whenever Mission Control is running, also with its
+window closed. It stops when you quit, turn the plugin off or turn the preview off. A browser tab runs none, and
+with more than one dashboard window open, one of them does it.
+
+If a background page stops responding, Mission Control stops the background work of every plugin, because they
+share one process and nothing says which was stuck. The page you have open loads again. **Settings > Plugins** says
+so, with **Try again**.
+
 ## What a plugin folder holds
 
 `plugin.json` is an [Agent Plugins 1.1.0](https://agent-plugins.org/specification) manifest. Its schema is
@@ -160,6 +185,7 @@ missionControl.onChange(({ sessions }) => {
 | `open({ session })`, `open({ task })`, `open({ question })` | Opens it in Mission Control, by its `id` |
 | `open({ page })`, `open({ screen })` | Opens one of Mission Control's pages (`sessions`, `library`, `workflow-runs`, `scouts`, `settings`), or another page of this plugin by its `id` |
 | `openLink(url)` | Opens an `http` or `https` address in the browser. Works only just after a click or key press in the page |
+| `act(change, input)` | Makes one change. See below |
 | `storage.get(key)`, `storage.set(key, text)`, `storage.delete(key)` | Up to 1 MB of the plugin's own text, kept between visits and through updates, and deleted when the plugin is removed. `localStorage` and cookies do not work in a sealed page |
 
 A `<form>` does nothing in a sealed page, and its `submit` event never comes: save on a button's click instead.
@@ -167,13 +193,69 @@ A `<form>` does nothing in a sealed page, and its `submit` event never comes: sa
 Each of these rejects with a sentence that says why when it cannot be done. `src/shared/plugin-api/v1/data.ts`
 is the exact shape of the data.
 
+### Make a change
+
+```js
+button.addEventListener("click", async () => {
+  try {
+    await missionControl.act("send-message", { sessionId, text: "Run the tests again" });
+  } catch ({ code, message }) {
+    status.textContent = message;
+  }
+});
+```
+
+| Change | Input | Gives |
+| --- | --- | --- |
+| `send-message` | `sessionId`, `text`. Waits its turn when the agent is busy | |
+| `interrupt-session`, `stop-session` | `sessionId` | |
+| `rename-session` | `sessionId`, `name` | |
+| `create-task` | `project` (a `project.path`), `instructions`, and optionally `title`, `labels`, `agent` and `start: true`. Goes to the backlog unless started | `taskId` |
+| `edit-task` | `taskId`, and any of `instructions`, `title`, `labels` | `taskId` |
+| `start-task` | `taskId` | `taskId` |
+| `reorder-task` | `taskId`, and one of `to: "top"` or `"bottom"`, `before` or `after` another task's id | |
+| `answer-question` | `questionId`, and one of: `parts`, with `{ id, choices, other? }` for every part; `text`, for a question with no parts; `approved`, with optional `text`, for the kind `approval` | |
+| `dismiss-question` | `questionId` | |
+| `set-session-control` * | `sessionId`, `enabled` | |
+| `set-session-settings` * | `enabled` | |
+| `launch-resident` * | `resident` (its id or name), and optionally `project`, `instructions` | |
+| `record-decision` * | `runId`, `decision` | |
+| `report-issue` * | `type`, `title`, `details` | `url` |
+
+\* Call it from a click or key press in the page. It can take five seconds if you have just used the rest of
+Mission Control. One click makes one of these changes.
+
+A question of the kind `menu` or `notice` is answered in Mission Control: open it with `open({ question })`. A Goal
+card's confirmation also still needs Mission Control's own window.
+
+Each change goes to the handler behind Mission Control's own button and is refused for the same reasons. A refusal
+rejects with that handler's sentence and a `code`:
+
+| `code` | Means |
+| --- | --- |
+| `input` | The change does not exist, or its input does not fit it |
+| `refused` | Mission Control said no |
+| `limit` | 60 changes in the last minute |
+| `not-running` | The plugin is off, removed or changed on disk |
+| `replaced` | A newer version was approved. This page is the old one |
+| `click` | No click or key press in this page, or it was already used |
+| `desktop` | This needs the desktop app |
+| `unknown` | Nobody can say whether it happened. Look before trying again |
+
+Call `act` once for each change. When an answer is lost, Mission Control asks again for up to a minute with the same
+request id, and the change is never made twice.
+
+**A background page** has the same `missionControl`. Its `data.view.screen` is null, and it can never use a click.
+It is loaded afresh when Mission Control is, so keep what it must remember in `storage`.
+
 **The skin** is there as `--mc-*` CSS values, such as `--mc-background`, `--mc-text` and `--mc-accent`, and as
 `data-mc-scheme` (`light` or `dark`) on the root element. They follow a skin change with no reload.
 
 **Keys** pressed in the page that it does not use go on to Mission Control, so its shortcuts work from inside a
 plugin. Call `preventDefault()` on a key to keep it. A key pressed in a text field counts as typing.
 
-The sample in `e2e/fixtures/plugins/sample/` is a complete page.
+The sample in `e2e/fixtures/plugins/sample/` is a complete plugin: a page that sends, answers and can make any
+change, and a background page that starts every backlog task with the label `acme-start`.
 
 ## How it is kept
 
@@ -196,6 +278,11 @@ The sample in `e2e/fixtures/plugins/sample/` is a complete page.
   `ready` or `stopped`, and its parent draws the notice.
 - `src/shared/plugin-api/v1/messages.ts` lists every message and call. `src/web/ui-plugins/host-calls.ts` holds
   one handler for each call and does not compile without one.
+- `src/shared/plugin-api/v1/operations.ts` lists every change with its input and result.
+  `src/server/ui-plugins/operations.ts` maps each to one existing request, and `activity.ts` beside it records it
+  first, which is what makes a retry safe.
+- `src/server/ui-plugins/caller.ts` marks that request, inside the daemon, with the plugin that made it.
+- `src/web/ui-plugins/PluginBackground.tsx` draws the background pages in an invisible one-pixel box.
 - `src/web/ui-plugins/data.ts` is the only mapping from Mission Control's own records to the plugin's.
 - `src/plugin-sdk/` is built into `dist/plugin-sdk/`. It holds the two files a page loads.
 - `src/main/plugin-frames.ts` is what the desktop app adds.

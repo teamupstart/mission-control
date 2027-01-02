@@ -9,6 +9,7 @@ import { delegatedTurnSources, type DelegatedConversation } from "./delegated-tu
 import { originOf } from "./injections.ts";
 import { launchPresentationFor, type LaunchTurnMarker } from "./launch-presentation.ts";
 import { reviewMessageTurns } from "./review-deliveries.ts";
+import { pluginTurns } from "./ui-plugins/messages.ts";
 
 /**
  * The normalization overlay: facts only the running daemon holds, added to turns a harness
@@ -48,6 +49,7 @@ export function attributeTranscript(
   // bound to it; a pasted marker, or a copy of a delivered message, stays the operator's.
   const spoken = includeSpoken ? spokenLedger.bound(conversation, messages).rows : undefined;
   const reviews = reviewMessageTurns(conversation, messages);
+  const plugins = pluginTurns(conversation, messages);
   /**
    * The launch turn's native id, once this page has established it.
    *
@@ -59,8 +61,12 @@ export function attributeTranscript(
    */
   let anchor = launch?.messageId ?? null;
   const remoteControl = featureEnabled(REMOTE_CONTROL_FLAG_ID);
-  return messages.map((message) => {
-    if (message.role !== "user" || !message.text) return message;
+  return messages.map((original) => {
+    if (original.role !== "user" || !original.text) return original;
+    // The operator's own turn, sent with a plugin. Nothing but the plugin's name is added, and a
+    // turn it cannot be credited to for certain stays the operator's without one.
+    const viaPlugin = plugins.get(original.id);
+    const message = viaPlugin ? { ...original, viaPlugin } : original;
     // A Remote Control prompt is the operator's, as Claude Code recorded it on the row itself
     // (`origin: "remote"` from the parser). No delivery of the daemon's can be that row, so nothing
     // below re-attributes it. With the preview off it reads as the operator's, untagged (plan 9.2).

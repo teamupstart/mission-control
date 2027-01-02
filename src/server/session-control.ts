@@ -22,6 +22,7 @@ import { withAnswerText } from "./review-answer-text.ts";
 import { SESSION_CONTROL_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl } from "./session-control-authorization.ts";
 import { SessionControlRequests } from "./session-control-requests.ts";
+import { pluginCaller } from "./ui-plugins/caller.ts";
 
 // Bound to the exact in-process Request, not headers or inherited async context.
 // Only the verified control endpoint can populate this map; direct HTTP cannot.
@@ -185,12 +186,16 @@ export function isAgentCaller(c: Context): boolean {
  * the OTHER answer: a request that cannot show this - a script, a curl, an agent that simply omits its
  * token - gets the session's view.
  *
+ * A request the daemon made to itself for an approved plugin counts too: it was the dashboard that
+ * asked, and only the daemon can mark one (`ui-plugins/caller.ts`).
+ *
  * A CONTEXT check, not authentication, by the operator's decision: the daemon has no operator credential
  * a refreshing page could carry (the private shell channel is single-use per click), so a process on this
  * machine that forges a same-origin browser request is served the dashboard's view. See docs/workflows.md.
  */
 export function isOperatorDashboardRequest(c: Context): boolean {
   if (isAgentCaller(c)) return false;
+  if (pluginCaller(c.req.raw)) return true;
   if (c.req.header("sec-fetch-site") === "same-origin") return true;
   const origin = c.req.header("origin");
   const host = c.req.header("host");

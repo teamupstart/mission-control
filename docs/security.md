@@ -695,7 +695,7 @@ it draws.
 
 | The page cannot | Because |
 | --- | --- |
-| Read the dashboard, its storage or its cookies, or call the daemon | It has an origin of its own. The `sandbox` rule in the response holds even when the address is opened in a tab |
+| Read the dashboard, its storage or its cookies, or call the daemon itself | It has an origin of its own. The `sandbox` rule in the response holds even when the address is opened in a tab |
 | Load or send anything over the web | `default-src 'none'`. Scripts, styles, images and fonts come only from its own approved copy and the two helper files. Images and fonts may also be `data:` |
 | Read another plugin's files | The policy names this plugin's folder, not the whole daemon |
 | Open a window, submit a form, download a file or show an alert | `sandbox` does not allow them |
@@ -704,8 +704,9 @@ it draws.
 Files are sent only for a plugin that is approved, turned on and unchanged, and are never cached, so turning a
 plugin off stops the next load.
 
-**What it can ask for.** One private channel, whose messages are checked against a fixed list of calls. In this
-version they open something in Mission Control, or read and write the plugin's own storage of up to 1 MB. Opening
+**What it can ask for.** One private channel, whose messages are checked against a fixed list of calls. They open
+something in Mission Control, read and write the plugin's own storage of up to 1 MB, or
+[make a change](#what-a-plugin-can-do). Opening
 a web address needs a real click or key press in that frame, which the browser itself vouches for, and only
 `http` and `https` are accepted. **That one call can carry text out**, in the address, and you see the browser
 open.
@@ -727,6 +728,39 @@ limits WebRTC traffic for the window, and turns name prefetching off. Use the de
 would not trust with what your sessions say.
 
 `test/ui-plugin-frame-electron.test.ts` tries each of these from inside a real frame.
+
+## What a plugin can do
+
+An approved plugin acts with your authority, also in the background and without a click. Its messages and answers
+are stored as yours, so a plan it approves releases the work, as your own approval does. That is what approving it
+means. Merging or approving a pull request and approving a plugin are not among the
+[changes it can ask for](plugins.md#make-a-change).
+
+**One door.** The dashboard sends each change to `POST /api/plugins/:id/operations`. Like the other plugin routes
+it accepts only a request from the dashboard, and only for a plugin that is approved, turned on and unchanged,
+from the copy that is running now. The daemon then makes one request to the handler behind Mission Control's own
+button, and that handler decides.
+
+**Who asked** is attached to that in-daemon request itself, as it is for
+[session control](#delegated-session-control). No header or body can claim a plugin or set the name that is shown.
+`isOperatorDashboardRequest` accepts a request with a plugin attached, and nothing else new.
+
+**A record first.** `ui_plugin_activity` gets a row before the change is made. A request id that has one is never
+carried out again: a repeat waits for a call still running and gets the first answer. After a daemon restart in
+between, the answer is that nobody knows.
+
+**Protected actions.** Changing session control or session settings access, launching a resident, recording a
+workflow decision and reporting an issue also need a click or key press inside the plugin's own visible page, in
+the desktop app. The browser never says which frame a click was in, so the preload asks for three things together
+(`src/shared/ui-plugin-click.ts`): the browser counted a click in the last five seconds, the asking frame is
+visible and has focus, and Mission Control itself was not clicked or typed in during that time. If it was, the
+preload waits until that has expired and looks again. One click arms one action, with the same one-use grant for
+exactly that request as the dashboard's own button. A background page can never pass.
+
+**What this does not stop.** You see a plugin's page, not what its button will do: a page can show one thing and
+spend your click on another of the five. Recent activity says what it did.
+
+`test/ui-plugin-click-electron.test.ts` runs all of this in the real desktop shell.
 
 ## Resident instruction changes
 

@@ -314,6 +314,9 @@ test("the outcome line says how each question ended", () => {
   });
   assert.equal(questionOutcome(question({ status: "answered", resolvedBy: "foreman" })).text, "Answered by Foreman");
   assert.equal(questionOutcome(question({ status: "dismissed", resolvedBy: "human" })).text, "Dismissed without an answer");
+  const viaPlugin = { id: "a".repeat(16), name: "Acme Board" };
+  assert.equal(questionOutcome(question({ status: "answered", resolvedBy: "human", viaPlugin })).text, "Answered by Acme Board");
+  assert.equal(questionOutcome(question({ status: "dismissed", resolvedBy: "human", viaPlugin })).text, "Dismissed by Acme Board without an answer");
   assert.deepEqual(questionOutcome(question(), { dismissedFromInbox: true }), {
     state: "dismissed",
     text: "Dismissed from inbox, not answered",

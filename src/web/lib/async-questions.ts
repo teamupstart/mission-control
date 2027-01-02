@@ -18,6 +18,7 @@ import {
   type QuestionWait,
 } from "@shared/inbox/questions.ts";
 import { relativeTime, type StateDisplay } from "./format.ts";
+import { pluginAnsweredLine } from "./reviews.ts";
 
 // The pure half - who is working past a question and who has stopped on it - lives in
 // `@shared/inbox/questions.ts`, so the inbox fold can read it in the daemon too. Re-exported here so
@@ -193,7 +194,7 @@ export type QuestionOutcome =
   | { state: "snoozed" | "answered" | "dismissed" | "closed" | "withdrawn"; text: string; detail: string | null };
 
 export function questionOutcome(
-  review: Pick<ReviewItem, "status" | "closedReason" | "resolvedBy" | "response">,
+  review: Pick<ReviewItem, "status" | "closedReason" | "resolvedBy" | "response" | "viaPlugin">,
   options: { dismissedFromInbox?: boolean; dismissalsUnknown?: boolean } = {},
 ): QuestionOutcome {
   switch (review.status) {
@@ -208,11 +209,11 @@ export function questionOutcome(
     case "snoozed":
       return { state: "snoozed", text: "Snoozed: it comes back to you later", detail: null };
     case "dismissed":
-      return { state: "dismissed", text: "Dismissed without an answer", detail: null };
+      return { state: "dismissed", text: `${pluginAnsweredLine(review) ?? "Dismissed"} without an answer`, detail: null };
     case "approved":
     case "rejected":
     case "answered":
-      return { state: "answered", text: review.resolvedBy === "foreman" ? "Answered by Foreman" : "Answered", detail: null };
+      return { state: "answered", text: pluginAnsweredLine(review) ?? (review.resolvedBy === "foreman" ? "Answered by Foreman" : "Answered"), detail: null };
     case "orphaned":
       return {
         state: "closed",

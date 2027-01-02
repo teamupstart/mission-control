@@ -184,4 +184,6 @@ test("skipped checks stay amber while a carried pass reads neutral in an Inspect
   await expect(
     pipeline.getByRole("button", { name: "Passed in Round 1. Show that round." }),
   ).toBeVisible();
+  // The page reads the run again by itself, and a read still going as the page closes fails the run.
+  await dashboard.unrouteAll({ behavior: "ignoreErrors" });
 });

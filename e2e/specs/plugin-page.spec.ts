@@ -168,7 +168,7 @@ test("switching from one page to another never shows the new frame before it is 
       const frame = document.querySelector<HTMLIFrameElement>(".plugin-frame");
       if (!frame?.src.includes(id)) return;
       observer.disconnect();
-      resolve([frame.parentElement!.className, getComputedStyle(frame).visibility]);
+      resolve([frame.closest(".plugin-page")!.className, getComputedStyle(frame).visibility]);
     }).observe(document.body, { subtree: true, childList: true, attributes: true });
     location.hash = `#/plugins/${id}/stats`;
   }), second.id);

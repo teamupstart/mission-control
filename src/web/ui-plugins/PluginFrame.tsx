@@ -10,6 +10,7 @@ import { clickedInFrame, keyCanBeReal } from "./click.ts";
 import { PluginDataMapper, type PluginSources } from "./data.ts";
 import { FrameHealth, PLUGIN_TICK_MS } from "./health.ts";
 import { hostCall, type PluginOpeners } from "./host-calls.ts";
+import { PluginFolderNotice } from "./PluginFolderNotice.tsx";
 import { pluginPageUrl, type PluginBackgroundPage, type PluginPage } from "./pages.ts";
 import { pluginFrameGeneration, restartPluginFrames, usePluginFrameGeneration } from "./restart.ts";
 import { pluginSkin } from "./view.ts";
@@ -29,9 +30,9 @@ export interface PluginHost {
 export type PluginFrameState = "loading" | "ready" | "stopped";
 
 /**
- * One plugin page in its sealed frame: a screen, or the page it works in when none is open. It
- * draws nothing but the frame. Its parent is told how the page is doing and decides what to show
- * over it or instead of it.
+ * One plugin page in its sealed frame: a screen, under a notice when the plugin's own folder has
+ * changed, or the page it works in when none is open, which is the frame and nothing else. Its
+ * parent is told how the page is doing and decides what to show over it or instead of it.
  */
 export function PluginFrame(props: {
   page: PluginPage | PluginBackgroundPage;
@@ -42,7 +43,15 @@ export function PluginFrame(props: {
 }): React.JSX.Element {
   const generation = usePluginFrameGeneration();
   // A restart, another screen or an approved update is another frame, never a new address in this one.
-  return <LoadedFrame key={`${generation} ${"screen" in props.page ? props.page.screen.id : ""} ${pluginPageUrl(props.page)}`} {...props} />;
+  const { page } = props;
+  const key = `${generation} ${"screen" in page ? page.screen.id : ""} ${pluginPageUrl(page)}`;
+  if (!("screen" in page)) return <LoadedFrame key={key} {...props} />;
+  return (
+    <div className="plugin-screen">
+      {page.fromFolder && <PluginFolderNotice pluginId={page.pluginId} fingerprint={page.fingerprint} />}
+      <LoadedFrame key={key} {...props} />
+    </div>
+  );
 }
 
 function LoadedFrame({ page, host, covered, onState }: Parameters<typeof PluginFrame>[0]): React.JSX.Element {

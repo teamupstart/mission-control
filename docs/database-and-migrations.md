@@ -740,20 +740,26 @@ removes the consumed handoff file atomically, and skips malformed entries withou
 
 ### Plugins
 
-Schema version 198 adds two tables for [plugins](plugins.md), version 199 a third and version 200 two more. All
-are empty after an upgrade. `src/server/ui-plugins/store.ts` is the only writer of the first two,
-`storage.ts` beside it of the third, `activity.ts` of the fourth, and `messages.ts` of the fifth.
+Schema version 198 adds two tables for [plugins](plugins.md), version 199 a third and version 201 two more. All
+are empty after an upgrade. Version 200 adds `last_checked_at`, `check_error` and `commit_oid`, which are null
+after one. `src/server/ui-plugins/store.ts` is the only writer of the first two tables, `storage.ts` beside it of
+the third, `activity.ts` of the fourth, and `messages.ts` of the fifth.
 
 | Table | Holds |
 | --- | --- |
-| `ui_plugins` | One row per plugin: `id` (16 random hex characters, never reused), `source_key` (unique: `folder:` and the folder's real path), `source_json`, `enabled` and times |
-| `ui_plugin_versions` | One row per kept copy: `plugin_id`, `status`, `fingerprint`, `manifest_json` (`plugin.json` as written), `files_json` (every path with its size and SHA-256), `added_at` and `approved_at` |
+| `ui_plugins` | One row per plugin: `id` (16 random hex characters, never reused), `source_key`, `source_json`, `enabled`, times, and for a plugin from Git `last_checked_at` and `check_error` (why the last check failed, or null) |
+| `ui_plugin_versions` | One row per kept copy: `plugin_id`, `status`, `fingerprint`, `manifest_json` (`plugin.json` as written), `files_json` (every path with its size and SHA-256), `added_at`, `approved_at` and `commit_oid` (the Git commit it was read from, which approves nothing) |
 | `ui_plugin_storage` | What a plugin's page keeps for itself: `plugin_id`, `key` and `value`, as text, up to 1 MB a plugin |
 | `ui_plugin_activity` | One row per change a plugin asked for: `plugin_id` and `request_id` (unique together), `operation`, `target` (its name then), `state`, `result` (the reply a repeat gets) and `at`. Written before the change is made, and never with a message's text. The newest 500 per plugin are kept |
 | `ui_plugin_messages` | Ties a message a plugin sent to its turn in the conversation, as `session_delegated_turns` does for a session: the conversation, a fingerprint of the text, the plugin's id and name then, and the turn once it is seen. Not tied to `ui_plugins`, so an old conversation keeps the name |
 
-Version 200 also adds `via_plugin` to `reviews` and `pending_turns`: the id and name, as JSON, of the plugin an
+Version 201 also adds `via_plugin` to `reviews` and `pending_turns`: the id and name, as JSON, of the plugin an
 answer or a queued message came through. It is null for everything else, and `reviews.resolved_by` stays `human`.
+
+`source_key` is unique and says what counts as the same plugin: `folder:<real path>`,
+`github:<repository number>:<folder in it>`, or `git:<address>#<folder in it>` for any other host. `source_json`
+never holds a sign-in. The list of changed files is worked out from the two `files_json` when it is shown, and is
+not stored.
 
 `status` is `waiting`, `current` or `previous`. The primary key `(plugin_id, status)` allows one of each per
 plugin, and a check keeps `approved_at` empty exactly while a version waits. Deleting a plugin deletes its
@@ -762,4 +768,4 @@ versions, what it kept and its activity. Names on messages and answers stay.
 The files are at `$MISSION_HOME/plugins/<fingerprint>/`. A copy that no version names is deleted after the next
 change, and when the daemon starts with the `plugins` flag on. Neither the tables nor the copies are in settings
 backups, so approving a plugin on one computer does not approve it on another. A full-database recovery point
-holds the tables and not the copies: a plugin whose copy is missing does not run until you add its folder again.
+holds the tables and not the copies: a plugin whose copy is missing does not run until you add it again.

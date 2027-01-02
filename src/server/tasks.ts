@@ -2,6 +2,9 @@ import { ArchiveCaptureStore, retryableCheckoutCapture } from "./archives/captur
 import { cleanupOwned } from "./worktrees/cleanup-receipts.ts";
 import type { CleanupTargetResult, RecoveryIssue } from "@shared/worktree-automatic-cleanup.ts";
 import { cleanupReservedCheckout } from "./worktrees/task-checkout-cleanup.ts";
+import { discarded, discardedSlot, refusedDiscard, uncertainDiscard, type DiscardResult } from "./worktrees/case-discard.ts";
+import { checkoutRegistration, directoryId, folderIdentity } from "./worktrees/registration.ts";
+import { removeTree } from "./util/remove-tree.ts";
 import { verifiedMissingCheckout } from "./worktrees/cleanup-cases.ts";
 import { absentSlotIdentity } from "./worktrees/marker.ts";
 import { CLOSED_WITHOUT_RESUMING, type CloseHibernatedTask } from "@shared/hibernation.ts";
@@ -55,7 +58,8 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { terminalHomeNames, terminalResourceIds } from "@shared/pane.ts";
 import { observeTaskCreated } from "./telemetry/experience.ts";
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
 import { AGENT_TYPES, managedEndDisposition } from "@shared/types.ts";
@@ -172,8 +176,8 @@ import {
 } from "./worktrees/orphaned-task-checkout.ts";
 import type { CheckoutPreservation } from "./archives/manager.ts";
 import { exactTaskSlots, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
-import { WorktreeManager } from "./worktrees/manager.ts";
-import { ENV_COPY_OWNERSHIP_QUARANTINE, type WorktreeSlotRow } from "./worktrees/store.ts";
+import { forgetRemovedCheckout, pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
+import { ENV_COPY_OWNERSHIP_QUARANTINE, type TerminalTaskHandoff, type WorktreeSlotRow } from "./worktrees/store.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 import {
   branchReleasedByReset,
@@ -238,8 +242,8 @@ import {
 } from "./git/worktree-return-safety.ts";
 import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
 import { preserveDisposableIgnored } from "./worktrees/disposable-ignored.ts";
-import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
-import { gitInfo } from "./util/git.ts";
+import { inspectWorktreeOccupancy, worktreeOccupancyBlocker } from "./worktrees/occupancy.ts";
+import { gitInfo, worktreeRepositoryIdentity } from "./util/git.ts";
 import { isTaskStartingBranch, startTaskBranch, taskShortId } from "./git/task-branch.ts";
 import {
   grillFirstMissionMcpTools,
@@ -8257,6 +8261,18 @@ export class TaskManager {
       (task.homeName !== null && terminalHomeNames(session).has(task.homeName));
   }
 
+  /** Background rebuilds of quarantined slots in progress, by task. */
+  private readonly quarantineRebuilds = new Map<string, Promise<void>>();
+
+  /** Lets an operator's Delete wait for a background rebuild. Settles after its lock is released. */
+  private async trackRebuild(taskId: string, rebuild: Promise<void>): Promise<void> {
+    if (!this.quarantineRebuilds.has(taskId)) {
+      this.quarantineRebuilds.set(taskId, rebuild.catch(() => {})
+        .finally(() => { this.quarantineRebuilds.delete(taskId); }));
+    }
+    await rebuild;
+  }
+
   readonly taskKills = new TaskKillReceipts(() => this.registry.emitWorktreesChanged());
 
   /**
@@ -8325,7 +8341,7 @@ export class TaskManager {
           .get(task.sessionId, episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null)) return false;
         return !this.backgroundWorktreeUseBlocker(task, [canonicalWorktreePath(slot.path)]);
       };
-      await this.withCleanupReservation(owner.taskId, undefined, async () => {
+      await this.trackRebuild(owner.taskId, this.withCleanupReservation(owner.taskId, undefined, async () => {
         using reservation = reserveWorktreeCleanup([slot.path]);
         if (!reservation || !current() || await this.backgroundWorktreeOccupancyBlocker(original, slot.path)) return;
         const archived = await this.settleArchivesBeforeTeardown(owner.taskId);
@@ -8369,13 +8385,13 @@ export class TaskManager {
             },
           },
         });
-      });
+      }));
     }
   }
 
-  /** The Inbox names one completed checkout. Do not shut down a session, reclaim
+  /** Save on the Inbox card names one completed checkout. Do not shut down a session, reclaim
    * an attached repository or drop a branch to satisfy that selection. */
-  async cleanupTaskCheckout(issue: RecoveryIssue, target: CleanupTargetResult, action: "save" | "delete",
+  async cleanupTaskCheckout(issue: RecoveryIssue, target: CleanupTargetResult,
     reviewed: () => boolean): Promise<CleanupTargetResult> {
     const task = issue.ownership.kind === "task" && getDurableTask(issue.ownership.taskId);
     const blocked = { ...target, outcome: "blocked", reason: "occupied" } as const;
@@ -8419,7 +8435,7 @@ export class TaskManager {
       if (!(await this.settleArchivesBeforeTeardown(task.id)).ok) return { ...blocked, reason: "archive" };
       if (!current()) return { ...blocked, reason: "changed" };
       return await cleanupReservedCheckout({
-        task, issue, target, action, manager: this.worktrees, archives, occupied,
+        task, issue, target, manager: this.worktrees, archives, occupied,
         handoff: {
           current,
           releaseInTransaction: db => {
@@ -8434,6 +8450,203 @@ export class TaskManager {
         },
       });
     }, task);
+  }
+
+  /**
+   * The Inbox card's Delete for a finished task: remove only the checkout at `path`, whatever it
+   * holds. No session is stopped, no sibling checkout is touched and no branch is dropped. An
+   * unfinished archive that reads the checkout is tried once, then discarded with it.
+   */
+  async discardTaskCheckout(taskId: string, path: string, reviewed: () => boolean): Promise<DiscardResult> {
+    // Read before the first wait: a folder put here from now on is not the one being deleted.
+    const admitted = folderIdentity(path);
+    // A Delete that failed quarantines its slot, and the background pass then rebuilds it under
+    // this task's cleanup lock. Let that finish: the click is not refused for a cleanup nobody
+    // asked for. The rebuild can remove the folder itself.
+    let waited = false;
+    for (let rebuild; (rebuild = this.quarantineRebuilds.get(taskId)); waited = true) await rebuild;
+    if (waited && await pathAbsent(path)) return discarded();
+    const original = getDurableTask(taskId);
+    if (!original) return refusedDiscard("the task no longer exists", "changed");
+    if (!isTerminalTask(original.status)) return refusedDiscard("the task is still running", "locked");
+    const ref = taskRepoRefs(original).find(entry => entry.worktreePath === path);
+    const slot = this.worktrees.store.slotByPath(path);
+    // The slot can outlive the task's own record of it.
+    const holder = slot && (slot.activeLeaseId === null ? slot.lastReleasedOwnerKey : slot.activeOwnerKey);
+    const archives = new ArchiveCaptureStore();
+    const changed = "the task changed after you clicked";
+    if (!ref && !(holder && taskOwner(holder)?.taskId === taskId)) {
+      // The folder is no longer this task's. Only its unfinished archive remains.
+      if (!reviewed()) return refusedDiscard(changed, "changed");
+      archives.abandonSources(taskId, path);
+      return discarded("abandoned");
+    }
+    const generation = taskResourceGeneration(original);
+    const blocker = (): string | null => {
+      const task = getDurableTask(taskId);
+      if (!task || task.status !== original.status || taskResourceGeneration(task) !== generation || !reviewed()) return changed;
+      const hibernated = hibernatedTaskOwningAny({ taskId, slot, paths: [path] });
+      if (hibernated) return hibernatedWorktreeRefusal(hibernated);
+      if (transferForTask(taskId)) return "a session transfer still reserves this task";
+      if (taskOwesWorktreeReturn(task)) return "the task is still handing off its finished work";
+      const ledger = getTaskWorktreeRetention(taskId);
+      if (ledger && (ledger.claimToken || ledger.cleanupState === "claimed")) return "automatic cleanup is returning this task's worktrees";
+      const episode = taskWorkEpisodeForTask(taskId);
+      if (openDb().prepare(`SELECT 1 FROM workflow_open_runs
+          WHERE session_id = ? OR session_cwd = ? OR note_key = ? LIMIT 1`)
+        .get(episode?.sessionId ?? null, path, episode?.agentSessionId ?? null)) return "a workflow run is still open for this task";
+      return this.backgroundWorktreeUseBlocker(task, [path]);
+    };
+    const early = blocker();
+    if (early) return refusedDiscard(early);
+    return this.withCleanupReservation(taskId, refusedDiscard("a session or cleanup for this task has not ended"), async () => {
+      using reservation = reserveWorktreeCleanup([path]);
+      if (!reservation) return refusedDiscard("a launch, resume or cleanup is using this folder");
+      // The row has to say what to close, so this check names the process.
+      const inUse = async () =>
+        await worktreeOccupancyBlocker(this.startupDeps.occupancy ?? inspectWorktreeOccupancy, [path]) ??
+        await this.terminalHomeBlocker(original);
+      const occupied = blocker() ?? await inUse();
+      if (occupied) return refusedDiscard(occupied);
+      // Save what an unfinished archive can still save. Its failure does not stop the Delete.
+      await this.settleArchivesBeforeTeardown(taskId);
+      const projection = await this.retentionProjection(original, path);
+      const late = blocker();
+      if (late) return refusedDiscard(late);
+      const result = await this.removeDiscardedCheckout(original, path, admitted, {
+        current: () => blocker() === null,
+        releaseInTransaction: db => {
+          const task = getDurableTask(taskId)!;
+          const now = Date.now();
+          const settled = { ...task, ...releasedTaskResources(task, [path]), updatedAt: now };
+          const fingerprint = getTaskWorktreeRetention(taskId)?.fingerprint;
+          const applied = applyTaskSettlementInTransaction(db, { settled, expectedStatus: original.status,
+            expectedGeneration: generation, now,
+            fingerprintProjection: projection && fingerprint === projection.before ? projection : undefined });
+          if (!applied.applied) throw new Error("Task changed before checkout release");
+          if (!taskHoldsCleanupResources(settled)) deleteTaskWorktreeRetention(taskId);
+          return () => this.registry.publishPersistedTask(applied.task ?? settled, applied.displaced);
+        },
+      }, inUse);
+      if (result.outcome === "removed") archives.abandonSources(taskId, path);
+      return result;
+    }, original);
+  }
+
+  /** Removing one of several checkouts must not read as new activity in the others: retention
+   * keeps their clock and its record of why each still waits. */
+  private async retentionProjection(task: Task, path: string): Promise<{ before: string; after: string } | undefined> {
+    const remaining = taskRepoRefs(task).filter(ref => ref.worktreePath && ref.worktreePath !== path);
+    const ledger = getTaskWorktreeRetention(task.id);
+    if (!remaining.length || !ledger) return;
+    const activity = await this.backgroundWorktreeActivity(task).catch(() => null);
+    if (activity?.kind !== "known" || !activity.checkouts || activity.digest !== ledger.fingerprint) return;
+    const after = checkoutSetDigest(remaining, activity.checkouts);
+    return after ? { before: activity.digest, after } : undefined;
+  }
+
+  /**
+   * The removal itself, by what holds the checkout: a pool slot, legacy Treehouse or Git. A pool
+   * slot checks its own use. The other two ask `inUse` again just before they remove anything,
+   * because settling the archives took time.
+   */
+  private async removeDiscardedCheckout(task: Task, path: string, admitted: string | null,
+    handoff: TerminalTaskHandoff, inUse: () => Promise<string | null>): Promise<DiscardResult> {
+    const ref = taskRepoRefs(task).find(entry => entry.worktreePath === path);
+    const release = () => {
+      if (!ref) return;
+      const publish = inTransaction(() => handoff.releaseInTransaction(openDb()));
+      publish?.();
+    };
+    const slot = this.worktrees.store.slotByPath(path);
+    if (slot) {
+      const ownerKey = ref && taskOwnerKey(task.id, ref.position);
+      const leaseId = ref?.worktreeLeaseId;
+      const holds = !!leaseId && ((slot.activeLeaseId === leaseId && slot.activeOwnerKey === ownerKey) ||
+        (slot.lastReleasedLeaseId === leaseId && slot.lastReleasedOwnerKey === ownerKey));
+      // The pool took this folder back and has used it since, so it is not this task's to delete.
+      // Only the task's stale record of it goes.
+      if (!holds && slot.state === "available") {
+        release();
+        return discarded("abandoned");
+      }
+      const result = discardedSlot(await this.worktrees.discardSlot({
+        slotId: slot.id, expectedVersion: slot.version, admitted,
+        ...(holds && { owner: { leaseId, ownerKey: ownerKey!, handoff } }),
+      }));
+      // A slot the task holds releases the task in its own transaction.
+      if (result.outcome === "removed" && !holds) release();
+      return result;
+    }
+    if (!ref) return discarded("abandoned");
+    const replaced = "this folder was replaced after the card listed it";
+    const sameFolder = () => folderIdentity(path) === admitted;
+    if (ref.provider === "treehouse") {
+      const returned = await this.legacyWorktrees.executeReturn({
+        kind: "task", id: task.id, position: ref.position, path, leaseId: ref.worktreeLeaseId,
+      }, async () => await inUse() ?? (!sameFolder() ? replaced
+        : handoff.current() ? null : "the task changed after you clicked"));
+      if (returned.outcome !== "returned") return refusedDiscard(returned.reason);
+      release();
+      return discarded();
+    }
+    const repository = worktreeRepositoryIdentity(ref.repoRoot);
+    const { git } = this.worktrees;
+    /** Git's own record of the checkout, or why Git could not say. */
+    const recorded = async () => {
+      const listed = await git.list(repository!);
+      return listed.ok ? { ok: true as const, entry: listed.value.find(entry => entry.path === path) } : listed;
+    };
+    // A lock on that record refuses before anything is removed.
+    if (repository) {
+      const record = await recorded();
+      if (!record.ok) return refusedDiscard(record.reason, "inspection");
+      if (record.entry?.locked) return refusedDiscard("Git has this checkout locked", "inspection");
+    }
+    const present = !await pathAbsent(path);
+    if (present) {
+      if ((await this.worktrees.rebuildsBlockedByMounts([path])).size) return refusedDiscard("a volume is mounted inside this folder");
+      const stat = await lstat(path, { bigint: true });
+      if (!stat.isDirectory() || directoryId(stat) !== admitted) return refusedDiscard(replaced, "changed");
+      const linked = repository && checkoutRegistration(path, repository.gitCommonDirectory);
+      if (linked) {
+        const prepared = await git.prepareTerminalRemoval(repository, path, true,
+          () => sameFolder() && checkoutRegistration(path, repository.gitCommonDirectory) === linked);
+        if (!prepared.ok) return refusedDiscard(prepared.reason, "inspection");
+        const busy = await inUse();
+        if (busy) return refusedDiscard(busy);
+        if (!handoff.current()) return refusedDiscard("the task changed after you clicked", "changed");
+        const removed = await prepared.value();
+        if (!removed.ok) {
+          return removed.outcomeUnknown ? uncertainDiscard(removed.reason) : refusedDiscard(removed.reason, "inspection");
+        }
+      } else {
+        // Git no longer speaks for this folder. Remove it only from the place Mission Control made it.
+        if (canonicalWorktreePath(worktreeSlotPath(task.id, ref.position)) !== path) {
+          return refusedDiscard("Mission Control did not create this folder", "inspection");
+        }
+        const busy = await inUse();
+        if (busy) return refusedDiscard(busy);
+        if (!handoff.current()) return refusedDiscard("the task changed after you clicked", "changed");
+        // With no Git pointer to compare, the folder must still be the one looked at above.
+        const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        if (current && directoryId(current) !== admitted) return refusedDiscard(replaced, "changed");
+        await removeTree(path, { allowMissing: true });
+      }
+    }
+    // A missing or directly removed checkout can leave Git's record of it behind. The task keeps
+    // the checkout until that record is gone too.
+    if (repository) {
+      const forgotten = await forgetRemovedCheckout(git, repository, path);
+      if (!forgotten.ok) {
+        return present ? uncertainDiscard(forgotten.reason)
+          : refusedDiscard(forgotten.reason, forgotten.reappeared ? "changed" : "inspection");
+      }
+    }
+    if (!await pathAbsent(path)) return uncertainDiscard("the folder could not be removed");
+    release();
+    this.worktrees.reportCheckoutChange(path, "removed");
+    return discarded();
   }
 
   async withArchiveRecovery(taskId: string, path: string, publish: () => Promise<boolean>) {
@@ -8560,8 +8773,10 @@ export class TaskManager {
   }
 
   async backgroundWorktreeOccupancyBlocker(task: Task, path?: string): Promise<string | null> {
-    const occupied = await this.processOccupancyBlocker(path ? [path] : this.cleanupPaths(task));
-    if (occupied) return occupied;
+    return await this.processOccupancyBlocker(path ? [path] : this.cleanupPaths(task)) ?? await this.terminalHomeBlocker(task);
+  }
+
+  private async terminalHomeBlocker(task: Task): Promise<string | null> {
     if (task.homeName && await homeAlive(task.homeName, configuredTerminalDeps, task.homeBackend ?? null,
         task.terminalResourceId ?? null) !== false && !(await this.terminalHomeProvedAbsent(task))) {
       return "the task's terminal home is present or its absence could not be verified";

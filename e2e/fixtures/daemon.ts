@@ -347,6 +347,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const gitFetchRefRace = extraEnv.MC_E2E_GIT_FETCH_REF_RACE === "1";
   const gitCheckHandBackTimeout = extraEnv.MC_E2E_GIT_CHECK_HAND_BACK_TIMEOUT === "1";
   const gitReviewSnapshotHold = extraEnv.MC_E2E_GIT_REVIEW_SNAPSHOT_HOLD === "1";
+  const pluginGitHost = extraEnv.MC_E2E_PLUGIN_GIT_HOST === "1";
   const conductorNodeVersion = extraEnv.MC_E2E_CONDUCTOR_NODE_VERSION;
   const loginShell = join(home, "fake-login-shell");
   const loginPiBin = join(home, "login-bin", "pi");
@@ -358,7 +359,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const gitFetchRefRaceMarker = join(home, "git-fetch-ref-race");
   const gitFetchRefRaceCallsLog = join(home, "git-fetch-ref-race-calls.jsonl");
   // The fetch ref race is not here: it is injected through demo-repo's upload-pack below.
-  if (gitCheckHandBackTimeout || gitReviewSnapshotHold) {
+  if (gitCheckHandBackTimeout || gitReviewSnapshotHold || pluginGitHost) {
     const fakeGit = join(home, "bin", "git");
     mkdirSync(dirname(fakeGit), { recursive: true });
     writeFileSync(
@@ -392,6 +393,15 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
           "  setInterval(() => { if (process.ppid !== parent || !existsSync(hold)) process.exit(1); }, 50);",
           "  return;",
           "}",
+        ] : []),
+        // `PluginGitHost` in `plugins.ts`: one https address that is a folder of this test.
+        ...(pluginGitHost ? [
+          `const web = ${JSON.stringify(`file://${join(home, "plugin-git-host")}/`)};`,
+          "args.forEach((arg, i) => {",
+          "  if (!arg.startsWith('https://git.example.com/')) return;",
+          "  args[i] = web + arg.slice('https://git.example.com/'.length);",
+          "  process.env.GIT_ALLOW_PROTOCOL = 'file';",
+          "});",
         ] : []),
         "const result = spawnSync('git', args, { env: { ...process.env, PATH: realPath }, stdio: 'inherit' });",
         "if (result.error) throw result.error;",
@@ -590,7 +600,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     PATH:
       conductorNodeVersion === undefined
         ? [
-            ...(gitCheckHandBackTimeout || gitReviewSnapshotHold ? [join(home, "bin")] : []),
+            ...(gitCheckHandBackTimeout || gitReviewSnapshotHold || pluginGitHost ? [join(home, "bin")] : []),
             ...(codexOnDaemonPathOnly ? [daemonPathBin] : []),
             process.env.PATH ?? "",
           ].filter(Boolean).join(delimiter)

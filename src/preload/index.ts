@@ -9,6 +9,7 @@ import type { UpdateApplyOutcome, UpdateSnapshot } from "../shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "../shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "../shared/voice-routing.ts";
 import type { VoiceFocusTargetReport } from "../shared/voice-focus-runtime.ts";
+import type { UiPluginTicket } from "../shared/ui-plugins.ts";
 import type { PluginClickAuthorization, ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "../shared/session-control-authorization.ts";
 import { PLUGIN_CLICK_MS } from "../shared/ui-plugin-click.ts";
 import { clickedInFrame, watchDashboardInput } from "../web/ui-plugins/click.ts";
@@ -147,6 +148,10 @@ if (!process.isMainFrame) {
   authorizePluginApproval: (capability: string, input: UiPluginApproval): boolean =>
     authorizeControlClick(capability, "mission:plugin-approval-click", input),
   authorizePluginClick,
+  // Exchange the click just armed for a signed ticket, for a daemon this app did not start.
+  pluginApprovalTicket: async (capability: string, input: UiPluginApproval): Promise<UiPluginTicket | null> =>
+    sessionControlAuthorizationClaimed && capability === sessionControlAuthorizationCapability
+      ? await ipcRenderer.invoke("mission:plugin-approval-ticket", input) : null,
   updates: {
     getState: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-get-state"),
     check: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-check"),

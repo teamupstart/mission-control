@@ -210,6 +210,11 @@ const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
   "src/server/repo-clone/gh.ts": [
     { fn: "runGh", line: "argv => spawnStreaming(ghBin(), argv, { ...options, env }),", why: "the clone service's one gh runner: it adds only the github.com host and no-prompt environment, and every caller names its repository in `args` (`jobs.ts` and `resolve.ts`) or asks about the token alone (`viewer.ts`)" },
   ],
+  "src/server/ui-plugins/git-source.ts": [
+    { fn: "<module>", line: "gh?: typeof runGh;", why: "the type of a test's fake gh" },
+    { fn: "GitPlugins.gitHubRepository", line: 'const reply = await (this.deps.gh ?? runGh)(["api", path], { timeoutMs: this.limits.timeMs, signal });', why: "the clone service's runner, always on github.com; `path` is `repos/<owner>/<name>` from the plugin's link, or `repositories/<number>` from its recorded repository number" },
+    { fn: "GitPlugins.git", line: "? [\"-c\", `credential.https://github.com.helper=!'${ghBin().replaceAll(\"'\", \"'\\\\''\")}' auth git-credential`] : [];", why: "Git's credential helper for github.com; it answers for the host Git asks about and names no repository" },
+  ],
   "src/main/updater.ts": [
     { fn: "runGh", line: 'const env = { ...executable.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: "" };', why: "the located gh's child environment, handed to the same `execFile` that runs it" },
     { fn: "latestRelease", line: "latestRelease: () => latestStableBinary(runGh, options.currentVersion()),", why: "hands `runGh` to `update-binary-release.ts`, whose every call is `api` on `repos/${BINARY_REPO}/...`" },

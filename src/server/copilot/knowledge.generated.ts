@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44989 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44993 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1507,7 +1507,7 @@ Set flags in Settings > Feature flags (\`#/settings/feature-flags\`). Changes ap
 |\`workflow-persona-model-fallback\`|Workflow Persona model fallback|on|Continue a Persona review on Codex when Claude reaches its account usage limit.|
 |\`workflow-session-recovery\`|Workflow recovery from sessions|on|When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.|
 |\`workflows-v2\`|Workflows V2|opt-in preview|Create and bind workflows that run on the new, simpler engine.|
-|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.|
+|\`worktree-cleanup-recovery\`|Worktree cleanup recovery|preview|Delete finished worktrees or save their files from Inbox, dismiss cases, and reopen them in Worktrees.|
 |\`worktree-evidence-cleanup\`|Worktree evidence cleanup|preview|Clean up removed worktrees' ignored files.|
 |\`worktrees-split-view\`|Simpler Worktrees settings|on|Tabs, search and plain-language actions in Settings > Worktrees.|
 
@@ -1924,4 +1924,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "f8ff2cef03954c2b7e2c693f1ccac61d9ab6137df70dabe7e5583fc2bbda6cc8";
+export const COPILOT_DIGEST_HASH = "0a63b479e90ab21c39fe2055d7801b24868f576860929f062d52e53d7101e1a9";

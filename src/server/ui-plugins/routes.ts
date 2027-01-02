@@ -8,11 +8,14 @@ import {
 } from "@shared/plugin-api/v1/operations.ts";
 import {
   AddUiPluginSchema, ApproveUiPluginSchema, RunUiPluginOperationSchema, SetUiPluginEnabledSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
-  UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, type UiPluginActivityReply, type UiPluginOperationReply, type UiPluginsReply,
+  UI_PLUGIN_STANDALONE_APPROVAL, UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, isPluginLink,
+  type ApproveUiPlugin, type UiPluginActivityReply, type UiPluginFolderReply, type UiPluginOperationReply, type UiPluginsReply,
 } from "@shared/ui-plugins.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { loopbackOriginOnly } from "../loopback.ts";
+import { DAEMON_RUN, servesDesktopLink } from "../desktop-link/link.ts";
+import { PluginApprovalTickets } from "../desktop-link/tickets.ts";
 import { expandHome } from "../repo-index-config.ts";
 import { uiPluginApproval, type AuthorizeUiPluginApproval } from "../session-control-authorization.ts";
 import { isOperatorDashboardRequest } from "../session-control.ts";
@@ -22,12 +25,15 @@ import { operationTarget, runOperation, type PluginOperationContext } from "./op
 import { servePluginFile, servePluginSdk } from "./serve.ts";
 import { deletePluginStorage, readPluginStorage, writePluginStorage } from "./storage.ts";
 import { uiPluginStore, type UiPluginRefusal, type UiPluginStore } from "./store.ts";
+import { UiPluginUpdates, uiPluginUpdates } from "./updates.ts";
 
 export interface UiPluginRouteDeps {
   /** Whether a request carries this machine's token, as `mctl` and every agent does. */
   authed: (c: Context) => boolean;
   /** Ask the desktop app whether the operator just clicked Approve. Defaults to its private channel. */
   authorize?: AuthorizeUiPluginApproval;
+  /** The signed tickets this daemon takes instead. Defaults to the background service's own. */
+  tickets?: PluginApprovalTickets;
   store?: UiPluginStore;
   activity?: PluginActivity;
   /** The questions and names an operation reads. Without them a plugin can still run, and change nothing. */
@@ -39,10 +45,14 @@ export interface UiPluginRouteDeps {
  * handler runs.
  *
  * - `GET /api/plugins` returns `{ plugins, approval }`, checking the approved copies first.
- * - `POST /api/plugins` copies the plugin in a folder and leaves it waiting.
+ * - `POST /api/plugins` copies the plugin in a folder or at a Git link and leaves it waiting.
  * - `POST /api/plugins/:id/approve` approves one exact waiting copy. Besides coming from the
- *   dashboard it must spend one real click, which the desktop app confirms over its private
- *   channel, for this request, plugin and fingerprint.
+ *   dashboard it must spend one real click for this request, plugin and fingerprint. The desktop
+ *   app confirms it over its private channel, or signs a ticket for the background service.
+ * - `GET /api/plugins/:id/folder` says whether a plugin's folder holds other files than the
+ *   approved ones, and `POST /api/plugins/:id/load` copies and approves those with one such click.
+ * - `POST /api/plugins/:id/check` looks for a newer version of a plugin from Git.
+ * - `POST /api/plugins/:id/back` runs the version before this one, which was approved already.
  * - `PUT /api/plugins/:id/enabled` and `DELETE /api/plugins/:id` turn a plugin on or off, and remove it.
  * - `GET /api/plugins/:id/files/:fingerprint/*` sends one approved file of a plugin that may run,
  *   and `GET /api/plugins/sdk/v1/*` the helper script and stylesheet. Neither needs the dashboard:
@@ -57,8 +67,10 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
   const feature = requireFeature(PLUGINS_FLAG_ID);
   const store = deps.store ?? uiPluginStore();
   const authorize = deps.authorize ?? uiPluginApproval();
-  // Only the desktop app gives a daemon this channel. The background service has none yet.
-  const approval = deps.authorize || process.parentPort ? "app" : "none";
+  const updates = deps.store ? new UiPluginUpdates(store) : uiPluginUpdates();
+  // Only the desktop app gives a daemon this channel. The background service takes signed tickets.
+  const tickets = deps.tickets ?? (servesDesktopLink() ? new PluginApprovalTickets(DAEMON_RUN) : null);
+  const approval = deps.authorize || process.parentPort ? "app" : tickets ? "service" : "none";
 
   const operator: MiddlewareHandler = async (c, next) => {
     if (loopbackOriginOnly(c) && isOperatorDashboardRequest(c)) return next();
@@ -68,6 +80,28 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     c.json({ error: refusal.problems.join(" "), problems: refusal.problems }, refusal.status);
   const notFound = (c: Context) => refused(c, { ok: false, status: 404, problems: ["This plugin is no longer in Mission Control."] });
 
+  const add = async (c: Context, from: string): Promise<Response> => {
+    const added = await store.add(isPluginLink(from) ? from : expandHome(from));
+    return added.ok ? c.json({ plugin: added.plugin, waiting: added.waiting }) : refused(c, added);
+  };
+  /** Why this request cannot carry an approval to this daemon, or null. */
+  const noChannel = (c: Context, { ticket }: ApproveUiPlugin): Response | null => {
+    const error = approval === "none" ? UI_PLUGIN_STANDALONE_APPROVAL : approval === "service" && !ticket ? UI_PLUGIN_SERVICE_APPROVAL : null;
+    return error ? c.json({ code: "plugin_approval_channel_unavailable", error }, 409) : null;
+  };
+  /** Spend the click behind a request on the copy that waits, and approve it. */
+  const approve = async (c: Context, pluginId: string, { requestId, fingerprint, ticket }: ApproveUiPlugin): Promise<Response> => {
+    // What is asked for is checked first, so an approval that cannot succeed does not spend the click.
+    const refusal = store.approvalRefusal(pluginId, fingerprint);
+    if (refusal) return refused(c, refusal);
+    const click = { requestId, pluginId, fingerprint };
+    if (!(approval === "app" ? await authorize(click) : tickets?.accept(click, ticket))) {
+      return c.json({ error: "The desktop app could not confirm your click. Try again." }, 403);
+    }
+    const approved = await store.approve(pluginId, fingerprint);
+    return approved.ok ? c.json({ plugin: approved.plugin }) : refused(c, approved);
+  };
+
   app.get("/api/plugins", feature, async (c) => {
     await store.refresh();
     return c.json({ plugins: store.list(), approval } satisfies UiPluginsReply);
@@ -76,8 +110,7 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
   app.post("/api/plugins", feature, operator, async (c) => {
     const parsed = await parseBody(c, AddUiPluginSchema);
     if (!parsed.ok) return parsed.res;
-    const added = await store.add(expandHome(parsed.data.path));
-    return added.ok ? c.json({ plugin: added.plugin, waiting: added.waiting }) : refused(c, added);
+    return add(c, parsed.data.path);
   });
 
   app.post("/api/plugins/:id/approve", feature, operator, async (c) => {
@@ -85,16 +118,42 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     if (!parsed.ok) return parsed.res;
     const id = UiPluginIdSchema.safeParse(c.req.param("id"));
     if (!id.success) return notFound(c);
-    if (approval === "none") return c.json({ code: "plugin_approval_channel_unavailable", error: UI_PLUGIN_SERVICE_APPROVAL }, 409);
-    const { requestId, fingerprint } = parsed.data;
-    // What is asked for is checked first, so an approval that cannot succeed does not spend the click.
-    const refusal = store.approvalRefusal(id.data, fingerprint);
-    if (refusal) return refused(c, refusal);
-    if (!await authorize({ requestId, pluginId: id.data, fingerprint })) {
-      return c.json({ error: "The desktop app could not confirm your click. Choose Approve again." }, 403);
-    }
-    const approved = await store.approve(id.data, fingerprint);
-    return approved.ok ? c.json({ plugin: approved.plugin }) : refused(c, approved);
+    return noChannel(c, parsed.data) ?? approve(c, id.data, parsed.data);
+  });
+
+  app.get("/api/plugins/:id/folder", feature, async (c) => {
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    if (!id.success || !store.get(id.data)) return notFound(c);
+    return c.json({ ...await store.folderNow(id.data), approval } satisfies UiPluginFolderReply);
+  });
+
+  app.post("/api/plugins/:id/load", feature, operator, async (c) => {
+    const parsed = await parseBody(c, ApproveUiPluginSchema);
+    if (!parsed.ok) return parsed.res;
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    if (!id.success) return notFound(c);
+    const unavailable = noChannel(c, parsed.data);
+    if (unavailable) return unavailable;
+    const offered = await store.offerFolder(id.data, parsed.data.fingerprint);
+    if (!offered.ok) return refused(c, offered);
+    // Another window loaded the same files first.
+    return offered.waiting ? approve(c, id.data, parsed.data) : c.json({ plugin: offered.plugin });
+  });
+
+  app.post("/api/plugins/:id/check", feature, operator, async (c) => {
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    if (!id.success || !store.get(id.data)) return notFound(c);
+    if (!store.toCheck(id.data)) return refused(c, { ok: false, status: 409, problems: ["Nothing newer is looked for, because this plugin came from a folder or from one exact commit."] });
+    await updates.check(id.data);
+    const plugin = store.get(id.data);
+    return plugin ? c.json({ plugin }) : notFound(c);
+  });
+
+  app.post("/api/plugins/:id/back", feature, operator, async (c) => {
+    const id = UiPluginIdSchema.safeParse(c.req.param("id"));
+    if (!id.success) return notFound(c);
+    const changed = await store.goBack(id.data);
+    return changed.ok ? c.json({ plugin: changed.plugin }) : refused(c, changed);
   });
 
   app.put("/api/plugins/:id/enabled", feature, operator, async (c) => {
@@ -201,7 +260,6 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     if (!deps.authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, AddUiPluginSchema);
     if (!parsed.ok) return parsed.res;
-    const added = await store.add(expandHome(parsed.data.path));
-    return added.ok ? c.json({ plugin: added.plugin, waiting: added.waiting }) : refused(c, added);
+    return add(c, parsed.data.path);
   });
 }

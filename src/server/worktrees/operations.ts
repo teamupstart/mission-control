@@ -1,4 +1,5 @@
 import { cleanupOwned } from "./cleanup-receipts.ts";
+import { discardCase, type CaseDiscardDeps } from "./case-discard.ts";
 import { absentSlotIdentity } from "./marker.ts";
 import { ArchiveCaptureStore } from "../archives/capture-store.ts";
 import { getTask, getTaskWorktreeRetention, taskWorkEpisodeForTask } from "../db.ts";
@@ -125,6 +126,8 @@ export class WorktreeOperationError extends Error {
 export interface WorktreeTaskOwner {
   withArchiveRecovery?: import("../tasks.ts").TaskManager["withArchiveRecovery"];
   cleanupTaskCheckout?: import("../tasks.ts").TaskManager["cleanupTaskCheckout"];
+  discardTaskCheckout?: import("../tasks.ts").TaskManager["discardTaskCheckout"];
+  leftoverUseBlocker?: import("../tasks.ts").TaskManager["leftoverUseBlocker"];
   repairMissingSlot?: import("../tasks.ts").TaskManager["repairMissingSlot"];
   get(id: string): WorktreeTaskView | null;
   reclaim(id: string): Promise<{ ok: boolean; error?: string }>;
@@ -541,6 +544,14 @@ export class WorktreeOperationsService {
     return this.deps.tasks.cleanupTaskCheckout;
   }
 
+  /** The Inbox card's Delete, through whichever owner holds the case. */
+  discardCase(issue: RecoveryIssue, requestId: string, holding: CaseDiscardDeps["holding"], reviewed: () => boolean) {
+    return discardCase(issue, requestId, reviewed, {
+      manager: this.manager, leftovers: this.deps.leftovers, holding, occupancy: this.deps.occupancy,
+      discardTaskCheckout: this.deps.tasks.discardTaskCheckout, useBlocker: this.deps.tasks.leftoverUseBlocker,
+    });
+  }
+
   async repairRecord(issue: RecoveryIssue, commit: boolean, current: () => boolean) {
     const id = parseCleanupIssueId(issue.recovery.sourceId);
     const slot = id && id.targetKind === "pool-slot" && this.manager.store.slot(id.key);
@@ -776,7 +787,10 @@ export class WorktreeOperationsService {
         return { kind: "skipped", reasons: ["Inbox cleanup is pending"], targets: [], inconclusive: true };
       }
       if (part.blockers.length > 0) {
-        const inconclusive = part.risks.some((risk) => risk.key === "unknown-occupancy");
+        // The sweep plans only folders its listing called removable. One that no longer is has
+        // changed since, as when a Delete failed part way through it, so this proved nothing.
+        const inconclusive = part.plan.some((planned) => !planned.entry.view.removable) ||
+          part.risks.some((risk) => risk.key === "unknown-occupancy");
         return { kind: "skipped", reasons: part.blockers, targets: [], ...(inconclusive ? { inconclusive } : {}) };
       }
       // Files no commit holds are uncommitted work. An operator's removal archives them after an

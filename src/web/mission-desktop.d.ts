@@ -8,6 +8,8 @@ import type { VoiceCardNotice, VoiceCardNoticeResult } from "@shared/voice-routi
 import type { VoiceFocusTargetReport } from "@shared/voice-focus-runtime.ts";
 import type { PluginClickAuthorization, ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
+import type { UiPluginTicket } from "@shared/ui-plugins.ts";
+
 export {};
 
 declare global {
@@ -48,6 +50,11 @@ declare global {
      * plugin frame. It may take five seconds to say. Optional for an older preload.
      */
     authorizePluginClick?(capability: string, frame: HTMLIFrameElement, click: PluginClickAuthorization): Promise<boolean>;
+    /**
+     * Exchange the click just armed for a ticket the background service accepts. Optional for an
+     * older preload beside a newer dashboard, which then says approving needs the app's own daemon.
+     */
+    pluginApprovalTicket?(capability: string, input: UiPluginApproval): Promise<UiPluginTicket | null>;
     /** Arm one exact report only for the module that claimed the private capability. */
     authorizeProductIssue?(
       capability: string,

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { AgentType } from "../src/shared/types.ts";
 import { spawnSync, spawn } from "node:child_process";
-import { existsSync, writeFileSync, readFileSync, renameSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, writeFileSync, readFileSync, renameSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { directoryIdentity, type DirectoryGrant } from "../src/server/terminal/directory-grant.ts";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import { meta, mkSession } from "./helpers/session-fixture.ts";
@@ -1844,4 +1845,26 @@ test("a same-boot inventory for a retired driver cannot confirm its replacement"
   });
   assert.equal(departed, false);
   assert.equal(sdkRuntimeClosed(session.id), false);
+});
+
+// A restart can renumber the disk under an episode's grants. Resume still takes them, and still
+// refuses another directory at the path, or another disk mounted there. `/dev` is a real mount.
+test("an episode resumes over grants recorded before the disk was renumbered, and over nothing else", () => {
+  applyFeatureFlagIntent({ kind: "flag", id: "managed-session-completion", enabled: true });
+  const { session, cwd, id } = terminal("renumbered-grant");
+  managedDeparture(session.id);
+  const episode = managedEpisode(id)!;
+  const earlier = ({ path, identity }: DirectoryGrant): DirectoryGrant => {
+    const [real, device, inode] = JSON.parse(identity!) as string[];
+    return { path, identity: JSON.stringify([real, String(BigInt(device!) + 5n), inode]) };
+  };
+  const renumbered = { ...episode, grants: episode.grants.map(earlier) };
+  assert.doesNotThrow(() => validateEpisodeResume(renumbered));
+  assert.notEqual(statSync("/dev").dev, statSync("/").dev, "the fixture needs /dev to be its own filesystem");
+  const mounted = earlier({ path: "/dev", identity: directoryIdentity("/dev") });
+  assert.throws(() => validateEpisodeResume({ ...renumbered, grants: [...renumbered.grants, mounted] }),
+    /original directory grant is unavailable/);
+  renameSync(cwd, cwd + "-original");
+  mkdirSync(cwd);
+  assert.throws(() => validateEpisodeResume(renumbered), /original directory grant is unavailable/);
 });

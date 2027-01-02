@@ -56,14 +56,16 @@ export interface GitTreeOptions {
   /** `-r`: every blob in the tree. Default true, the standards reader's whole-tree walk. */
   recursive?: boolean;
   signal?: AbortSignal;
-  /** The process runner, replaceable in tests. */
+  /** Also list submodules, as entries with mode `160000` and no size. Without it they are left out. */
+  submodules?: boolean;
+  /** The process runner, replaceable in tests and by a caller that sets Git's environment. */
   run?: typeof run;
 }
 
 /**
  * The blobs of `commit`'s tree, keyed by path, or null when Git failed, timed out, was stopped or
- * printed more than the buffer holds. Trees and submodules are left out; a symbolic link is a blob
- * with mode `120000`.
+ * printed more than the buffer holds. Trees are left out, and so are submodules unless asked for; a
+ * symbolic link is a blob with mode `120000`.
  */
 export async function gitTreeEntries(
   repoRoot: string,
@@ -85,6 +87,11 @@ export async function gitTreeEntries(
   const entries = new Map<string, GitTreeEntry>();
   for (const raw of result.stdout.split("\0")) {
     if (!raw) continue;
+    const submodule = options.submodules ? raw.match(/^(160000) commit ([0-9a-f]+)\s+-\t([\s\S]+)$/) : null;
+    if (submodule?.[1] && submodule[2] && submodule[3]) {
+      entries.set(submodule[3], { mode: submodule[1], oid: submodule[2], size: 0 });
+      continue;
+    }
     const match = raw.match(/^(\d+) blob ([0-9a-f]+)\s+(\d+)\t([\s\S]+)$/);
     if (!match || !match[1] || !match[2] || !match[3] || !match[4]) continue;
     const size = Number(match[3]);
@@ -132,20 +139,23 @@ export async function gitBlobPrefix(
     signal?: AbortSignal;
     /** Read with no network (`OFFLINE_GIT_ARGS`, `OFFLINE_GIT_ENV`), so a missing blob is a failure. */
     offline?: boolean;
+    /** Laid over the environment Git was found with. A name set to undefined is removed from it. */
+    env?: NodeJS.ProcessEnv;
     /** Called with the spawned git child, for a caller that must end or await exactly that process. */
     onSpawn?: (child: ChildProcess) => void;
   } = {},
 ): Promise<Buffer | null> {
-  const { signal, offline = false, onSpawn } = options;
+  const { signal, offline = false, env, onSpawn } = options;
   if (signal?.aborted) return null;
   const executable = await locateExecutable("git");
   if (!executable || signal?.aborted) return null;
+  const gitEnv = { ...executable.env, ...env };
   return await new Promise((resolveBlob) => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(executable.path, [...(offline ? OFFLINE_GIT_ARGS : []), "-C", repoRoot, "cat-file", "blob", oid], {
         stdio: ["ignore", "pipe", "ignore"],
-        env: offline ? offlineGitEnv(executable.env) : executable.env,
+        env: offline ? offlineGitEnv(gitEnv) : gitEnv,
       });
     } catch {
       resolveBlob(null);

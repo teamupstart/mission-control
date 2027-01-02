@@ -538,9 +538,9 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
     label: "Worktree cleanup recovery",
-    description: "Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.",
+    description: "Delete finished worktrees or save their files from Inbox, dismiss cases, and reopen them in Worktrees.",
     stage: "preview",
-    sessionSetting: "Requires automatic worktree cleanup. Delete can cover every selected or listed checkout that is verified.",
+    sessionSetting: "Requires automatic worktree cleanup. Delete covers every finished worktree on the card, with no confirmation.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {

@@ -98,7 +98,7 @@ test("anything else is a usage error, and there is no way to approve from here",
   for (const args of [[], ["approve", root], ["enable", root], ["remove", root], ["add"], ["check", root, root], ["check", root, "--approve"]]) {
     const result = await mctl(args);
     assert.equal(result.code, 2, args.join(" "));
-    assert.match(result.stderr, /usage: mctl plugin <check \| add> <folder>/);
+    assert.match(result.stderr, /usage: mctl plugin <check \| add> <folder \| link>/);
     assert.deepEqual(result.calls, []);
   }
 });

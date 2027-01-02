@@ -3,12 +3,12 @@ import { useId, useState } from "react";
 import {
   cleanupReasons, ordinaryCleanupBlocker, type CleanupSnoozeDelayId, type CleanupTargetResult, type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { cleanupCost, isIssueSelectable } from "../lib/cleanup-groups.ts";
+import { cleanupCost, isIssueSelectable, isStoppedTask } from "../lib/cleanup-groups.ts";
 import { useCopyFeedback } from "../lib/clipboard.ts";
 import { formatBytes, relativeTime } from "../lib/format.ts";
 import { presence } from "./CleanupCases.tsx";
 import { CleanupDismissMenu } from "./CleanupDismissMenu.tsx";
-import { cleanupOutcomes } from "./CleanupResults.tsx";
+import { cleanupOutcomes, type DeleteFailure } from "./CleanupResults.tsx";
 import { Icon } from "./Icon.tsx";
 import { RecordRecovery } from "./RecordRecovery.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -73,6 +73,25 @@ function prStateLabel(state: "open" | "merged" | "closed" | null): string {
   return "Open";
 }
 
+/** Whether the row's code shipped, in one label. A case with no task says what it is instead. */
+function shippedPill(issue: WorktreeCleanupIssue): { text: string; tone: string; url: string | null } {
+  const task = issue.ownership.kind === "task" ? issue.ownership : null;
+  if (!task) {
+    const { label, tone } = issueStatusBadge(issue);
+    return { text: label, tone: tone === "danger" ? "closed" : "plain", url: null };
+  }
+  if (task.prState || task.prNumber !== null) {
+    const number = task.prNumber === null ? "PR" : `PR #${task.prNumber}`;
+    return { text: task.prState ? `${number} ${task.prState}` : number, tone: task.prState ?? "plain", url: task.prUrl };
+  }
+  return { text: "No PR", tone: isStoppedTask(task) ? "plain" : "none", url: null };
+}
+
+const RECOVERY_NOTES = {
+  repair: "Its record can be repaired. Open the row to review it.",
+  recover: "Its archive can be recovered. Open the row to review it.",
+};
+
 function count(total: number, one: string, many: string): string {
   return `${total} ${total === 1 ? one : many}`;
 }
@@ -91,7 +110,10 @@ export interface WorktreeCaseRowProps {
   lastCheck?: CleanupTargetResult;
   now: number;
   onToggle: (id: string, checked: boolean) => void;
-  onCheckout?: (id: string, action: "save" | "delete") => void;
+  onSave?: (id: string) => void;
+  onDelete?: (id: string) => void;
+  /** Why the last Delete of this case did not remove it. */
+  failure?: Pick<DeleteFailure, "reason" | "uncertain">;
   onDismiss?: (ids: string[]) => void;
   /** Hide the case for a period instead. */
   onSnooze?: (ids: string[], delay: CleanupSnoozeDelayId) => void;
@@ -101,11 +123,13 @@ export interface WorktreeCaseRowProps {
 
 /**
  * One cleanup case: a line to scan and select, and under it the files, paths and recovery for that
- * case. Under the recovery preview the line says what deleting the case costs, and everything else,
- * its own actions included, waits in the details. The details stay mounted while closed, so a recovery message or review outlives a toggle.
+ * case. Under the recovery preview the line says whether the code shipped, what deleting the case
+ * costs and why a delete failed; its other actions wait in the details. The details stay mounted
+ * while closed, so a recovery message or review outlives a toggle.
  */
 export function WorktreeCaseRow({
-  issue, inspect, checked, busy, lastCheck, now, onToggle, onCheckout, onDismiss, onSnooze, onOpenSession, onOpenWorktreeSettings,
+  issue, inspect, checked, busy, lastCheck, now, onToggle, onSave, onDelete, failure, onDismiss, onSnooze, onOpenSession,
+  onOpenWorktreeSettings,
 }: WorktreeCaseRowProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
@@ -115,8 +139,10 @@ export function WorktreeCaseRow({
   const riskNote = inspect ? null : inlineRiskCallout(issue);
   const task = issue.ownership.kind === "task" ? issue.ownership : null;
   const { recovery } = issue;
-  const checkout = inspect && onCheckout && recovery?.checkout;
-  const ignored = checkout && checkout.ignoredPaths;
+  const checkout = inspect ? recovery?.checkout : undefined;
+  const savable = !!checkout?.provider && !!onSave;
+  const ignored = savable ? checkout.ignoredPaths : undefined;
+  const pill = inspect ? shippedPill(issue) : null;
   const warning = useId();
   const cost = cleanupCost(issue);
   const columns = inspect ? 5 : 6;
@@ -170,8 +196,20 @@ export function WorktreeCaseRow({
           <button type="button" className="wt-case-toggle" aria-expanded={open} aria-controls={detailsId}
             onClick={() => setOpen(!open)}>{issue.label}</button>
         </Tooltip>
+        {pill && <>{" "}{pill.url ? (
+          <Tooltip label="Open pull request on GitHub">
+            <a className={`wt-case-pill is-${pill.tone}`} href={pill.url} target="_blank" rel="noreferrer noopener">{pill.text}</a>
+          </Tooltip>
+        ) : <span className={`wt-case-pill is-${pill.tone}`}>{pill.text}</span>}</>}
         {!inspect && meta && <div className="wt-inbox-meta">{meta}</div>}
         {riskNote && <div className="wt-inbox-risk-callout">{riskNote}</div>}
+        {inspect && recovery?.recoveryAction && <div className="wt-inbox-meta">{RECOVERY_NOTES[recovery.recoveryAction]}</div>}
+        {failure && <div className="wt-case-fail">
+          {failure.uncertain ? "May be partly deleted" : "Not deleted"}: {failure.reason.replace(/\.$/, "")}.
+          {checkout && onDelete && <>{" "}<Tooltip label={`Delete ${issue.label} again, right away`}>
+            <button type="button" className="wt-case-retry" disabled={busy} onClick={() => onDelete(issue.id)}>Try again</button>
+          </Tooltip></>}
+        </div>}
       </td>
       {inspect ? <td className={`wt-case-cost${cost.loss ? " is-loss" : ""}`}>{cost.text}</td> : <>
         <td className="wt-case-status">{taskStatus}</td>
@@ -232,8 +270,9 @@ export function WorktreeCaseRow({
         <dl className="wt-case-facts">
           {inspect && <><dt>Task</dt><dd className="wt-case-task">{taskStatus}</dd></>}
           {inspect && meta && <><dt>Worktree</dt><dd>{meta}</dd></>}
-          {recovery && <><dt>Checkout</dt><dd>{presence[recovery.presence]}</dd>
-            <dt>Blocked by</dt><dd>{cleanupReasons[ordinaryCleanupBlocker(issue)]}</dd></>}
+          {recovery && <><dt>Checkout</dt><dd>{presence[recovery.presence]}</dd></>}
+          {recovery && !recovery.checkout && <><dt>Blocked by</dt><dd>{cleanupReasons[ordinaryCleanupBlocker(issue)]}</dd></>}
+          {checkout && !checkout.provider && recovery?.offBranch && <><dt>Save</dt><dd>{cleanupReasons.branch}</dd></>}
           <dt>Path</dt>
           <dd><code>{issue.path || "Path unknown"}</code>{issue.path && <>{" "}<Tooltip label="Copy the checkout path to the clipboard">
             <button className="wt-inbox-inline-link" type="button" onClick={() => void copy.copy(issue.path)}>
@@ -253,24 +292,24 @@ export function WorktreeCaseRow({
             Move them somewhere safe, then recheck.
           </div>}
           <div className="wt-case-actions">
-            {checkout && <Tooltip label="Verify local files in Archives before cleanup. Stop if any files cannot be protected.">
+            {savable && <Tooltip label="Verify local files in Archives before cleanup. Stop if any files cannot be protected.">
               <button type="button" className="btn btn-primary" disabled={busy}
                 aria-describedby={ignored ? warning + "-ignored" : warning}
-                onClick={() => onCheckout(issue.id, "save")}>
+                onClick={() => onSave(issue.id)}>
                 {checkout.provider === "mission" ? "Save files & free slot" : "Save files & remove worktree"}
               </button>
             </Tooltip>}
             <CleanupDismissMenu className="btn" text="Dismiss" label={`Dismiss ${issue.label}`} title="Hide this worktree for"
               change="Comes back when this worktree changes" disabled={busy}
               onTimed={(delay) => onSnooze?.([issue.id], delay)} onUntilChange={() => onDismiss?.([issue.id])} />
-            {checkout && <Tooltip label="Permanently discard this checkout and its local files">
+            {checkout && onDelete && <Tooltip label="Permanently discard this checkout and its local files">
               <button type="button" className="btn btn-danger-outline" disabled={busy} aria-describedby={warning}
-                onClick={() => onCheckout(issue.id, "delete")}>Delete worktree</button>
+                onClick={() => onDelete(issue.id)}>Delete worktree</button>
             </Tooltip>}
           </div>
           {checkout && <div className="wt-inbox-meta" id={warning}>
-            Save puts local files in Archives. Delete discards all local files, including ignored files. No backup or undo.
-            Both keep branches.
+            {savable && "Save puts local files in Archives. "}Delete discards all local files, including ignored files.
+            No backup or undo. {savable ? "Both keep branches." : "Branches stay."}
           </div>}
         </div>}
         <div className="wt-case-actions">

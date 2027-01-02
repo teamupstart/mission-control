@@ -29,7 +29,8 @@ export function cleanupReceipt(id: string): CleanupReceipt | null {
 }
 
 /** Uncertain operations still fence the checkout. Only archive review can
- * proceed independently of a repair or reconcile its own interrupted publication. */
+ * proceed independently of a repair or reconcile its own interrupted publication, and
+ * Delete can retry a finished attempt to remove that same checkout. */
 export function unresolvedCleanup(path: string, exceptRequest = "", action?: CleanupPreviewRequest["action"],
   recovery?: CleanupCase): boolean {
   const rows = openDb().prepare(`SELECT action, finished_at, result FROM worktree_cleanup_targets
@@ -37,6 +38,7 @@ export function unresolvedCleanup(path: string, exceptRequest = "", action?: Cle
     WHERE unresolved=1 AND request_id <> ? AND json_extract(result, '$.path')=?
       AND json_extract(result, '$.outcome') IN ('running','uncertain')`).iterate(exceptRequest, path);
   for (const row of rows) {
+    if (action === "delete" && row.finished_at != null && (row.action === "delete" || row.action === "save")) continue;
     if (action !== "recover" || row.finished_at == null) return true;
     const prior = CleanupTargetResult.parse(JSON.parse(String(row.result)));
     if (prior.outcome !== "uncertain") return true;

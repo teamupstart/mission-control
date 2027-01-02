@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -56,6 +56,41 @@ for (const replaced of ["cwd", "extra"] as const) {
     assert.match(result.stderr, /directory grant is unavailable/);
     assert.equal(existsSync(marker), false);
     assert.equal(resumeLeaseStatus(prepared.lease).state, "completed");
+  });
+}
+
+// A restart can renumber the disk under a recorded grant. The guard lets that through, and still
+// refuses another directory at the path, or another disk mounted there. `/dev` is a real mount.
+for (const [name, accepted] of [["a grant recorded before the disk was renumbered", true],
+  ["a replaced directory on a renumbered disk", false], ["another disk mounted at a granted path", false]] as const) {
+  test(`a queued history guard ${accepted ? "accepts" : "refuses"} ${name}`, async () => {
+    const { directoryIdentity } = await import("../src/server/terminal/directory-grant.ts");
+    const earlier = (path: string) => {
+      const [real, device, inode] = JSON.parse(directoryIdentity(path)!) as string[];
+      return { path, identity: JSON.stringify([real, String(BigInt(device!) + 5n), inode]) };
+    };
+    const slug = name.replaceAll(" ", "-");
+    const cwd = tempDir("renumbered-cwd-"), marker = join(home, "executed-" + slug);
+    const prepared = await prepareTerminalResume({ ...session(slug), cwd }, { ...context,
+      directoryGrants: [{ path: cwd, identity: directoryIdentity(cwd) }] });
+    const path = join(prepared.stateHome, "launch.json");
+    const directoryGrants = [earlier(cwd)];
+    if (name.startsWith("another disk")) {
+      assert.notEqual(statSync("/dev").dev, statSync("/").dev, "the fixture needs /dev to be its own filesystem");
+      directoryGrants.push(earlier("/dev"));
+    }
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), directoryGrants,
+      argv: [process.execPath, "-e", "require('fs').writeFileSync(process.argv[1], 'ran')", marker] }));
+    prepared.beginLaunch();
+    if (name.startsWith("a replaced")) {
+      renameSync(cwd, cwd + "-original");
+      mkdirSync(cwd);
+    }
+    const result = spawnSync(prepared.wrappedArgv[0]!, prepared.wrappedArgv.slice(1), { cwd: prepared.lease.home,
+      encoding: "utf8", timeout: 15000, env: { ...process.env, MISSION_PS_BIN: writeResumeProcessInventory(home) } });
+    assert.equal(result.status, accepted ? 0 : 1, result.stderr);
+    if (!accepted) assert.match(result.stderr, /directory grant is unavailable/);
+    assert.equal(existsSync(marker), accepted);
   });
 }
 

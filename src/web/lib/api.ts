@@ -82,7 +82,9 @@ import {
   type TaskSkillPrompt,
 } from "@shared/shaping.ts";
 import type { PluginRefusalCode } from "@shared/plugin-api/v1/operations.ts";
-import type { RunUiPluginOperation, UiPluginActivityReply, UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
+import type {
+  ApproveUiPlugin, RunUiPluginOperation, UiPluginActivityReply, UiPluginFolderReply, UiPluginView, UiPluginsReply,
+} from "@shared/ui-plugins.ts";
 import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import type { SessionPauseMode } from "@shared/pause.ts";
@@ -570,9 +572,16 @@ export async function readForceChoices() {
   return ForceChoices.safeParse(response).data ?? [];
 }
 
-const postCleanup = (step: string, data: unknown) => actionFetch(cleanupPath + step, {
+/**
+ * Removing and saving wait behind a running sweep and then do the work, which takes minutes for a
+ * large checkout. Giving up sooner would report a delete still in progress as unknown.
+ */
+const REMOVAL_REQUEST_MS = 5 * 60_000;
+const cleanupRequestMs = (action: CleanupReceipt["action"]) => action === "ordinary" ? 15_000 : REMOVAL_REQUEST_MS;
+
+const postCleanup = (step: string, data: unknown, timeoutMs = 15_000) => actionFetch(cleanupPath + step, {
   method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
+  body: JSON.stringify(data), signal: AbortSignal.timeout(timeoutMs),
 });
 
 export async function controlCleanupRetry(request: CleanupRetryControl) {
@@ -585,7 +594,8 @@ export async function checkCleanupAgain() {
 }
 
 export class CleanupPreviewError extends Error {
-  constructor(readonly status: number) {
+  /** `detail` is the daemon's own reason, when it sent one. */
+  constructor(readonly status: number, readonly detail?: string) {
     super("Review unavailable");
   }
 }
@@ -593,8 +603,11 @@ export class CleanupPreviewError extends Error {
 export async function prepareCleanup(action: CleanupPreviewRequest["action"], targets: CleanupPreviewRequest["targets"],
   copy?: CleanupPreviewRequest["copy"], checkoutRevision?: string) {
   const requestId = newRequestId();
-  const preview = await postCleanup("preview", { requestId, action, targets, copy, checkoutRevision });
-  if (!preview.ok) throw new CleanupPreviewError(preview.status);
+  const preview = await postCleanup("preview", { requestId, action, targets, copy, checkoutRevision }, cleanupRequestMs(action));
+  if (!preview.ok) {
+    const body = await preview.json().catch(() => null) as { error?: unknown } | null;
+    throw new CleanupPreviewError(preview.status, typeof body?.error === "string" ? body.error : undefined);
+  }
   const review = CleanupReview.parse(await preview.json());
   if (review.action !== action || review.requestId !== requestId || review.targets.length !== targets.length ||
       review.targets.some((t, i) => t.id !== targets[i]?.id || t.generation !== targets[i]?.generation ||
@@ -615,7 +628,7 @@ export async function checkOrdinaryCleanup(targets: CleanupPreviewRequest["targe
 
 export async function executeCleanup({ requestId, action, token }: CleanupReview) {
   try {
-    const response = await postCleanup("execute", { requestId, action, token });
+    const response = await postCleanup("execute", { requestId, action, token }, cleanupRequestMs(action));
     if (response.ok) {
       const receipt = matchingReceipt(await response.json(), requestId, action);
       if (receipt) return receipt;
@@ -2053,6 +2066,11 @@ const post = <T extends ActionResult = ActionResult>(path: string, body?: unknow
  * daemon keys the start on the episode and answers a repeat with the run it already started.
  */
 const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
+/**
+ * How long Check now waits before its button comes back. Longer than the daemon gives one reading
+ * of a repository (`GIT_FETCH_LIMITS.timeMs`), so a slow repository still says why it failed.
+ */
+const UI_PLUGIN_CHECK_REQUEST_MS = 90_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
@@ -3949,12 +3967,25 @@ export const api = {
   // --- Plugins, behind their preview flag (404 while it is off) ---
   /** Every plugin, and how this daemon can take an approval. Checks the approved copies first. */
   uiPlugins: () => request<ActionResult & Partial<UiPluginsReply>>("GET", "/api/plugins"),
-  /** Copy the plugin in a folder. A refusal carries every reason in `problems`. */
+  /** Copy the plugin in a folder or at a Git link. A refusal carries every reason in `problems`. */
   addUiPlugin: (path: string) =>
     post<ActionResult & { plugin?: UiPluginView; waiting?: boolean; problems?: string[] }>("/api/plugins", { path }),
-  /** Approve one exact copy. Arm the click with `authorizePluginApproval` first, for the same request id. */
-  approveUiPlugin: (id: string, body: { requestId: string; fingerprint: string }) =>
+  /** Approve one exact copy. Call it through `approveWithClick`, which arms the click first. */
+  approveUiPlugin: (id: string, body: ApproveUiPlugin) =>
     post(`/api/plugins/${encodeURIComponent(id)}/approve`, body),
+  /** Whether a plugin's folder holds other files than the approved ones. */
+  uiPluginFolder: (id: string) => request<ActionResult & Partial<UiPluginFolderReply>>("GET", `/api/plugins/${encodeURIComponent(id)}/folder`),
+  /** Copy and approve what a plugin's folder holds now. Also through `approveWithClick`. */
+  loadUiPluginChanges: (id: string, body: ApproveUiPlugin) =>
+    post(`/api/plugins/${encodeURIComponent(id)}/load`, body),
+  /** Look for a newer version of a plugin from Git. Why it failed, if it did, is in its `checkError`. */
+  checkUiPlugin: async (id: string) => {
+    const signal = AbortSignal.timeout(UI_PLUGIN_CHECK_REQUEST_MS);
+    const result = await post(`/api/plugins/${encodeURIComponent(id)}/check`, {}, { signal });
+    return result.ok || !signal.aborted ? result : { ...result, error: "Mission Control did not answer in time. Try again." };
+  },
+  /** Run the version before this one. */
+  goBackUiPlugin: (id: string) => post(`/api/plugins/${encodeURIComponent(id)}/back`, {}),
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),

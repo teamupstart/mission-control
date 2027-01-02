@@ -176,12 +176,12 @@ test("the newest 500 are kept, without the words that were sent", async () => {
   assert.doesNotMatch(JSON.stringify(db.openDb().prepare("SELECT * FROM ui_plugin_activity").all()), /secret/);
 });
 
-test("a schema 199 database gains both tables and both columns, and loses nothing", async () => {
+test("a schema 200 database gains both tables and both columns, and loses nothing", async () => {
   const before = db.openDb();
   before.exec(`
     DROP TABLE ui_plugin_activity; DROP TABLE ui_plugin_messages;
     ALTER TABLE reviews DROP COLUMN via_plugin; ALTER TABLE pending_turns DROP COLUMN via_plugin;
-    PRAGMA user_version = 199;`);
+    PRAGMA user_version = 200;`);
   db.closeDb();
   const upgraded = db.openDb();
   assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);

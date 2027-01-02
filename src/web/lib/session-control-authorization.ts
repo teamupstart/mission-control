@@ -1,3 +1,4 @@
+import type { UiPluginTicket } from "@shared/ui-plugins.ts";
 import type { PluginClickAuthorization, ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
 // Kept outside React's refresh boundary, like the public-report click capability.
@@ -53,4 +54,15 @@ export function canAuthorizePluginClick(): boolean {
 /** Arm one protected action for a click inside this plugin's frame. It may take five seconds to say. */
 export async function authorizePluginClick(frame: HTMLIFrameElement, click: PluginClickAuthorization): Promise<boolean> {
   return capability !== null && await window.missionDesktop?.authorizePluginClick?.(capability, frame, click) === true;
+}
+
+/** Whether this desktop app can sign an approval for the background service. An older one cannot. */
+export function canTicketPluginApproval(): boolean {
+  return capability !== null && typeof window.missionDesktop?.pluginApprovalTicket === "function";
+}
+
+/** Exchange the click armed for this approval for a signed ticket. Null when it could not be confirmed. */
+export async function pluginApprovalTicket(input: UiPluginApproval): Promise<UiPluginTicket | null> {
+  if (capability === null) return null;
+  return await window.missionDesktop?.pluginApprovalTicket?.(capability, input).catch(() => null) ?? null;
 }

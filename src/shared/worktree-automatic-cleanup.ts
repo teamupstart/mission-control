@@ -312,9 +312,25 @@ export const CleanupCaseSchema = z.object({
   holdingState: z.enum(["moving", "restoring", "purging"]).optional(),
   actionability: z.enum(["inspect", "locked", "repair", "recover"]),
   previewKnown: z.boolean(),
+  /** What the card may delete: every case whose owner has finished. */
   checkout: z.object({
-    provider: z.enum(["git", "mission"]), revision: z.string().length(64),
+    /** The provider Save would keep local files through. Absent when only Delete is possible. */
+    provider: z.enum(["git", "mission"]).optional(),
+    /** The reviewed state a button authorizes. */
+    revision: z.string().length(64),
     ignoredPaths: z.array(z.string().max(1024)).max(WORKTREE_CLEANUP_FILE_PREVIEW_LIMIT).optional(),
+    /** Ignored env files that differ from, or are missing in, the main checkout. Null when unreadable. */
+    envFiles: z.number().int().nonnegative().nullable().optional(),
+    /** Ignored files and folders, other than build output and env files, with no identical copy in
+     * the main checkout: the first one and how many. Null when unreadable. */
+    ignoredOnlyHere: z.object({ path: z.string().max(1024), count: z.number().int().positive() }).strict().nullable().optional(),
+    /** How many of the local files lose nothing with the checkout: deletions, and files the main
+     * checkout holds byte for byte. */
+    localElsewhere: z.number().int().positive().optional(),
+    /** HEAD is detached and a branch still holds its unpushed commits, so Delete keeps them. */
+    commitsOnBranch: z.literal(true).optional(),
+    /** An archive still reads this folder and was never saved. Delete discards it. */
+    unarchived: z.literal(true).optional(),
   }).strict().optional(),
   /** Why a one-off checkout lost its offer: it is no longer on its task's branch. */
   offBranch: z.literal(true).optional(),
@@ -717,6 +733,7 @@ export const cleanupReasons = {
   captureFailed: "Couldn’t publish the checkout archive. Check the original files and Archives access, then choose Save again.",
   ignored: "Some ignored files would be lost. Move them somewhere safe before saving.",
   deleted: "Checkout deleted without a backup. Branches were kept.",
+  abandoned: "Cleared from the card. No files were deleted.",
   gitBusy: "Git has locked the index. This check left the lock in place.",
   checkTimeout: "The read-only Git check timed out. No files changed.",
   contention: "Another cleanup is busy. This check changed no files.",
@@ -840,6 +857,8 @@ export const CleanupTargetResult = CleanupSelection.extend({
   stagingPath: z.string().optional(),
   outcome: z.enum(["pending", "running", "ready", "repaired", "recovered", "removed", "returned", "absent", "skipped", "blocked", "failed", "uncertain"]),
   reason: CleanupReasonSchema,
+  /** Why a Delete was refused, in the refusing owner's own words, without absolute paths. */
+  detail: z.string().max(WORKTREE_CLEANUP_REASON_LIMIT).optional(),
   freedBytes: Bytes.nullable(),
   updatedAt: When,
 });

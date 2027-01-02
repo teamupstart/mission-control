@@ -9,6 +9,8 @@ export interface PluginPage {
   pluginId: string;
   pluginName: string;
   fingerprint: string;
+  /** It came from a folder on this Mac, whose changes can be loaded while the page is open. */
+  fromFolder: boolean;
   screen: PluginScreen;
 }
 
@@ -19,12 +21,14 @@ export function pluginPages(plugins: readonly UiPluginView[]): PluginPage[] {
     if (!plugin.enabled || plugin.problem !== null || !current?.manifest) return [];
     return current.manifest.screens
       .filter((screen) => screen.kind === "page")
-      .map((screen) => ({ pluginId: plugin.id, pluginName: plugin.name, fingerprint: current.fingerprint, screen }));
+      .map((screen) => ({
+        pluginId: plugin.id, pluginName: plugin.name, fingerprint: current.fingerprint, fromFolder: plugin.source.kind === "folder", screen,
+      }));
   });
 }
 
 /** The page a plugin works in when none of its screens is open. */
-export interface PluginBackgroundPage extends Omit<PluginPage, "screen"> {
+export interface PluginBackgroundPage extends Omit<PluginPage, "screen" | "fromFolder"> {
   background: string;
 }
 

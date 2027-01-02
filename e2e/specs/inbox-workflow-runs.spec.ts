@@ -2,7 +2,7 @@ import type { AttentionRequest, RecoveryChoices, WorkflowAttentionMove } from ".
 import type { Session } from "../../src/shared/types.ts";
 import { connect } from "../fixtures/session-control.ts";
 import type { HomeDispatchInbox } from "../../src/shared/home-dispatch.ts";
-import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import { WORKFLOW_LIMITS, type WorkflowRunDetail, type WorkflowSummary } from "../../src/shared/workflow.ts";
 import { WORKFLOW_INSPECTOR_ENTRY_PHASE } from "../../src/shared/workflow-lifecycle.ts";
 import { WorkflowInspectorGateStateSchema } from "../../src/shared/protocol.ts";
 import { randomUUID } from "node:crypto";
@@ -1153,9 +1153,13 @@ test("one scoped exception grants the disclosed round, preserves the sibling and
 
 test("stage exception refuses a stale checkout without spending a round", async ({ dashboard: page, daemon }) => {
   const { runId, sessionId } = await seedScopedCommandStop(page, daemon);
-  const title = "ReleaseVerificationForTheServiceCatalogAndCustomerProvisioningIntegration".repeat(2);
-  withDaemonDb(daemon, db => db.prepare(`UPDATE workflow_definitions SET name = ?
-    WHERE id = (SELECT v.workflow_id FROM workflow_runs r JOIN workflow_versions v ON v.id = r.workflow_version_id WHERE r.id = ?)`).run(title, runId));
+  // The longest name a workflow can have, as one unbroken word. Renamed through the daemon: the
+  // seeded session is still taking a turn here, and a write of its own that meets a lock held by a
+  // direct database write fails at once, which ends the session and takes its card off the inbox.
+  const title = "ReleaseVerificationForTheServiceCatalogAndCustomerProvisioningIntegration".repeat(2)
+    .slice(0, WORKFLOW_LIMITS.workflowName);
+  const workflow = (await api<WorkflowSummary[]>(daemon, "/api/workflows")).find(w => w.name === "E2E workflow fixes")!;
+  await api(daemon, `/api/workflows/${workflow.id}`, { name: title, expectedDraftRevision: workflow.draftRevision }, "PATCH");
   await publish(daemon, runId, "long-workflow-name");
   // Zoom the existing dashboard at a phone-width viewport to exercise wrapping and focus together.
   await page.setViewportSize({ width: 390, height: 844 });

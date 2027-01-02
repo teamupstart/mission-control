@@ -626,7 +626,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 198: plugins the operator added (`ui_plugins`) and the exact copies kept of each
 //      (`ui_plugin_versions`). Both empty after an upgrade.
 // 199: what each plugin keeps for itself (`ui_plugin_storage`). Empty after an upgrade.
-// 200: what plugins did (`ui_plugin_activity`), which turns they sent (`ui_plugin_messages`), and
+// 200: when a plugin from Git was last checked and why that failed (`ui_plugins`), and the commit
+//      each copy was read from (`ui_plugin_versions`). All null after an upgrade.
+// 201: what plugins did (`ui_plugin_activity`), which turns they sent (`ui_plugin_messages`), and
 //      nullable `reviews.via_plugin` and `pending_turns.via_plugin`, the plugin an answer or a
 //      queued message came through. No backfill: nothing older came from a plugin.
 // The number itself lives in `database-schema-version.ts`.
@@ -8238,7 +8240,11 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * `ui_plugin_storage` (schema 199) is each plugin's own small settings, as text. Written only by
  * `ui-plugins/storage.ts`, which holds a plugin to 1 MB.
  *
- * `ui_plugin_activity` (schema 200) is one row per change a plugin asked for, written before the
+ * Schema 200 adds what a plugin from Git needs: `last_checked_at` and `check_error` are about its
+ * last look for a newer version, and `commit_oid` is where a copy's files came from. A commit
+ * never stands for an approval.
+ *
+ * `ui_plugin_activity` (schema 201) is one row per change a plugin asked for, written before the
  * change is made and given its result after. Written only by `ui-plugins/activity.ts`. It holds no
  * message text. `ui_plugin_messages` ties each message a plugin sent to its turn in the
  * conversation, like `session_delegated_turns`, and is written only through its delivery ledger.
@@ -8298,6 +8304,9 @@ function migrateUiPlugins(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_ui_plugin_messages_key ON ui_plugin_messages(note_key, fingerprint);
     CREATE INDEX IF NOT EXISTS idx_ui_plugin_messages_age ON ui_plugin_messages(delivered_at);
   `);
+  addColumn(d, "ui_plugins", "last_checked_at", "INTEGER");
+  addColumn(d, "ui_plugins", "check_error", "TEXT");
+  addColumn(d, "ui_plugin_versions", "commit_oid", "TEXT");
   addColumn(d, "reviews", "via_plugin", "TEXT");
   addColumn(d, "pending_turns", "via_plugin", "TEXT");
 }
@@ -13384,6 +13393,21 @@ export function primaryRepoPrForTask(taskId: string): TaskRepoPrRecord {
   }
   if (current?.prUrl) return { prUrl: current.prUrl, prState: "open", mergedAt: null };
   return { prUrl: null, prState: null, mergedAt: null };
+}
+
+/**
+ * Whether any record says this pull request merged, or closed without merging. Inspector records
+ * `merged_at` only for a merge it made itself; one made elsewhere shows in what it last observed.
+ */
+export function recordedPullRequestEnd(url: string): "merged" | "closed" | null {
+  const like = pullRequestLike(url);
+  const rows = (openDb().prepare(`SELECT pr_url AS url, merged_at IS NOT NULL AS merged, closed_at IS NOT NULL AS closed
+        FROM work_episode_sibling_prs WHERE pr_url LIKE ?
+      UNION ALL SELECT url, merged_at IS NOT NULL OR observed_state IS 'MERGED', state = 'closed'
+        FROM inspector_prs WHERE url LIKE ?`)
+    .all(like, like) as unknown as { url: string; merged: number; closed: number }[])
+    .filter((row) => samePullRequest(row.url, url));
+  return rows.some((row) => row.merged) ? "merged" : rows.some((row) => row.closed) ? "closed" : null;
 }
 
 /**

@@ -114,6 +114,11 @@ export function desktopVoiceEndpointPath(home = stateDir(), port = PORT) {
   return join(home, `desktop-voice-${port}.json`);
 }
 
+/** Where the background service says how the desktop app can prove a click to it. */
+export function desktopLinkPath(home = stateDir(), port = PORT) {
+  return join(home, `desktop-link-${port}.json`);
+}
+
 /**
  * Move a state dir left behind by an older name onto the current one. Returns the
  * `{ from, to }` it moved, or null when there was nothing to do.

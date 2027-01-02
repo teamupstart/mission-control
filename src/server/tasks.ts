@@ -7102,6 +7102,9 @@ export class TaskManager {
     if (t.status === "done") {
       return { ok: false, error: "task is done and cannot be cancelled" };
     }
+    if (transferForTask(id)) {
+      return { ok: false, error: "An unfinished terminal transfer holds this task. Open Sitrep → Terminal transfers to check or end it." };
+    }
     if (isTaskSourceCloseInFlight(id)) {
       return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
     }

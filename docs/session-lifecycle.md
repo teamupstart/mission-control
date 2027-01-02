@@ -108,7 +108,16 @@ If that identity cannot be recorded, the handoff rolls back without stopping the
 After a crash, a complete inventory can prove the recorded lifetime ended even when the SDK
 exit event never updated its `running` row. Once the terminal lease also proves absence,
 ordinary task and workflow failure settlement releases the hold and retains the checkout.
-Live processes, unreadable inventory and older records without lifetime proof remain pending.
+An unconfirmed source shutdown with a live process, unreadable inventory or no saved
+lifetime stays pending.
+
+Once source shutdown and launch intent are recorded, an absent lease directory or missing
+`lease.json` allows manual recovery. The coordinator checks the saved terminal resource,
+its backend's stopped-server evidence and whether launch predates boot. **End transfer**
+rechecks the revision and evidence. An uncertain result requires an explicit acknowledgement
+that a terminal may still be running. Only proven absence clears matching terminal metadata.
+Neither path launches or kills a process, removes credentials or reclaims the checkout.
+Malformed, unsafe and foreign lease records do not qualify as missing.
 
 The successor must match the native conversation, harness, canonical checkout and repository,
 plus this launch's resource. Multiplexer names additionally require the claimed wrapper's

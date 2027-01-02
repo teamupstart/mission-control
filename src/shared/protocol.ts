@@ -11150,6 +11150,7 @@ export const RecheckSessionTransferSchema = z.object({}).strict();
 export const ResolveSessionTransferSchema = z.object({
   revision: z.number().int().positive(),
   action: z.literal("end"),
+  confirmUncertain: z.boolean().optional(),
 }).strict();
 export const SessionTransferQuerySchema = z.object({
   sourceSessionId: z.string().min(1).max(256).optional(),

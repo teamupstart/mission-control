@@ -3102,7 +3102,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     if (!getSessionTransfer(c.req.param("id"))) return c.json({ error: "no such terminal transfer" }, 404);
     try {
-      return c.json({ ok: true, transfer: transferSummary(await transferCoordinator().resolve(c.req.param("id"), parsed.data.revision)) });
+      return c.json({ ok: true, transfer: transferSummary(await transferCoordinator().resolve(
+        c.req.param("id"), parsed.data.revision, parsed.data.confirmUncertain)) });
     } catch (error) { return c.json({ ok: false, error: error instanceof Error ? error.message : "Transfer cannot be ended safely" }, 409); }
   });
 

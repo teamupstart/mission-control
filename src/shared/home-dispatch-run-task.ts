@@ -20,7 +20,10 @@ export const RunTaskRequestSchema = RunRequestSchema.omit({ repo: true, sessionI
   /** `null` is the harness default, confirmed. A real call must say which. */
   model: z.string().min(1).nullable().optional(),
   effort: z.string().min(1).nullable().optional(),
-  /** Trust the repository for workflows before starting. Required when the preview said it is not trusted. */
+  /**
+   * Trust the repository for workflows before starting. Required when a card preview said it is not
+   * trusted. Only the inbox card lets a person agree to it: an untracked session that sends true is refused.
+   */
   trustRepo: z.boolean().optional(),
   /** The attention-inbox approval of this exact start. The daemon files none itself: the tool asks, then sends the card's id. */
   approvalId: z.string().min(1).optional(),

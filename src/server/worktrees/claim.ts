@@ -683,7 +683,7 @@ function fenceFor(text: string, minimum = 3): string {
 }
 
 /** Inline Markdown code that a backtick inside the command cannot end early. */
-function inlineCode(text: string): string {
+export function inlineCode(text: string): string {
   const fence = fenceFor(text, 1);
   const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
   return `${fence}${pad}${text}${pad}${fence}`;

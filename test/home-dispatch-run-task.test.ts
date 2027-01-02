@@ -197,6 +197,7 @@ test("a folder the trusted-folders guard refuses is never trusted, by the previe
     const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse(text));
     assert.equal(preview.ready, false);
     assert.match(preview.trust.label, /cannot be/);
+    assert.doesNotMatch(preview.blockers.join(" "), /use a different repository/, "a tracked preview keeps its wording");
     assert.equal(preview.confirm.trustRepo, true, "the confirm block still says what a start would need");
     const before = registry.listTasks().length;
     const real = await post("/dispatch/run-task", { cwd: home, ...preview.confirm });

@@ -582,7 +582,7 @@ test("the summary text is plain: no escape sequence, one setting a line", () => 
 import { Hono } from "hono";
 import { liveModelChoices } from "../src/server/home-dispatch/catalog.ts";
 import { runHandler, type RunSeams } from "../src/server/home-dispatch/run.ts";
-import { shellQuote } from "../src/cli/commands/run.ts";
+import { shellQuote } from "../src/shared/shell-quote.ts";
 import { resolveRepo } from "../src/cli/resolve/named.ts";
 
 /** A status read that never answers until it is cancelled, as a stalled daemon would. */

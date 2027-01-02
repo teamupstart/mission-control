@@ -23,10 +23,12 @@ import {
 } from "@shared/home-dispatch-run-task.ts";
 import { naturalKey } from "@shared/natural-names.ts";
 import { REQUEST_INPUT_DECISION_ID, requestInputOptionId } from "@shared/request-input.ts";
+import { shellQuote } from "@shared/shell-quote.ts";
 import { parseBody } from "../http-body.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
+import { inlineCode } from "../worktrees/claim.ts";
 import { stampTaskOrigin } from "./drafts.ts";
 import { repoNameOf } from "./inbox.ts";
 import { nearbyRepos } from "./launcher-facts.ts";
@@ -39,9 +41,11 @@ import type { HomeDispatchDeps } from "./stub.ts";
 // for a caller that is not a registered home session: the same planner (`planRun`), the same live
 // facts, the same dashboard checks and creation (`RunSeams`), so a default or a refusal has one
 // owner. The caller need not be tracked: the MCP server sends the session's working directory, which
-// is the repository default. Whether it is tracked decides only the approval. A tracked session
-// approves on an attention-inbox card; an untracked one has nowhere to show a card, so its real call
-// starts at once. Mission Control workers are refused either way.
+// is the repository default. Whether it is tracked decides the approval, and with it the trust grant. A
+// tracked session approves on an attention-inbox card, which also covers trusting the repository. An
+// untracked one has nowhere to show a card: its real call starts at once, and it can never trust a
+// repository, because the daemon cannot check that a person said yes. Mission Control workers are
+// refused either way.
 //
 // A preview (`dryRun`) creates nothing. A real call must send every value the preview resolved,
 // and is refused, never adjusted, when one is missing or no longer valid.
@@ -166,6 +170,13 @@ export function driftOf(request: RunTaskRequest, plan: Pick<RunPlan, "model" | "
   return null;
 }
 
+/**
+ * What an untracked session is told about an untrusted repository: only a person can trust it. The
+ * command names the path, and nothing before it does: a backtick in a name would open a code span.
+ */
+const personMustTrust = (root: string): string =>
+  `This repository is not trusted. A person has to trust it first, in the dashboard (Settings > Trust) or with ${inlineCode(`mctl trust grant --repo-only ${shellQuote(root)}`)}. Then preview again.`;
+
 function trustState(root: string | null, allowlist: readonly string[]): { trusted: boolean; guard: string | null } {
   if (root === null) return { trusted: false, guard: null };
   const trusted = repoAllowlisted(root, root, allowlist);
@@ -191,9 +202,17 @@ function previewOf(args: {
   // Minted by the preview, then echoed back, so a card's text and approval code stay the same across its two real calls.
   const startId = request.dryRun && approval === "chat" ? randomUUID() : request.startId;
   const { repo: _repo, ...plan } = planned.plan;
+  // Only the inbox card lets a person agree to a trust grant, so a chat approval is never offered one.
+  const mayTrust = approval === "card";
   const blockers: string[] = [];
   if (root === null) blockers.push("Repo is not set. Name a repository, or run this from inside one.");
-  if (root !== null && !trusted && guard) blockers.push(`this repository cannot be trusted: ${guard}`);
+  if (root !== null && !trusted) {
+    if (guard) {
+      // The guard refuses a person's grant too, so an untracked session is told not to ask for one.
+      const either = mayTrust ? "" : " A person cannot trust it in the dashboard or with mctl trust grant either, so use a different repository.";
+      blockers.push(`this repository cannot be trusted: ${guard}${either}`);
+    } else if (!mayTrust) blockers.push(personMustTrust(root));
+  }
   const name = root === null ? null : (repoNameOf(root) ?? root);
   const repoLabel =
     root === null
@@ -204,7 +223,7 @@ function previewOf(args: {
       ? { state: "unset", label: "unknown until Repo is set" }
       : trusted
         ? { state: "trusted", label: "trusted" }
-        : { state: "untrusted", label: guard ? `not trusted, and cannot be: ${guard}` : "not trusted; starting will trust it" };
+        : { state: "untrusted", label: guard ? `not trusted, and cannot be: ${guard}` : mayTrust ? "not trusted; starting will trust it" : "not trusted; a person has to trust it first" };
   const confirm: Record<string, unknown> = {
     prompt: request.prompt,
     ...(root === null ? {} : { repo: root }),
@@ -221,7 +240,7 @@ function previewOf(args: {
     ...(request.attach?.length ? { attach: request.attach } : {}),
     ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
     ...(plan.workStream ? { workStream: plan.workStream.value } : {}),
-    ...(root !== null && !trusted ? { trustRepo: true } : {}),
+    ...(root !== null && !trusted && mayTrust ? { trustRepo: true } : {}),
     // Only for an MCP server that sends its terminal details: an older one parses `confirm` strictly
     // and would drop the whole preview over a key it does not know. It only ever gets the card.
     ...(request.env === undefined ? {} : { approval, ...(startId === undefined ? {} : { startId }) }),
@@ -358,11 +377,16 @@ async function runTask(
   if (planned.plan.workStream && request.workStream !== undefined && request.workStream !== planned.plan.workStream.value) {
     return fail(refuse(`the real call must name the previewed work stream id (${planned.plan.workStream.value ?? "null"}); "${String(request.workStream)}" is not it. Preview again.`, 400, "invalid"));
   }
-  if (!trusted) {
-    if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}`));
-    if (request.trustRepo !== true) {
-      return fail(refuse(`${preview.repo.name} is not trusted. Starting needs trustRepo: true, which trusts it for workflows; ask the operator first.`));
-    }
+  if (!trusted && guard) return fail(refuse(`${root} cannot be trusted: ${guard}`));
+  // The inbox card is how a person agrees to a trust grant. Without one, `trustRepo` is only the
+  // caller's word, whatever client sent it, so it is refused even for a repository already trusted.
+  if (untracked && (!trusted || request.trustRepo === true)) {
+    return fail(refuse(trusted
+      ? "a session Mission Control does not track cannot send trustRepo. Preview again and send exactly the previewed values."
+      : personMustTrust(root)));
+  }
+  if (!trusted && request.trustRepo !== true) {
+    return fail(refuse(`${preview.repo.name} is not trusted. Starting needs trustRepo: true, which trusts it for workflows; ask the operator first.`));
   }
 
   const data = dispatchFromPlan(planRequest(request, root), planned);

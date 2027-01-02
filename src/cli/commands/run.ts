@@ -30,6 +30,7 @@ import {
   type RunTask,
 } from "../../shared/home-dispatch-run.ts";
 import { nothingRunningLine, previewHeading, savedHeading, startedHeading, waitingHeading } from "../../shared/launcher-wording.ts";
+import { shellQuote } from "../../shared/shell-quote.ts";
 import { PRIORITY_LABELS, TASK_KIND_INFO, TASK_PRIORITIES } from "../../shared/task.ts";
 import { deriveTitle } from "../../shared/title.ts";
 import { TASK_KINDS, type TaskKind, type TaskPriority } from "../../shared/types.ts";
@@ -172,11 +173,6 @@ async function resolveRunRepos(io: CliIo, flags: readonly string[], here: boolea
   const index = await io.pick!("Which repository is this for?", catalog.value.repos.map((repo) => ({ label: repo.name, detail: repo.path })));
   if (index === null) return { ok: false, code: 130 };
   return { ok: true, value: { path: catalog.value.repos[index]!.path, attached: [] } };
-}
-
-/** One shell word: left bare when it is plainly safe, else single-quoted, so a path with spaces stays one argument. */
-export function shellQuote(word: string): string {
-  return /^[A-Za-z0-9_/.:@%+=,~-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
 }
 
 const mark = (setting: { label: string; default: boolean }): string => (setting.default ? `${setting.label} (default)` : setting.label);

@@ -1420,7 +1420,8 @@ server.registerTool(
       "Leave out any secret, token or credential, and tell the operator you did. " +
       "Agent and model take natural names (\"codex\", \"gpt 6.2 sol\"); case, spaces and hyphens do not matter, and an ambiguous name is refused with the choices. " +
       "Repo defaults to the repository holding this session's directory; if there is none the preview lists nearby repositories and the real call is refused until the operator names one. " +
-      "If the preview says the repository is not trusted, starting needs trustRepo true, which trusts it for workflows; it is in the confirm block. An inbox card names it, so approving the card covers it; with no card, pass it only after the operator has typed an explicit yes to trusting that repository. " +
+      "If the preview says the repository is not trusted and an inbox card approves the start, starting needs trustRepo true, which trusts it for workflows; it is in the confirm block, and the card names it, so approving the card covers it. " +
+      "A session Mission Control does not track can never trust a repository, and trustRepo true is refused: the preview shows a blocker. Unless the blocker says the repository cannot be trusted, ask the operator to trust it themselves, in the dashboard (Settings > Trust) or with mctl trust grant, never run that for them, and preview again once they have." +
       "run_task cannot turn on Live delivery; if the After work needs it and it is off, the preview refuses and says where to turn it on. " +
       "It starts now unless shelve is true (save to the backlog). Name the task to the operator by its title or call sign, never by an id.",
     inputSchema: {

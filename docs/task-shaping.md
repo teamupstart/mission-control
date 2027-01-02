@@ -1927,7 +1927,10 @@ the least recently used snapshot goes first, whole, with its retry file.
   budget had left out, so the rebuilt section goes through the final check again before it is
   delivered, and is dropped like the first one if it does not pass. Each check also compares the
   connection's count of sign-in changes (holds, rotations, releases), so an uncached call made while
-  a new sign-in was completing, and answered after it completed, is never delivered either. A held sign-in's refresh keeps the connection uncached until its own record is
+  a new sign-in was completing, and answered after it completed, is never delivered either. The count
+  is recorded while signed out too, so a launch that started signed out delivers nothing from a reply
+  that crossed a sign-in change, including a sign-in that completed just before its call.
+  A held sign-in's refresh keeps the connection uncached until its own record is
   really written, while the write is pending and through any refused writes.
 - **Kept.** The pinned release, index digest and scope, the window, the ordinal to ID map, the
   inferred repository results with their assessment times, which nodes are global, each qualified

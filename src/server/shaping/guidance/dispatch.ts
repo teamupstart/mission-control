@@ -400,15 +400,19 @@ export function createGuidanceCall(input: {
     return { target, signedIn: target === null || (deps.signedIn ? deps.signedIn(shaper) : signInFor(shaper)?.ok === true) };
   };
 
-  /** Records the sign-in change count that every later check of this launch compares against. */
-  const markSignIn = (signedIn: boolean) => {
-    servedMark = connection && signedIn ? guidanceSignInChangeCount(connection) : null;
+  /**
+   * Records the sign-in change count that every later check of this launch compares against. Recorded
+   * while signed out too: a sign-in can complete before the call reads its token.
+   */
+  const markSignIn = () => {
+    servedMark = connection ? guidanceSignInChangeCount(connection) : null;
   };
 
   /** A call with no readable checkout uses no cache, but its reply is still held to the sign-in it was made under. */
   const callWithoutCheckout = (message: string) => {
     warn("no-checkout", message);
-    markSignIn(readSignIn().signedIn);
+    readSignIn();
+    markSignIn();
     return { kind: "call" as const, arguments: catalog ? { catalog } : {} };
   };
 
@@ -506,7 +510,7 @@ export function createGuidanceCall(input: {
       epochStore = target && store && signedIn ? store : null;
       const epoch = epochStore ? await epochNow() : null;
       servedEpoch = epoch;
-      markSignIn(signedIn);
+      markSignIn();
       const identity = await (deps.repositoryIdentity ?? gitCommonDir)(root).catch(() => null);
       if (!signedIn || identity === null || (target !== null && epoch === null)) store = null;
       else key = partitionKey(shaper, setting, request.context.caller, identity, epoch, deps.environment ?? process.env);

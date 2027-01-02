@@ -208,6 +208,11 @@ test("the reply prompt marks a truncated diff, so absence is never read as evide
   assert.ok(buildReplyPrompt(replyInput()).includes("## The diff"));
 });
 
+test("whole-diff reply prompts tell non-sandboxed runners not to call tools or read files", () => {
+  assert.match(buildReplyPrompt(replyInput()), /There is no repository access\. Do not call tools or read files\./);
+  assert.doesNotMatch(buildReplyPrompt(replyInput(), undefined, true), /Do not call tools or read files/);
+});
+
 // A drafted row never reached GitHub, so it must not be listed as "already on the pull
 // request": told that, the model never raised it again and nothing posted it after a switch
 // to live. Drafts get their own section, which asks only whether this push fixed them.

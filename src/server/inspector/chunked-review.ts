@@ -18,7 +18,7 @@ class IncompleteReview extends Error {}
 export const ReplyEvidence = z.object({ summary: z.string().trim().min(1) });
 const evidenceSchema = providerJsonSchema(ReplyEvidence);
 export const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
-type SerialRun = (prompt: string, deadline: number, schema: Record<string, unknown>) => Promise<string>;
+type SerialRun = (prompt: string, deadline: number, schema: Record<string, unknown>, step?: number) => Promise<string>;
 
 // ACP has no schema slot. Count exactly what the runner appends on the wire.
 function wireBytes(prompt: string, schema: Record<string, unknown>) {
@@ -78,12 +78,14 @@ function sections(diff: string, budget: number): string[] {
 // Charge the actual schema for each step, including any correction. Preserve the
 // underlying exception so a provider outage cannot become a waiver opportunity.
 function boundedCalls(run: SerialRun, timeoutMs: number) {
+  let step = 0;
   return async <S extends z.ZodType>(prompt: string, schema: S, json: Record<string, unknown>) => {
+    const id = ++step;
     const deadline = Date.now() + timeoutMs;
     let transportError: unknown;
     const result = await runStructured<S>(async request => {
       try {
-        return await run(request, deadline, json);
+        return await run(request, deadline, json, id);
       } catch (error) {
         transportError = error;
         throw error;

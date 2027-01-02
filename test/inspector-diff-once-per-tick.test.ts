@@ -168,6 +168,20 @@ if (args[0] === "api" && args[1] === "user") {
     });
     process.stdout.write("{}");
   });
+} else if (args.some((arg) => /repos\\/mission\\/control\\/pulls\\/\\d+\\/reviews$/.test(arg))) {
+  const chunks = [];
+  process.stdin.on("data", (chunk) => chunks.push(chunk));
+  process.stdin.on("end", () => {
+    const state = load();
+    if (!state.acceptReviews) {
+      process.stderr.write("unexpected fake gh invocation: " + JSON.stringify(args));
+      process.exit(2);
+    }
+    withState((draft) => {
+      draft.actions.push("posted review");
+    });
+    process.stdout.write("{}");
+  });
 } else if (args.some((arg) => /repos\\/mission\\/control\\/pulls\\/\\d+$/.test(arg))) {
   const state = withState((draft) => { draft.diffCalls += 1; });
   if (state.diffBytes) {
@@ -222,6 +236,7 @@ interface FakeGithubState {
   diffTooLarge: boolean;
   /** Serve a diff of about this many bytes instead of the one-line default. */
   diffBytes?: number;
+  acceptReviews?: boolean;
   snapshots: number;
   diffCalls: number;
   actions: string[];
@@ -971,7 +986,7 @@ for (const scenario of ["empty", "parse", "review parse", "failed section", "fai
       }
     }
     if (scenario.startsWith("failed") || scenario === "quota" || scenario === "push during reply") {
-      assert.equal(drafts.length, scenario === "failed section" ? 0 : 1);
+      assert.equal(drafts.length, scenario === "failed section" ? 0 : scenario === "failed draft" ? 2 : 1);
       assert.deepEqual(readGithubState().actions, []);
       assert.equal(loadInspectorComments(key)[0]!.answeredCommentId, null);
       assert.equal(result.headSha, null);
@@ -1014,3 +1029,84 @@ for (const scenario of ["empty", "parse", "review parse", "failed section", "fai
     }
   });
 }
+
+test("large Gemini reply on a resolved thread recovers per-step empty chunks, closes the finding and reviews the new head", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "gemini-integration", enabled: true });
+  process.env.MISSION_AGY_BIN = fileURLToPath(new URL("../e2e/fixtures/fake-agy.mjs", import.meta.url));
+  const record = tempDir("agy-pr2820-");
+  process.env.MC_E2E_RECORD_DIR = record;
+  writeFileSync(join(record, "fake-agy-state.json"), JSON.stringify({
+    inspectorEmptyAboveBytes: 128000,
+    inspectorEmptyOnceMatch: "## Diff section 2 of",
+    inspectorReplyResolved: true,
+  }));
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  setInspectorConfig({ mode: "live", runner: "gemini", model: "gemini-4-neon", effort: "medium" });
+  const key = adopt(54, now);
+  // Mirror an upgraded PR stuck at 30 empty-response reply failures on an already-resolved
+  // GitHub thread with an unreviewed newer commit waiting behind it.
+  updateInspectorPr(key, {
+    headSha: "daaefaa",
+    reviewedBaseRef: "main",
+    reviewPosture: "live",
+    reviewComplete: true,
+    round: 2,
+    lastAttemptSha: "a3c2e9a",
+    failCount: 30,
+    lastFailKind: "empty-response",
+    nextAttemptAt: now,
+    lastError: "reply failed: The inspector failed: Error: Gemini returned no text after a denied tool request.",
+  }, now);
+  writeGithubState({
+    headSha: "a3c2e9a",
+    threadsByPr: { 54: [seedThread(key, 0, "Confirmed and fixed in 02ae66d.")] },
+    resolvedThread: 0,
+    resolutionSucceeds: true,
+    acceptReviews: true,
+    diffBytes: 275000,
+    diffTooLarge: false,
+    snapshots: 0,
+    diffCalls: 0,
+    actions: [],
+  });
+  const sweep = async () => {
+    let finished = false;
+    const stop = startInspector(registryStub(() => { finished = true; }));
+    try { await waitFor("the Inspector sweep", () => finished); } finally { stop(); }
+    return getInspectorPr(key)!;
+  };
+
+  // Sweep 1: whole-prompt discovery exhausts its fresh-session retry and falls back to
+  // chunkedReply, section 2 recovers on its own fresh-session retry, the reply posts,
+  // and reviewRound immediately reviews the newer commit serially in the same sweep.
+  const first = await sweep();
+  assert.equal(first.lastFailKind, null);
+  assert.equal(first.failCount, 0);
+  assert.equal(first.lastError, null);
+  assert.equal(first.geminiSerial, true);
+  assert.equal(first.headSha, "a3c2e9a");
+  assert.equal(first.round, 3);
+  assert.equal(loadInspectorComments(key)[0]!.answeredCommentId, 202);
+  assert.equal(loadInspectorComments(key)[0]!.resolutionPending, true);
+  assert.deepEqual(readGithubState().actions, ["replied to comment 202"]);
+
+  // Every whole-diff Gemini reply prompt also states the no-tools rule.
+  const prompts = readdirSync(join(record, "agy-acp"))
+    .filter(name => name.startsWith("session_prompt-"))
+    .map(name => JSON.parse(readFileSync(join(record, "agy-acp", name), "utf8")).params.prompt[0].text as string);
+  const discoveryReplies = prompts.filter(p => Buffer.byteLength(p) > 128000 && p.includes("Confirmed and fixed in 02ae66d."));
+  assert.equal(discoveryReplies.length, 2);
+  assert.ok(discoveryReplies.every(p => p.includes("Do not call tools or read files")));
+
+  // Sweep 2: the next GitHub snapshot confirms the resolved thread did not reopen,
+  // closes the ledger finding without calling resolveThread again, and publishes clean review.
+  now += pollMs;
+  const second = await sweep();
+  assert.equal(second.lastFailKind, null);
+  assert.equal(second.cleanReviewHeadSha, "a3c2e9a");
+  assert.equal(loadInspectorComments(key)[0]!.status, "resolved");
+  assert.equal(loadInspectorComments(key)[0]!.resolutionPending, undefined);
+  assert.deepEqual(readGithubState().actions, ["replied to comment 202", "posted review"]);
+});

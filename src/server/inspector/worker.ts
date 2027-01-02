@@ -274,14 +274,20 @@ async function inspectorCall(
       : {}),
   } as const;
   // A permission denial can end agy's turn without a message. Each run starts a new
-  // session and accounts for its own usage. Share one empty retry across parse retries.
+  // session and accounts for its own usage. Share one empty retry across parse retries
+  // within a single step, and reset it for each serial section, synthesis or draft.
+  let lastStep: number | undefined;
   let retried = false;
   let failureKind: "persistent" | "empty-response" = "persistent";
   return {
     repositoryReads: !!options.grant,
     runnerId: execution.runner.id,
     get failureKind() { return failureKind; },
-    async run(prompt: string, deadline?: number, responseSchema = schema): Promise<string> {
+    async run(prompt: string, deadline?: number, responseSchema = schema, step?: number): Promise<string> {
+      if (step !== lastStep) {
+        lastStep = step;
+        retried = false;
+      }
       let firstEmpty: AgyEmptyResponseError | undefined;
       for (;;) {
         try {
@@ -1347,8 +1353,6 @@ async function answerFollowUp(
     diff: diffRes.value?.diff ?? "",
     diffTruncated: diffRes.value?.truncated ?? false,
   };
-  const prompt = buildReplyPrompt(input);
-
   const run = await inspectorCall(
     cfg,
     REPLY_TIMEOUT_MS,
@@ -1357,6 +1361,7 @@ async function answerFollowUp(
     prSpendContext(pr),
     INSPECTOR_REPLY_JSON_SCHEMA,
   );
+  const prompt = buildReplyPrompt(input, undefined, run.repositoryReads);
   const promptBytes = agyReplyBytes(prompt);
   const large = run.runnerId === "gemini" && promptBytes > DEFAULT_SERIAL_WINDOW;
   let answer: InspectorReply | null = null;

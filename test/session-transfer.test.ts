@@ -2,7 +2,8 @@ import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { fakeEmulator, fakeMultiplexer, fakeTerminals } from "./helpers/terminal-fakes.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -577,6 +578,92 @@ test("a recycled wrapper PID cannot prove a launch, and a late correct lifetime 
   assert.notEqual((await transfers.recheck(saved.id)).state, "adopted");
   start = 50;
   assert.equal((await transfers.recheck(saved.id)).state, "adopted");
+});
+
+for (const evidence of ["stopped server", "reboot", "unknown", "merged before reboot"] as const) {
+  test(`missing launch lease after restart: ${evidence} requires a fresh decision and retains the checkout`, async t => {
+    const f = transferFixture(t);
+    const merged = evidence === "merged before reboot";
+    const db = await import("../src/server/db.ts");
+    const binding = f.registry.workEpisodeForTask(f.task!.id)!;
+    const pr = "https://github.com/example/project/pull/17";
+    if (merged) db.bindTaskWorkEpisode({ ...binding, prUrl: pr, prHeadSha: "source-head" });
+    const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
+    assert.ok(result.ok);
+    await f.transfers.stop();
+    const { lease } = f.prepared();
+    const { claimResumeLease } = await import("../src/server/terminal/resume-lease.ts");
+    assert.ok(claimResumeLease(lease, 200001, 50));
+    const current = getSessionTransfer(result.transfer.id)!;
+    if (merged) assert.ok(db.markWorkEpisodeMerged(f.source.id, binding.episodeId, pr, Date.now()));
+    updateSessionTransfer(current, { state: "recovery_required", facts: { ...current.facts,
+      launchAt: evidence === "reboot" || merged ? 1 : current.facts.launchAt } });
+    const dir = join(lease.root, "leases", lease.id);
+    rmSync(evidence === "reboot" ? join(dir, "lease.json") : dir, { recursive: true });
+    try {
+      let stopped = evidence === "stopped server";
+      const { tmuxMultiplexer } = await import("../src/server/terminal/tmux.ts");
+      const mux = fakeMultiplexer({ sessions: { ...tmuxMultiplexer().sessions!, alive: async () => null,
+        serverStopped: async () => stopped } });
+      const transfers = new SessionTransferCoordinator(f.registry, {
+        terminals: { ...fakeTerminals(mux, fakeEmulator()), installed: () => true },
+        settleTask: id => f.tasks.settleAfterFailedHandoff(id),
+      });
+      const held = await transfers.recheck(current.id);
+      assert.equal(held.facts.canEnd, true);
+      assert.equal(held.facts.terminalWhenLeaseMissing, evidence === "unknown" ? "uncertain" : "absent");
+      assert.equal((await transfers.recheck(current.id)).revision, held.revision);
+      assert.match((await f.tasks.cancel(f.task!.id)).error!, /unfinished terminal transfer.*Sitrep.*Terminal transfers/i);
+      if (evidence === "stopped server") {
+        stopped = false;
+        await assert.rejects(transfers.resolve(held.id, held.revision), /changed/);
+        stopped = true;
+      }
+      if (evidence === "unknown") {
+        await assert.rejects(transfers.resolve(held.id, held.revision), /confirm/i);
+        assert.equal(f.registry.getTask(f.task!.id)?.status, "running");
+      }
+      const latest = await transfers.recheck(held.id);
+      const ended = await transfers.resolve(latest.id, latest.revision, evidence === "unknown");
+      assert.equal(ended.state, "failed");
+      const task = f.registry.getTask(f.task!.id)!;
+      assert.equal(task.status, merged ? "done" : "failed");
+      assert.equal(task.worktreePath, f.task!.worktreePath);
+      assert.equal(task.homeName, evidence === "unknown" ? current.facts.home!.homeName : null);
+      assert.ok(existsSync(lease.home), "ending never cleans a missing lease's credential home");
+      assert.deepEqual(f.counts(), { launches: 1, stops: 1, injections: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a restored, malformed or unverified source lease cannot be overridden as missing", async t => {
+  const f = transferFixture(t);
+  const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
+  assert.ok(result.ok);
+  await f.transfers.stop();
+  const { lease } = f.prepared();
+  const dir = join(lease.root, "leases", lease.id);
+  const saved = join(lease.root, lease.id);
+  renameSync(dir, saved);
+  const current = getSessionTransfer(result.transfer.id)!;
+  updateSessionTransfer(current, { facts: { ...current.facts, sourceStopped: false } });
+  const blocked = await f.transfers.recheck(current.id);
+  assert.equal(blocked.facts.canEnd, false);
+  updateSessionTransfer(blocked, { facts: { ...blocked.facts, sourceStopped: true, home: null } });
+  const held = await f.transfers.recheck(current.id);
+  assert.equal(held.facts.canEnd, true);
+  renameSync(saved, dir);
+  await assert.rejects(f.transfers.resolve(held.id, held.revision, true));
+  assert.equal(getSessionTransfer(held.id)?.facts.canEnd, false);
+  writeFileSync(join(dir, "lease.json"), "{}");
+  try {
+    assert.equal((await f.transfers.recheck(held.id)).facts.canEnd, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(f.registry.getTask(f.task!.id)?.status, "running");
 });
 
 test("a revoked never-started launch settles through TaskManager and retains its checkout", async (t) => {

@@ -851,8 +851,16 @@ An uncertain launch retains its prepared environment and blocks another resume o
 conversation. **Sitrep → Terminal transfers** remains available after the source disappears
 and after restart. **Check again** observes that same attempt and never launches another
 agent. After two minutes without proof, the row explains that the terminal could not be
-verified. A late, proven successor can still complete that transfer. **End transfer** appears
-only when the daemon has positive absence evidence; it retains the checkout.
+verified. A late, proven successor can still complete that transfer.
+
+If **Cancel** reports an unfinished terminal transfer, open **Sitrep → Terminal transfers**
+and choose **Check again**. If the source stopped and the launch lease disappeared, Mission
+Control checks the recorded terminal and whether the machine restarted. If it cannot verify
+that the terminal is gone, check for a running agent before confirming **End transfer**.
+Ending the transfer does not stop the terminal. It releases the hold and settles the matching
+task, keeping the checkout and its edits. A recognized merge can complete the task. Otherwise
+an ordinary lost task moves to Recent outcomes as failed. **Clean up** is a separate action
+that removes the checkout.
 
 Queued messages and pending questions remain attached to the conversation. Delivery pauses
 during transfer. Uncertain deliveries still require their existing explicit resolution and

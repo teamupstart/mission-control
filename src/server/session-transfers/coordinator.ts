@@ -1,3 +1,4 @@
+import { uptime } from "node:os";
 import { adoptManagedTransfer, managedTransferRefusal } from "../managed-episodes.ts";
 import { speakerStore } from "../voice/speakers.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
@@ -13,10 +14,11 @@ import type { SdkSupervisor } from "../sdk/supervisor.ts";
 import { clearSdkSessionTask, restoreSdkSessionTask, getSdkSession, getSdkSessionProcess } from "../sdk/store.ts";
 import { prepareTerminalResume, recheckManagedResumes, type PreparedResume } from "../harness/resume.ts";
 import { resumeContext } from "../resume-context.ts";
-import { resumeLeaseStatus, readResumeLease, revokeResumeLease } from "../terminal/resume-lease.ts";
+import { resumeLeaseMissing, resumeLeaseStatus, readResumeLease, revokeResumeLease } from "../terminal/resume-lease.ts";
 import { belongsToLaunch } from "../terminal/launch-process.ts";
 import { listProcesses, listProcessesSnapshot } from "../discovery/processes.ts";
-import { homeRecord, type SpawnedHome } from "../terminal/home.ts";
+import { homeAbsenceEstablished, homeRecord, type HomeDeps, type SpawnedHome } from "../terminal/home.ts";
+import { configuredTerminalDeps } from "../terminals-config.ts";
 import { TerminalLaunchError } from "../terminal/launch-error.ts";
 import { sessionLabel } from "../dispatcher.ts";
 import { noteSessionHandoff } from "../telemetry/sessions.ts";
@@ -48,6 +50,7 @@ export class SessionTransferCoordinator {
     taskBlocked?: (taskId: string) => boolean;
     processes?: typeof listProcesses;
     processSnapshot?: typeof listProcessesSnapshot;
+    terminals?: HomeDeps;
   }) {
     const router = options.workflows ?? null;
     if (router) {
@@ -337,7 +340,16 @@ export class SessionTransferCoordinator {
 
   private settleFailedOwners(transfer: SessionTransfer): void {
     const task = transfer.taskId ? getTask(transfer.taskId) : null;
-    if (task && task.sessionId === null && transferTaskIdentity(task) === transfer.facts.taskIdentity) this.options.settleTask(task.id);
+    if (task && task.sessionId === null && transferTaskIdentity(task) === transfer.facts.taskIdentity) {
+      // A legacy tmux name can't be killed safely. Forget only the proven-gone
+      // launch so a later explicit cleanup won't target a reused name.
+      const home = transfer.facts.home;
+      if (transfer.facts.terminalWhenLeaseMissing === "absent" && home && task.homeName === home.homeName
+        && task.homeBackend === home.homeBackend && task.terminalResourceId === home.terminalResourceId) {
+        this.registry.upsertTask({ ...task, homeName: null, homeBackend: null, terminalResourceId: null, updatedAt: Date.now() });
+      }
+      this.options.settleTask(task.id);
+    }
     this.move.abandon(transferPinnedBindings(transfer.facts));
     if ((sessionWorkEpisodeFor(transfer.sourceSessionId)?.episodeId ?? null) === transfer.facts.sourceEpisodeId) {
       this.options.reviews?.settleRuntimeTransfer?.(transfer.sourceSessionId);
@@ -382,6 +394,28 @@ export class SessionTransferCoordinator {
     } catch { return "unknown"; }
   }
 
+  private missingLaunchLease({ facts }: SessionTransfer): boolean {
+    return facts.stopStarted && facts.sourceStopped && facts.launchAt !== null && facts.launchAt > 0
+      && (facts.launchOutcome === "launched" || facts.launchOutcome === "unknown")
+      && resumeLeaseMissing(facts.leaseRoot, facts.leaseId);
+  }
+
+  /** Missing journal evidence can never authorize adoption, a launch, or credential cleanup. */
+  private async observeMissingLease(transfer: SessionTransfer): Promise<SessionTransfer> {
+    const { home, launchAt, backend } = transfer.facts;
+    // Allow for whole-second uptime resolution at the boot boundary.
+    const rebooted = launchAt !== null && launchAt < Date.now() - (uptime() + 1) * 1000;
+    const absent = rebooted || await homeAbsenceEstablished(home?.homeName ?? "",
+      this.options.terminals ?? configuredTerminalDeps, home?.homeBackend ?? backend, home?.terminalResourceId)
+      .catch(() => false);
+    const terminalWhenLeaseMissing = absent ? "absent" : "uncertain";
+    const reason = absent
+      ? "The launch lease is missing, but the terminal is gone. Ending the transfer keeps the checkout."
+      : "The launch lease is missing. The terminal may still be running. Check it before ending the transfer.";
+    if (transfer.state === "recovery_required" && transfer.facts.canEnd && transfer.facts.terminalWhenLeaseMissing === terminalWhenLeaseMissing) return transfer;
+    return this.change(transfer, { state: "recovery_required", reason, facts: { ...transfer.facts, canEnd: true, terminalWhenLeaseMissing } });
+  }
+
   private async observe(id: string): Promise<SessionTransfer> {
     let transfer = getSessionTransfer(id);
     if (!transfer) throw new Error("No such terminal transfer");
@@ -391,6 +425,11 @@ export class SessionTransferCoordinator {
       const restored = this.recoverBeforeStop(transfer);
       if (restored) return restored;
       if (transfer.state === "prepared") return transfer;
+      if (this.missingLaunchLease(transfer)) return await this.observeMissingLease(transfer);
+      if (transfer.facts.terminalWhenLeaseMissing) {
+        transfer = this.change(transfer, { facts: { ...transfer.facts, canEnd: false, terminalWhenLeaseMissing: undefined },
+          reason: "The launch lease is available again. Checking terminal ownership." });
+      }
       recheckManagedResumes();
       const lease = this.lease(transfer);
       const status = resumeLeaseStatus(lease);
@@ -499,8 +538,8 @@ export class SessionTransferCoordinator {
       terminalResourceId: resource, launchProcess: owner, resumeLeaseId: transfer.facts.leaseId };
   }
 
-  /** Resolution is fenced by the same positive absence proof; the browser cannot pick an owner. */
-  async resolve(id: string, revision: number): Promise<SessionTransfer> {
+  /** Only a missing launch lease can be released on explicit acknowledgement of uncertainty. */
+  async resolve(id: string, revision: number, confirmUncertain = false): Promise<SessionTransfer> {
     const current = getSessionTransfer(id);
     if (!current) throw new Error("No such terminal transfer");
     if (current.revision !== revision) throw new Error("Terminal transfer changed; check again");
@@ -512,13 +551,24 @@ export class SessionTransferCoordinator {
       throw new Error("Cannot end an unrecognized transfer state; its ownership is retained");
     }
     if (!sessionTransferUnresolved(checked.state)) return checked;
-    const status = resumeLeaseStatus(this.lease(checked));
-    if (checked.facts.canEnd && (status.state === "revoked" || status.state === "completed")) {
-      if (!checked.facts.stopStarted) return this.change(checked, { state: "aborted", reason: "Unused terminal transfer ended; existing ownership was retained" });
-      const ended = this.change(checked, { state: "failed", reason: "Terminal transfer ended; the checkout was retained" });
-      this.settleFailedOwners(ended);
-      return ended;
+    if (checked.revision !== revision) throw new Error("Terminal transfer changed; check again");
+    const unsafe = "The terminal or source may still be running. Check again; ending this transfer is not yet safe";
+    if (!checked.facts.canEnd) throw new Error(unsafe);
+    const terminal = checked.facts.terminalWhenLeaseMissing;
+    if (terminal === "absent" || terminal === "uncertain") {
+      if (checked.state !== "recovery_required" || !this.missingLaunchLease(checked)) {
+        throw new Error("Terminal transfer changed; check again");
+      }
+      if (terminal === "uncertain" && !confirmUncertain) {
+        throw new Error("Confirm that the terminal may still be running before ending this transfer");
+      }
+    } else {
+      const status = resumeLeaseStatus(this.lease(checked));
+      if (status.state !== "revoked" && status.state !== "completed") throw new Error(unsafe);
     }
-    throw new Error("The terminal or source may still be running. Check again; ending this transfer is not yet safe");
+    if (!checked.facts.stopStarted) return this.change(checked, { state: "aborted", reason: "Unused terminal transfer ended; existing ownership was retained" });
+    const ended = this.change(checked, { state: "failed", reason: "Terminal transfer ended; the checkout was retained" });
+    this.settleFailedOwners(ended);
+    return ended;
   }
 }

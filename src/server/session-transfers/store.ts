@@ -52,6 +52,7 @@ export interface TransferFacts {
   launchAt: number | null;
   launchOutcome: "not_started" | "launched" | "unknown" | "refused";
   canEnd: boolean;
+  terminalWhenLeaseMissing?: SessionTransferSummary["terminalWhenLeaseMissing"];
 }
 
 export interface SessionTransfer {
@@ -184,7 +185,9 @@ export function transferSummary(transfer: SessionTransfer): SessionTransferSumma
     state: known ? transfer.state as SessionTransferState : "recovery_required",
     reason: known ? transfer.reason : "This transfer needs a newer Mission Control version to recover safely",
     createdAt: transfer.createdAt, updatedAt: transfer.updatedAt,
-    canEnd: known && sessionTransferUnresolved(transfer.state) && transfer.facts.canEnd };
+    canEnd: known && sessionTransferUnresolved(transfer.state) && transfer.facts.canEnd,
+    ...(transfer.state === "recovery_required" && transfer.facts.terminalWhenLeaseMissing
+      ? { terminalWhenLeaseMissing: transfer.facts.terminalWhenLeaseMissing } : {}) };
 }
 
 export function sessionTransferPage(offset = 0, limit = SESSION_TRANSFER_SNAPSHOT_LIMIT): SessionTransferPage {

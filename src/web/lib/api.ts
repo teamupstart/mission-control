@@ -3181,7 +3181,8 @@ export const api = {
     return page.transfers[0] ?? null;
   },
   recheckSessionTransfer: (id: string): Promise<ActionResult & { transfer?: SessionTransferSummary }> => post(`/api/session-transfers/${encodeURIComponent(id)}/recheck`, {}),
-  resolveSessionTransfer: (id: string, revision: number): Promise<ActionResult & { transfer?: SessionTransferSummary }> => post(`/api/session-transfers/${encodeURIComponent(id)}/resolve`, { revision, action: "end" }),
+  resolveSessionTransfer: (id: string, revision: number, confirmUncertain?: boolean): Promise<ActionResult & { transfer?: SessionTransferSummary }> =>
+    post(`/api/session-transfers/${encodeURIComponent(id)}/resolve`, { revision, action: "end", confirmUncertain }),
   launchTerminal: (
     id: string,
     backend: TerminalBackendId,

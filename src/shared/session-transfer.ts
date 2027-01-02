@@ -23,6 +23,8 @@ export interface SessionTransferSummary {
   createdAt: number;
   updatedAt: number;
   canEnd: boolean;
+  /** Terminal absence evidence when the launch journal is missing. */
+  terminalWhenLeaseMissing?: "absent" | "uncertain";
 }
 
 export interface SessionTransferPage {

@@ -1,11 +1,11 @@
 // The `run_task` MCP tool from a session Mission Control does not track, driven through a real stdio
-// MCP child against the real daemon routes. It starts with no inbox card (the card route would 404),
-// a tracked session still gets one, a worker is refused, and a failure before anything is written
-// says so without the words the mod reads as "a task may exist".
+// MCP child against the real daemon routes. It starts with no inbox card (the card route would 404)
+// but can never trust a repository, a tracked session still gets a card, a worker is refused, and a
+// failure before anything is written says so without the words the mod reads as "a task may exist".
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { after, beforeEach, mock, test, type TestContext } from "node:test";
@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -46,6 +47,7 @@ const gitRepo = (name: string): string => {
 };
 const repo = gitRepo("repo");
 const untrustedRepo = gitRepo("untrusted");
+const quotedRepo = gitRepo("my team's `repo");
 const trackedRepo = gitRepo("tracked");
 const workerTree = gitRepo("worker-tree");
 
@@ -55,6 +57,7 @@ const reviews = new ReviewManager(registry);
 const app = buildApp({ registry, reviews, tasks, queues: new QueueManager(registry), workflows: new WorkflowManager(registry) });
 registry.upsertTask(mkTask({ id: "busy", title: "Busy worker", status: "running", kind: "ship", sessionId: "s-busy", worktreePath: workerTree }));
 const filed = () => registry.listTasks().filter((task) => task.id !== "busy");
+const cards = () => registry.outstandingReviews().length;
 
 beforeEach(() => {
   mock.restoreAll();
@@ -149,25 +152,79 @@ test("a preview that promised an inbox card never starts without one", async (t)
     assert.match(refused.text, /Preview again\. Nothing was created/);
   }
   assert.equal(filed().length, before);
+  assert.equal(cards(), 0, "a refused call files no approval card");
 });
 
-test("an untrusted repository still needs trustRepo, the refusal writes nothing, and the retry with it works", async (t) => {
+test("an untracked session cannot trust a repository: the preview blocks and every real call is refused", async (t) => {
   const before = filed().length;
   const { call, preview } = await connect(t, untrustedRepo, "untracked-2");
   const previewed = await preview();
-  const { trustRepo, ...withoutTrust } = previewed.confirm;
-  assert.equal(trustRepo, true);
-  const refused = await call(withoutTrust);
-  assert.equal(refused.isError, true);
-  assert.match(refused.text, /trustRepo: true.*Nothing was created/s);
-  assert.doesNotMatch(refused.text, /may already exist/);
+  assert.equal(previewed.isError, false, previewed.text);
+  assert.match(previewed.text, /^Trust: not trusted; a person has to trust it first$/m);
+  assert.match(previewed.text, /^Cannot start yet: This repository is not trusted\. A person has to trust it first, in the dashboard \(Settings > Trust\) or with `mctl trust grant --repo-only \S+`\. Then preview again\.$/m);
+  assert.deepEqual(previewed.confirm, {}, "a blocked preview offers no values to send back");
+  assert.doesNotMatch(previewed.text, /trustRepo|starting will trust it/);
+
+  // A caller can build the values itself, from a preview of a trusted repository.
+  const { confirm } = await preview({ repo });
+  assert.equal("trustRepo" in confirm, false);
+  for (const values of [{ ...confirm, repo: untrustedRepo, trustRepo: true }, { ...confirm, repo: untrustedRepo }]) {
+    const refused = await call(values);
+    assert.equal(refused.isError, true, refused.text);
+    assert.match(refused.text, /A person has to trust it first.*Nothing was created/s);
+    assert.doesNotMatch(refused.text, /may already exist/);
+  }
   assert.equal(filed().length, before);
+  assert.equal(cards(), 0, "a refused call files no approval card");
   assert.equal(getWorkflowPolicy().repoAllowlist.includes(untrustedRepo), false);
+});
+
+test("the blocker's trust command survives Markdown and the shell for a path with spaces, a quote and a backtick", async (t) => {
+  const { preview } = await connect(t, quotedRepo, "untracked-6");
+  const previewed = await preview();
+  // The command as a person reads it: the code span of the rendered preview, not a substring of its source.
+  const spans = fromMarkdown(previewed.text).children
+    .flatMap((block) => (block.type === "paragraph" ? block.children : []))
+    .flatMap((node) => (node.type === "inlineCode" && node.value.startsWith("mctl ") ? [node.value] : []));
+  assert.equal(spans.length, 1, previewed.text);
+  // A real shell splits it as it would for the person who pastes it. `set --` runs nothing.
+  const words = execFileSync("/bin/sh", ["-c", `set -- ${spans[0]}; printf '%s\\n' "$@"`], { encoding: "utf8" });
+  assert.deepEqual(words.trimEnd().split("\n"), ["mctl", "trust", "grant", "--repo-only", quotedRepo]);
+});
+
+test("an untracked session is not sent to a person for a repository the trusted-folders guard refuses", async (t) => {
+  // Mission Control's own state directory is a root the guard refuses; make it a checkout for the test.
+  execFileSync("git", ["init", "-q", home]);
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "trusted-folders", enabled: true }).ok, true);
+  t.after(() => {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "trusted-folders", enabled: false });
+    rmSync(join(home, ".git"), { recursive: true, force: true });
+  });
+  const { preview } = await connect(t, home, "untracked-7");
+  const previewed = await preview();
+  assert.match(previewed.text, /^Cannot start yet: this repository cannot be trusted: .+ is Mission Control's state directory\. A person cannot trust it in the dashboard or with mctl trust grant either, so use a different repository\.$/m);
+  assert.doesNotMatch(previewed.text, /has to trust it first\. |--repo-only/);
+  assert.deepEqual(previewed.confirm, {});
+});
+
+test("once a person has trusted the repository an untracked session starts there, and trustRepo is still refused", async (t) => {
+  const before = filed().length;
+  patchWorkflowPolicy({ repoAllowlist: [repo, trackedRepo, untrustedRepo] });
+  const { call, preview } = await connect(t, untrustedRepo, "untracked-5");
+  const previewed = await preview();
+  assert.match(previewed.text, /^Trust: trusted$/m);
+
+  const refused = await call({ ...previewed.confirm, trustRepo: true });
+  assert.equal(refused.isError, true, refused.text);
+  assert.match(refused.text, /cannot send trustRepo.*Nothing was created/s);
+  assert.equal(filed().length, before);
+  assert.equal(cards(), 0, "a refused call files no approval card");
 
   const started = await call(previewed.confirm);
   assert.equal(started.isError, false, started.text);
+  assert.match(started.text, FILED);
+  assert.doesNotMatch(started.text, /Trusted .* for workflows/);
   assert.equal(filed().length, before + 1);
-  assert.equal(getWorkflowPolicy().repoAllowlist.includes(untrustedRepo), true);
 });
 
 test("a session inside a worker's worktree is refused and creates nothing", async (t) => {

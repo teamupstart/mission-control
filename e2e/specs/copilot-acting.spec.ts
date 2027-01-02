@@ -142,6 +142,9 @@ test("a report from running Copilot can be answered from the Inbox", async ({ da
   await waitForCopilotIdle(daemon, live.sessionId);
   const console = await openConsole(page);
   const title = "Repository setup checked";
+  // The transcript placeholder appears while history loads. Wait for the first-run
+  // greeting so its composer cannot replace the filled box before Enter.
+  await expect(console.getByRole("textbox", { name: "Message Copilot" })).toBeVisible();
   await send(console, CALL("post_report", { title, body: "The repository is ready for dispatch." }));
   await expect(console.getByText(/post_report answered:/)).toBeVisible();
   await console.getByRole("button", { name: "Close Copilot" }).click();

@@ -183,3 +183,31 @@ test("serial Gemini reply fails closed on unfit evidence or an invalid final ans
     assert.equal(drafts, failure === "draft" ? 2 : 0);
   }
 });
+
+test("serial review and reply assign a fresh step per call and reuse it only across parse retries", async () => {
+  const reviewSteps: (number | undefined)[] = [];
+  let reviewRetried = false;
+  await chunkedReview(inputFor(3), async (_prompt, _deadline, _schema, step) => {
+    reviewSteps.push(step);
+    if (!reviewRetried) {
+      reviewRetried = true;
+      return "invalid";
+    }
+    return '{"summary":"ok"}';
+  }, "fixture", 240000, 1000);
+  assert.deepEqual(reviewSteps, [1, 1, 2, 3, 4]);
+
+  const replySteps: (number | undefined)[] = [];
+  let replyRetried = false;
+  await chunkedReply(replyInput(), async (prompt, _deadline, _schema, step) => {
+    replySteps.push(step);
+    if (!replyRetried && !prompt.includes("## Reply evidence")) {
+      replyRetried = true;
+      return "invalid";
+    }
+    return prompt.includes("## Reply evidence")
+      ? '{"summary":"checked"}'
+      : '{"reply":"confirmed","resolved":true}';
+  }, "fixture", 500000, 1000);
+  assert.deepEqual(replySteps, [1, 2, 3, 4, 5, 6, 7, 8, 9, 9]);
+});

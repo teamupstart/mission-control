@@ -21,6 +21,7 @@ import {
 } from "./remote.ts";
 import type { ShaperOf, ShapingTransport, TransportContext, TransportReply } from "./types.ts";
 import type { GuidanceSelectorArguments } from "../guidance/snapshot.ts";
+import { guidanceErrorName } from "@shared/guidance-matching.ts";
 
 /**
  * The `mcp` transport: one `tools/call` per repository on an MCP server, started as a local
@@ -896,7 +897,7 @@ async function callOnServer(
     const detail = quoted(text, resolved);
     const failed = failure("failed", `The tool returned an error${detail.text ? `: ${detail.text}` : "."}`, resolved, detail.redacted);
     // A contract error name such as `unknown_version` leads the text. Only a plain name is taken.
-    const code = /^\s*([a-z][a-z0-9_]{1,63}):/.exec(text)?.[1];
+    const code = guidanceErrorName(text);
     return code && failed.kind === "failed" ? { ...failed, code } : failed;
   }
   const structured = result.structuredContent;

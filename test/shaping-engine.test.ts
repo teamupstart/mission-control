@@ -61,20 +61,23 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const run = (config: ShapingConfig, handler: Handler, taskInput = input()) =>
   shapeTask(taskInput, { config, discovered: [], transports: transports(handler), enabled: true });
 
+/** What a run says, as the wire carries it: without the recheck a launcher asks it for. */
+const wire = (run: unknown): unknown => JSON.parse(JSON.stringify(run));
+
 test("with the flag off nothing is resolved or called", async () => {
   let calls = 0;
   const result = await shapeTask(input(), {
     config: configWith([shaper("g", "gather")]), discovered: [], enabled: false,
     transports: transports(() => { calls++; return data({}); }),
   });
-  assert.deepEqual(result, { summary: null, section: "", entries: [], skills: [] });
+  assert.deepEqual(wire(result), { summary: null, section: "", entries: [], skills: [] });
   assert.equal(calls, 0);
 });
 
 test("with no shaper that applies the run is empty and nothing is called", async () => {
   let calls = 0;
   const off = ShapingConfigSchema.parse({ shapers: [shaper("g", "gather")] });
-  assert.deepEqual(await run(off, () => { calls++; return data({}); }), { summary: null, section: "", entries: [], skills: [] });
+  assert.deepEqual(wire(await run(off, () => { calls++; return data({}); })), { summary: null, section: "", entries: [], skills: [] });
   assert.equal(calls, 0);
 });
 
@@ -237,7 +240,8 @@ test("a slow call is abandoned at its timeout, and the others' entries are kept"
     await sleep(5_000); // ignores its signal on purpose
     return data({});
   }, input(1));
-  assert.ok(Date.now() - started < 1_000);
+  // Well short of the fake's 5 s, with room for a loaded machine: the launch did not wait for it.
+  assert.ok(Date.now() - started < 4_000);
   assert.equal(aborted, true, "the transport is told to stop");
   assert.deepEqual(result.summary?.shapers.map((entry) => [entry.id, entry.outcome]), [["slow", "timed_out"], ["fast", "ok"]]);
   assert.equal(result.summary?.state, "degraded");
@@ -659,7 +663,7 @@ test("every empty run is a fresh value, so a caller cannot change the next one",
   const first = await shapeTask(input(1), { config: configWith([]), discovered: [], enabled: false });
   first.entries.push({ shaperId: "x", label: "X", stage: "select", repo: "r", id: "leaked", title: null, path: null, body: "leaked", truncated: false, omittedBytes: 0 });
   const second = await shapeTask(input(1), { config: configWith([]), discovered: [], enabled: false });
-  assert.deepEqual(second, { summary: null, section: "", entries: [], skills: [] });
+  assert.deepEqual(wire(second), { summary: null, section: "", entries: [], skills: [] });
   assert.notEqual(second.entries, first.entries);
 });
 

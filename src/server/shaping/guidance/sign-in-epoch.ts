@@ -59,6 +59,16 @@ export function configureGuidanceSignInGenerations(read: (connection: string, op
  */
 const changes = new Map<string, number>();
 const changed = (connection: string): void => { changes.set(connection, (changes.get(connection) ?? 0) + 1); };
+
+/**
+ * How many times the connection's sign-in state has changed (a hold, rotation, release or drop),
+ * read whether or not it has a cache epoch. A launch that sees it move between its call and its
+ * delivery has crossed a sign-in change: even an uncached call made while a new sign-in was held
+ * may have run under the previous account's token.
+ */
+export function guidanceSignInChangeCount(connection: string): number {
+  return changes.get(connection) ?? 0;
+}
 /** Rotations still writing, by connection. A reader waits for the last one rather than minting its own. */
 const rotating = new Map<string, Promise<void>>();
 let defaultStore: GuidanceCacheStore | null = null;

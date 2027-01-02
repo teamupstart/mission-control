@@ -30,6 +30,8 @@ test.beforeEach(async () => { fake = await startFakeOAuthServer(); });
 test.afterEach(async () => { await fake.close(); });
 
 test("a sign-in whose earlier account's cache epoch can neither be replaced nor removed is not kept, and the page says why", async ({ dashboard: page, daemon }) => {
+  // The refusal is made by file modes, which root ignores: there the daemon could replace the epoch.
+  test.skip(process.getuid?.() === 0, "file modes do not bind root, so the cache folder cannot be made unwritable");
   test.setTimeout(120_000);
   await put(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true });
   await put(daemon, "/api/feature-flags", { kind: "flag", id: "shaper-sign-in", enabled: true });

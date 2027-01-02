@@ -1,5 +1,6 @@
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { GUIDANCE_MATCHING_FLAG_ID, SHAPER_SIGN_IN_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { SHAPER_SIGN_IN_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { guidanceMatchingFlagsOn } from "../guidance/selector.ts";
 import { optsInToGuidanceMatching } from "@shared/guidance-matching.ts";
 import { PORT } from "@shared/harness-runtime.mjs";
 import {
@@ -112,7 +113,8 @@ export function guidanceSignInConnections(config: ShapingConfig, discovered: rea
 }
 
 async function guidanceEpochActive(connection: string): Promise<boolean> {
-  const flagsOn = featureEnabled(GUIDANCE_MATCHING_FLAG_ID) && featureEnabled("task-shaping");
+  // The same two switches a launch reads (`guidanceMatchingFlagsOn`), so the two never disagree.
+  const flagsOn = guidanceMatchingFlagsOn();
   if (!flagsOn) return false;
   const config = getShapingConfig();
   const discovered = await discoverShapers({ config }).catch(() => lastScan);

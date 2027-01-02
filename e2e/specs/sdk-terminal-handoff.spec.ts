@@ -522,6 +522,59 @@ test.describe("Sitrep pagination", () => {
 
 test.describe("safe resolution", () => {
   test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_RESUME_TOOLS: "0", MISSION_POLL_MS: "100" } });
+  for (const inventory of ["absent", "unavailable"]) test(`missing launch lease with terminal ${inventory} lets Sitrep settle the lost task and keep edits`, async ({ dashboard, daemon }) => {
+    const source = await dispatch(dashboard, daemon);
+    const edit = join(source.cwd!, "unfinished.txt");
+    writeFileSync(edit, "keep this work");
+    writeFileSync(join(daemon.recordDir, "discovery-block"), "no successor");
+    const response = await resume(dashboard, daemon, source);
+    expect(response.ok(), await response.text()).toBe(true);
+    const { transfer } = await response.json();
+    const boundary = join(daemon.home, "terminal-boundary.json");
+    writeFileSync(boundary, JSON.stringify({ ...JSON.parse(readFileSync(boundary, "utf8")), inventory }));
+    const facts = withDaemonDb(daemon, (db) => {
+      const row = db.prepare("SELECT facts_json FROM session_runtime_transfers WHERE id=?").get(transfer.id)!;
+      return JSON.parse(String(row.facts_json)) as TransferFacts;
+    });
+    expect(facts.sourceStopped).toBe(true);
+    rmSync(join(facts.leaseRoot, "leases", facts.leaseId), { recursive: true });
+    await dashboard.keyboard.press("Shift+P");
+    const dialog = dashboard.getByRole("dialog", { name: "Sitrep" });
+    const lost = dialog.locator("section", { has: dashboard.getByRole("heading", { name: /Lost tasks/ }) });
+    await lost.getByRole("button", { name: "Cancel", exact: true }).click();
+    await lost.getByRole("button", { name: "Confirm cancel" }).click();
+    const alert = dialog.getByRole("alert");
+    await expect(alert).toContainText(/unfinished terminal transfer.*Sitrep.*Terminal transfers/i);
+    const row = dialog.getByRole("group", { name: `Terminal transfer: ${source.name}` });
+    await row.getByRole("button", { name: "Check again" }).click();
+    await expect(row).toContainText(inventory === "absent" ? "terminal is gone" : "terminal may still be running");
+    await row.getByRole("button", { name: "End transfer", exact: true }).click();
+    if (inventory === "unavailable") await expect(row).toContainText("will not stop");
+    await expectContentClearsBorder(dialog);
+    if (process.env.MC_E2E_EVIDENCE) {
+      mkdirSync(evidence, { recursive: true });
+      await dashboard.mouse.move(0, 0);
+      await dialog.screenshot({ path: join(evidence, `missing-lease-${inventory}.png`) });
+    }
+    await row.getByRole("button", { name: "Keep transfer" }).click();
+    await expect(lost).toBeVisible();
+    await row.getByRole("button", { name: "End transfer", exact: true }).click();
+    await row.getByRole("button", { name: "Confirm end transfer" }).click();
+    await expect(row).toHaveCount(0);
+    await expect(lost).toHaveCount(0);
+    await expect(alert).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Clean up", exact: true })).toBeVisible();
+    const tasks = await api<Array<{ id: string; status: string; worktreePath: string }>>(daemon, "/api/tasks");
+    expect(tasks.find(task => task.id === source.task!.id)).toMatchObject({ status: "failed", worktreePath: source.cwd });
+    expect(readFileSync(edit, "utf8")).toBe("keep this work");
+    if (process.env.MC_E2E_EVIDENCE) await dialog.screenshot({ path: join(evidence, `settled-${inventory}.png`) });
+    if (inventory === "absent") {
+      await api(daemon, `/api/tasks/${source.task!.id}/cancel`, {});
+      const cancelled = await api<Array<{ id: string; status: string }>>(daemon, "/api/tasks");
+      expect(cancelled.find(task => task.id === source.task!.id)?.status).toBe("cancelled");
+    }
+  });
+
   test("End transfer requires positive absence and confirmation, and keeps a changed task", async ({ dashboard, daemon }) => {
     const source = await dispatch(dashboard, daemon);
     const response = await resume(dashboard, daemon, source);

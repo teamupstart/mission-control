@@ -175,9 +175,9 @@ follow the dashboard's feature and build gates.
 | `session-settings-access` | 1 | Protected | Installation consent `sessionSettings.access`, off until enabled in the desktop app's Settings > Trust. |
 | `trust-grants` | 3 | Protected | Foreman, Workflow, Inspector and Shipping `repoAllowlist` grants and effective Check execution. UI `trustStaged` is local matrix staging. |
 | `trusted-folders` | 3 | Protected | `trust.folders` (Trusted folders, offered while the `trusted-folders` flag is on) names the folder entries in the Foreman, Workflow and Inspector lists, and trusting a folder outside the index adds it to Repository Index `directories`. It is refused for reads and writes because a folder grant covers every repository that lands in it, including ones an agent clones. |
-| `plugins-add` | 3 | Protected | Adds a plugin folder as a waiting copy (`ui_plugins`), offered while the `plugins` flag is on. An agent uses `mctl plugin add`, which can only add. |
+| `plugins-add` | 3 | Protected | Adds a plugin from a folder or Git link as a waiting copy (`ui_plugins`), offered while the `plugins` flag is on. An agent uses `mctl plugin add`, which can only add. |
 | `plugin-screens` | 3 | Protected | The plugin board and conversation window used in place of the built-in ones (`plugins`), offered under the layout anchor while the `plugins` flag is on. It decides whose code is on screen. |
-| `plugins-list` | 3 | Protected | Approves, turns on or off and removes plugins (`ui_plugins`, `ui_plugin_versions`), offered while the `plugins` flag is on. An approved plugin acts with the operator's authority, so approving needs a click in the desktop app. |
+| `plugins-list` | 3 | Protected | Approves, checks for updates, goes back to the version before, turns on or off and removes plugins (`ui_plugins`, `ui_plugin_versions`), offered while the `plugins` flag is on. An approved plugin acts with the operator's authority, so approving needs a click in the desktop app. Also shows each plugin's recent activity, and starts background work again after one got stuck. |
 
 ## Controls without individual search entries
 

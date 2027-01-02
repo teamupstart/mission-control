@@ -29,7 +29,7 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
         desktopConfirmed?: boolean;
         workflowDecisionVerified?: boolean | "recovery";
         intent?: IntentAnswerer;
-        /** An answer from a Remote Control turn (`remote_inbox_answer`): recorded `via` on the review. */
+        /** An answer from a Remote Control turn (`remote_inbox_answer`) or a plugin, recorded on the review. */
         remote?: RemoteAnswer;
       } = {}): Result => {
     // The fourth Foreman-marked write, and the one the phase plan left as a judgment call

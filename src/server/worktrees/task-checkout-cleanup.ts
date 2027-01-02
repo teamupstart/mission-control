@@ -21,17 +21,17 @@ interface CheckoutCleanup {
   task: Task;
   issue: RecoveryIssue;
   target: CleanupTargetResult;
-  action: "save" | "delete";
   manager: WorktreeManager;
   archives: TaskArchiveGate;
   handoff: TerminalTaskHandoff;
   occupied: () => Promise<string | null>;
 }
 
-/** Called inside both task and path reservations. Only the named lease or linked
- * checkout may change. Never use the whole-task reclaim or its branch cleanup. */
+/** Save one checkout's local files, then release it. Called inside both task and path
+ * reservations. Only the named lease or linked checkout may change. Never use the whole-task
+ * reclaim or its branch cleanup. */
 export async function cleanupReservedCheckout(input: CheckoutCleanup): Promise<CleanupTargetResult> {
-  const { task, issue, target, manager, archives, action, handoff, occupied } = input;
+  const { task, issue, target, manager, archives, handoff, occupied } = input;
   const { path, recovery } = issue;
   const { checkout, repository } = recovery;
   const blocked = (reason: CleanupReason): CleanupTargetResult => ({ ...target, outcome: "blocked", reason });
@@ -65,37 +65,35 @@ export async function cleanupReservedCheckout(input: CheckoutCleanup): Promise<C
     if (await worktreeRegistrationBlocker(path, task.repoRoot) ||
         await worktreeReturnBlocker(path, {
           strictIndex: true, expectedBranch: slot ? undefined : task.branch,
-          localWork: action === "save" ? "preserved" : "discard",
+          localWork: "preserved",
           ignoredFiles: "allow",
         }) || (await manager.rebuildsBlockedByMounts([path])).size) return "inspection";
     return access(returning);
   };
   const refusal = await verify();
   if (refusal) return blocked(refusal);
-  const activity = action === "save" ? await worktreeActivityFingerprint(path) : null;
-  if (activity?.kind === "unknown") return blocked("preservation");
+  const activity = await worktreeActivityFingerprint(path);
+  if (activity.kind === "unknown") return blocked("preservation");
   const collect = () => collectNativeLocalWork(path, slot && task.worktreeLeaseId
     ? () => manager.retentionReturnTarget(task.repoRoot, { path, leaseId: task.worktreeLeaseId! }) : undefined,
   { mainCheckout: repo.mainCheckoutRoot });
-  const work = action === "save" ? await collect() : null;
-  if (work?.kind === "held") return blocked(work.reason === IGNORED_LOCAL_WORK ? "ignored" : "preservation");
-  const preservation: CheckoutPreservation | null = work?.files.length ? {
+  const work = await collect();
+  if (work.kind === "held") return blocked(work.reason === IGNORED_LOCAL_WORK ? "ignored" : "preservation");
+  const preservation: CheckoutPreservation | null = work.files.length ? {
     taskId: task.id, checkout: path, title: ("Local files left in " + task.title).slice(0, 200),
     repoLabel: basename(task.repoRoot), source: slot ? "pool-slot" : "task-checkout",
-    files: work.files, commit: activity?.head ?? null,
+    files: work.files, commit: activity.head ?? null,
   } : null;
   const beforeRemoval = async (returning = false): Promise<CleanupReason | null> => {
-    if (activity && work) {
-      const latest = await collect();
-      const fresh = await worktreeActivityFingerprint(path);
-      if (fresh.kind !== "known" || fresh.digest !== activity.digest ||
-          JSON.stringify(latest) !== JSON.stringify(work)) return "changed";
-    }
+    const latest = await collect();
+    const fresh = await worktreeActivityFingerprint(path);
+    if (fresh.kind !== "known" || fresh.digest !== activity.digest ||
+        JSON.stringify(latest) !== JSON.stringify(work)) return "changed";
     return verify(returning);
   };
   const success = (returned = false): CleanupTargetResult => ({
     ...target, outcome: returned ? "returned" : "removed", presence: returned ? "registered" : "missing",
-    reason: action === "delete" ? "deleted" : preservation ? "saved" : "released",
+    reason: preservation ? "saved" : "released",
   });
 
   const finish = async (): Promise<CleanupTargetResult> => {
@@ -112,20 +110,11 @@ export async function cleanupReservedCheckout(input: CheckoutCleanup): Promise<C
     }
     const ownerKey = taskOwnerKey(task.id, 0);
     const leaseId = task.worktreeLeaseId!;
-    if (action === "delete") {
-      const removed = await manager.deleteCompletedTaskSlot({
-        slotId: slot.id, expectedVersion: slot.version, leaseId, ownerKey,
-        handoff: { ...handoff, current: () => current() },
-      });
-      if (removed.outcome === "removed") return success();
-      return removed.outcome === "outcomeUnknown" ? uncertain() : blocked("inspection");
-    }
-
     const lookup = manager.lookupLease({ path, leaseId, owner: { kind: "task", key: ownerKey } });
     if (lookup.state !== "active" || !current()) return blocked("changed");
     const receipt: { publish?: (() => void) | void } = {};
     const result = await manager.release(lookup.lease, {
-      ownerAuthorized: true, retainedUnder: work?.retainedUnder,
+      ownerAuthorized: true, retainedUnder: work.retainedUnder,
       beforeReset: () => beforeRemoval(true), beforeLeaseCleanup: () => access(true),
       beforePublish: () => access(true),
       releaseReceipt: (_, db) => { receipt.publish = handoff.releaseInTransaction(db); },

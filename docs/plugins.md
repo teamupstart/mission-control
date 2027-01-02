@@ -1,18 +1,18 @@
 # Plugins
 
-A plugin adds screens to Mission Control. This is a preview behind the opt-in `plugins` flag, turned on
+A plugin adds screens to Mission Control, and can act in it for you. This is a preview behind the opt-in `plugins` flag, turned on
 in **Settings > Feature flags**. Enable all and Alpha updates leave it off.
 
-**This version runs a plugin's pages, boards and conversation windows.** Background pages are listed as not
-used yet, and a plugin cannot send a message or change anything else in Mission Control yet. The full design is in the
+**This version runs a plugin's pages, boards, conversation windows and background work.** The full design is in the
 [plugin system plan](plans/plugin-system/plan.md).
 
 ## Add and approve a plugin
 
-1. Open **Settings > Plugins**, enter the plugin's folder and choose **Add plugin**. Mission Control copies
-   the files and checks them. Nothing in the folder runs, and nothing is written to it.
-2. Read the approval window: where the plugin came from, what it adds, and any parts this version does not
-   use.
+1. Open **Settings > Plugins**, enter the plugin's folder or a [Git link](#git-links) and choose **Add
+   plugin**. Mission Control copies the files and checks them. Nothing in them runs, and nothing is written to
+   the folder.
+2. Read the approval window: where the plugin came from, what it adds, any parts this version does not use,
+   and for a changed version which files differ from the one you approved.
 3. Choose **Approve** in the desktop app. A browser tab says "Open the desktop app to approve this plugin."
 
 An agent can add a plugin for you with [`mctl plugin add`](cli.md#mctl-plugin). It waits in the same list. An
@@ -23,15 +23,59 @@ does and does not protect you from.
 
 | To | Do this |
 | --- | --- |
-| Offer a changed version | Add the same folder again. The new copy waits, and the approved one stays until you approve the new one |
+| Take a newer version | For a Git plugin, **Review** when it says **Update available**. For a folder, **Load changes**. See [Updates](#updates) |
+| Return to the version before | **Go back**, and **Go forward** to return. You approved both, so neither asks again |
 | Stop a plugin | **Turn off**. Your approval is kept |
 | Remove it | **Remove**. Mission Control's copies and your approval are deleted. The plugin's own folder is not touched |
-| Fix "These files are not the ones you approved." | Add the same folder again. If its files are the ones you approved, that repairs the copy with no new approval |
+| Fix "These files are not the ones you approved." | Add the same folder or link again. If its files are the ones you approved, that repairs the copy with no new approval |
 
 Turning the preview off hides everything and deletes nothing.
 
-**With the background service**, approving is not available yet, because the desktop app has no private
-channel to it. Turn the service off in **Settings > Setup**, then approve the plugin.
+**With the background service**, approving works the same way, with voice on or off. The app proves your click
+to the service with a [signed ticket](security.md#plugin-approval). An app from before this says it is too old:
+update it, or turn the service off in **Settings > Setup**. This needs macOS. A daemon that you started by
+itself, as `npm run dev` does, cannot take an approval.
+
+## Git links
+
+A link is an `https` address, with an optional ending that chooses what to read:
+
+| Link | Reads |
+| --- | --- |
+| `https://github.com/acme/boards` | The whole repository, from its default branch |
+| `https://github.com/acme/boards#v2` | The branch or tag `v2`. A branch wins when both exist |
+| `https://github.com/acme/boards#main:plugins/board` | The folder `plugins/board` on `main` |
+| `https://github.com/acme/boards#:plugins/board` | The same folder on the default branch |
+| `https://github.com/acme/boards/tree/main/plugins/board` | The same, copied from GitHub's address bar |
+| `https://git.example.com/acme/boards#<40-character commit>` | Exactly that commit. It never has an update |
+
+A GitHub link needs the [GitHub CLI](https://cli.github.com) signed in, because Mission Control identifies the
+repository by GitHub's own number for it. A private repository works on github.com only. SSH links, and links
+with a user name or password in them, are refused. Reading one may take up to 60 seconds and download up to
+100 MB, and nothing of the repository is kept but the plugin's files.
+
+**What counts as the same plugin** is the repository and the folder inside it. On GitHub a repository that is
+renamed or transferred is still the same one and keeps its updates. A new repository at its old address is
+another plugin. Anywhere else, the address decides. Adding the same place from another branch changes which
+branch is followed.
+
+## Updates
+
+A newer version never runs before you approve it. The one you approved keeps running until then.
+
+**From Git.** Mission Control looks once a day while plugins are on, and when you choose **Check now**. When
+there is a newer version the plugin says **Update available** and lists the changed files. **Review** opens the
+approval window for it. A newer version replaces one that waits. A commit that changes none of the plugin's
+files offers nothing, and neither does a return to the version you run or ran before it. If a check fails, the
+plugin says why and keeps running.
+
+**From a folder.** While the plugin's page or **Settings > Plugins** is open, Mission Control looks at the folder
+every three seconds. When its files differ it says "Files changed." and **Load changes** copies, approves and
+loads them with one click in the desktop app. A half-finished edit says what is wrong with it and cannot be
+loaded yet.
+
+**Go back** runs the version you approved before this one. Mission Control keeps one earlier version, and reads
+all of its files again before it runs.
 
 ## Open a plugin's page
 
@@ -65,9 +109,8 @@ is not part of a settings backup, because it names a plugin approved here. An ag
 The title bar, the Line and the Residents drawer stay around a plugin's board. The search box reaches it, and so
 does the open session. The work stream filter does not: a plugin's board gets every session.
 
-A plugin's conversation window only reads in this version. A control, shortcut or link to something only the
-built-in window has, such as Diff, Files, the work queue, search, rename or the message box, opens that session in
-the built-in window until you close it.
+A control, shortcut or link to something only the built-in conversation window has, such as Diff, Files, the work
+queue, search, rename or the message box, opens that session in the built-in window until you close it.
 
 When a chosen screen cannot be drawn, the built-in one takes its place and a notice says why:
 
@@ -84,6 +127,33 @@ conversation window** under **Layout** in Settings. It no longer comes back with
 A screen that stopped is also loaded again when you turn its plugin off and on, or choose it again.
 
 A guided tour uses the built-in screens, and yours are back when it ends.
+
+## What a plugin can change
+
+An approved plugin can send and interrupt messages, manage tasks and answer questions, including a plan's
+approval. Each counts as your own, exactly as if you had used Mission Control, and shows the plugin's name:
+**Sent with Acme Board** beside the message, **Answered by Acme Board** on the answer. The name stays after the
+plugin is removed. It cannot merge or approve a pull request, and it cannot approve a plugin.
+
+**Settings > Plugins > Recent activity**, under each plugin, lists the newest 500 changes it asked for: when, what,
+on what, and what came of it. It holds no message text. Removing the plugin deletes the list.
+
+A plugin can make 60 changes a minute. Opening a page and saving its own settings are not counted or listed.
+
+Five actions also need a click or key press inside the plugin's own visible page, and the desktop app: changing
+session control, changing session settings access, launching a resident, recording a workflow decision, and
+reporting an issue. See [what a plugin can do](security.md#what-a-plugin-can-do).
+
+## Background work
+
+A plugin with a `background` page works in the desktop app whenever Mission Control is running, also with its
+window closed. It stops when you quit, turn the plugin off or turn the preview off. A browser tab runs none, and
+with more than one dashboard window open, one of them does it.
+
+If a background page stops responding, Mission Control stops the background work of every plugin, because they
+share one process and nothing says which was stuck. The page you have open loads again. A plugin board or
+conversation window that had already given way to the built-in one comes back with **Try again** on its notice.
+**Settings > Plugins** says that background work has stopped, with its own **Try again**.
 
 ## What a plugin folder holds
 
@@ -117,6 +187,8 @@ page that section names is inside the folder of the same name:
 
 Only regular files are accepted: links, submodules and special files are refused. `.git` and `.DS_Store` are
 left out. The limits are 2,000 files, 5 MB a file and 25 MB in all, and Mission Control holds up to 50 plugins.
+
+A plugin from Git is held to the same rules.
 
 `mctl plugin check <folder>` runs the same checks without a running Mission Control.
 
@@ -153,6 +225,7 @@ missionControl.onChange(({ sessions }) => {
 | `followConversation(sessionId, listener)` | Calls `listener` with the session's conversation now and after every change, and returns a function that stops it. See [Conversations](#conversations) |
 | `loadOlder(sessionId)` | Adds the turns before the first one of a conversation this page follows |
 | `openLink(url)` | Opens an `http` or `https` address in the browser. Works only just after a click or key press in the page |
+| `act(change, input)` | Makes one change. See below |
 | `storage.get(key)`, `storage.set(key, text)`, `storage.delete(key)` | Up to 1 MB of the plugin's own text, kept between visits and through updates, and deleted when the plugin is removed. `localStorage` and cookies do not work in a sealed page |
 
 A `<form>` does nothing in a sealed page, and its `submit` event never comes: save on a button's click instead.
@@ -181,13 +254,70 @@ missionControl.followConversation(view.session, ({ state, turns, writing, older 
   own and a browser allows about six. A third is `unavailable`, with that as its reason. Call the function you got
   back once you are done. Closing the page ends what it followed.
 
+### Make a change
+
+```js
+button.addEventListener("click", async () => {
+  try {
+    await missionControl.act("send-message", { sessionId, text: "Run the tests again" });
+  } catch ({ code, message }) {
+    status.textContent = message;
+  }
+});
+```
+
+| Change | Input | Gives |
+| --- | --- | --- |
+| `send-message` | `sessionId`, `text`. Waits its turn when the agent is busy | |
+| `interrupt-session`, `stop-session` | `sessionId` | |
+| `rename-session` | `sessionId`, `name` | |
+| `create-task` | `project` (a `project.path`), `instructions`, and optionally `title`, `labels`, `agent` and `start: true`. Goes to the backlog unless started | `taskId` |
+| `edit-task` | `taskId`, and any of `instructions`, `title`, `labels` | `taskId` |
+| `start-task` | `taskId` | `taskId` |
+| `reorder-task` | `taskId`, and one of `to: "top"` or `"bottom"`, `before` or `after` another task's id | |
+| `answer-question` | `questionId`, and one of: `parts`, with `{ id, choices, other? }` for every part; `text`, for a question with no parts; `approved`, with optional `text`, for the kind `approval` | |
+| `dismiss-question` | `questionId` | |
+| `set-session-control` * | `sessionId`, `enabled` | |
+| `set-session-settings` * | `enabled` | |
+| `launch-resident` * | `resident` (its id or name), and optionally `project`, `instructions` | |
+| `record-decision` * | `runId`, `decision` | |
+| `report-issue` * | `type`, `title`, `details` | `url` |
+
+\* Call it from a click or key press in the page. It can take five seconds if you have just used the rest of
+Mission Control. One click makes one of these changes.
+
+A question of the kind `menu` or `notice` is answered in Mission Control: open it with `open({ question })`. A Goal
+card's confirmation also still needs Mission Control's own window.
+
+Each change goes to the handler behind Mission Control's own button and is refused for the same reasons. A refusal
+rejects with that handler's sentence and a `code`:
+
+| `code` | Means |
+| --- | --- |
+| `input` | The change does not exist, or its input does not fit it |
+| `refused` | Mission Control said no |
+| `limit` | 60 changes in the last minute |
+| `not-running` | The plugin is off, removed or changed on disk |
+| `replaced` | A newer version was approved. This page is the old one |
+| `click` | No click or key press in this page, or it was already used |
+| `desktop` | This needs the desktop app |
+| `unknown` | Nobody can say whether it happened. Look before trying again |
+
+Call `act` once for each change. When an answer is lost, Mission Control asks again for up to a minute with the same
+request id, and the change is never made twice.
+
+**A background page** has the same `missionControl`. Its `data.view.screen` is null, and it can never use a click.
+It is loaded afresh when Mission Control is, so keep what it must remember in `storage`.
+
 **The skin** is there as `--mc-*` CSS values, such as `--mc-background`, `--mc-text` and `--mc-accent`, and as
 `data-mc-scheme` (`light` or `dark`) on the root element. They follow a skin change with no reload.
 
 **Keys** pressed in the page that it does not use go on to Mission Control, so its shortcuts work from inside a
 plugin. Call `preventDefault()` on a key to keep it. A key pressed in a text field counts as typing.
 
-The sample in `e2e/fixtures/plugins/sample/` has a complete page, board and conversation window.
+The sample in `e2e/fixtures/plugins/sample/` is a complete plugin: a page that sends, answers and can make any
+change, a board, a conversation window, and a background page that starts every backlog task with the label
+`acme-start`.
 
 ## How it is kept
 
@@ -210,6 +340,11 @@ The sample in `e2e/fixtures/plugins/sample/` has a complete page, board and conv
   `ready` or `stopped`, and its parent draws the notice.
 - `src/shared/plugin-api/v1/messages.ts` lists every message and call. `src/web/ui-plugins/host-calls.ts` holds
   one handler for each call and does not compile without one.
+- `src/shared/plugin-api/v1/operations.ts` lists every change with its input and result.
+  `src/server/ui-plugins/operations.ts` maps each to one existing request, and `activity.ts` beside it records it
+  first, which is what makes a retry safe.
+- `src/server/ui-plugins/caller.ts` marks that request, inside the daemon, with the plugin that made it.
+- `src/web/ui-plugins/PluginBackground.tsx` draws the background pages in an invisible one-pixel box.
 - `src/web/ui-plugins/data.ts` is the only mapping from Mission Control's own records to the plugin's.
 - `src/web/ui-plugins/chosen-screens.ts` decides which plugin screens stand in for the built-in ones, and why one
   cannot. `PluginScreens.tsx` draws them and the notices. The saved choice is the `plugins` settings entry, which

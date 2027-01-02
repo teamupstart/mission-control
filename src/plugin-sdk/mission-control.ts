@@ -2,6 +2,7 @@ import type { PluginCollection, PluginConversation, PluginConversationChange, Pl
 import type {
   HostToPlugin, PLUGIN_CONNECT, PluginCallInput, PluginCallName, PluginChanges, PluginKey, PluginToHost,
 } from "@shared/plugin-api/v1/messages.ts";
+import type { PluginOperationInput, PluginOperationName, PluginOperationResult } from "@shared/plugin-api/v1/operations.ts";
 
 /**
  * The helper script a plugin's page loads from `/api/plugins/sdk/v1/mission-control.js`. It opens
@@ -136,7 +137,7 @@ function receive(message: HostToPlugin): void {
       const asked = waiting.get(message.id);
       waiting.delete(message.id);
       if (message.ok) asked?.resolve(message.value);
-      else asked?.reject(new Error(message.error));
+      else asked?.reject(Object.assign(new Error(message.error), message.code && { code: message.code }));
       break;
     }
   }
@@ -201,6 +202,13 @@ const missionControl = {
   followConversation,
   /** Add the turns before the first one of a conversation this page follows. */
   async loadOlder(sessionId: string): Promise<void> { await call("load-older-turns", { session: sessionId }); },
+  /**
+   * Make one change, as the operator, with this plugin's name beside it. Rejects with the reason,
+   * and with a `code` such as `refused` or `click`. Call it once: a lost answer is asked for again
+   * here, and the change is never made twice.
+   */
+  act: <Name extends PluginOperationName>(operation: Name, input: PluginOperationInput<Name>): Promise<PluginOperationResult<Name>> =>
+    call("act", { operation, input }) as Promise<PluginOperationResult<Name>>,
   /** Up to 1 MB of the plugin's own texts, kept between visits. */
   storage: {
     get: async (key: string): Promise<string | null> => await call("storage-get", { key }) as string | null,

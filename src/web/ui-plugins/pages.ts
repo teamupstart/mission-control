@@ -9,6 +9,8 @@ export interface PluginPage {
   pluginId: string;
   pluginName: string;
   fingerprint: string;
+  /** It came from a folder on this Mac, whose changes can be loaded while the page is open. */
+  fromFolder: boolean;
   screen: PluginScreen;
 }
 
@@ -19,8 +21,22 @@ export function pluginPages(plugins: readonly UiPluginView[], kind: PluginScreen
     if (!plugin.enabled || plugin.problem !== null || !current?.manifest) return [];
     return current.manifest.screens
       .filter((screen) => screen.kind === kind)
-      .map((screen) => ({ pluginId: plugin.id, pluginName: plugin.name, fingerprint: current.fingerprint, screen }));
+      .map((screen) => ({
+        pluginId: plugin.id, pluginName: plugin.name, fingerprint: current.fingerprint, fromFolder: plugin.source.kind === "folder", screen,
+      }));
   });
+}
+
+/** The page a plugin works in when none of its screens is open. */
+export interface PluginBackgroundPage extends Omit<PluginPage, "screen" | "fromFolder"> {
+  background: string;
+}
+
+/** The background pages of the plugins that may run now. */
+export function pluginBackgroundPages(plugins: readonly UiPluginView[]): PluginBackgroundPage[] {
+  return plugins.flatMap(({ id, name, enabled, problem, current }) =>
+    enabled && problem === null && current?.manifest?.background
+      ? [{ pluginId: id, pluginName: name, fingerprint: current.fingerprint, background: current.manifest.background }] : []);
 }
 
 /** What the title bar shows: nothing, the one page by its own name, or a list called Plugins. */
@@ -37,5 +53,5 @@ export function pluginsTopbarItem(pages: readonly PluginPage[]): { label: string
 }
 
 /** Where the daemon serves a page. Each part is encoded, because a file's name can hold `?` or `#`. */
-export const pluginPageUrl = ({ pluginId, fingerprint, screen }: PluginPage): string =>
-  `/api/plugins/${pluginId}/files/${fingerprint}/${screen.entry.split("/").map(encodeURIComponent).join("/")}`;
+export const pluginPageUrl = (page: PluginPage | PluginBackgroundPage): string =>
+  `/api/plugins/${page.pluginId}/files/${page.fingerprint}/${("screen" in page ? page.screen.entry : page.background).split("/").map(encodeURIComponent).join("/")}`;

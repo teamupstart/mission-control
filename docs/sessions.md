@@ -851,8 +851,16 @@ An uncertain launch retains its prepared environment and blocks another resume o
 conversation. **Sitrep → Terminal transfers** remains available after the source disappears
 and after restart. **Check again** observes that same attempt and never launches another
 agent. After two minutes without proof, the row explains that the terminal could not be
-verified. A late, proven successor can still complete that transfer. **End transfer** appears
-only when the daemon has positive absence evidence; it retains the checkout.
+verified. A late, proven successor can still complete that transfer.
+
+If **Cancel** reports an unfinished terminal transfer, open **Sitrep → Terminal transfers**
+and choose **Check again**. If the source stopped and the launch lease disappeared, Mission
+Control checks the recorded terminal and whether the machine restarted. If it cannot verify
+that the terminal is gone, check for a running agent before confirming **End transfer**.
+Ending the transfer does not stop the terminal. It releases the hold and settles the matching
+task, keeping the checkout and its edits. A recognized merge can complete the task. Otherwise
+an ordinary lost task moves to Recent outcomes as failed. **Clean up** is a separate action
+that removes the checkout.
 
 Queued messages and pending questions remain attached to the conversation. Delivery pauses
 during transfer. Uncertain deliveries still require their existing explicit resolution and
@@ -1891,6 +1899,10 @@ A message you typed on the phone or on claude.ai/code into a [Remote Control](#r
 session is still your voice: it stays under "you", drawn in the Remote Control cyan with a
 **via Remote Control (Android)** tag naming the device, and `you@claude.ai` on the terminal
 rendering's shell host.
+
+A message you sent with a [plugin](plugins.md#what-a-plugin-can-change) is your voice too. It stays under "you" with a
+**Sent with Acme Board** tag, from the moment it waits its turn, and counts as your own words everywhere. When the
+same words were also sent another way while the first were on their way, the tag is left out rather than guessed.
 
 What the CLI writes into the conversation on its own behalf is not one of those voices and
 never reaches the dashboard: the note it leaves in place of a pasted image, the payload it
@@ -3931,6 +3943,9 @@ outbox as a message you type into the session. The review id makes that fallback
 a daemon restart can finish the handoff without delivering the answer twice. A pending review
 restored after restart is treated as detached because the stdio request owned by the old daemon
 process cannot have survived it.
+
+An answer given with a [plugin](plugins.md#what-a-plugin-can-change) is stored as yours and releases the same work.
+The entry still says "you answered", with **Answered by Acme Board** below it.
 
 **Your answer stays in the conversation.** Submitting a review writes a gold entry into that
 session's conversation, at the point in time you answered (or, for an answer delivered as a

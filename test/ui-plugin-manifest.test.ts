@@ -51,11 +51,8 @@ test("reads the plan's example and names what it adds", () => {
     background: `${PLUGIN_SECTION}/background.html`,
   });
   assert.deepEqual(describeParts(read!), ["a board", "a page called Stats", "background work"]);
-  // What cannot be used yet is listed, so approving promises nothing more.
-  assert.deepEqual(SUPPORTED_PARTS, ["page", "board", "session-view"]);
-  assert.deepEqual(notes, [
-    "Not used by this version: background work",
-  ]);
+  assert.deepEqual(SUPPORTED_PARTS, ["page", "board", "session-view", "background"]);
+  assert.deepEqual(notes, []);
 });
 
 test("unknown fields, unknown screen kinds, skills, MCP servers and hooks are notes", () => {

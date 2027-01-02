@@ -2,6 +2,7 @@ import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import { statSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { PendingTurn, TranscriptMessage } from "@shared/types.ts";
+import type { PluginRef } from "@shared/ui-plugins.ts";
 import {
   bindDelegatedTurn,
   bindReviewDelivery,
@@ -71,6 +72,34 @@ export const delegatedLedger = new DeliveryLedger<DelegatedTurnRow>({
   bind: (row, id, ts) => bindDelegatedTurn(row.id, id, ts),
   // The label a row would show: two rows with the same one cannot be credited to the wrong sender.
   sender: (row) => `${row.controllerId}\0${row.controllerName}`,
+});
+
+/** Messages the operator sent with a plugin (`ui-plugins/messages.ts`). */
+export type PluginMessageRow = BindableDelivery & { plugin: PluginRef };
+export const pluginLedger = new DeliveryLedger<PluginMessageRow>({
+  label: "a plugin's message",
+  load: (noteKey) => (openDb().prepare(
+    `SELECT id, note_key AS noteKey, fingerprint, plugin_id AS pluginId, plugin_name AS pluginName, delivered_at AS deliveredAt,
+            transcript_offset AS transcriptOffset, contested, message_id AS messageId, message_ts AS messageTs
+       FROM ui_plugin_messages WHERE note_key = ? ORDER BY rowid`,
+  ).all(noteKey) as unknown as Array<Omit<PluginMessageRow, "contested" | "plugin"> & { contested: number; pluginId: string; pluginName: string }>)
+    .map(({ pluginId, pluginName, contested, ...row }) => ({ ...row, contested: contested === 1, plugin: { id: pluginId, name: pluginName } })),
+  insert: (row) => {
+    openDb().prepare(
+      `INSERT INTO ui_plugin_messages
+         (id, note_key, fingerprint, plugin_id, plugin_name, delivered_at, transcript_offset, contested, message_id, message_ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(row.id, row.noteKey, row.fingerprint, row.plugin.id, row.plugin.name, row.deliveredAt, row.transcriptOffset,
+      Number(row.contested), row.messageId, row.messageTs);
+  },
+  remove: (id) => { openDb().prepare("DELETE FROM ui_plugin_messages WHERE id = ?").run(id); },
+  contest: (id, contested) => {
+    openDb().prepare("UPDATE ui_plugin_messages SET contested = ? WHERE id = ? AND message_id IS NULL").run(Number(contested), id);
+  },
+  bind: (row, id, ts) => openDb().prepare(
+    "UPDATE ui_plugin_messages SET message_id = ?, message_ts = ? WHERE id = ? AND message_id IS NULL",
+  ).run(id, ts, row.id).changes > 0,
+  sender: ({ plugin }) => `plugin\0${plugin.id}\0${plugin.name}`,
 });
 
 /** Each workflow send attempt can bind one native turn, including a delayed echo after restart. */
@@ -563,7 +592,7 @@ export async function pruneExpiredSpokenTurns(now: number, transcriptsFor: (key:
   return removed;
 }
 
-registerDeliveryLedgers([delegatedLedger, reviewLedger, spokenLedger, workflowDeliveryLedger, workflowV2Ledger], () => {
+registerDeliveryLedgers([delegatedLedger, pluginLedger, reviewLedger, spokenLedger, workflowDeliveryLedger, workflowV2Ledger], () => {
   cleanDiscardedWorkflowReceipts();
   try {
     processSpokenReleases(rows => {

@@ -9,7 +9,10 @@ import type { UpdateApplyOutcome, UpdateSnapshot } from "../shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "../shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "../shared/voice-routing.ts";
 import type { VoiceFocusTargetReport } from "../shared/voice-focus-runtime.ts";
-import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "../shared/session-control-authorization.ts";
+import type { UiPluginTicket } from "../shared/ui-plugins.ts";
+import type { PluginClickAuthorization, ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, UiPluginApproval, WorkflowDecisionAuthorization } from "../shared/session-control-authorization.ts";
+import { PLUGIN_CLICK_MS } from "../shared/ui-plugin-click.ts";
+import { clickedInFrame, watchDashboardInput } from "../web/ui-plugins/click.ts";
 
 interface ProductIssueAuthorizationInput {
   requestId: string;
@@ -43,6 +46,31 @@ function authorizeControlClick(capability: string, channel: string, input: unkno
       || (allowDialogShortcut && trustedDialogShortcut?.isTrusted && trustedDialogShortcut.eventPhase !== Event.NONE))) return false;
   return ipcRenderer.sendSync(channel, input) === true;
 }
+
+const PLUGIN_CLICK_CHANNELS: Record<PluginClickAuthorization["operation"], string> = {
+  "set-session-control": "mission:session-control-click",
+  "set-session-settings": "mission:session-settings-click",
+  "launch-resident": "mission:resident-launch-click",
+  "record-decision": "mission:workflow-decision-click",
+  "report-issue": "mission:product-issue-report-click",
+};
+let pluginClickSpentAt = Number.NEGATIVE_INFINITY;
+
+/**
+ * Arm one protected action for a click or key press inside a plugin's own frame. Such a click
+ * never reaches this window's listeners, so the rule is the one in `shared/ui-plugin-click.ts`.
+ * It can take five seconds to say. One click arms one action, for as long as the browser counts it.
+ */
+async function authorizePluginClick(capability: string, frame: HTMLIFrameElement, click: PluginClickAuthorization): Promise<boolean> {
+  if (!sessionControlAuthorizationClaimed || capability !== sessionControlAuthorizationCapability
+    || !Object.hasOwn(PLUGIN_CLICK_CHANNELS, click.operation) || !await clickedInFrame(frame)) return false;
+  // Nothing is awaited from here on, so two actions asked for together cannot share the click.
+  const now = performance.now();
+  if (now - pluginClickSpentAt < PLUGIN_CLICK_MS) return false;
+  pluginClickSpentAt = now;
+  return ipcRenderer.sendSync(PLUGIN_CLICK_CHANNELS[click.operation], click.grant) === true;
+}
+if (process.isMainFrame) watchDashboardInput();
 
 // The window runs this file in its frames too, for one reason: to take WebRTC away before a
 // frame's own scripts start. The content policy that seals a plugin's page does not cover it
@@ -119,6 +147,11 @@ if (!process.isMainFrame) {
     authorizeControlClick(capability, "mission:workflow-decision-click", input, typeof input === "object" && input !== null && "reviewId" in input),
   authorizePluginApproval: (capability: string, input: UiPluginApproval): boolean =>
     authorizeControlClick(capability, "mission:plugin-approval-click", input),
+  authorizePluginClick,
+  // Exchange the click just armed for a signed ticket, for a daemon this app did not start.
+  pluginApprovalTicket: async (capability: string, input: UiPluginApproval): Promise<UiPluginTicket | null> =>
+    sessionControlAuthorizationClaimed && capability === sessionControlAuthorizationCapability
+      ? await ipcRenderer.invoke("mission:plugin-approval-ticket", input) : null,
   updates: {
     getState: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-get-state"),
     check: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-check"),

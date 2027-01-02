@@ -17,7 +17,7 @@ import { voiceStateStore, wireVoiceStateEvents } from "../src/server/voice/state
 import { buildSync } from "esbuild";
 import type { ElectronApplication } from "playwright";
 import {
-  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_SPEECH_STOP_UNCONFIRMED, voiceStateOff,
+  canonicalVoiceState, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_SPEECH_STOP_UNCONFIRMED, voiceStateOff,
   type VoiceMode, type VoiceShellReport,
 } from "../src/shared/voice.ts";
 import { VOICE_LISTENER_UNCONFIRMED_GRACE_MS } from "../src/main/voice-listener.ts";
@@ -1712,13 +1712,14 @@ while IFS= read -r _; do :; done
   setVoiceConfig({ listeningMode: "push-to-talk", hotkey: "ctrl+k", backend: "fluidaudio", muted: false });
   const app = new Hono();
   registerVoiceRoutes(app);
-  const daemonHello = await app.request("/voice/listener/hello", {
+  const listenerId = crypto.randomUUID();
+  const sayHello = async () => app.request("/voice/listener/hello", {
     method: "POST",
     headers: {
       host: "127.0.0.1:7317",
       "content-type": "application/json",
       "x-harness-token": token,
-      "x-voice-listener-id": crypto.randomUUID(),
+      "x-voice-listener-id": listenerId,
     },
     body: JSON.stringify({
       backend: "fluidaudio",
@@ -1728,7 +1729,11 @@ while IFS= read -r _; do :; done
       microphone: "granted",
     }),
   });
-  assert.equal(daemonHello.status, 200);
+  assert.equal((await sayHello()).status, 200);
+  // The daemon forgets a listener 30 s after its last hello. Renew it as the real one does, so a
+  // slow build or a long wait to start Electron cannot end push-to-talk.
+  const helloHeartbeat = setInterval(() => void sayHello(), 10_000);
+  t.after(() => clearInterval(helloHeartbeat));
 
   let stream: ServerResponse | undefined;
   const projectState = (override?: Partial<ShellVoiceState>): ShellVoiceState => {
@@ -1739,7 +1744,13 @@ while IFS= read -r _; do :; done
       ...override,
     };
   };
-  const stopVoiceEvents = wireVoiceStateEvents(() => {
+  // Drop a frame that restates the last one, as `Registry.emitVoiceState` does. Each frame makes the
+  // shell report and each report recomputes the state, so without this the two never stop.
+  let lastVoice: string | undefined;
+  const stopVoiceEvents = wireVoiceStateEvents(state => {
+    const key = canonicalVoiceState(state);
+    if (key === lastVoice) return;
+    lastVoice = key;
     if (stream && !stream.writableEnded) {
       stream.write("data: " + JSON.stringify({ type: "voice_state", state: projectState() }) + "\n\n");
     }

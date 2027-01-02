@@ -3,7 +3,8 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { renameSync, rmSync, mkdirSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import fs, { type PathLike, type StatSyncOptions, renameSync, rmSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -2054,6 +2055,51 @@ test("Resume refuses a different checkout standing at the saved path, for both r
   assert.equal(term.spawned.length, 0, "nor launched");
   assert.equal(term.registry.getTask("term")?.status, "hibernated");
   assert.equal(term.registry.getTask("term")?.sessionId, null);
+});
+
+// A restart can renumber the disk under a saved checkout. Resume still opens it, and still refuses
+// another directory at the path, or another disk mounted there (faked in what `stat` reports).
+test("Resume opens a checkout saved before the disk was renumbered, and nothing else at its path", async (t) => {
+  const f = fleet();
+  t.after(() => f.tasks.stopMissionSessionClosures());
+  const cwd = checkout("renumbered");
+  await hibernated(f, t, "renumbered", cwd);
+  const task = f.registry.getTask("renumbered")!;
+  const saved = task.hibernation!.checkout!;
+  const dev = String(BigInt(saved.dev) + 5n);
+  f.registry.upsertTask({ ...task, hibernation: { ...task.hibernation!, checkout: { ...saved, dev } } });
+  assert.equal(f.registry.getTask("renumbered")?.hibernation?.checkout?.dev, dev);
+  const woken = boundTo(fakeHandle(), "conv-renumbered");
+  const launches = withFakeDriver(async () => woken);
+  t.after(launches.restore);
+  const refused = async () => {
+    const result = await f.hibernation.resume("renumbered");
+    assert.match(result.ok ? "" : result.error, /is not the one it was hibernated in/);
+    assert.equal(launches.calls.length, 0, "no driver was launched into it");
+    assert.equal(f.registry.getTask("renumbered")?.status, "hibernated");
+  };
+
+  renameSync(cwd, `${cwd}.original`);
+  mkdirSync(cwd);
+  await refused();
+  rmSync(cwd, { recursive: true });
+  renameSync(`${cwd}.original`, cwd);
+
+  const statSync = fs.statSync;
+  const mounted = t.mock.method(fs, "statSync", ((target: PathLike, options?: StatSyncOptions) => {
+    const stat = statSync(target, options as { bigint: true });
+    if (typeof stat.dev === "bigint" && String(target) === cwd) stat.dev += 9n;
+    return stat;
+  }) as typeof fs.statSync);
+  syncBuiltinESMExports();
+  t.after(() => { mounted.mock.restore(); syncBuiltinESMExports(); });
+  await refused();
+  mounted.mock.restore();
+  syncBuiltinESMExports();
+
+  const resumed = await f.hibernation.resume("renumbered");
+  assert.equal(resumed.ok, true, resumed.ok ? "" : resumed.error);
+  assert.equal(launches.calls.length, 1);
 });
 
 test("closing a failed SDK hibernation is operator-only, durable and protected from automatic cleanup", async (t) => {

@@ -1,14 +1,18 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import type { PluginView } from "@shared/plugin-api/v1/data.ts";
 import type { PluginKey } from "@shared/plugin-api/v1/messages.ts";
+import type { ResidentProfile } from "@shared/residents.ts";
+import type { PluginClickAuthorization } from "@shared/session-control-authorization.ts";
 import { useUiConfig } from "../lib/uiConfig.ts";
+import { authorizePluginClick } from "../lib/session-control-authorization.ts";
 import { PluginChannel } from "./channel.ts";
 import { clickedInFrame, keyCanBeReal } from "./click.ts";
 import { FollowedConversations } from "./conversation.ts";
 import { PluginDataMapper, type PluginSources } from "./data.ts";
 import { FrameHealth, PLUGIN_TICK_MS } from "./health.ts";
 import { hostCall, type PluginOpeners } from "./host-calls.ts";
-import { pluginPageUrl, type PluginPage } from "./pages.ts";
+import { PluginFolderNotice } from "./PluginFolderNotice.tsx";
+import { pluginPageUrl, type PluginBackgroundPage, type PluginPage } from "./pages.ts";
 import { pluginFrameGeneration, restartPluginFrames, usePluginFrameGeneration } from "./restart.ts";
 import { pluginSkin } from "./view.ts";
 
@@ -16,6 +20,8 @@ import { pluginSkin } from "./view.ts";
 export interface PluginHost {
   sources: PluginSources;
   search: string;
+  /** The profiles a plugin can launch. */
+  residents: readonly ResidentProfile[];
   open: PluginOpeners;
   /** A key the page did not use, for the dashboard's own shortcuts. */
   onKey: (key: PluginKey) => void;
@@ -25,11 +31,12 @@ export interface PluginHost {
 export type PluginFrameState = "loading" | "ready" | "stopped";
 
 /**
- * One plugin screen in its sealed frame. It draws nothing but the frame. Its parent is told how
- * the page is doing and decides what to show over it or instead of it.
+ * One plugin page in its sealed frame: a screen, under a notice when the plugin's own folder has
+ * changed, or the page it works in when none is open, which is the frame and nothing else. Its
+ * parent is told how the page is doing and decides what to show over it or instead of it.
  */
 export function PluginFrame(props: {
-  page: PluginPage;
+  page: PluginPage | PluginBackgroundPage;
   host: PluginHost;
   /** The session that is open, or that this conversation window is for. */
   session?: string | null;
@@ -39,7 +46,15 @@ export function PluginFrame(props: {
 }): React.JSX.Element {
   const generation = usePluginFrameGeneration();
   // A restart, another screen or an approved update is another frame, never a new address in this one.
-  return <LoadedFrame key={`${generation} ${props.page.pluginId} ${props.page.fingerprint} ${props.page.screen.id}`} {...props} />;
+  const { page } = props;
+  const key = `${generation} ${"screen" in page ? page.screen.id : ""} ${pluginPageUrl(page)}`;
+  if (!("screen" in page)) return <LoadedFrame key={key} {...props} />;
+  return (
+    <div className="plugin-screen">
+      {page.fromFolder && <PluginFolderNotice pluginId={page.pluginId} fingerprint={page.fingerprint} />}
+      <LoadedFrame key={key} {...props} />
+    </div>
+  );
 }
 
 function LoadedFrame({ page, host, session = null, covered, onState }: Parameters<typeof PluginFrame>[0]): React.JSX.Element {
@@ -49,11 +64,14 @@ function LoadedFrame({ page, host, session = null, covered, onState }: Parameter
   const health = useRef<FrameHealth | null>(null);
   const mapper = useRef<PluginDataMapper | null>(null);
   const { skin } = useUiConfig();
+  const screen = "screen" in page ? page.screen : null;
 
   const report = useEffectEvent(onState);
   const read = useEffectEvent(() => {
-    const { id, kind, title } = page.screen;
-    const view: PluginView = { skin: pluginSkin(), search: host.search, screen: { id, kind, title }, session };
+    const view: PluginView = {
+      skin: pluginSkin(), search: host.search,
+      screen: screen && { id: screen.id, kind: screen.kind, title: screen.title }, session,
+    };
     return { data: (mapper.current ??= new PluginDataMapper()).read(host.sources), view };
   });
   const passKey = useEffectEvent((key: PluginKey) => {
@@ -61,10 +79,13 @@ function LoadedFrame({ page, host, session = null, covered, onState }: Parameter
   });
   const caller = useEffectEvent((followed: FollowedConversations) => ({
     pluginId: page.pluginId,
+    fingerprint: page.fingerprint,
     open: host.open,
     hasSession: (id: string) => host.sources.sessions.some((known) => known.id === id),
     conversations: followed,
-    clicked: () => (frame.current ? clickedInFrame(frame.current) : Promise.resolve(false)),
+    residents: host.residents,
+    clicked: async () => screen !== null && frame.current !== null && await clickedInFrame(frame.current),
+    authorize: screen && (async (click: PluginClickAuthorization) => frame.current !== null && await authorizePluginClick(frame.current, click)),
   }));
 
   const disconnect = () => {
@@ -130,7 +151,7 @@ function LoadedFrame({ page, host, session = null, covered, onState }: Parameter
     <iframe
       ref={frame}
       className="plugin-frame"
-      title={page.screen.title}
+      title={screen?.title ?? `${page.pluginName} background work`}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       inert={covered}

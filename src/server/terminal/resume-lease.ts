@@ -136,6 +136,20 @@ function leaseDir(root: string, id: string): string {
   return dir;
 }
 
+/** Only an absent journal counts. A missing homes folder, unsafe path, or unreadable
+ * record cannot turn an existing claim into a missing lease. */
+export function resumeLeaseMissing(root: string, id: string): boolean {
+  if (!ID.test(id)) return false;
+  try {
+    const dir = join(root, "leases", id);
+    for (const path of [root, join(root, "leases"), dir]) directory(path);
+    lstatSync(join(dir, "lease.json"));
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 export function readResumeLease(root: string, id: string): ResumeLease {
   const dir = leaseDir(root, id);
   const lease = record<ResumeLease>(join(dir, "lease.json"));

@@ -3,34 +3,20 @@
 // These are the results `docs/plans/plugin-system/plan.md` rests on under "What I tested", and an
 // Electron update could change any of them.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { readFileSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-import { serve } from "@hono/node-server";
-import { build } from "esbuild";
-import { Hono } from "hono";
-import { PLUGIN_SECTION } from "../src/shared/plugin-api/v1/manifest.ts";
-import { DASHBOARD_CONTENT_POLICY } from "../src/shared/dashboard-policy.ts";
-import { assertElectronGuiLaunchAllowed, electronGuiCommand } from "./helpers/electron-gui.ts";
-import { pluginManifestText, writePluginFolder } from "./helpers/ui-plugin-folder.ts";
+import { helped, startPluginElectron } from "./helpers/ui-plugin-electron.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("ui-plugin-frame-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_PLUGIN_SDK_DIR = join(home, "sdk", "v1");
 const db = await import("../src/server/db.ts");
-const { PLUGINS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { UiPluginStore } = await import("../src/server/ui-plugins/store.ts");
-const { registerUiPluginRoutes } = await import("../src/server/ui-plugins/routes.ts");
 
-const root = fileURLToPath(new URL("..", import.meta.url));
 const fixture = (name: string) => fileURLToPath(new URL(`fixtures/${name}`, import.meta.url));
 
 interface Results {
@@ -62,20 +48,7 @@ let ownPage = "";
 let origin = "";
 const closers: (() => void)[] = [];
 
-const helped = (body: string, script = "") => `<!doctype html><link rel="stylesheet" href="/api/plugins/sdk/v1/mission-control.css">
-<script src="/api/plugins/sdk/v1/mission-control.js"></script>${script}<body style="height: 100vh">${body}</body>`;
-
 before(async () => {
-  assertElectronGuiLaunchAllowed();
-  const out = join(home, "bundles");
-  const shared = { bundle: true, tsconfig: join(root, "tsconfig.json"), logLevel: "error" } as const;
-  await Promise.all([
-    build({ ...shared, entryPoints: [join(root, "src/main/plugin-frames.ts")], outfile: join(out, "frames.cjs"), platform: "node", format: "cjs", external: ["electron"] }),
-    build({ ...shared, entryPoints: [join(root, "src/preload/index.ts")], outfile: join(out, "preload.cjs"), platform: "node", format: "cjs", external: ["electron"] }),
-    build({ ...shared, entryPoints: [fixture("plugin-frame-dashboard.tsx")], outfile: join(out, "dashboard.js"), format: "esm", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' } }),
-    build({ ...shared, entryPoints: [join(root, "src/plugin-sdk/mission-control.ts"), join(root, "src/plugin-sdk/mission-control.css")], outdir: process.env.MISSION_PLUGIN_SDK_DIR!, format: "iife" }),
-  ]);
-
   const sink = createServer((socket) => {
     socket.on("error", () => {});
     reached.push("connected");
@@ -87,21 +60,10 @@ before(async () => {
   closers.push(() => sink.close(), () => udp.close());
   const sinkPort = (sink.address() as AddressInfo).port;
 
-  db.openDb();
-  applyFeatureFlagIntent({ kind: "flag", id: PLUGINS_FLAG_ID, enabled: true });
-  const store = new UiPluginStore();
-  const approved = async (name: string, screens: string[], files: Record<string, string>) => {
-    const added = await store.add(writePluginFolder(join(home, name), {
-      "plugin.json": pluginManifestText({ name, extensions: { [PLUGIN_SECTION]: {
-        api: 1, access: "isolated", screens: screens.map((id) => ({ id, kind: "page", title: id, entry: `${id}.html` })),
-      } } }),
-      ...Object.fromEntries(Object.entries(files).map(([path, text]) => [`${PLUGIN_SECTION}/${path}`, text])),
-    }));
-    assert.ok(added.ok, JSON.stringify(added));
-    const { fingerprint } = added.plugin.waiting!;
-    assert.ok((await store.approve(added.plugin.id, fingerprint)).ok);
-    return { id: added.plugin.id, files: `/api/plugins/${added.plugin.id}/files/${fingerprint}/${PLUGIN_SECTION}` };
-  };
+  const electron = await startPluginElectron(home);
+  closers.push(electron.close);
+  origin = electron.origin;
+  const { approved } = electron;
   const other = await approved("other", ["other"], { "other.html": helped("other"), "other.js": "window.stolen = true;" });
   const own = await approved("own", ["escape", "links", "forger"], {
     "escape.html": helped("", '<script defer src="escape.js"></script>'),
@@ -133,31 +95,9 @@ before(async () => {
   });
   ownPage = `${own.files}/links.html`;
 
-  const daemon = new Hono();
-  registerUiPluginRoutes(daemon, { authed: () => false, store });
-  daemon.get("/dashboard.js", (c) => c.body(readFileSync(join(out, "dashboard.js"), "utf8"), 200, { "content-type": "text/javascript; charset=utf-8" }));
-  // React runs effects after paint through `setImmediate` where it exists, so a test can hold them back.
-  daemon.get("/", (c) => c.html('<!doctype html><title>Dashboard</title><style>body{margin:0}.plugin-page{position:relative;flex:1}.plugin-frame{width:100%;height:100%;border:0}.plugin-page:not(.is-ready)>.plugin-frame{visibility:hidden}.plugin-stopped{position:absolute;inset:0}</style><body><div id="root"></div><script>holdEffects = 0; setImmediate = (run) => setTimeout(run, holdEffects)</script><script type="module" src="/dashboard.js"></script>',
-    200, { "content-security-policy": DASHBOARD_CONTENT_POLICY }));
-  const port = await new Promise<number>((resolve) => {
-    const server = serve({ fetch: daemon.fetch, port: 0, hostname: "127.0.0.1" }, (info) => resolve(info.port));
-    closers.push(() => server.close());
+  results = await electron.run<Results>("plugin-frame-browser.cjs", {
+    sink: sinkPort, own: { id: own.id, page: ownPage }, other: { id: other.id, page: `${other.files}/other.html` },
   });
-  origin = `http://127.0.0.1:${port}`;
-
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const input = {
-    frames: join(out, "frames.cjs"), preload: join(out, "preload.cjs"), origin, sink: sinkPort, dir: home,
-    own: { id: own.id, page: ownPage }, other: { id: other.id, page: `${other.files}/other.html` },
-  };
-  const { stdout } = await promisify(execFile)(...electronGuiCommand(createRequire(import.meta.url)("electron") as string, [
-    ...(process.platform === "linux" ? ["--no-sandbox"] : []),
-    `--user-data-dir=${join(home, "profile")}`,
-    fixture("plugin-frame-browser.cjs"),
-    JSON.stringify(input),
-  ]), { encoding: "utf8", env, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
-  results = JSON.parse(stdout.trim().split("\n").at(-1)!) as Results;
 });
 
 after(() => {

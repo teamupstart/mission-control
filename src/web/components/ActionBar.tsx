@@ -6,6 +6,7 @@ import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 
 import { createPortal } from "react-dom";
 import type { Session } from "@shared/types.ts";
 import { PendingMessageDelivery } from "./MessageDelivery.tsx";
+import { SentWithPlugin } from "./SentWithPlugin.tsx";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import { canCycleMode, canInterruptSession } from "@shared/session.ts";
 import { canMessage, muxHandle } from "@shared/pane.ts";
@@ -473,6 +474,7 @@ export function ActionBar({
                   key={turn.id}
                 >
                   <span className="compose-pending-text">{turn.text}</span>
+                  <SentWithPlugin plugin={turn.viaPlugin} />
                   <PendingMessageDelivery session={session} turn={turn} busy={busy !== null}
                     onDeliver={action => { void run("pending", () => api.deliverPendingTurn(session.id, turn.id, turn.revision, action)); }} />
                   <Tooltip

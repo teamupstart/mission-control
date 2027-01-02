@@ -29,6 +29,11 @@ terminal lease. The daemon evaluates recovery and resolution from those conditio
 pagination case exercises the production snapshot, page endpoint and browser controls over
 seeded records without launching 101 agents.
 
+The missing-lease cases hold discovery after SDK handoff, remove the fixture lease, and
+script the terminal inventory as absent or unavailable. Sitrep exercises the Cancel refusal,
+the confirmation and the lost count. The spec reads an uncommitted file after settlement
+and tests a separate Cancel when absence was proven.
+
 The focused first-page action, paged-action and reconnect cases additionally script HTTP replies and SSE
 frames in the browser to model a missed notification and a replacement snapshot. They prove
 page refresh, action feedback, selection cleanup and successor selection after a missed

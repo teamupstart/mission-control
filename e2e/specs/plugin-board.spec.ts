@@ -1,3 +1,5 @@
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { evidence } from "../fixtures/copilot.ts";
@@ -312,7 +314,8 @@ test("a board and a window that do not load give way to the built-in ones, and T
 
   await card(dashboard, "Parser count").locator(".tile-name").click();
   await expect(dashboard.getByRole("status").filter({ hasText: "Loading Acme Talk" })).toBeVisible();
-  await expect(notice(dashboard)).toContainText("Showing the built-in board and conversation window.", { timeout: 20_000 });
+  // The sample's background page is stuck as well. Stopping it loads the window again, once.
+  await expect(notice(dashboard)).toContainText("Showing the built-in board and conversation window.", { timeout: 40_000 });
   await expect(messageBox(dashboard)).toBeVisible();
   await dashboard.getByRole("button", { name: "Back to the board" }).click();
 
@@ -370,6 +373,30 @@ test("a plugin conversation window starts with the last turns and loads the olde
   await expect(older).toBeHidden();
   await expect(turns.first()).toContainText("write a haiku about E2E_DISTANT_BACKGROUND_AGENTS");
   expect(await turns.last().textContent()).toBe(last);
+});
+
+test("a board from a folder says when its files have changed, above the board and above its conversation window", async ({ dashboard, daemon }) => {
+  await waitForDashboardReady(dashboard);
+  await dispatch(daemon, "Parser count");
+  const folder = sampleFolder(daemon);
+  const plugin = await approvePlugin(daemon, folder);
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await dashboard.reload();
+  await chooseAll(dashboard, plugin.id);
+  const parser = board(dashboard).getByRole("button", { name: /Parser count/ });
+  await expect(parser).toBeVisible();
+  const changed = (title: string) => dashboard.getByLabel(title, { exact: true }).getByRole("region", { name: "Files changed" });
+  await expect(changed("Acme Board")).toHaveCount(0);
+  appendFileSync(join(folder, "io.github.teamupstart.mission-control", "board.css"), "\n/* edited */\n");
+  await expect(changed("Acme Board")).toBeVisible({ timeout: 15_000 });
+  // The page keeps the rest of the height under it.
+  await expect.poll(async () => (await dashboard.locator('iframe[title="Acme Board"]').boundingBox())!.height).toBeGreaterThan(300);
+  await capture(dashboard, "board-files-changed");
+  await parser.click();
+  await expect(talk(dashboard).getByRole("status")).toHaveText("live");
+  await expect(changed("Acme Talk")).toBeVisible({ timeout: 15_000 });
+  await expect.poll(async () => (await dashboard.locator('iframe[title="Acme Talk"]').boundingBox())!.height).toBeGreaterThan(300);
+  await capture(dashboard, "window-files-changed");
 });
 
 test("a guided tour uses the built-in board, and the plugin board is back after it", async ({ dashboard, daemon }) => {

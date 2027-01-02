@@ -42,7 +42,8 @@ import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, sh
 import { voiceRevealHandler } from "./voice-reveal.ts";
 import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
 import { createTray, destroyTray, setTrayVoice } from "./tray.ts";
-import { shellVoiceSigner } from "./voice-signing.ts";
+import { shellKey, shellVoiceSigner } from "./voice-signing.ts";
+import { servePluginApprovalTicket } from "./desktop-link.ts";
 import { startShellVoice } from "./voice-state.ts";
 import { installIntegrations, removeIntegrations, migrationIntegrationPorts } from "./integrations.ts";
 import { serialIntegrationActions } from "./integration-actions.ts";
@@ -282,6 +283,7 @@ function registerIpc(updateController: UpdateController): void {
   serveDashboardClick(ipcMain, "mission:resident-launch-click", dashboard, armResidentLaunchAuthorization);
   serveDashboardClick(ipcMain, "mission:workflow-decision-click", dashboard, armWorkflowDecisionAuthorization);
   serveDashboardClick(ipcMain, "mission:plugin-approval-click", dashboard, armUiPluginApproval);
+  servePluginApprovalTicket(ipcMain, dashboard, shellKey);
   servePluginFrameRestart(ipcMain);
   ipcMain.handle("mission:update-get-state", () => updateController.getSnapshot());
   ipcMain.handle("mission:update-check", () => updateController.check(true));

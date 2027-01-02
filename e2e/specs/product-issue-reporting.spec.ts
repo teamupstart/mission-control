@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { ProductIssuePreflight } from "../../src/shared/product-issues.ts";
 
-import { expect, test } from "../fixtures/test.ts";
+import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
+import { waitForDashboardReady } from "../fixtures/dashboard-ready.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import {
   FAKE_GH_PRODUCT_ISSUE_URL,
@@ -116,6 +117,11 @@ test.beforeEach(async ({ dashboard, daemon }) => {
     });
   });
   await dashboard.reload();
+  // The reload discards the fixture's settled bar. Until the stored flags arrive, the title bar
+  // still draws Achievements and the held Inbox mark, and the Report button moves right when they
+  // go. Wait as the fixture does, so the first press cannot straddle that move and open nothing.
+  await waitForSeededFlags(dashboard);
+  await waitForDashboardReady(dashboard);
 });
 
 test("Cmd+Enter authorizes the rendered feedback preview and publishes once", async ({ dashboard, daemon }) => {

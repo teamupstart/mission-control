@@ -1,12 +1,16 @@
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 import {
-  cleanupReasons, cleanupRetryProgress, ordinaryCleanupBlocker, retryStops, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE,
+  cleanupReasons, cleanupRetryProgress, retryStops, WORKTREE_CLEANUP_HISTORY_PAGE_SIZE,
   type CleanupReceipt, type CleanupTargetResult, type WorktreeCleanupAttentionState,
+  type WorktreeCleanupIssue,
 } from "@shared/worktree-automatic-cleanup.ts";
-import { executeCleanup, prepareCleanup, checkOrdinaryCleanup, controlCleanupRetry, readCleanupHistory, readCleanupReceipt } from "../lib/api.ts";
+import {
+  CleanupPreviewError, executeCleanup, prepareCleanup, checkOrdinaryCleanup, controlCleanupRetry, readCleanupHistory,
+  readCleanupReceipt,
+} from "../lib/api.ts";
 import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
-import { isIssueDeletable } from "../lib/cleanup-groups.ts";
 import { formatBytes } from "../lib/format.ts";
+import { isIssueDeletable } from "../lib/cleanup-groups.ts";
 import { CleanupContext, presence } from "./CleanupCases.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useClickToDismiss } from "./VoiceCardView.tsx";
@@ -108,64 +112,129 @@ function Target({ target: t, requestId, history }: { target: CleanupTargetResult
   </div>;
 }
 
-/** What one click on Delete selected or Delete all did, over every worktree it covered. */
+/** What one click on a Delete button did, over the worktrees it counted. */
 export interface DeletionSummary {
   deleted: number;
   freedBytes: number;
+  /** Still there: each row says why. */
+  kept: number;
   /** Started, but not known to have finished: it may be partly removed, so it is never called kept. */
-  uncertain: { id: string; label: string; target?: CleanupTargetResult }[];
-  /** Everything else that was selected or listed, with why it is still there. */
-  kept: { id: string; label: string; reason: string }[];
+  uncertain: number;
 }
+
+/** Why the last Delete of a case did not remove it. Shown on its row, with Try again. */
+export interface DeleteFailure {
+  reason: string;
+  uncertain: boolean;
+  /** The folder it was about, so the reason can follow it when the row's case changes. */
+  path: string;
+  folder: string | null;
+}
+
+/**
+ * Each row's failure: its own case's, or one from a case no longer listed that was about this same
+ * folder. Delete releases a task's lease before the files go, so a failed one returns as a new case.
+ */
+export function rowFailures(failures: ReadonlyMap<string, DeleteFailure>,
+  issues: readonly WorktreeCleanupIssue[]): (issue: WorktreeCleanupIssue) => DeleteFailure | undefined {
+  const listed = new Set(issues.map(issue => issue.recovery?.caseId));
+  const moved = [...failures].flatMap(([caseId, failure]) => listed.has(caseId) ? [] : [failure]);
+  return ({ path, recovery }) => recovery && (failures.get(recovery.caseId) ?? moved.find(failure =>
+    failure.path === path && (!recovery.physical || recovery.physical === failure.folder)));
+}
+
 type FinalResult = CleanupReceipt | DeletionSummary | string;
+const isSummary = (result: FinalResult | null): result is DeletionSummary =>
+  typeof result === "object" && result !== null && "deleted" in result;
 
 const worktrees = (count: number) => `${count} ${count === 1 ? "worktree" : "worktrees"}`;
 
-export function Deletion({ result: { deleted, freedBytes, uncertain, kept } }: { result: DeletionSummary }) {
-  return <div className="wt-case-details">
-    <strong>{deleted ? `Deleted ${worktrees(deleted)}` : uncertain.length ? "No deletion was confirmed" : "No worktree was deleted"}
-      {freedBytes > 0 && ` · ${formatBytes(freedBytes)} freed`}</strong>
-    {deleted > 0 && <span>Branches were kept.</span>}
-    {uncertain.length > 0 && <>
-      <strong>{worktrees(uncertain.length)} may be partly deleted</strong>
-      {uncertain.map(({ id, label, target }) => <div key={id}>{label}: {target
-        ? <Target target={target} /> : unknownOutcome}</div>)}
-    </>}
-    {kept.length > 0 && <>
-      <strong>{worktrees(kept.length)} not deleted</strong>
-      {kept.map(({ id, label, reason }) => <div key={id}>{label}: {reason}</div>)}
-    </>}
+/** The count of what went, and where to read about the rest. Reasons belong to the rows. */
+export function Deletion({ result: { deleted, freedBytes, kept, uncertain } }: { result: DeletionSummary }) {
+  const left = kept + uncertain;
+  return <div>
+    <strong>{deleted ? `Deleted ${worktrees(deleted)}${freedBytes > 0 ? `, ${formatBytes(freedBytes)} freed` : ""}.`
+      : uncertain ? "No deletion was confirmed." : "No worktree was deleted."}</strong>
+    {kept > 0 && (deleted > 0 || uncertain > 0) && ` ${kept} ${kept === 1 ? "was" : "were"} not deleted.`}
+    {uncertain > 0 && ` ${uncertain} may be partly deleted.`}
+    {left === 0 ? " Branches were kept." : left === 1 ? " The reason is on its row." : " Each row gives its reason."}
   </div>;
 }
 
+const noFailures: ReadonlyMap<string, DeleteFailure> = new Map();
+
 const CheckoutResultsContext = createContext<{
-  showFinal: (result: FinalResult) => void;
+  showFinal: (result: FinalResult | null) => void;
   openArchive?: (key: string) => void;
   /** How far a bulk delete is. Held here because the delete goes on after its card closes. */
   deleting: string | null;
   setDeleting: (progress: string | null) => void;
-}>({ showFinal: () => {}, deleting: null, setDeleting: () => {} });
+  /** The last delete, which an open card shows in its dock. It moves to the corner once the card closes. */
+  summary: DeletionSummary | null;
+  holdSummary: () => () => void;
+  /** By case id, so a reason stays with its worktree while the case is read again. */
+  failures: ReadonlyMap<string, DeleteFailure>;
+  setFailure: (caseId: string, failure: DeleteFailure) => void;
+  /** Forgets what the last Delete said about these folders, before the next one starts. */
+  clearFailures: (paths: readonly string[]) => void;
+}>({
+  showFinal: () => {}, deleting: null, setDeleting: () => {}, summary: null, holdSummary: () => () => {},
+  failures: noFailures, setFailure: () => {}, clearFailures: () => {},
+});
 
 /** Any checkout action can outlive the card, including when a peer dismisses the other rows. */
 export function CleanupResults({ children, onOpenArchive }: { children: ReactNode; onOpenArchive: (key: string) => void }) {
   const [result, setResult] = useState<FinalResult | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [failures, setFailures] = useState(noFailures);
+  const [cards, setCards] = useState(0);
   const click = useClickToDismiss();
   const dismiss = () => setResult(null);
   const openArchive = (key: string) => {
     dismiss();
     onOpenArchive(key);
   };
-  return <CheckoutResultsContext.Provider value={{ showFinal: setResult, openArchive, deleting, setDeleting }}>
+  const holdSummary = useCallback(() => {
+    setCards(count => count + 1);
+    return () => setCards(count => count - 1);
+  }, []);
+  const setFailure = useCallback((caseId: string, failure: DeleteFailure) => {
+    setFailures(previous => new Map(previous).set(caseId, failure));
+  }, []);
+  const clearFailures = useCallback((paths: readonly string[]) => {
+    setFailures(previous => new Map([...previous].filter(([, failure]) => !paths.includes(failure.path))));
+  }, []);
+  const summary = isSummary(result) ? result : null;
+  return <CheckoutResultsContext.Provider value={{
+    showFinal: setResult, openArchive, deleting, setDeleting, summary, holdSummary, failures, setFailure, clearFailures,
+  }}>
     {children}
-    {result && <div className="wt-checkout-result" role="status" {...click(dismiss)}>
-      {typeof result === "string" ? result : "deleted" in result ? <Deletion result={result} /> : <Batch receipt={result} />}
-      <Tooltip label={typeof result === "object" && "deleted" in result ? "Dismiss this notice. Cleanup history keeps each attempt, not the skipped worktrees"
+    {result && !(summary && cards > 0) && <div className="wt-checkout-result" role="status" {...click(dismiss)}>
+      {typeof result === "string" ? result : isSummary(result) ? <Deletion result={result} /> : <Batch receipt={result} />}
+      <Tooltip label={summary ? "Dismiss this notice. Cleanup history keeps each attempt"
         : "Dismiss this notice and keep the result in Cleanup history"}>
         <button type="button" className="btn btn-ghost" onClick={dismiss}>Dismiss</button>
       </Tooltip>
     </div>}
   </CheckoutResultsContext.Provider>;
+}
+
+/** The card's share of the last delete: the line in its dock and the reason on each row. */
+export function useDeletionResults() {
+  const { summary, holdSummary, showFinal, failures } = useContext(CheckoutResultsContext);
+  useEffect(() => holdSummary(), [holdSummary]);
+  return { summary, dismissSummary: () => showFinal(null), failures };
+}
+
+/** A status notice in the card's dock: a click hides it, and Dismiss does from the keyboard. */
+export function DeletionLine({ result, onDismiss }: { result: DeletionSummary; onDismiss: () => void }) {
+  const click = useClickToDismiss();
+  return <div className="wt-delete-result" role="status" {...click(onDismiss)}>
+    <Deletion result={result} />
+    <Tooltip label="Hide this line. Cleanup history keeps each attempt">
+      <button type="button" className="btn btn-ghost" onClick={onDismiss}>Dismiss</button>
+    </Tooltip>
+  </div>;
 }
 
 function useHistory(revision: number | undefined, offset: number) {
@@ -211,7 +280,7 @@ export function CleanupHistoryPanel() {
 export function useCleanupChecks(
   state: WorktreeCleanupAttentionState, enabled: boolean, busy: boolean, setBusy: (checking: boolean) => void,
 ) {
-  const { showFinal, deleting, setDeleting } = useContext(CheckoutResultsContext);
+  const { showFinal, deleting, setDeleting, failures, setFailure, clearFailures } = useContext(CheckoutResultsContext);
   const page = useHistory(enabled ? state.revision ?? state.receiptRevision ?? 0 : undefined, 0);
   const [result, setResult] = useState<CleanupReceipt | string | null>(null);
   // What is running right now. Unlike a result, it cannot be dismissed.
@@ -263,14 +332,14 @@ export function useCleanupChecks(
     }
   }
 
-  async function cleanupCheckout(id: string, action: "save" | "delete") {
+  async function saveCheckout(id: string) {
     const info = state.issues.find(issue => issue.id === id)?.recovery;
-    if (busy || deleting || pending || !info?.checkout) return;
+    if (busy || deleting || pending || !info?.checkout?.provider) return;
     setBusy(true);
     setResult(null);
-    setProgress(action === "save" ? "Checking and saving local files…" : "Checking the worktree before deletion…");
+    setProgress("Checking and saving local files…");
     try {
-      const review = await prepareCleanup(action, [{ id, generation: info.generation }], undefined, info.checkout.revision);
+      const review = await prepareCleanup("save", [{ id, generation: info.generation }], undefined, info.checkout.revision);
       const target = review.targets[0]!;
       if (target.outcome !== "ready") return setResult(cleanupReasons[target.reason]);
       const receipt = await executeCleanup(review);
@@ -290,25 +359,38 @@ export function useCleanupChecks(
 
   /**
    * Delete the cases among these that the button counted (`isIssueDeletable`), one at a time and through
-   * the same reviewed request as Delete worktree, so each still passes the daemon's own checks. The list is frozen at the
-   * click: a case flagged meanwhile is never included, and one that changed is refused and named.
+   * one reviewed request each, so each still passes the daemon's own checks. The list is frozen at the
+   * click: a case flagged meanwhile is never included, and one that changed is refused. There is no
+   * confirmation: the row already says what is only there.
    */
   async function deleteCheckouts(ids: readonly string[]) {
-    const cases = state.issues.filter(issue => ids.includes(issue.id));
-    const targets = cases.filter(isIssueDeletable).flatMap(({ id, label, recovery }) =>
-      recovery?.checkout ? [{ id, label, generation: recovery.generation, revision: recovery.checkout.revision }] : []);
+    const failureOf = rowFailures(failures, state.issues);
+    const targets = state.issues.filter(issue => ids.includes(issue.id) && isIssueDeletable(issue)).flatMap(issue => {
+      const { id, path, recovery } = issue;
+      const earlier = failureOf(issue);
+      // A refused second try does not undo what the first one may have removed from this folder.
+      const partly = !!earlier?.uncertain && (!recovery?.physical || recovery.physical === earlier.folder);
+      return recovery?.checkout ? [{ id, path, folder: recovery.physical, caseId: recovery.caseId,
+        generation: recovery.generation, revision: recovery.checkout.revision, partly }] : [];
+    });
     if (busy || deleting || pending || !targets.length) return;
     setBusy(true);
     setResult(null);
-    const summary: DeletionSummary = { deleted: 0, freedBytes: 0, uncertain: [], kept: [] };
-    for (const [index, { id, label, generation, revision }] of targets.entries()) {
+    showFinal(null);
+    clearFailures(targets.map(target => target.path));
+    const summary: DeletionSummary = { deleted: 0, freedBytes: 0, kept: 0, uncertain: 0 };
+    for (const [index, { id, path, folder, caseId, generation, revision, partly }] of targets.entries()) {
       setDeleting(`Deleting ${index + 1} of ${worktrees(targets.length)}…`);
-      const keep = (reason: string) => summary.kept.push({ id, label, reason });
+      const fail = (reason: string, removing = false) => {
+        const uncertain = removing || partly;
+        summary[uncertain ? "uncertain" : "kept"]++;
+        setFailure(caseId, { reason, uncertain, path, folder });
+      };
       try {
         const review = await prepareCleanup("delete", [{ id, generation }], undefined, revision);
         const target = review.targets[0]!;
         if (target.outcome !== "ready") {
-          keep(cleanupReasons[target.reason]);
+          fail(cleanupReasons[target.reason]);
           continue;
         }
         const receipt = await executeCleanup(review);
@@ -317,18 +399,17 @@ export function useCleanupChecks(
           summary.deleted++;
           summary.freedBytes += done.freedBytes ?? 0;
         } else if (receipt === "rejected") {
-          keep(cleanupReasons.changed);
+          fail(cleanupReasons.changed);
         } else if (!done || done.outcome === "pending" || done.outcome === "running" || done.outcome === "uncertain") {
-          summary.uncertain.push({ id, label, target: done });
+          fail(done?.detail ?? unknownOutcome, true);
         } else {
-          keep(cleanupReasons[done.reason]);
+          fail(done.detail ?? cleanupReasons[done.reason]);
         }
-      } catch {
-        keep("Couldn’t prepare this worktree. Refresh and review the current case.");
+      } catch (error) {
+        const refusal = error instanceof CleanupPreviewError ? error : null;
+        fail(refusal?.status === 409 ? cleanupReasons.changed
+          : refusal?.detail ?? "Couldn’t prepare this worktree. Refresh and review the current case.");
       }
-    }
-    for (const issue of cases) {
-      if (!isIssueDeletable(issue)) summary.kept.push({ id: issue.id, label: issue.label, reason: cleanupReasons[ordinaryCleanupBlocker(issue)] });
     }
     setDeleting(null);
     setBusy(false);
@@ -348,7 +429,7 @@ export function useCleanupChecks(
     ids.some(id => waiting.has(id)) ? "Use Retry now or stop the scheduled checks first" : null;
 
   return {
-    run, cleanupCheckout, deleteCheckouts, progress: deleting ?? progress, deleting: deleting !== null, shown, setResult, page, active, lastCheck, waitingTip, pending: !!pendingId, setChecking: setBusy,
+    run, saveCheckout, deleteCheckouts, progress: deleting ?? progress, deleting: deleting !== null, shown, setResult, page, active, lastCheck, waitingTip, pending: !!pendingId, setChecking: setBusy,
   };
 }
 

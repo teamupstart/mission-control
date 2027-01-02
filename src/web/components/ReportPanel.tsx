@@ -279,7 +279,7 @@ export function ReportPanel({
   const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [marking, setMarking] = useState<string | null>(null);
   const [outcome, setOutcome] = useState("");
-  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelErrors, setCancelErrors] = useState<Array<{ id: string; message: string }>>([]);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
   // Its own arm rather than a second use of `confirmCancel`: a stopped row can offer Clean up
@@ -361,27 +361,27 @@ export function ReportPanel({
   }
 
   async function cancel(taskId: string): Promise<void> {
-    setCancelError(null);
+    setCancelErrors([]);
     setCancelling(taskId);
     const result = await api.cancelTask(taskId);
     setCancelling(null);
     setConfirmCancel(null);
-    if (!result.ok) setCancelError(`${taskById.get(taskId)?.title ?? "Task"}: ${result.error ?? "could not cancel"}`);
+    if (!result.ok) setCancelErrors([{ id: taskId, message: `${taskById.get(taskId)?.title ?? "Task"}: ${result.error ?? "could not cancel"}` }]);
   }
 
   // One at a time through the same endpoint as a row's Cancel, so each task keeps its own
   // refusal: a cleanup still running on one must not hide that the others were cancelled.
   async function cancelAllLost(): Promise<void> {
-    setCancelError(null);
+    setCancelErrors([]);
     setCancelling(CANCEL_ALL_LOST);
-    const failures: string[] = [];
+    const failures = [];
     for (const task of lost) {
       const result = await api.cancelTask(task.id);
-      if (!result.ok) failures.push(`${task.title}: ${result.error ?? "could not cancel"}`);
+      if (!result.ok) failures.push({ id: task.id, message: `${task.title}: ${result.error ?? "could not cancel"}` });
     }
     setCancelling(null);
     setConfirmCancel(null);
-    if (failures.length > 0) setCancelError(failures.join("; "));
+    setCancelErrors(failures);
   }
 
   async function reclaim(taskId: string): Promise<void> {
@@ -494,10 +494,12 @@ export function ReportPanel({
           button and nothing else on screen changed. */}
       {copy.error && <p className="report-copy-error" role="alert">{copy.error}</p>}
 
-      {cancelError && <p className="report-copy-error" role="alert">{cancelError}</p>}
+      {cancelErrors.length > 0 && <div className="report-copy-error" role="alert">
+        {cancelErrors.map(error => <div key={error.id}>{error.message}</div>)}
+      </div>}
 
       <div className="report-body">
-        <SessionTransfers page={sessionTransfers} />
+        <SessionTransfers page={sessionTransfers} onEnded={id => setCancelErrors(errors => errors.filter(e => e.id !== id))} />
         {/* First, because the topbar's `lost` segment opens Sitrep to act on exactly these,
             and they are the one thing here nothing else will ever resolve. */}
         {lost.length > 0 && (

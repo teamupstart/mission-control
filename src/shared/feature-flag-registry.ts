@@ -538,9 +538,9 @@ export const FEATURE_FLAGS = [
   {
     id: WORKTREE_CLEANUP_RECOVERY_FLAG_ID,
     label: "Worktree cleanup recovery",
-    description: "Save or delete completed checkouts from Inbox, dismiss cases, and reopen them in Worktrees.",
+    description: "Delete finished worktrees or save their files from Inbox, dismiss cases, and reopen them in Worktrees.",
     stage: "preview",
-    sessionSetting: "Requires automatic worktree cleanup. Delete can cover every selected or listed checkout that is verified.",
+    sessionSetting: "Requires automatic worktree cleanup. Delete covers every finished worktree on the card, with no confirmation.",
     keywords: ["worktrees", "cleanup", "dismiss", "recovery", "inbox"],
   },
   {
@@ -678,7 +678,7 @@ export const FEATURE_FLAGS = [
     label: "Guidance matching",
     description: "Review in setup which shared guidance a repository matches, applied at launch with a three-day cache.",
     stage: "preview",
-    sessionSetting: "Lets setup read a repository's tracked files to propose and save choices, which launches send to the opted-in selector.",
+    sessionSetting: "Lets setup read a repository's tracked files to propose and save choices. When a launch calls the opted-in selector, it sends those choices with evidence drawn from the repository's tracked files where that can be collected, and neither when no checkout can be read; a launch the local cache fully answers sends nothing.",
     keywords: ["guidance", "matching", "catalog", "setup", "decisions", "cache", "dispatch"],
   },
   {

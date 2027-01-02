@@ -826,16 +826,22 @@ function serveAcp() {
     const sizeLimit = Number.isInteger(state.inspectorEmptyAboveBytes);
     const inspector = recordDir && (sizeLimit || Number.isInteger(state.inspectorEmptyTurns)) && text.startsWith("You are GitHub Inspector:");
     const oversized = sizeLimit && Buffer.byteLength(text) > state.inspectorEmptyAboveBytes;
+    const emptyOnce = typeof state.inspectorEmptyOnceMatch === "string"
+      && text.includes(state.inspectorEmptyOnceMatch)
+      && readdirSync(join(recordDir, "agy-acp"))
+        .filter(name => name.startsWith("session_prompt-"))
+        .filter(name => JSON.parse(readFileSync(join(recordDir, "agy-acp", name), "utf8")).params.prompt[0].text.includes(state.inspectorEmptyOnceMatch))
+        .length === 1;
     if (inspector && ((state.inspectorMalformedLarge && oversized) ||
         (state.failReplySection && text.includes("## Diff section 2 of")))) {
       reply(sessionId, session, "invalid output");
       return { stopReason: "end_turn", usage: usage() };
     }
-    if (inspector && (sizeLimit
+    if (inspector && !emptyOnce && (sizeLimit
       ? Buffer.byteLength(text) <= state.inspectorEmptyAboveBytes && !(state.failSynthesis && text.includes("## Cross-file synthesis"))
       : readdirSync(join(recordDir, "agy-acp")).filter(name => name.startsWith("session_prompt-")).length > state.inspectorEmptyTurns)) {
       const answer = text.includes('"resolved": true | false')
-        ? { reply: "The guard still applies.", resolved: false }
+        ? { reply: state.inspectorReplyResolved ? "Confirmed fixed." : "The guard still applies.", resolved: Boolean(state.inspectorReplyResolved) }
         : text.includes("## Reply evidence")
           ? { summary: text.includes("DIFF_TAIL_MARKER") ? "Tail examined" : "Guard examined" }
           : { summary: "No further findings.", findings: [], resolved: [] };

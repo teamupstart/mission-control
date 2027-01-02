@@ -7,7 +7,43 @@ function element(tag, text, set = {}) {
   return Object.assign(made, set);
 }
 
+/** Make one change and say what came of it. */
+async function act(operation, input) {
+  byId("result").textContent = "…";
+  try {
+    const result = await missionControl.act(operation, input);
+    byId("result").textContent = `Done: ${operation} ${JSON.stringify(result)}`;
+  } catch ({ code, message }) {
+    byId("result").textContent = `${code}: ${message}`;
+  }
+}
+const button = (text, onclick) => element("button", text, { type: "button", onclick });
+
+/** An approval, or one button for each choice of a question with a single part. */
+function answers({ id, kind, parts }) {
+  if (kind === "approval") return [button("Approve", () => act("answer-question", { questionId: id, approved: true }))];
+  if (kind !== "question" || parts.length !== 1) return [button("Open", () => missionControl.open({ question: id }))];
+  const [part] = parts;
+  return part.choices.map((choice) =>
+    button(choice.label, () => act("answer-question", { questionId: id, parts: [{ id: part.id, choices: [choice.id] }] })));
+}
+
+function drawQuestions(questions) {
+  byId("questions").replaceChildren(...questions.map((question) => {
+    const row = element("li", question.parts[0]?.text ?? question.title);
+    row.append(...answers(question));
+    return row;
+  }));
+}
+
+function drawSessionChoices(sessions) {
+  const chosen = byId("session").value;
+  byId("session").replaceChildren(...sessions.map(({ id, name }) => element("option", name, { value: id, selected: id === chosen })));
+}
+
 function draw({ sessions, tasks, questions }) {
+  drawQuestions(questions);
+  drawSessionChoices(sessions);
   const counts = [
     ["Sessions", sessions.length],
     ["Working", sessions.filter(({ state }) => state === "working").length],
@@ -36,6 +72,8 @@ function draw({ sessions, tasks, questions }) {
 }
 
 missionControl.onChange(draw);
+byId("send").addEventListener("click", () => act("send-message", { sessionId: byId("session").value, text: byId("text").value }));
+byId("run").addEventListener("click", () => act(byId("operation").value, JSON.parse(byId("input").value)));
 
 await missionControl.ready;
 byId("note").value = await missionControl.storage.get("note") ?? "";

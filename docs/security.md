@@ -650,21 +650,38 @@ all of it before approving and at each daemon start, and refuses a copy that dif
 
 **Who can approve.** Only a real click in the desktop app's own window, over the same private channel as
 [session control](#delegated-session-control). The click is bound to the request, plugin and fingerprint, lasts 15 seconds
-and works once. A click inside a frame, a scripted click, a key passed on from another page and a browser tab
+and works once. **Load changes** is the same approval for what a plugin's folder holds at that moment, and is
+refused when the folder changed again. **Go back** needs no click, because that exact copy was approved before. A click inside a frame, a scripted click, a key passed on from another page and a browser tab
 arm nothing. If another copy replaces the waiting one while the window is open, the approval is refused.
 
-**Who can do the rest.** Adding, turning on or off and removing need a request from the dashboard
+**Who can do the rest.** Adding, checking for updates, going back, turning on or off and removing need a request from the dashboard
 (`isOperatorDashboardRequest`). A machine token, a session credential, a script with no browser headers and a page
 from another origin are refused. `POST /mcp/plugins` takes the machine token and can only add a waiting copy.
 
-**The background service** has no channel to the desktop app, so approving there is refused.
+**With the background service** the app has no private channel, so it signs a ticket for the click instead. The
+service first checks that the program connecting to its socket is the signed desktop app and remembers that app's
+public key until it stops. It never takes another one. The ticket names its purpose
+(`mission-plugin-approval/v1`), this run of the daemon, the request, plugin and fingerprint, and ends after 15
+seconds. The service accepts it once. The app signs one only for a click it has just armed, and asking spends the
+click. Voice signs its reports with the same key under other purposes, so neither kind passes as the other.
+Nothing but plugin approval accepts a ticket. Session control and the other protected actions stay unavailable
+with the service. The code is in `src/server/desktop-link/` and `src/main/desktop-link.ts`.
+
+**Where a plugin comes from approves nothing.** A commit, branch or repository only says where to look. Two
+commits with the same files are the same copy, and a newer commit with other files waits for its own approval. On
+GitHub, updates follow the repository's permanent number, so whoever takes over an abandoned name cannot offer one.
+
+**Reading a Git link runs nothing from it.** One commit is fetched into a temporary bare repository and its files
+are read from Git's storage, never checked out, so no hook or filter runs. This computer's Git settings are not
+read, only `https` is allowed, Git cannot ask for a password, and the temporary repository is always deleted.
+Only github.com gets a sign-in, from `gh`. A link with a user name or password in it is refused and never stored.
 
 **Copying is strict.** Links, special files, submodules and paths outside the folder are refused, and each file is
 opened without following a link and compared before and after it is read. Nothing in the folder is run.
 
 **What this does not stop.** The dashboard check is a context check, not authentication, as described under
 [Inbox card answers](#inbox-card-answers): a process on this machine that forges a same-origin browser request can
-add, turn on, turn off or remove a plugin. It cannot approve one. A process running as you can also edit the
+add, turn on, turn off or remove a plugin, or go back to an earlier approved version. It cannot approve one. A process running as you can also edit the
 database and the copies directly, which no check inside Mission Control can prevent.
 
 ## Plugin pages
@@ -678,7 +695,7 @@ it draws.
 
 | The page cannot | Because |
 | --- | --- |
-| Read the dashboard, its storage or its cookies, or call the daemon | It has an origin of its own. The `sandbox` rule in the response holds even when the address is opened in a tab |
+| Read the dashboard, its storage or its cookies, or call the daemon itself | It has an origin of its own. The `sandbox` rule in the response holds even when the address is opened in a tab |
 | Load or send anything over the web | `default-src 'none'`. Scripts, styles, images and fonts come only from its own approved copy and the two helper files. Images and fonts may also be `data:` |
 | Read another plugin's files | The policy names this plugin's folder, not the whole daemon |
 | Open a window, submit a form, download a file or show an alert | `sandbox` does not allow them |
@@ -687,8 +704,9 @@ it draws.
 Files are sent only for a plugin that is approved, turned on and unchanged, and are never cached, so turning a
 plugin off stops the next load.
 
-**What it can ask for.** One private channel, whose messages are checked against a fixed list of calls. In this
-version they open something in Mission Control, or read and write the plugin's own storage of up to 1 MB. Opening
+**What it can ask for.** One private channel, whose messages are checked against a fixed list of calls. They open
+something in Mission Control, read and write the plugin's own storage of up to 1 MB, or
+[make a change](#what-a-plugin-can-do). Opening
 a web address needs a real click or key press in that frame, which the browser itself vouches for, and only
 `http` and `https` are accepted. **That one call can carry text out**, in the address, and you see the browser
 open.
@@ -710,6 +728,39 @@ limits WebRTC traffic for the window, and turns name prefetching off. Use the de
 would not trust with what your sessions say.
 
 `test/ui-plugin-frame-electron.test.ts` tries each of these from inside a real frame.
+
+## What a plugin can do
+
+An approved plugin acts with your authority, also in the background and without a click. Its messages and answers
+are stored as yours, so a plan it approves releases the work, as your own approval does. That is what approving it
+means. Merging or approving a pull request and approving a plugin are not among the
+[changes it can ask for](plugins.md#make-a-change).
+
+**One door.** The dashboard sends each change to `POST /api/plugins/:id/operations`. Like the other plugin routes
+it accepts only a request from the dashboard, and only for a plugin that is approved, turned on and unchanged,
+from the copy that is running now. The daemon then makes one request to the handler behind Mission Control's own
+button, and that handler decides.
+
+**Who asked** is attached to that in-daemon request itself, as it is for
+[session control](#delegated-session-control). No header or body can claim a plugin or set the name that is shown.
+`isOperatorDashboardRequest` accepts a request with a plugin attached, and nothing else new.
+
+**A record first.** `ui_plugin_activity` gets a row before the change is made. A request id that has one is never
+carried out again: a repeat waits for a call still running and gets the first answer. After a daemon restart in
+between, the answer is that nobody knows.
+
+**Protected actions.** Changing session control or session settings access, launching a resident, recording a
+workflow decision and reporting an issue also need a click or key press inside the plugin's own visible page, in
+the desktop app. The browser never says which frame a click was in, so the preload asks for three things together
+(`src/shared/ui-plugin-click.ts`): the browser counted a click in the last five seconds, the asking frame is
+visible and has focus, and Mission Control itself was not clicked or typed in during that time. If it was, the
+preload waits until that has expired and looks again. One click arms one action, with the same one-use grant for
+exactly that request as the dashboard's own button. A background page can never pass.
+
+**What this does not stop.** You see a plugin's page, not what its button will do: a page can show one thing and
+spend your click on another of the five. Recent activity says what it did.
+
+`test/ui-plugin-click-electron.test.ts` runs all of this in the real desktop shell.
 
 ## Resident instruction changes
 

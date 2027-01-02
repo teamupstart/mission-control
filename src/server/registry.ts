@@ -474,6 +474,7 @@ import type { InspectorPr as StackRow } from "@shared/types.ts";
 import { parsePrUrl } from "./inspector/github.ts";
 import { retroSummary } from "./retro-summary.ts";
 import { pruneDelegatedTurns } from "./delegated-turns.ts";
+import { prunePluginMessages } from "./ui-plugins/messages.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
 import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
@@ -11864,6 +11865,11 @@ export class Registry extends EventEmitter {
    */
   pruneDelegatedTurns(olderThan: number): number {
     return pruneDelegatedTurns(this.sweptSessions ? [...this.sessions.values()].map((s) => noteKeyFor(s)) : null, olderThan);
+  }
+
+  /** Messages sent with a plugin, by the same rule. */
+  prunePluginMessages(olderThan: number): number {
+    return prunePluginMessages(this.sweptSessions ? [...this.sessions.values()].map((s) => noteKeyFor(s)) : null, olderThan);
   }
 
   async pruneExpiredSpokenTurns(now: number, unavailableBefore?: number, signal?: AbortSignal): Promise<number> {

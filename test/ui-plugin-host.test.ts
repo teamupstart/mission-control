@@ -7,15 +7,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PluginView } from "../src/shared/plugin-api/v1/data.ts";
 import { PLUGIN_CLICK_MS, awaitPluginClick, pluginClick, type PluginClickFacts } from "../src/shared/ui-plugin-click.ts";
 import { UI_PLUGIN_FILES_CHANGED, type UiPluginView } from "../src/shared/ui-plugins.ts";
-import { SentData } from "../src/web/ui-plugins/channel.ts";
+import { SentData, type PluginRefusal } from "../src/web/ui-plugins/channel.ts";
 import type { PluginCollections } from "../src/web/ui-plugins/data.ts";
 import { FrameHealth, PLUGIN_ANSWER_MS, PLUGIN_READY_MS, PLUGIN_TICK_MS, type HealthStep } from "../src/web/ui-plugins/health.ts";
 import { hostCall, type PluginOpeners } from "../src/web/ui-plugins/host-calls.ts";
-import { pluginPages, pluginPageUrl, pluginsTopbarItem } from "../src/web/ui-plugins/pages.ts";
+import { pluginBackgroundPages, pluginPages, pluginPageUrl, pluginsTopbarItem } from "../src/web/ui-plugins/pages.ts";
 import { PluginsPage } from "../src/web/ui-plugins/PluginsPage.tsx";
 
 const facts = (over: Partial<PluginClickFacts> = {}): PluginClickFacts =>
   ({ active: true, focused: true, visible: true, dashboardInputAt: null, now: 100_000, ...over });
+
+/** For a caller that follows none. */
+const noConversations = { hasSession: () => false, conversations: { follow() {}, stop() {}, loadOlder: async () => {} } };
 
 test("a click counts only in the visible frame with focus, and never when it may have been on the dashboard", () => {
   assert.deepEqual(pluginClick(facts()), { answer: "yes" });
@@ -115,7 +118,9 @@ test("a call opens what the dashboard has, and says so when it has nothing with 
     stop: (id: string) => { asked.push(`stop ${id}`); },
     loadOlder: async (id: string) => { asked.push(`older ${id}`); },
   };
-  const caller = { pluginId: "p1", open, clicked: async () => false, hasSession: (id: string) => id === "s1", conversations };
+  const caller = {
+    pluginId: "p1", fingerprint: "f", open, residents: [], clicked: async () => false, authorize: null, hasSession: (id: string) => id === "s1", conversations,
+  };
   await hostCall("open-session", { id: "s1" }, caller);
   await hostCall("open-page", { page: "settings" }, caller);
   await hostCall("open-page", { screen: "stats" }, caller);
@@ -169,4 +174,87 @@ test("a page that cannot be shown says why, and a list is offered without one", 
   assert.match(words([plugin()], { pluginId: "a".repeat(16), screen: "gone" }), /no page with this name/);
   assert.match(words([plugin()], {}), /Stats\s+Acme/);
   assert.match(words([], {}), /None of your plugins adds a page/);
+});
+
+test("a background page is found apart from the screens, and only of a plugin that may run", () => {
+  const working = plugin();
+  working.current!.manifest!.background = "x/work.html";
+  assert.deepEqual(pluginBackgroundPages([working, plugin()]).map(pluginPageUrl), [`/api/plugins/${"a".repeat(16)}/files/${"f".repeat(64)}/x/work.html`]);
+  for (const off of [{ enabled: false }, { problem: UI_PLUGIN_FILES_CHANGED }, { current: null }]) assert.deepEqual(pluginBackgroundPages([{ ...working, ...off }]), []);
+});
+
+test("a change is asked for again with one request id until it is answered, and its refusal keeps its code", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const caller = { pluginId: "p1", fingerprint: "f", open: {} as PluginOpeners, residents: [], clicked: async () => false, authorize: null, ...noConversations };
+  const sent: { requestId: string }[] = [];
+  let reply: (attempt: number, signal?: AbortSignal | null) => Response | Promise<Response> = () => { throw new TypeError("fetch failed"); };
+  // Node's own deadline does not follow the mocked clock.
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    const deadline = new AbortController();
+    setTimeout(() => deadline.abort(new DOMException("timed out", "TimeoutError")), ms);
+    return deadline.signal;
+  });
+  t.mock.method(globalThis, "fetch", async (url: string, { body, signal }: RequestInit) => {
+    // A request that fails is also reported to telemetry.
+    if (url !== "/api/plugins/p1/operations") return Response.json({});
+    sent.push(JSON.parse(String(body)) as { requestId: string });
+    return reply(sent.length, signal);
+  });
+  /** The change, with every wait between its tries passed over. */
+  const settle = async (asked: Promise<unknown>) => {
+    let done = false;
+    const end = asked.then((value) => { done = true; return { value }; }, (error: PluginRefusal) => { done = true; return { code: error.code, message: error.message }; });
+    while (!done) {
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(1_000);
+    }
+    return end;
+  };
+  const rename = () => hostCall("act", { operation: "rename-session", input: { sessionId: "s1", name: "New" } }, caller);
+
+  reply = (attempt) => {
+    if (attempt < 3) throw new TypeError("fetch failed");
+    return Response.json({ ok: true, result: {} });
+  };
+  assert.deepEqual(await settle(rename()), { value: {} });
+  assert.equal(sent.length, 3);
+  assert.equal(new Set(sent.map(({ requestId }) => requestId)).size, 1, "one change, however often it is asked for");
+
+  sent.length = 0;
+  reply = () => { throw new TypeError("fetch failed"); };
+  const from = Date.now();
+  assert.equal((await settle(rename()) as { code: string }).code, "unknown");
+  const asked = Date.now() - from;
+  assert.ok(asked >= 58_000 && asked <= 62_000, `for a minute and no longer, not ${asked} ms`);
+  assert.ok(sent.length >= 29, `all that time, not ${sent.length} times`);
+
+  // A daemon that takes the request and never answers it.
+  sent.length = 0;
+  reply = (attempt, signal) => attempt > 1 ? Response.json({ ok: true, result: {} })
+    : new Promise((_, reject) => { signal?.addEventListener("abort", () => reject(signal.reason)); });
+  const hung = Date.now();
+  assert.deepEqual(await Promise.race([settle(rename()), new Promise((resolve) => { setTimeout(() => resolve("still waiting"), 120_000); })]), { value: {} });
+  assert.ok(Date.now() - hung <= 20_000);
+  assert.equal(new Set(sent.map(({ requestId }) => requestId)).size, 1);
+
+  sent.length = 0;
+  reply = () => Response.json({ ok: false, code: "limit", error: "Too many." }, { status: 429 });
+  assert.deepEqual(await settle(rename()), { code: "limit", message: "Too many." });
+  reply = () => Response.json({ error: "This feature is disabled." }, { status: 404 });
+  assert.deepEqual(await settle(rename()), { code: "not-running", message: "This feature is disabled." });
+  assert.equal(sent.length, 2, "an answer is never asked for again");
+});
+
+test("a change that cannot be right, or needs a click nobody can make, is refused before the daemon is asked", async (t) => {
+  const fetched = t.mock.method(globalThis, "fetch", async () => { throw new Error("asked"); });
+  const caller = { pluginId: "p1", fingerprint: "f", open: {} as PluginOpeners, residents: [], clicked: async () => true, authorize: async () => true, ...noConversations };
+  const code = (operation: string, input: unknown, over = {}) =>
+    hostCall("act", { operation, input }, { ...caller, ...over }).then(() => "done", (error: PluginRefusal) => error.code);
+  assert.equal(await code("merge-pull-request", {}), "input");
+  assert.equal(await code("toString", {}), "input");
+  assert.equal(await code("rename-session", { sessionId: "s1" }), "input");
+  assert.equal(await code("set-session-settings", { enabled: true }), "desktop", "this is no desktop app");
+  assert.equal(await code("set-session-settings", { enabled: true }, { authorize: null }), "click", "a background page");
+  assert.equal(fetched.mock.callCount(), 0);
 });

@@ -4,7 +4,7 @@
 // are `POST /dispatch/run`'s own.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, mock, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
@@ -29,6 +29,8 @@ const runTask = await import("../src/shared/home-dispatch-run-task.ts");
 const { driftOf } = await import("../src/server/home-dispatch/run-task.ts");
 const { requestInputReview } = await import("../src/shared/request-input.ts");
 const { matchNaturalName } = await import("../src/shared/natural-names.ts");
+const { provisionSessionScoutCredential } = await import("../src/server/scouts/submission-auth.ts");
+const { MISSION_MCP_CALLER_HEADER } = await import("../src/shared/mission-mcp-calls.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -437,4 +439,45 @@ test("an approval stays valid when only the readiness line changes, and fails wh
   assert.equal(ok.status, 200, await ok.clone().text());
   const changed = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, approvalId: answerCard({ ...ask, context: ask.context.replace("Kind: ", "Kind: not ") }) });
   assert.equal(changed.status, 409);
+});
+
+test("a verified session credential keeps the inbox card whatever the terminal details say", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const [file] = provisionSessionScoutCredential({ taskId: null, sessionId: "verified-1", episodeId: "e1", pid: 0, agentSessionId: null, cwd: repo });
+  const credential = readFileSync(file!, "utf8").trim();
+  const call = (body: unknown) => app.request("/dispatch/run-task", {
+    method: "POST", headers: { ...headers, [MISSION_MCP_CALLER_HEADER]: credential }, body: JSON.stringify(body),
+  });
+  // Terminal details that match no registry session, which alone would read as untracked.
+  const env = { tmuxPane: "%404" };
+  const preview = runTask.RunTaskPreviewSchema.parse(await (await call({ cwd: repo, prompt: "fix it", dryRun: true, env })).json());
+  assert.equal(preview.approval, "card");
+  const real = await call({ cwd: repo, env, ...preview.confirm });
+  assert.equal(real.status, 202, "the card is asked for, nothing starts");
+  assert.equal(runTask.RunTaskApprovalAskSchema.parse(await real.json()).sessionId, "verified-1");
+});
+
+test("an older MCP server, which sends no terminal details, gets the confirm shape it can parse", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const preview = runTask.RunTaskPreviewSchema.parse(await (await previewOf({})).res.json());
+  assert.equal("approval" in preview.confirm, false);
+  assert.equal("startId" in preview.confirm, false);
+});
+
+test("a task that was filed is answered as filed when recording its origin fails, so a retry files no second one", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  holdCreation();
+  openDb().exec("CREATE TRIGGER no_origin BEFORE UPDATE OF origin_surface ON tasks BEGIN SELECT RAISE(ABORT, 'no origin'); END");
+  try {
+    const env = { tmuxPane: "%405" };
+    const preview = runTask.RunTaskPreviewSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, prompt: "stamp fails", dryRun: true, env })).json());
+    const before = registry.listTasks().length;
+    const first = runTask.RunTaskAnswerSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, env, ...preview.confirm })).json());
+    const again = runTask.RunTaskAnswerSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, env, ...preview.confirm })).json());
+    assert.equal(again.repeated, true);
+    assert.equal(again.task?.id, first.task?.id);
+    assert.equal(registry.listTasks().length, before + 1);
+  } finally {
+    openDb().exec("DROP TRIGGER no_origin");
+  }
 });

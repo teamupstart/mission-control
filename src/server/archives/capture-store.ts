@@ -405,6 +405,17 @@ export class ArchiveCaptureStore {
     }
   }
 
+  /** The operator deleted the checkout these unfinished captures still read. None of them can
+   * complete now, so they are discarded and never become capture work again. */
+  abandonSources(taskId: string, path: string): void {
+    for (const job of this.forTask(taskId)) {
+      if (job.status === "published" || job.status === "deleted" ||
+          !captureSourceRepos(job).some(repo => repo.root === path)) continue;
+      this.db.prepare(`UPDATE archive_capture_jobs SET status = 'deleted', source_unavailable = NULL,
+        error = NULL, updated_at = ? WHERE operation_key = ?`).run(this.now(), job.operationKey);
+    }
+  }
+
   heldForTask(taskId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM archive_capture_jobs WHERE task_id = ?
       AND status = 'failed' AND source_unavailable IS NOT NULL LIMIT 1`).get(taskId);

@@ -735,6 +735,15 @@ export const GuidanceReplyEntryExtraSchema = z.object({
 export const GUIDANCE_CONFIRMED_LOSS_ERRORS = ["unknown_version", "invalid_cursor"] as const;
 
 /**
+ * The contract error name a selector's error text leads with, such as `unknown_version`, or null.
+ * Only a plain lowercase name is taken. The one reading of it, for a tool error and a structured
+ * error reply alike, so the two paths can never disagree about whether a snapshot was lost.
+ */
+export function guidanceErrorName(text: string): string | null {
+  return /^\s*([a-z][a-z0-9_]{1,63}):/.exec(text)?.[1] ?? null;
+}
+
+/**
  * What a launch's record says went wrong or was left out for one repository. Each has a fixed
  * sentence built by the dispatcher from counts and IDs only: never task text, a description,
  * evidence or the saved-choice map.

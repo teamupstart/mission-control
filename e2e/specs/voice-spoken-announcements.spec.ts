@@ -683,7 +683,24 @@ test("the conversation composer uses typed spoken requests and direct answers fo
       expect(payload.text).toBe(text);
       expect(payload).not.toHaveProperty("answerAloud");
     });
+  } finally { await speaker.exit(); }
+});
 
+// On its own, because its page comes from a development server that compiles on demand. At the end
+// of the test above, that used up what a busy CI runner had left of the time limit.
+test("the send box outside the conversation takes a spoken-answer choice until its speaker is muted", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const speaker = await beSpeaker(daemon);
+  try {
+    await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await replies.getByRole("checkbox", { name: "Direct answers" }).check();
+    await openSpokenRepliesSection(page, "Playback");
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await openSpokenRepliesSection(page, "Answers");
+    await replies.getByLabel("When to answer aloud").selectOption("explicit");
+    const agent = await runningAgent(page, daemon, "Finch");
+    const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(agent.id));
     // The console hands its Send shortcut to the transcript. Mount the real fallback
     // without that owner, just as the ActionBar voice-indicator spec does.
     const dev = await startDevDashboard(daemon);
@@ -1020,7 +1037,8 @@ async function checkDelayedDelivery(page: Page, daemon: DaemonHandle, refresh: "
     }
     await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
     if (!slowRefresh) await pausePlaybackClock(page);
-    await postReport(daemon, wren, "Delayed update");
+    // The slow case needs 2.4 seconds of the line in real time, so it plays a longer one.
+    await postReport(daemon, wren, slowRefresh ? "Delayed update on a slow network" : "Delayed update");
     await expect.poll(() => page.evaluate(() => !!(window as HeldPlayback).deliverStart)).toBe(true);
     const deliver = () => page.evaluate(() => (window as HeldPlayback).deliverStart());
     const overlay = page.getByRole("complementary", { name: "Current speaker" });
@@ -1046,7 +1064,7 @@ async function checkDelayedDelivery(page: Page, daemon: DaemonHandle, refresh: "
       if (slowRefresh) {
         if (samples.length === 2) {
           // The first correction should already include words spoken in transit.
-          await expect(line).toContainText("I published “Delayed update” in", { timeout: 250 });
+          await expect(line).toContainText("I published “Delayed update", { timeout: 250 });
           await capture(overlay, "retry-in-flight");
         }
         // Queue each response only after the real daemon has sampled the part.

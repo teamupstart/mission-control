@@ -697,7 +697,8 @@ test("the resource must be exactly the one the metadata URL was built from, quer
   const withQuery = `${fake.resourceUrl}?tenant=blue`;
   const from = fake.requests.length;
   const discovered = ok(await discover({ url: withQuery, scope: SCOPE, issuer: null }, options)).discovery;
-  const [first] = since(fake, from);
+  // The previous client's background stream GET can reach the server after that client closed.
+  const [first] = since(fake, from).filter((request) => !(request.method === "GET" && request.path === "/mcp"));
   assert.equal(`${first!.path}${first!.query}`, "/.well-known/oauth-protected-resource/mcp?tenant=blue");
   assert.equal(discovered.resource, withQuery);
 });

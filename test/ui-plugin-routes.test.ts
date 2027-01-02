@@ -16,7 +16,7 @@ const home = tempDir("ui-plugin-routes-");
 process.env.MISSION_HOME = home;
 const db = await import("../src/server/db.ts");
 const { PLUGINS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-const { UI_PLUGIN_SERVICE_APPROVAL, UI_PLUGIN_UNCHECKED } = await import("../src/shared/ui-plugins.ts");
+const { UI_PLUGIN_STANDALONE_APPROVAL, UI_PLUGIN_UNCHECKED } = await import("../src/shared/ui-plugins.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { armSessionControlAuthorization, armUiPluginApproval } = await import("../src/main/session-control-authorization.ts");
 const { uiPluginApproval } = await import("../src/server/session-control-authorization.ts");
@@ -96,6 +96,9 @@ test("the dashboard can add, approve with a click, turn off, turn on and remove 
 const changes = (plugin: UiPluginView): Array<[string, string, unknown]> => [
   ["POST", "/api/plugins", { path: root }],
   ["POST", `/api/plugins/${plugin.id}/approve`, { requestId: randomUUID(), fingerprint: plugin.waiting!.fingerprint }],
+  ["POST", `/api/plugins/${plugin.id}/load`, { requestId: randomUUID(), fingerprint: plugin.waiting!.fingerprint }],
+  ["POST", `/api/plugins/${plugin.id}/check`, {}],
+  ["POST", `/api/plugins/${plugin.id}/back`, {}],
   ["PUT", `/api/plugins/${plugin.id}/enabled`, { enabled: false }],
   ["DELETE", `/api/plugins/${plugin.id}`, undefined],
   ["PUT", "/api/plugins/screens", { board: null }],
@@ -221,14 +224,14 @@ test("an approval for a version that is no longer waiting is refused and does no
   assert.equal((await call("POST", `/api/plugins/${plugin.id}/approve`, { requestId, fingerprint: old })).status, 200);
 });
 
-test("a daemon the desktop app did not start says approving is not available yet", async () => {
+test("a daemon nothing started for the desktop app says it cannot confirm a click", async () => {
   const service = buildApp(deps);
   const plugin = await addPlugin();
   assert.equal((await call("GET", "/api/plugins", undefined, dashboard, service)).body.approval, "none");
   const { status, body } = await call("POST", `/api/plugins/${plugin.id}/approve`,
     { requestId: randomUUID(), fingerprint: plugin.waiting!.fingerprint }, dashboard, service);
   assert.equal(status, 409);
-  assert.equal(body.error, UI_PLUGIN_SERVICE_APPROVAL);
+  assert.equal(body.error, UI_PLUGIN_STANDALONE_APPROVAL);
   assert.equal(uiPluginStore().get(plugin.id)?.current, null);
 });
 

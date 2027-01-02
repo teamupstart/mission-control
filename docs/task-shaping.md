@@ -215,7 +215,9 @@ The result:
   reason. A reply that is not degraded keeps its `notes` as its reason too, such as the files a
   gatherer skipped, without marking the run degraded.
 - `truncated: true`, on the reply or on an entry, marks that shaper truncated in the record, so
-  the run says its context is incomplete. Truncation alone does not make the run degraded.
+  the run says its context is incomplete. Truncation alone does not make the run degraded. Set it
+  only for context turn one would have carried: `repo.summary` and `repo.facts` go only to the
+  selectors and routers, so a gatherer that cut them says so in `notes` instead.
 - A reply of the form `{ "error": "denied" }` or `{ "error": { "code": "denied", "message": "..." } }`
   is a failure, and its code and message become the reason.
 - Unknown fields are ignored. A reply carries at most 32 entries, and no string in it may be
@@ -1548,8 +1550,13 @@ Like every registered shaper it is stored switched off. Dry-run it, then switch 
   file read becomes one context entry whose id and title are its path, marked `truncated` when
   it was cut. Entries share the shaper's and the run's budget like any other shaper's. An entry's
   id is at most 512 characters, so a longer path is skipped unread with a note.
-- **`summary`.** One path, cut to 4 KiB and returned as the repository's `summary`. A cut summary
-  marks the reply `truncated`, and so does an include or summary cut to nothing.
+- **`summary`.** One path, cut to 4 KiB at a line boundary and returned as the repository's
+  `summary`. The summary goes only to the selectors and routers, so a cut summary does not mark
+  the reply `truncated`: its note, such as `Cut the summary "AGENTS.md" at its 4096-byte cap for
+  the selectors and routers; a summary is not added to turn one.`, becomes the shaper's reason in
+  the review's Shapers tab. A summary cut to nothing is skipped with a note. Either note leads the
+  gatherer's notes, so the 500-character bound on a reason never cuts it. An include cut to nothing marks
+  the reply `truncated`, because turn one carries less than the configured files hold.
 - **`facts`.** One path to a JSON object whose values are strings or lists of strings, at most
   64 KiB in all, such as
   `{ "language": "python", "framework": ["django"] }`. It is returned as the repository's
@@ -1648,11 +1655,13 @@ for the slot holds none and gives up at its deadline.
 ## Guidance matching
 
 Guidance matching lets a person review, during [repository setup](repo-setup.md), which shared
-guidance a repository belongs to, and saves each answer in the repository. Launches then send those
-answers to the selector and keep what it says in a local cache for up to three days
-([cached dispatch](#cached-dispatch)). It is generic: it
-names no organization, tool, URL or catalog. Everything specific to one organization comes from
-the manifest of the selector that opts in.
+guidance a repository belongs to, and saves each answer in the repository. A launch that calls the
+opted-in selector for a readable checkout sends those answers, and keeps what it says in a local
+cache for up to three days ([cached dispatch](#cached-dispatch)); a launch the local cache fully
+answers sends nothing. With no checkout available, or one that cannot be read, the launch still calls
+the selector, without the saved choices or evidence and without the cache, and says so. It is
+generic: it names no organization, tool, URL or catalog. Everything specific to one organization
+comes from the manifest of the selector that opts in.
 
 **Two switches, and both must be on.** With either one off, setup, Gather and launches behave as
 they did before this feature, apart from [the retired flat-facts step](repo-setup.md#the-setup-check),
@@ -1894,9 +1903,34 @@ the least recently used snapshot goes first, whole, with its retry file.
   next refresh saves a generation of its own before it is stored. A launch reading an epoch while a
   sign-in holds or rotates the connection starts over rather than reopening it, and a sign-out whose
   rotation runs late never closes or reopens a connection a newer sign-in holds. A launch checks the
-  epoch again just before its call and again before writing the reply: if the sign-in changed after
-  its partition was chosen, the call is uncached, sends none of that partition's continuation and
-  writes nothing. A held sign-in's refresh keeps the connection uncached until its own record is
+  epoch again before it delivers a cache hit, just before its call, when the reply comes back and
+  before writing it: if the sign-in changed after its partition was chosen, nothing cached under it
+  is delivered (a cache hit is asked of the selector again, uncached, under the current sign-in), no
+  continuation of it is sent, a reply that crossed the change is not used, and once a check has seen
+  the change the launch writes no more snapshots or retry times. A change that lands while a reply is
+  already being written to the cache does not stop that step: the snapshot and then its retry time are
+  written in one turn of the partition's queue, both in the previous sign-in's partition, which a
+  launch under the new sign-in never reads. One turn means nothing else runs between the two writes,
+  not that both succeed: a retry time that cannot be written leaves the snapshot saved, with any
+  earlier retry time still in place.
+  The last step before any guidance is delivered, after every cache read and write, checks the
+  sign-in once more, and that the snapshot is still inside its window: if either changed, none of it
+  is delivered and the launch says why. The sign-in and the snapshot's window are checked again
+  before routers are told the delivered IDs, and at the launch's own delivery boundary, once every
+  other shaper and the route stage have settled. That last check goes over every repository in turn
+  without awaiting, so no other work, a sign-in change included, runs between two of them. Each
+  snapshot's window is compared with the clock as its repository is reached, so each is found open at
+  its own check rather than at one shared instant. A router's skills chosen with guidance this check
+  withdraws are withdrawn too. When the launch then runs its own final check of turn
+  one (the paste check), the same pass runs again once that check has answered, and the section is
+  rebuilt without anything that went stale meanwhile. The room that frees can go to entries the
+  budget had left out, so the rebuilt section goes through the final check again before it is
+  delivered, and is dropped like the first one if it does not pass. Each check also compares the
+  connection's count of sign-in changes (holds, rotations, releases), so an uncached call made while
+  a new sign-in was completing, and answered after it completed, is never delivered either. The count
+  is recorded while signed out too, so a launch that started signed out delivers nothing from a reply
+  that crossed a sign-in change, including a sign-in that completed just before its call.
+  A held sign-in's refresh keeps the connection uncached until its own record is
   really written, while the write is pending and through any refused writes.
 - **Kept.** The pinned release, index digest and scope, the window, the ordinal to ID map, the
   inferred repository results with their assessment times, which nodes are global, each qualified
@@ -1917,7 +1951,9 @@ the least recently used snapshot goes first, whole, with its retry file.
   work and still delivers what the snapshot answers. Only a confirmed loss (`unknown_version` or
   `invalid_cursor` on a resume) discards the snapshot, with a warning, so the next launch starts fresh.
   A reply that arrives after its resumed snapshot was removed (a confirmed loss, a newer review) is
-  used for its own launch but never written, so it cannot put back what was ended.
+  used for its own launch but never written, so it cannot put back what was ended: the store checks
+  that it still holds the resumed snapshot, then writes it and its retry time, in one turn of the
+  partition's queue. A lost or unusable reply likewise saves no retry time for a removed snapshot.
 - **Concurrent launches** of one repository wait for the one already asking, then look again, so a
   cold repository is assessed once. A launch that needs only its own task checks calls at once,
   without waiting, and a launch cancelled while it waits takes no claim.
@@ -1951,7 +1987,7 @@ available, so saved choices and evidence were not used.
 
 1. Turn on `guidance-matching` (**Settings > Feature flags**) and set `guidanceMatching.enabled` in
    the selector's manifest. The selector's tool must answer with a `coverage` record. A reply
-   without one is never used and the launch warns (`not-applied`): with no snapshot for the
+   without one is never used, the call is recorded as failed, and the launch warns (`not-applied`): with no snapshot for the
    repository nothing from that selector is delivered, and with a snapshot that is still valid its
    answers are delivered, with the saved choices applied, until it expires.
 2. Check a deployment with a dry run of the selector over a repository: the result names the

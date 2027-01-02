@@ -216,13 +216,17 @@ export async function automaticRegisteredLeftover(input: {
   hold: ((path: string, repoRoot: string, beforeMove: () => Promise<string | null>) => Promise<void>) | null;
 }): Promise<AutomaticLeftoverOutcome> {
   const { entry } = input;
-  const stillLeftover = async (): Promise<boolean> => {
+  /** Why this is no longer the registered leftover the sweep listed, or null while it is. */
+  const changed = async (): Promise<AutomaticLeftoverOutcome | null> => {
     const current = (await input.inventory())?.entries.find((candidate) => candidate.id === entry.id);
-    return current?.kind === "registered" && current.path === entry.path;
+    if (current?.kind === "registered" && current.path === entry.path) return null;
+    // Still listed, as something else: a Delete that failed part way takes the registration and
+    // leaves the folder. This pass proved nothing about it, so an earlier record of it stands.
+    return { kind: "skipped", reasons: [`${entry.id} is no longer an ownerless registered leftover`], targets: [],
+      ...(current && { inconclusive: true }) };
   };
-  const gone = (): AutomaticLeftoverOutcome =>
-    ({ kind: "skipped", reasons: [`${entry.id} is no longer an ownerless registered leftover`], targets: [] });
-  if (!(await stillLeftover())) return gone();
+  const stale = await changed();
+  if (stale) return stale;
   // Held from the first proof to the move: a dispatch or launch naming this path is refused
   // meanwhile, and one already reserved refuses this cleanup.
   using reservation = reserveWorktreeCleanup([entry.path]);
@@ -239,7 +243,7 @@ export async function automaticRegisteredLeftover(input: {
   let checkedAtMove = false;
   const beforeMove = async (): Promise<string | null> => {
     checkedAtMove = true;
-    if (!(await stillLeftover())) refusal = gone();
+    refusal = await changed();
     const failed = refusal ? null : await reproveAtMove(entry.path, proof, input.deps, () => occupied(entry.path, input.deps));
     if (failed) refusal = { kind: "skipped", reasons: [failed.reason], targets: [], needsOperator: failed.changed };
     return refusal?.kind === "skipped" ? refusal.reasons[0] ?? "it no longer passes its proofs" : null;

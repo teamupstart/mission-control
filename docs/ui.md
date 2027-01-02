@@ -2301,7 +2301,12 @@ is on top, the page takes no keys or clicks.
 | --- | --- |
 | **Loading** and the page's name | The page has not said it is ready. After 10 seconds it counts as stopped |
 | "`<plugin>` stopped responding" | It has not answered for 15 seconds. The desktop app offers **Try again**; a browser tab says to close it and open a new one. **Turn off** stops the plugin and keeps your approval |
+| "Files changed." above the page | The plugin came from a folder whose files have changed. **Load changes** approves and loads them, in the desktop app. See [Updates](plugins.md#updates) |
 | "This plugin is turned off." | An address or an open page of a plugin that is not running, with the way to **Settings > Plugins** |
+
+Under each approved plugin, **Settings > Plugins** has **Recent activity**: what it changed, when, on what and what
+came of it. When a plugin's [background work](plugins.md#background-work) has stopped, the same page says so, with
+**Try again**.
 
 ### Plugin boards and conversation windows
 

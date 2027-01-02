@@ -22,7 +22,10 @@ export function sendServiceVerifier(path: string, key: string): Promise<boolean>
   });
 }
 
-const Endpoint = z.object({ verifier: z.string().regex(/^\/tmp\/mission-voice-[a-f0-9-]{36}\.sock$/u).optional(), port: z.number().int().min(1).max(65535), certificate: z.string().min(1) });
+/** The only kind of address `serveServiceVerifier` makes. */
+export const SERVICE_VERIFIER_PATH = /^\/tmp\/mission-voice-[a-f0-9-]{36}\.sock$/u;
+
+const Endpoint = z.object({ verifier: z.string().regex(SERVICE_VERIFIER_PATH).optional(), port: z.number().int().min(1).max(65535), certificate: z.string().min(1) });
 
 function publishedEndpoint() {
   return Endpoint.parse(JSON.parse(readFileSync(desktopVoiceEndpointPath(), "utf8")));

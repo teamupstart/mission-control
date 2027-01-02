@@ -58,7 +58,7 @@ import { carriedWorkUnitId } from "./transports/carriers.ts";
 import { resolveRoutedSkill, type RoutedSkillResolver } from "./skills.ts";
 import { deliveredOverlap, planOverlap, type OverlapPlan } from "./overlap.ts";
 import {
-  GUIDANCE_DISPATCH, GuidanceReplyEntryExtraSchema, guidanceEvidencePolicy, optsInToGuidanceMatching, type GuidanceDeliveryRecord,
+  GUIDANCE_DISPATCH, GuidanceReplyEntryExtraSchema, guidanceErrorName, guidanceEvidencePolicy, optsInToGuidanceMatching, type GuidanceDeliveryRecord,
 } from "@shared/guidance-matching.ts";
 import { SHAPING_LIMIT_RANGES } from "@shared/shaping.ts";
 import { ambiguousGuidance, createGuidanceCall, internalGuidanceFailure, type GuidanceCall, type GuidanceDispatchDeps, type GuidanceIntegration, type GuidanceOutcome } from "./guidance/dispatch.ts";
@@ -200,12 +200,26 @@ function runOptions(resolved: readonly ResolvedShaper[], deps: ShapeTaskDeps, dr
 /** A call with this little time left is recorded as out of time rather than started. */
 const MIN_CALL_MS = 10;
 
-function emptyRun(): ShapingRun {
-  return { summary: null, section: "", entries: [], skills: [] };
+/**
+ * A run as the engine hands it over: the wire shape, and the recheck its launcher asks at its own
+ * delivery boundary. The run carries it, so a launcher can never hold a run without it.
+ */
+export interface EngineShapingRun extends ShapingRun {
+  /**
+   * Asked after anything the launcher awaited past the engine (a final paste check): null while every
+   * repository's guidance in the run is still valid, otherwise the run rebuilt without guidance whose
+   * sign-in changed or whose snapshot expired since, and without the router skills chosen with it.
+   * Synchronous. A run with no opted-in guidance is never rebuilt.
+   */
+  recheck: () => EngineShapingRun | null;
+}
+
+function emptyRun(): EngineShapingRun {
+  return { summary: null, section: "", entries: [], skills: [], recheck: () => null };
 }
 
 /** Shape one task. Resolves to an empty run when the flag is off or no shaper applies. */
-export async function shapeTask(input: ShapeTaskInput, deps: ShapeTaskDeps = {}): Promise<ShapingRun> {
+export async function shapeTask(input: ShapeTaskInput, deps: ShapeTaskDeps = {}): Promise<EngineShapingRun> {
   try {
     if (!(deps.enabled ?? featureEnabled("task-shaping"))) return emptyRun();
     const config = deps.config ?? getShapingConfig();
@@ -258,6 +272,11 @@ interface GuideState {
   settled: boolean;
   /** The error name the selector's failure led with, such as `unknown_version`. */
   code: string | null;
+  /**
+   * The launch ended the call itself (cancelled, or the step's budget ran out): `asked` says whether
+   * the selector had been called. Not a selector failure, so no retry time is set for it.
+   */
+  ended: { asked: boolean } | null;
 }
 
 interface CallResult {
@@ -270,7 +289,12 @@ interface CallResult {
   /** The reply said it was truncated as a whole, whether or not any entry says so. */
   truncated: boolean;
   /** The opted-in guidance selector's record for this repository, and each entry's delivery tier. */
-  guidance?: { record: GuidanceDeliveryRecord; tiers: number[] };
+  guidance?: {
+    record: GuidanceDeliveryRecord;
+    tiers: number[];
+    /** Rechecks the sign-in its entries were obtained under, and their snapshot's window, at the launch's delivery boundary. */
+    revalidate?: (calls: number) => GuidanceOutcome | null;
+  };
 }
 
 /** `fn` over `items`, at most `limit` at a time, results in the items' order. */
@@ -358,7 +382,7 @@ async function runShaping(
   transports: ShapingTransportCalls,
   resolveSkill: RoutedSkillResolver,
   options: RunOptions = { opted: new Map(), claimants: resolved, guidance: {} },
-): Promise<ShapingRun> {
+): Promise<EngineShapingRun> {
   const { opted } = options;
   // Elapsed time and every budget come from the monotonic clock, so a wall-clock correction
   // during the step neither discards an on-time reply nor skips a stage with time left. The
@@ -446,16 +470,22 @@ async function runShaping(
     stage === "select" && entry.shaper.transport.type === "mcp" ? servedBy(entry.shaper.id, slot) : null;
 
   const callOne = async (stage: ShapingStage, entry: ResolvedShaper, repoIndex: number): Promise<CallResult> => {
-    const guide: GuideState = { call: null, settled: false, code: null };
+    const guide: GuideState = { call: null, settled: false, code: null, ended: null };
     const started = performance.now();
+    // The call stays reachable after it settles, so the end of the launch can recheck its sign-in.
+    const revalidating = (result: CallResult): CallResult => {
+      const call = guide.call;
+      return call && result.guidance ? { ...result, guidance: { ...result.guidance, revalidate: (calls) => call.revalidate(calls) } } : result;
+    };
     try {
       const result = await callOneInner(stage, entry, repoIndex, guide);
-      if (!guide.call || guide.settled) return result;
+      if (!guide.call || guide.settled) return revalidating(result);
+      if (guide.ended) return revalidating(withGuidance(result, await guide.call.abandoned(guide.ended.asked)));
       // No usable reply: what the repository's snapshot already holds is still delivered, and the rest is kept for later.
       const outcome = result.record.outcome;
       const kind = outcome === "timed_out" || outcome === "unavailable" ? outcome : "failed";
       const out = await guide.call.failed({ kind, reason: result.record.reason ?? "", ...(guide.code ? { code: guide.code } : {}) });
-      return withGuidance(result, out);
+      return revalidating(withGuidance(result, out));
     } catch (error) {
       // Cached dispatch reads files, a cache and Git. Whatever it throws stays with this one selector
       // and repository: the call is failed, the record says so, and every other shaper runs as before.
@@ -487,9 +517,14 @@ async function runShaping(
     const empty = (outcome: ShapingOutcome, reason: string, redacted = false): CallResult => ({
       record: record(outcome, reason, null, redacted), entries: [], skills: [], facts: null, summary: null, truncated: false,
     });
-    const stopped = () => input.signal?.aborted
-      ? empty("failed", "The task was cancelled while it was being shaped.")
-      : empty("timed_out", "The shaping step ran out of time before this call could finish.");
+    // The launch ending the call itself: for the guidance selector this is not a selector failure.
+    let asked = false;
+    const stopped = () => {
+      guide.ended = { asked };
+      return input.signal?.aborted
+        ? empty("failed", "The task was cancelled while it was being shaped.")
+        : empty("timed_out", "The shaping step ran out of time before this call could finish.");
+    };
 
     const left = deadlineMono - callStart;
     // Whole milliseconds: the request's `limits.deadlineMs` is an integer on the wire, and a
@@ -572,6 +607,7 @@ async function runShaping(
     // busy event loop, and a reply in time must not be judged by when it was read.
     let producedAt: number | undefined;
     let settledAt: number | undefined;
+    asked = true;
     try {
       reply = await Promise.race([
         // The parsed request, so a transport receives only the fields the wire contract declares.
@@ -637,7 +673,7 @@ async function runShaping(
     withoutNul(value);
     const error = replyError(value);
     if (error !== null) {
-      guide.code = /^([a-z][a-z0-9_]{1,63}):/.exec(error)?.[1] ?? null;
+      guide.code = guidanceErrorName(error);
       return empty("failed", scrub(error), redacted);
     }
     // A router answers with skills, every other stage with entries: one schema each, so a router
@@ -671,7 +707,8 @@ async function runShaping(
       const titles = new Map((result.guidance ?? []).map((item) => [item.id, item.title ?? null] as const));
       const degraded = out.degraded || result.degraded === true;
       return withGuidance({
-        record: record(degraded ? "degraded" : "ok", [dropped, notes, out.note].filter(Boolean).join(" ") || null, version, redacted),
+        // A reply without a usable coverage record is a failed call, not a degraded answer.
+        record: record(out.failed ? "failed" : degraded ? "degraded" : "ok", [dropped, notes, out.note].filter(Boolean).join(" ") || null, version, redacted),
         entries: [], skills: [], facts: null, truncated: result.truncated === true, summary: null,
       }, out, titles);
     }
@@ -812,13 +849,35 @@ async function runShaping(
   const reserve = routerApplies ? Math.min(SHAPING_SKILLS_RESERVE_BYTES, totalBytes) : 0;
   let allocated: ReturnType<typeof allocateEntries> | null = null;
 
+  /**
+   * Drops, in one synchronous pass, every repository's guidance whose sign-in changed or whose
+   * snapshot expired since its call settled, with its warning. The slots whose guidance went.
+   */
+  const revokeStale = (): Set<string> => {
+    const revoked = new Set<string>();
+    for (const item of results) {
+      const guidance = item.result.guidance;
+      if (!guidance?.revalidate || item.result.entries.length === 0) continue;
+      const out = guidance.revalidate(guidance.record.calls);
+      if (!out) continue;
+      revoked.add(item.repo.slot);
+      item.result = withGuidance({
+        ...item.result,
+        record: { ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome, reason: bounded(out.note) },
+      }, out);
+    }
+    return revoked;
+  };
+
   try {
     for (const stage of SHAPING_STAGES) {
       const calls = callsFor(stage);
       if (calls.length === 0) continue;
       if (stage === "route") {
         // Every stage before this one has settled, so what reaches the section is known now, and
-        // each router is told which selected entries made it for its repository (D13).
+        // each router is told which selected entries made it for its repository (D13). Guidance that
+        // went stale meanwhile is dropped first, so no router is told an ID the launch will not get.
+        revokeStale();
         allocated = allocateEntries();
         guidanceBySlot = new Map();
         for (const kept of allocated.entries) {
@@ -857,55 +916,95 @@ async function runShaping(
     scope.close();
   }
 
-  const allocation = allocated ?? allocateEntries();
-  const entries = allocation.entries.map(({ slot: _slot, slots: _slots, ...entry }) => entry);
-  const contextSection = composeShapingSection(entries.map((entry) => ({
-    label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: entry.repo, body: entry.body,
-  })), multiRepo);
-  const routed = routeSkills();
-  const section = joinShapingSections(contextSection, routed.section);
-  const truncatedShapers = new Set<string>([
-    ...allocation.budget.kept.filter((slot) => slot.truncated || slot.item.sourceTruncated).map((slot) => slot.item.group),
-    ...allocation.budget.dropped.map((drop) => drop.item.group),
-    // A router whose skill was left out for the cap or the budget supplied more than turn one carries.
-    ...routed.skills.filter((skill) => skill.state === "dropped").map((skill) => skill.shaper),
-    // A shaper that says its reply was cut supplied incomplete context, entries or not. So does
-    // one that marked any entry truncated, counted from every validated reply before
-    // de-duplication, so a dropped duplicate's truncation is not lost with it.
-    ...results.filter(({ result }) => result.truncated || result.entries.some((entry) => entry.truncated))
-      .map(({ resolved: shaper }) => shaper.shaper.id),
-    // The guidance integration left whole entries out at its per-repository limit.
-    ...results.filter(({ result }) => (result.guidance?.record.counts.cut ?? 0) > 0).map(({ resolved: shaper }) => shaper.shaper.id),
-  ]);
-  const guidanceRecords = guidanceDelivery();
-  // The comparison once every stage has settled: its record, and the calls it could not count.
-  const comparison = overlapPlan();
-  const announcedNames = routed.skills.filter((skill) => skill.state === "announced").map((skill) => skill.name);
-  const summary = summariseShaping({
-    // A call that answered but could not be counted is degraded, naming why, so the run says so.
-    calls: results.map(({ result }, index) => {
-      const note = comparison?.degraded.get(index);
-      return note && result.record.outcome === "ok" ? { ...result.record, outcome: "degraded" as const, reason: bounded(note) } : result.record;
-    }),
-    kept: allocation.budget.kept.map((slot) => ({ shaperId: slot.item.group, bytes: slot.bytes, truncated: slot.truncated })),
-    truncatedShapers,
-    at: startedAt,
-    durationMs: Math.round(performance.now() - startedMono),
-    multiRepo,
-  });
-  const overlap = comparison ? deliveredOverlap(comparison, allocation.entries, announcedNames) : null;
-  return {
-    summary: summary && {
-      ...summary, bytes: utf8Length(section), ...(routerApplies ? { skills: routed.skills } : {}),
-      ...(overlap ? { overlap } : {}),
-      ...(guidanceRecords.length > 0 ? { guidance: guidanceRecords } : {}),
-    },
-    section,
-    entries,
-    skills: routed.skills,
-    // Before any launch ceiling: what the configuration and the integration allowed.
-    totalBytes: configuredTotal,
+  // The launch's delivery boundary: every stage has settled. Guidance obtained under a sign-in that has
+  // changed since, or resting on a snapshot whose window closed, while later calls or the route stage
+  // still ran, is dropped here, with its warning. Nothing from here to the return awaits, so no other
+  // work runs between two repositories' checks; each window is compared with the clock as its
+  // repository is reached.
+  /** Withdraws stale guidance, and the router skills chosen with it. The slots it withdrew. */
+  const withdraw = (): Set<string> => {
+    const late = revokeStale();
+    if (late.size > 0) {
+      allocated = null;
+      // A router was told this repository's guidance IDs before they were withdrawn: the skills it
+      // chose with them are withdrawn too, so the launch never gets skills for guidance it did not get.
+      for (const item of results) {
+        if (item.stage !== "route" || !late.has(item.repo.slot) || (guidanceBySlot?.get(item.repo.slot)?.length ?? 0) === 0) continue;
+        if (item.result.skills.length === 0) continue;
+        item.result = {
+          ...item.result, skills: [],
+          record: {
+            ...item.result.record, outcome: item.result.record.outcome === "ok" ? "degraded" : item.result.record.outcome,
+            reason: bounded("Its skills were chosen with guidance that was withdrawn before the launch, so none of them was used."),
+          },
+        };
+      }
+    }
+    return late;
   };
+  // What the delivered run was built from: read by the record helpers below.
+  let allocation!: ReturnType<typeof allocateEntries>;
+  let contextSection = "";
+  /** The run as delivered from what the results now hold. Synchronous. */
+  const build = (): ShapingRun => {
+    allocation = allocated ?? allocateEntries();
+    const entries = allocation.entries.map(({ slot: _slot, slots: _slots, ...entry }) => entry);
+    contextSection = composeShapingSection(entries.map((entry) => ({
+      label: entry.label, title: entry.title ?? undefined, id: entry.id, repo: entry.repo, body: entry.body,
+    })), multiRepo);
+    const routed = routeSkills();
+    const section = joinShapingSections(contextSection, routed.section);
+    const truncatedShapers = new Set<string>([
+      ...allocation.budget.kept.filter((slot) => slot.truncated || slot.item.sourceTruncated).map((slot) => slot.item.group),
+      ...allocation.budget.dropped.map((drop) => drop.item.group),
+      // A router whose skill was left out for the cap or the budget supplied more than turn one carries.
+      ...routed.skills.filter((skill) => skill.state === "dropped").map((skill) => skill.shaper),
+      // A shaper that says its reply was cut supplied incomplete context, entries or not. So does
+      // one that marked any entry truncated, counted from every validated reply before
+      // de-duplication, so a dropped duplicate's truncation is not lost with it.
+      ...results.filter(({ result }) => result.truncated || result.entries.some((entry) => entry.truncated))
+        .map(({ resolved: shaper }) => shaper.shaper.id),
+      // The guidance integration left whole entries out at its per-repository limit.
+      ...results.filter(({ result }) => (result.guidance?.record.counts.cut ?? 0) > 0).map(({ resolved: shaper }) => shaper.shaper.id),
+    ]);
+    const guidanceRecords = guidanceDelivery();
+    // The comparison once every stage has settled: its record, and the calls it could not count.
+    const comparison = overlapPlan();
+    const announcedNames = routed.skills.filter((skill) => skill.state === "announced").map((skill) => skill.name);
+    const summary = summariseShaping({
+      // A call that answered but could not be counted is degraded, naming why, so the run says so.
+      calls: results.map(({ result }, index) => {
+        const note = comparison?.degraded.get(index);
+        return note && result.record.outcome === "ok" ? { ...result.record, outcome: "degraded" as const, reason: bounded(note) } : result.record;
+      }),
+      kept: allocation.budget.kept.map((slot) => ({ shaperId: slot.item.group, bytes: slot.bytes, truncated: slot.truncated })),
+      truncatedShapers,
+      at: startedAt,
+      durationMs: Math.round(performance.now() - startedMono),
+      multiRepo,
+    });
+    const overlap = comparison ? deliveredOverlap(comparison, allocation.entries, announcedNames) : null;
+    return {
+      summary: summary && {
+        ...summary, bytes: utf8Length(section), ...(routerApplies ? { skills: routed.skills } : {}),
+        ...(overlap ? { overlap } : {}),
+        ...(guidanceRecords.length > 0 ? { guidance: guidanceRecords } : {}),
+      },
+      section,
+      entries,
+      skills: routed.skills,
+      // Before any launch ceiling: what the configuration and the integration allowed.
+      totalBytes: configuredTotal,
+    };
+  };
+  // The launch's own delivery boundary lies past this function (a final paste check): the launcher
+  // rechecks the run there, and gets it rebuilt without any guidance gone stale meanwhile.
+  const withRecheck = (built: ShapingRun): EngineShapingRun => ({
+    ...built,
+    recheck: () => (withdraw().size === 0 ? null : withRecheck(build())),
+  });
+  withdraw();
+  return withRecheck(build());
 
   /**
    * Each repository's guidance record once the section is allocated: how many of its entries

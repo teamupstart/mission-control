@@ -15,6 +15,7 @@ export function agentStateRoot(home?: string): string;
 export function legacyAgentStateRoot(): string;
 export function migrateStateDir(): { from: string; to: string } | null;
 export function desktopVoiceEndpointPath(home?: string, port?: number): string;
+export function desktopLinkPath(home?: string, port?: number): string;
 export function tokenPath(): string;
 export const MISSION_API_TOKEN_ENV: string;
 export const MISSION_API_TOKEN_FILE_ENV: string;

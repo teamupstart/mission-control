@@ -12,7 +12,7 @@
   font-size: 26px;
   line-height: 1.2;
 }
-table { width: 100%; }
+table { width: 100%; margin-bottom: 24px; }
 td button { padding: 2px 8px; }
 [data-state="needs-you"] { color: var(--mc-attention); }
 [data-state="working"] { color: var(--mc-working); }
@@ -23,3 +23,6 @@ td button { padding: 2px 8px; }
   gap: 8px;
   margin-top: 24px;
 }
+.act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.questions { padding: 0; list-style: none; }
+.questions button { margin-left: 8px; }

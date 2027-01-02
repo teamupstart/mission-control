@@ -1735,7 +1735,6 @@ test("point-of-removal guards refuse hibernated tasks across Inbox cleanup, forc
       freedBytes: null,
       updatedAt: Date.now(),
     },
-    action: "delete",
     manager: worktrees,
     archives: { hasUnfinishedCapture: () => false, preserveCheckoutFiles: async () => ({ ok: true }) } as never,
     handoff: { current: () => true, releaseInTransaction: () => {} } as never,

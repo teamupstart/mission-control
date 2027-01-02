@@ -21,10 +21,10 @@ export type PluginScreenKind = (typeof PLUGIN_SCREEN_KINDS)[number];
 export type PluginPart = PluginScreenKind | "background";
 
 /**
- * The parts this version can run. Phase 4 adds `background`. A part that is not listed is still
- * read, copied and shown to the operator, marked as not used by this version.
+ * The parts this version can run. A part that is not listed is still read, copied and shown to the
+ * operator, marked as not used by this version.
  */
-export const SUPPORTED_PARTS: readonly PluginPart[] = ["page", "board", "session-view"];
+export const SUPPORTED_PARTS: readonly PluginPart[] = ["page", "board", "session-view", "background"];
 
 export interface PluginScreen {
   id: string;

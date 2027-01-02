@@ -5,6 +5,7 @@ import {
 } from "@shared/worktree-automatic-cleanup.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
+import { ENV_FILE_LIMIT_BYTES, isLeaseEnvPath } from "./lease-env.ts";
 
 /**
  * Read-only facts about a flagged worktree: which files hold it and which commits are not on
@@ -53,6 +54,10 @@ export interface WorktreeStatusPreview {
   source: "git" | "folder" | "none";
   files: WorktreeBlockingFile[];
   ignoredPaths?: string[];
+  /** Every ignored entry, uncapped, for `inspectIgnoredFiles`. A directory ends with "/". */
+  ignored?: string[];
+  /** Every entry `total` counts, uncapped, for `countHeldElsewhere`. */
+  changes?: Array<{ status: string; path: string }>;
   /** Every entry found, of which `files` is the first `limit`. */
   total: number;
 }
@@ -64,6 +69,8 @@ export interface WorktreeUnpushedPreview {
   total: number;
   /** The branch HEAD is on, the one ref that keeps those commits. Null when detached or unreadable. */
   branch?: string | null;
+  /** HEAD is detached and a local branch still holds it, so its commits outlive the checkout. */
+  held?: true;
 }
 
 const NOTHING: WorktreeStatusPreview = { source: "none", files: [], total: 0 };
@@ -82,26 +89,122 @@ export async function inspectWorktreeStatus(path: string, options: { limit: numb
     if (status.ok) {
       const entries = parsePorcelainZ(status.stdout);
       // Ignored names explain Save refusals. Never count them as files to archive.
-      const ignoredPaths: string[] = [];
+      const ignored: string[] = [];
       const files: WorktreeBlockingFile[] = [];
+      const changes: Array<{ status: string; path: string }> = [];
       let total = 0;
       for (const entry of entries) {
         if (entry.status === "!!") {
-          if (ignoredPaths.length < options.limit) ignoredPaths.push(entry.path.slice(0, 1024));
+          ignored.push(entry.path);
           continue;
         }
         total++;
+        if (options.includeIgnored) changes.push(entry);
         if (files.length < options.limit) {
           files.push({ status: entry.status, path: entry.path, bytes: await regularFileBytes(path, entry.path) });
         }
       }
-      return { source: "git", files, total, ...(ignoredPaths.length && { ignoredPaths }) };
+      const ignoredPaths = ignored.slice(0, options.limit).map(entry => entry.slice(0, 1024));
+      return { source: "git", files, total, ...(ignored.length && { ignoredPaths, ignored }),
+        ...(changes.length && { changes }) };
     }
     // A checkout whose status failed or timed out reads as nothing found. Its top-level entries
     // are not what blocks it, and listing them would flag local changes it may not have.
     return NOTHING;
   }
   return listFolder(path, options.limit);
+}
+
+/**
+ * Whether the main checkout holds the same file at `relative`: the same bytes, and executable
+ * alike, which is the permission Git keeps. Git hashes both, so no file contents reach the daemon.
+ * Null when Git did not answer.
+ */
+async function copiedInMain(path: string, mainCheckout: string | null, relative: string,
+  here: { size: number; mode: number }, timeoutMs: number): Promise<boolean | null> {
+  const other = mainCheckout ? join(mainCheckout, relative) : null;
+  const there = other ? await lstat(other).catch(() => null) : null;
+  if (!other || !there?.isFile() || there.size !== here.size || here.size > ENV_FILE_LIMIT_BYTES ||
+      (there.mode & 0o100) !== (here.mode & 0o100)) return false;
+  const hashes = await runReadOnlyWorktreeGit(path, ["hash-object", "--no-filters", "--", relative, other], { timeoutMs });
+  if (!hashes.ok) return null;
+  const [mine, theirs] = hashes.stdout.trim().split("\n");
+  return mine === theirs;
+}
+
+/** Comparing starts a Git process for a file, so the changes past this many count as only here. */
+const COMPARED_CHANGES_LIMIT = 100;
+
+/**
+ * How many listed changes lose nothing with the checkout: a deletion, which holds no bytes, or a
+ * file the main checkout holds as it is. A file whose staged version differs from it has two
+ * letters of status and is not one. Anything that cannot be compared counts as only here.
+ */
+export async function countHeldElsewhere(path: string, mainCheckout: string | null,
+  changes: readonly { status: string; path: string }[], timeoutMs: number): Promise<number> {
+  let held = 0;
+  for (const { status, path: relative } of changes.slice(0, COMPARED_CHANGES_LIMIT)) {
+    if (status === "D") { held++; continue; }
+    if (status.length > 1 && status !== "??") continue;
+    const here = await lstat(join(path, relative)).catch(() => null);
+    if (here?.isFile() && await copiedInMain(path, mainCheckout, relative, here, timeoutMs)) held++;
+  }
+  return held;
+}
+
+/**
+ * Ignored env files whose only copy may be this checkout: missing from the main checkout, or
+ * different there. Installed packages are not searched. Null when Git did not answer.
+ */
+export async function inspectEnvFiles(path: string, mainCheckout: string | null, timeoutMs: number): Promise<number | null> {
+  const listed = await runReadOnlyWorktreeGit(path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z",
+    "--", ":(glob)**/.env", ":(glob)**/.env.*", ":(exclude,glob)**/node_modules/**"], { timeoutMs });
+  if (!listed.ok) return null;
+  let only = 0;
+  for (const relative of listed.stdout.split("\0").filter(isLeaseEnvPath)) {
+    const here = await lstat(join(path, relative)).catch(() => null);
+    // A link's target stays where it is. Only the link goes with the checkout.
+    if (!here?.isFile()) continue;
+    const copied = await copiedInMain(path, mainCheckout, relative, here, timeoutMs);
+    if (copied === null) return null;
+    if (!copied) only++;
+  }
+  return only;
+}
+
+/**
+ * Folders that tools fill and refill. An ignored entry inside one raises no warning, including
+ * a file someone put there by hand.
+ */
+const BUILD_OUTPUT_FOLDERS = new Set([
+  "node_modules", "bower_components", "dist", "build", ".build", "out", "target", "coverage", ".next", ".nuxt",
+  ".turbo", ".cache", ".parcel-cache", ".gradle", ".venv", "venv", "__pycache__", ".pytest_cache",
+  ".mypy_cache", ".ruff_cache", ".tox", "test-results", "playwright-report", ".artifacts",
+]);
+const BUILD_OUTPUT_FILE = /(?:^|\/)\.DS_Store$|\.(?:pyc|tsbuildinfo)$/;
+
+/** A directory entry ends with "/", so its own name counts among its folders. A file's does not. */
+const isBuildOutput = (entry: string) =>
+  BUILD_OUTPUT_FILE.test(entry) || entry.split("/").slice(0, -1).some(folder => BUILD_OUTPUT_FOLDERS.has(folder));
+
+/**
+ * The ignored entries, other than build output, whose only copy may be this checkout: a folder,
+ * which is not compared, or a file the main checkout does not hold byte for byte. Env files are
+ * counted by `inspectEnvFiles`. Null when Git did not answer.
+ */
+export async function inspectIgnoredFiles(path: string, mainCheckout: string | null, ignored: readonly string[],
+  timeoutMs: number): Promise<string[] | null> {
+  const only: string[] = [];
+  for (const relative of ignored) {
+    if (isBuildOutput(relative) || isLeaseEnvPath(relative)) continue;
+    if (relative.endsWith("/")) { only.push(relative); continue; }
+    const here = await lstat(join(path, relative)).catch(() => null);
+    if (!here?.isFile()) continue;
+    const copied = await copiedInMain(path, mainCheckout, relative, here, timeoutMs);
+    if (copied === null) return null;
+    if (!copied) only.push(relative);
+  }
+  return only;
 }
 
 /**
@@ -123,8 +226,11 @@ export async function inspectUnpushedCommits(
   const total = Number.parseInt(count.stdout.trim(), 10);
   if (!count.ok || !Number.isSafeInteger(total)) return { ...empty, unavailable: true };
   if (total <= 0) return { ...empty, branch };
+  const holder = branch ? null : await runReadOnlyWorktreeGit(path,
+    ["for-each-ref", "--count=1", "--contains=HEAD", "--format=%(refname)", "refs/heads"], { timeoutMs: options.timeoutMs });
+  const held = holder?.ok && holder.stdout.trim() ? { held: true as const } : {};
   const limit = Math.max(0, Math.floor(options.limit));
-  if (limit === 0) return { commits: [], total, branch };
+  if (limit === 0) return { commits: [], total, branch, ...held };
   const log = await runReadOnlyWorktreeGit(path, [
     "log", "--no-decorate", `-n${limit}`, "--format=%x00%h%x09%s", ...(options.includeStat ? ["--stat"] : []),
     "HEAD", "--not", "--remotes=origin",
@@ -139,7 +245,7 @@ export async function inspectUnpushedCommits(
     const stat = newline === -1 ? "" : chunk.slice(newline + 1).trim();
     return options.includeStat ? { sha, subject, stat } : { sha, subject };
   }).filter((commit) => /^[0-9a-f]{4,64}$/.test(commit.sha));
-  return { commits: commits.slice(0, limit), total, branch };
+  return { commits: commits.slice(0, limit), total, branch, ...held };
 }
 
 /** `XY path\0`, with a rename or copy followed by its source path, which is skipped. */

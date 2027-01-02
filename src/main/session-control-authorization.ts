@@ -69,6 +69,11 @@ export function armUiPluginApproval(value: unknown, now = Date.now()): boolean {
   return pluginApproval.arm(value, now);
 }
 
+/** Spend that click in this process, for a daemon the app did not start (`desktop-link.ts`). */
+export function consumeUiPluginApproval(value: unknown): boolean {
+  return pluginApproval.consume(value);
+}
+
 /**
  * Called only by IPC from the main dashboard's trusted Launch click on a resident whose profile
  * has Control other sessions on. Bound to that launch request, profile and revision.

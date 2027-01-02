@@ -28,7 +28,7 @@ Mission Control's product reference is organized by feature below.
 - [The Library and the Line](library-and-line.md)
 - [Workflows, Personas, and session actions](workflows.md)
 - [Workflows V2](workflows-v2.md): the new, simpler workflow engine, behind the opt-in `workflows-v2` preview.
-- [Plugins](plugins.md): adding a plugin folder, approving its exact copy, and opening and writing plugin pages, behind the opt-in `plugins` preview.
+- [Plugins](plugins.md): adding a plugin from a folder or Git link, approving its exact copy, updating it and going back, opening and writing plugin pages, and what a plugin can change and do in the background, behind the opt-in `plugins` preview.
 - [Models, and per task kind dispatch defaults](models.md)
 - [Foreman](foreman.md)
 - [Work queues and backlog autopilot](work-queues.md)

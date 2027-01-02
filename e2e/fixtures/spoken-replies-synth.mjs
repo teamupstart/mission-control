@@ -36,7 +36,10 @@ if (process.argv[1] === fixture) {
           for (const start of [1200, 1350, 1500]) audio.fill(16, 44 + start * 32, 44 + (start + 40) * 32);
         }
       }
-      if (recorded) {
+      // Three seconds more, for a spec that reads late answers while the line plays in real time.
+      const long = text.includes("on a slow network");
+      if (long) audio = Buffer.concat([audio, Buffer.alloc(3000 * 32)]);
+      if (recorded || long) {
         audio.writeUInt32LE(audio.length - 8, 4);
         audio.writeUInt32LE(audio.length - 44, 40);
       }

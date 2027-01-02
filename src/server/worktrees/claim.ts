@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { matchesGlob } from "node:path";
+import { fenceFor, inlineCode } from "@shared/markdown-code.ts";
 import type { WorktreeClaim } from "@shared/protocol.ts";
 import { WORKFLOW_EXECUTION_LIMITS } from "@shared/workflow.ts";
 import { resolveNamedVariable, type NamedVariableSources as ClaimVariableSources } from "../executables/named-variable.ts";
@@ -674,19 +675,6 @@ export function redactClaimValues(
     cursor = span.end;
   }
   return redacted + text.slice(cursor);
-}
-
-/** A backtick run longer than any in `text`, at least `minimum` long, so `text` cannot close it. */
-function fenceFor(text: string, minimum = 3): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
-  return "`".repeat(Math.max(minimum, longest + 1));
-}
-
-/** Inline Markdown code that a backtick inside the command cannot end early. */
-export function inlineCode(text: string): string {
-  const fence = fenceFor(text, 1);
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
-  return `${fence}${pad}${text}${pad}${fence}`;
 }
 
 /**

@@ -21,6 +21,7 @@ import {
   type RunTaskPreview,
   type RunTaskRequest,
 } from "@shared/home-dispatch-run-task.ts";
+import { inlineCode } from "@shared/markdown-code.ts";
 import { naturalKey } from "@shared/natural-names.ts";
 import { REQUEST_INPUT_DECISION_ID, requestInputOptionId } from "@shared/request-input.ts";
 import { shellQuote } from "@shared/shell-quote.ts";
@@ -28,7 +29,6 @@ import { parseBody } from "../http-body.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
-import { inlineCode } from "../worktrees/claim.ts";
 import { stampTaskOrigin } from "./drafts.ts";
 import { repoNameOf } from "./inbox.ts";
 import { nearbyRepos } from "./launcher-facts.ts";

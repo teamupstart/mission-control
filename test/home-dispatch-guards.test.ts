@@ -346,7 +346,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // DELETE /api/plugins/:id and POST /mcp/plugins, which answer 404 with `plugins` off.
   // Phase 2 adds GET /api/plugins/:id/files/:fingerprint/*, GET /api/plugins/sdk/v1/* and GET, PUT and DELETE
   // /api/plugins/:id/storage/:key, which answer the same.
-  assert.equal(others.length, 692);
+  // Phase 3 adds GET /api/plugins/:id/folder and POST /load, /check and /back beside it, the same again.
+  assert.equal(others.length, 696);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -426,7 +427,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // adds `brief` to GET /api/reports/guidance in the default build.
   // The headless shortcuts add GET and PUT /api/headless/keybindings, which answer 404 with headless mode off.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "dd04bdb8c758952fbed95494ca381c752cdb0399d228fd8dd4331a759e016319");
+    "cc621051bc3f0785e0527c219d2497fd9936c53337ca526b1d7db12a4f88e345");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -83,10 +83,10 @@ test("a browser can add a plugin and read what it wants, and is sent to the desk
   await expect(notes.getByText('Not used by this version: the board "Acme Board"')).toBeVisible();
   await expectContentClearsBorder(dialog);
 
-  // The fixture's daemon has no desktop app behind it, as the background service has none.
-  await expect(dialog.getByText("Approving plugins is not available with the background service yet.")).toBeVisible();
+  // The fixture's daemon was started by itself, so no desktop app can prove a click to it.
+  await expect(dialog.getByText("This copy of Mission Control was started by itself")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
-  await evidence(dashboard, "background-service-window");
+  await evidence(dashboard, "standalone-window");
   await dialog.getByRole("button", { name: "Not now" }).click();
   await expect(dialog).toHaveCount(0);
 
@@ -281,7 +281,7 @@ test("a click in the desktop app approves exactly the copy its window shows", as
 
     // A script pressing the button is not a click.
     await approve(dialog).evaluate((button: HTMLButtonElement) => button.click());
-    await expect(dialog.getByRole("alert")).toHaveText("The desktop app could not confirm your click. Choose Approve again.");
+    await expect(dialog.getByRole("alert")).toHaveText("The desktop app could not confirm your click. Try again.");
     expect((await readPlugins(daemon)).plugins[0]?.current).toBeNull();
 
     await approve(dialog).click();

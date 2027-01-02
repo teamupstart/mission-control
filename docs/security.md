@@ -650,21 +650,38 @@ all of it before approving and at each daemon start, and refuses a copy that dif
 
 **Who can approve.** Only a real click in the desktop app's own window, over the same private channel as
 [session control](#delegated-session-control). The click is bound to the request, plugin and fingerprint, lasts 15 seconds
-and works once. A click inside a frame, a scripted click, a key passed on from another page and a browser tab
+and works once. **Load changes** is the same approval for what a plugin's folder holds at that moment, and is
+refused when the folder changed again. **Go back** needs no click, because that exact copy was approved before. A click inside a frame, a scripted click, a key passed on from another page and a browser tab
 arm nothing. If another copy replaces the waiting one while the window is open, the approval is refused.
 
-**Who can do the rest.** Adding, turning on or off and removing need a request from the dashboard
+**Who can do the rest.** Adding, checking for updates, going back, turning on or off and removing need a request from the dashboard
 (`isOperatorDashboardRequest`). A machine token, a session credential, a script with no browser headers and a page
 from another origin are refused. `POST /mcp/plugins` takes the machine token and can only add a waiting copy.
 
-**The background service** has no channel to the desktop app, so approving there is refused.
+**With the background service** the app has no private channel, so it signs a ticket for the click instead. The
+service first checks that the program connecting to its socket is the signed desktop app and remembers that app's
+public key until it stops. It never takes another one. The ticket names its purpose
+(`mission-plugin-approval/v1`), this run of the daemon, the request, plugin and fingerprint, and ends after 15
+seconds. The service accepts it once. The app signs one only for a click it has just armed, and asking spends the
+click. Voice signs its reports with the same key under other purposes, so neither kind passes as the other.
+Nothing but plugin approval accepts a ticket. Session control and the other protected actions stay unavailable
+with the service. The code is in `src/server/desktop-link/` and `src/main/desktop-link.ts`.
+
+**Where a plugin comes from approves nothing.** A commit, branch or repository only says where to look. Two
+commits with the same files are the same copy, and a newer commit with other files waits for its own approval. On
+GitHub, updates follow the repository's permanent number, so whoever takes over an abandoned name cannot offer one.
+
+**Reading a Git link runs nothing from it.** One commit is fetched into a temporary bare repository and its files
+are read from Git's storage, never checked out, so no hook or filter runs. This computer's Git settings are not
+read, only `https` is allowed, Git cannot ask for a password, and the temporary repository is always deleted.
+Only github.com gets a sign-in, from `gh`. A link with a user name or password in it is refused and never stored.
 
 **Copying is strict.** Links, special files, submodules and paths outside the folder are refused, and each file is
 opened without following a link and compared before and after it is read. Nothing in the folder is run.
 
 **What this does not stop.** The dashboard check is a context check, not authentication, as described under
 [Inbox card answers](#inbox-card-answers): a process on this machine that forges a same-origin browser request can
-add, turn on, turn off or remove a plugin. It cannot approve one. A process running as you can also edit the
+add, turn on, turn off or remove a plugin, or go back to an earlier approved version. It cannot approve one. A process running as you can also edit the
 database and the copies directly, which no check inside Mission Control can prevent.
 
 ## Plugin pages

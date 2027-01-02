@@ -194,7 +194,7 @@ test("a plugin with a problem is not added, and neither is one past the limit", 
   assert.equal((await store.add(join(home, "nowhere"))).ok, false);
 
   writePluginFolder(root);
-  const insert = db.openDb().prepare("INSERT INTO ui_plugins VALUES (?, ?, '{\"kind\":\"folder\",\"path\":\"/x\"}', 1, 1, 1)");
+  const insert = db.openDb().prepare("INSERT INTO ui_plugins (id, source_key, source_json, enabled, created_at, updated_at) VALUES (?, ?, '{\"kind\":\"folder\",\"path\":\"/x\"}', 1, 1, 1)");
   for (let i = 0; i < UI_PLUGIN_LIMIT; i += 1) insert.run(String(i).padStart(16, "0"), `folder:/x/${i}`);
   const full = await store.add(root);
   assert.ok(!full.ok);

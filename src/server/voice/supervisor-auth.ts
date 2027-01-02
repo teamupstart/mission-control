@@ -21,7 +21,7 @@ function payload(instance: string, state: SupervisorReportState) {
 }
 
 /** Consume a dedicated inherited credential descriptor before spawning any listener. */
-function readSigningKey(fd: number): KeyObject {
+export function readSigningKey(fd: number): KeyObject {
   if (!Number.isSafeInteger(fd) || fd < 3) throw new Error("A dedicated supervisor credential descriptor is required.");
   const bytes = Buffer.alloc(49); // RFC 8410 Ed25519 PKCS#8 seed, plus one byte to detect overflow.
   try {

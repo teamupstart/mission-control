@@ -137,7 +137,7 @@ before(async () => {
   registerUiPluginRoutes(daemon, { authed: () => false, store });
   daemon.get("/dashboard.js", (c) => c.body(readFileSync(join(out, "dashboard.js"), "utf8"), 200, { "content-type": "text/javascript; charset=utf-8" }));
   // React runs effects after paint through `setImmediate` where it exists, so a test can hold them back.
-  daemon.get("/", (c) => c.html('<!doctype html><title>Dashboard</title><style>body{margin:0}.plugin-page{position:relative;flex:1}.plugin-frame{width:100%;height:100%;border:0}.plugin-page:not(.is-ready)>.plugin-frame{visibility:hidden}.plugin-stopped{position:absolute;inset:0}</style><body><div id="root"></div><script>holdEffects = 0; setImmediate = (run) => setTimeout(run, holdEffects)</script><script type="module" src="/dashboard.js"></script>',
+  daemon.get("/", (c) => c.html('<!doctype html><title>Dashboard</title><style>body{margin:0}.plugin-page{position:relative;flex:1}.plugin-screen{display:flex;flex-direction:column;height:100%}.plugin-frame{flex:1;width:100%;min-height:0;border:0}.plugin-page:not(.is-ready) .plugin-frame{visibility:hidden}.plugin-stopped{position:absolute;inset:0}</style><body><div id="root"></div><script>holdEffects = 0; setImmediate = (run) => setTimeout(run, holdEffects)</script><script type="module" src="/dashboard.js"></script>',
     200, { "content-security-policy": DASHBOARD_CONTENT_POLICY }));
   const port = await new Promise<number>((resolve) => {
     const server = serve({ fetch: daemon.fetch, port: 0, hostname: "127.0.0.1" }, (info) => resolve(info.port));

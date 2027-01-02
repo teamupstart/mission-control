@@ -81,7 +81,7 @@ import {
   type TaskShaping,
   type TaskSkillPrompt,
 } from "@shared/shaping.ts";
-import type { UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
+import type { ApproveUiPlugin, UiPluginFolderReply, UiPluginView, UiPluginsReply } from "@shared/ui-plugins.ts";
 import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import type { SessionPauseMode } from "@shared/pause.ts";
@@ -2052,6 +2052,11 @@ const post = <T extends ActionResult = ActionResult>(path: string, body?: unknow
  * daemon keys the start on the episode and answers a repeat with the run it already started.
  */
 const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
+/**
+ * How long Check now waits before its button comes back. Longer than the daemon gives one reading
+ * of a repository (`GIT_FETCH_LIMITS.timeMs`), so a slow repository still says why it failed.
+ */
+const UI_PLUGIN_CHECK_REQUEST_MS = 90_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
@@ -3945,12 +3950,25 @@ export const api = {
   // --- Plugins, behind their preview flag (404 while it is off) ---
   /** Every plugin, and how this daemon can take an approval. Checks the approved copies first. */
   uiPlugins: () => request<ActionResult & Partial<UiPluginsReply>>("GET", "/api/plugins"),
-  /** Copy the plugin in a folder. A refusal carries every reason in `problems`. */
+  /** Copy the plugin in a folder or at a Git link. A refusal carries every reason in `problems`. */
   addUiPlugin: (path: string) =>
     post<ActionResult & { plugin?: UiPluginView; waiting?: boolean; problems?: string[] }>("/api/plugins", { path }),
-  /** Approve one exact copy. Arm the click with `authorizePluginApproval` first, for the same request id. */
-  approveUiPlugin: (id: string, body: { requestId: string; fingerprint: string }) =>
+  /** Approve one exact copy. Call it through `approveWithClick`, which arms the click first. */
+  approveUiPlugin: (id: string, body: ApproveUiPlugin) =>
     post(`/api/plugins/${encodeURIComponent(id)}/approve`, body),
+  /** Whether a plugin's folder holds other files than the approved ones. */
+  uiPluginFolder: (id: string) => request<ActionResult & Partial<UiPluginFolderReply>>("GET", `/api/plugins/${encodeURIComponent(id)}/folder`),
+  /** Copy and approve what a plugin's folder holds now. Also through `approveWithClick`. */
+  loadUiPluginChanges: (id: string, body: ApproveUiPlugin) =>
+    post(`/api/plugins/${encodeURIComponent(id)}/load`, body),
+  /** Look for a newer version of a plugin from Git. Why it failed, if it did, is in its `checkError`. */
+  checkUiPlugin: async (id: string) => {
+    const signal = AbortSignal.timeout(UI_PLUGIN_CHECK_REQUEST_MS);
+    const result = await post(`/api/plugins/${encodeURIComponent(id)}/check`, {}, { signal });
+    return result.ok || !signal.aborted ? result : { ...result, error: "Mission Control did not answer in time. Try again." };
+  },
+  /** Run the version before this one. */
+  goBackUiPlugin: (id: string) => post(`/api/plugins/${encodeURIComponent(id)}/back`, {}),
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),

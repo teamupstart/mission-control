@@ -9,10 +9,11 @@ used yet, and so is changing anything in Mission Control. The full design is in 
 
 ## Add and approve a plugin
 
-1. Open **Settings > Plugins**, enter the plugin's folder and choose **Add plugin**. Mission Control copies
-   the files and checks them. Nothing in the folder runs, and nothing is written to it.
-2. Read the approval window: where the plugin came from, what it adds, and any parts this version does not
-   use.
+1. Open **Settings > Plugins**, enter the plugin's folder or a [Git link](#git-links) and choose **Add
+   plugin**. Mission Control copies the files and checks them. Nothing in them runs, and nothing is written to
+   the folder.
+2. Read the approval window: where the plugin came from, what it adds, any parts this version does not use,
+   and for a changed version which files differ from the one you approved.
 3. Choose **Approve** in the desktop app. A browser tab says "Open the desktop app to approve this plugin."
 
 An agent can add a plugin for you with [`mctl plugin add`](cli.md#mctl-plugin). It waits in the same list. An
@@ -23,15 +24,59 @@ does and does not protect you from.
 
 | To | Do this |
 | --- | --- |
-| Offer a changed version | Add the same folder again. The new copy waits, and the approved one stays until you approve the new one |
+| Take a newer version | For a Git plugin, **Review** when it says **Update available**. For a folder, **Load changes**. See [Updates](#updates) |
+| Return to the version before | **Go back**, and **Go forward** to return. You approved both, so neither asks again |
 | Stop a plugin | **Turn off**. Your approval is kept |
 | Remove it | **Remove**. Mission Control's copies and your approval are deleted. The plugin's own folder is not touched |
-| Fix "These files are not the ones you approved." | Add the same folder again. If its files are the ones you approved, that repairs the copy with no new approval |
+| Fix "These files are not the ones you approved." | Add the same folder or link again. If its files are the ones you approved, that repairs the copy with no new approval |
 
 Turning the preview off hides everything and deletes nothing.
 
-**With the background service**, approving is not available yet, because the desktop app has no private
-channel to it. Turn the service off in **Settings > Setup**, then approve the plugin.
+**With the background service**, approving works the same way, with voice on or off. The app proves your click
+to the service with a [signed ticket](security.md#plugin-approval). An app from before this says it is too old:
+update it, or turn the service off in **Settings > Setup**. This needs macOS. A daemon that you started by
+itself, as `npm run dev` does, cannot take an approval.
+
+## Git links
+
+A link is an `https` address, with an optional ending that chooses what to read:
+
+| Link | Reads |
+| --- | --- |
+| `https://github.com/acme/boards` | The whole repository, from its default branch |
+| `https://github.com/acme/boards#v2` | The branch or tag `v2`. A branch wins when both exist |
+| `https://github.com/acme/boards#main:plugins/board` | The folder `plugins/board` on `main` |
+| `https://github.com/acme/boards#:plugins/board` | The same folder on the default branch |
+| `https://github.com/acme/boards/tree/main/plugins/board` | The same, copied from GitHub's address bar |
+| `https://git.example.com/acme/boards#<40-character commit>` | Exactly that commit. It never has an update |
+
+A GitHub link needs the [GitHub CLI](https://cli.github.com) signed in, because Mission Control identifies the
+repository by GitHub's own number for it. A private repository works on github.com only. SSH links, and links
+with a user name or password in them, are refused. Reading one may take up to 60 seconds and download up to
+100 MB, and nothing of the repository is kept but the plugin's files.
+
+**What counts as the same plugin** is the repository and the folder inside it. On GitHub a repository that is
+renamed or transferred is still the same one and keeps its updates. A new repository at its old address is
+another plugin. Anywhere else, the address decides. Adding the same place from another branch changes which
+branch is followed.
+
+## Updates
+
+A newer version never runs before you approve it. The one you approved keeps running until then.
+
+**From Git.** Mission Control looks once a day while plugins are on, and when you choose **Check now**. When
+there is a newer version the plugin says **Update available** and lists the changed files. **Review** opens the
+approval window for it. A newer version replaces one that waits. A commit that changes none of the plugin's
+files offers nothing, and neither does a return to the version you run or ran before it. If a check fails, the
+plugin says why and keeps running.
+
+**From a folder.** While the plugin's page or **Settings > Plugins** is open, Mission Control looks at the folder
+every three seconds. When its files differ it says "Files changed." and **Load changes** copies, approves and
+loads them with one click in the desktop app. A half-finished edit says what is wrong with it and cannot be
+loaded yet.
+
+**Go back** runs the version you approved before this one. Mission Control keeps one earlier version, and reads
+all of its files again before it runs.
 
 ## Open a plugin's page
 
@@ -81,6 +126,8 @@ page that section names is inside the folder of the same name:
 
 Only regular files are accepted: links, submodules and special files are refused. `.git` and `.DS_Store` are
 left out. The limits are 2,000 files, 5 MB a file and 25 MB in all, and Mission Control holds up to 50 plugins.
+
+A plugin from Git is held to the same rules.
 
 `mctl plugin check <folder>` runs the same checks without a running Mission Control.
 

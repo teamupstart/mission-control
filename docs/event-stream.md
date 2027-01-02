@@ -247,10 +247,12 @@ only browser owner, empty before the snapshot and while a flag is off. It is not
 ## Plugins
 
 `ui_plugins` carries `{ plugins }`, every [plugin](plugins.md) as a `UiPluginView`: its id, name, source,
-whether it is on, a `problem` when the approved copy cannot run, and its `waiting`, `current` and `previous`
-versions. The event and the reconnect snapshot's `uiPlugins` field are behind the opt-in `plugins` flag. The
-list is sent whole, at most 50 plugins, when one is added, approved, turned on or off or removed, and when an
-approved copy is found changed on disk. Repeats are suppressed by canonical JSON.
+whether it is on, a `problem` when the approved copy cannot run, its `waiting`, `current` and `previous`
+versions, up to 200 `changes` between the approved and waiting files, and when a Git plugin was last checked.
+The event and the reconnect snapshot's `uiPlugins` field are behind the opt-in `plugins` flag. The list is sent
+whole, at most 50 plugins, when one is added, approved, checked, returned to its version before, turned on or off
+or removed, and when an approved copy is found changed on disk. Whether a plugin's own folder changed is not on
+the stream: an open window asks `GET /api/plugins/:id/folder`. Repeats are suppressed by canonical JSON.
 
 While the flag is off the snapshot has no field and nothing reads the plugin tables. Turning it off sends one
 empty list, which clears every window, unless the last list sent was already empty. `wireUiPluginEvents` in

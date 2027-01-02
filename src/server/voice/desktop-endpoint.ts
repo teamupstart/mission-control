@@ -1,4 +1,4 @@
-import { serveServiceVerifier } from "./service-verifier.ts";
+import { serveServiceVerifier } from "../desktop-link/service-verifier.ts";
 import { createServer } from "node:https";
 import { once } from "node:events";
 import { randomUUID, X509Certificate } from "node:crypto";

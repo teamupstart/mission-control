@@ -58,6 +58,19 @@ export function taskCheckoutIdentities(task: Task) {
  * of truth about resources - nothing may ever read a path back out of it.
  */
 export function taskResourceGeneration(task: Task): string {
+  return generationOf(task, taskCheckoutIdentities(task));
+}
+
+/**
+ * One repository's share of `taskResourceGeneration`. Releasing a sibling checkout leaves it
+ * unchanged, so what the operator was shown for this one stays valid. A task with one repository
+ * has the same value under both.
+ */
+export function taskPositionGeneration(task: Task, position: number): string {
+  return generationOf(task, taskCheckoutIdentities(task).filter((identity) => identity[0] === position));
+}
+
+function generationOf(task: Task, repos: ReturnType<typeof taskCheckoutIdentities>): string {
   const canonical = JSON.stringify({
     id: task.id,
     dispatchedAt: task.dispatchedAt,
@@ -65,7 +78,7 @@ export function taskResourceGeneration(task: Task): string {
     homeBackend: task.homeBackend ?? null,
     terminalResourceId: task.terminalResourceId,
     sessionId: task.sessionId,
-    repos: taskCheckoutIdentities(task),
+    repos,
   });
   return createHash("sha256").update(canonical).digest("hex");
 }

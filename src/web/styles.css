@@ -9166,8 +9166,14 @@ a.wt-inbox-pr:hover {
   flex: none;
   color: var(--muted);
 }
-.wt-group-row.is-repair svg {
-  color: var(--working);
+.wt-group-row.is-shipped :is(svg, strong) {
+  color: var(--purple);
+}
+.wt-group-row.is-unmerged :is(svg, strong) {
+  color: var(--idle);
+}
+.wt-group-row.is-stopped strong {
+  color: var(--muted);
 }
 .wt-group-row.is-keep svg {
   color: var(--attention);
@@ -9183,6 +9189,69 @@ a.wt-inbox-pr:hover {
 .wt-group-say {
   font-size: 12px;
   color: var(--muted);
+}
+/* Each group's own Delete sits at the far end of its heading line. A disabled one is wrapped. */
+.wt-group-row .tt-anchor:has(> .wt-group-delete),
+.wt-group-delete {
+  margin-left: auto;
+}
+/* Whether the row's code shipped, beside its name. */
+.wt-case-pill {
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  padding: 0 7px;
+  border: 1px solid currentColor;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  white-space: nowrap;
+  color: var(--muted);
+}
+a.wt-case-pill {
+  text-decoration: none;
+}
+a.wt-case-pill:hover {
+  text-decoration: underline;
+}
+.wt-case-pill.is-merged {
+  color: var(--purple);
+}
+.wt-case-pill.is-open {
+  color: var(--working);
+}
+.wt-case-pill.is-none {
+  color: var(--idle);
+}
+.wt-case-fail {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.wt-case-retry {
+  position: relative;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.wt-case-retry:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.wt-delete-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
 }
 /* The whole line opens the case: the toggle's hit area covers the row, under the row's own controls. */
 .wt-case-row {
@@ -9263,6 +9332,13 @@ a.wt-inbox-pr:hover {
 }
 .wt-case-cost.is-loss {
   color: var(--attention);
+}
+/* Under recovery the name carries its pull request, so the cost line takes a fixed share of the
+ * wide table. Stacked under the name it takes the row's width, like every other line. */
+@container (width >= 560px) {
+  .wt-case-table.is-inspect .wt-case-cost {
+    width: 30%;
+  }
 }
 .wt-case-task > * {
   display: inline;

@@ -1,4 +1,4 @@
-import { directoryIdentity, type DirectoryGrant } from "./directory-grant.ts";
+import { directoryStillGranted, type DirectoryGrant } from "./directory-grant.ts";
 import { createConnection } from "node:net";
 import type { TerminalEnvironmentPatch } from "./environment-handoff.ts";
 import { spawn, spawnSync } from "node:child_process";
@@ -72,7 +72,7 @@ async function main(): Promise<number> {
       return 1;
     }
     if (input.directoryGrants && (!input.directoryGrants.some(grant => grant.path === input.cwd) ||
-        input.directoryGrants.some(grant => !grant.identity || directoryIdentity(grant.path) !== grant.identity))) {
+        input.directoryGrants.some(grant => !directoryStillGranted(grant)))) {
       completeResumeLease(lease, process.pid, startMs);
       console.error("Original resume directory grant is unavailable");
       return 1;

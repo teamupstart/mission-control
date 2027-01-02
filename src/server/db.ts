@@ -13340,6 +13340,21 @@ export function primaryRepoPrForTask(taskId: string): TaskRepoPrRecord {
 }
 
 /**
+ * Whether any record says this pull request merged, or closed without merging. Inspector records
+ * `merged_at` only for a merge it made itself; one made elsewhere shows in what it last observed.
+ */
+export function recordedPullRequestEnd(url: string): "merged" | "closed" | null {
+  const like = pullRequestLike(url);
+  const rows = (openDb().prepare(`SELECT pr_url AS url, merged_at IS NOT NULL AS merged, closed_at IS NOT NULL AS closed
+        FROM work_episode_sibling_prs WHERE pr_url LIKE ?
+      UNION ALL SELECT url, merged_at IS NOT NULL OR observed_state IS 'MERGED', state = 'closed'
+        FROM inspector_prs WHERE url LIKE ?`)
+    .all(like, like) as unknown as { url: string; merged: number; closed: number }[])
+    .filter((row) => samePullRequest(row.url, url));
+  return rows.some((row) => row.merged) ? "merged" : rows.some((row) => row.closed) ? "closed" : null;
+}
+
+/**
  * Pull-request posture used only to decide where a requested retro belongs.
  *
  * An open CURRENT pull request wins over every historical merge because it is the review the

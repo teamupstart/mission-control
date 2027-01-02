@@ -1,17 +1,14 @@
-import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, statfsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { nativePlanFiles } from "../plans/native.ts";
+import { directoryId } from "./registration.ts";
 
 function hold(stack: DisposableStack, fd: number) {
   stack.defer(() => closeSync(fd));
   return fd;
 }
 
-function identity(fd: number) {
-  const stat = fstatSync(fd, { bigint: true });
-  return createHash("sha256").update(JSON.stringify([String(stat.dev), String(stat.ino)])).digest("hex");
-}
+const identity = (fd: number) => directoryId(fstatSync(fd, { bigint: true }));
 
 // Walk from the filesystem root without following even an intermediate symlink.
 function openChain(path: string) {

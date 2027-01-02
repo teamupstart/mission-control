@@ -779,6 +779,8 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
     },
     withArchiveRecovery: tasks.withArchiveRecovery.bind(tasks),
     cleanupTaskCheckout: tasks.cleanupTaskCheckout.bind(tasks),
+    discardTaskCheckout: tasks.discardTaskCheckout.bind(tasks),
+    leftoverUseBlocker: tasks.leftoverUseBlocker.bind(tasks),
     repairMissingSlot: tasks.repairMissingSlot.bind(tasks),
     reclaim: (id) => tasks.reclaim(id),
   },

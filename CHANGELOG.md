@@ -1,5 +1,48 @@
 # Changelog
 
+## [2.11.0](https://github.com/teamupstart/mission-control/compare/v2.10.0...v2.11.0) (2027-01-02)
+
+
+### Features
+
+* **inbox:** open the session from every workflow run card ([#2815](https://github.com/teamupstart/mission-control/issues/2815)) ([24e6aa2](https://github.com/teamupstart/mission-control/commit/24e6aa21597750ed800446ad212d601426556617))
+* **mod:** give Esc one rule on every screen and show the screen keys ([#2788](https://github.com/teamupstart/mission-control/issues/2788)) ([33fd4c3](https://github.com/teamupstart/mission-control/commit/33fd4c33547c64f45883aa2a7e8902a54a18f1a8))
+* **plugins:** add plugin folders and approve exact copies in Settings ([#2813](https://github.com/teamupstart/mission-control/issues/2813)) ([36cd032](https://github.com/teamupstart/mission-control/commit/36cd032836ee1fa3e8803bc1da776872d69259d1))
+* **plugins:** install from a Git link, take updates and go back ([#2818](https://github.com/teamupstart/mission-control/issues/2818)) ([601cb34](https://github.com/teamupstart/mission-control/commit/601cb341746721f6c22007bb76573a9ae1f06ed7))
+* **plugins:** let plugins message agents, manage tasks and answer questions ([#2820](https://github.com/teamupstart/mission-control/issues/2820)) ([aad27c3](https://github.com/teamupstart/mission-control/commit/aad27c3ee6afa6bafb49150880b5c5dcb7fb08d4))
+* **plugins:** show an approved plugin's page in a sealed frame ([#2816](https://github.com/teamupstart/mission-control/issues/2816)) ([266bf59](https://github.com/teamupstart/mission-control/commit/266bf59d574987ed817ec049157b1a701ece7d40))
+* **plugins:** use a plugin's board and conversation window ([#2821](https://github.com/teamupstart/mission-control/issues/2821)) ([0e51328](https://github.com/teamupstart/mission-control/commit/0e51328a9fcdd4177509c0f980720abe8c132bc6))
+* **shaping:** deliver guidance per repository from saved choices and a three-day cache ([#2801](https://github.com/teamupstart/mission-control/issues/2801)) ([8ae80e9](https://github.com/teamupstart/mission-control/commit/8ae80e98879ee6b36f9e0e3f35fe6047d72cce90))
+* **voice:** correct names after the wake word and allow a short pause ([#2799](https://github.com/teamupstart/mission-control/issues/2799)) ([a3aeeec](https://github.com/teamupstart/mission-control/commit/a3aeeec943e29d7370ab54d4f1b0c239da822edc))
+* **voice:** require a wake word for Always-on listening ([#2790](https://github.com/teamupstart/mission-control/issues/2790)) ([8d6c883](https://github.com/teamupstart/mission-control/commit/8d6c8832766e0dc3f9c5127c2082c0794fd0d531))
+* **voice:** show when voice is waiting for the wake word and when it hears it ([#2797](https://github.com/teamupstart/mission-control/issues/2797)) ([2939c8c](https://github.com/teamupstart/mission-control/commit/2939c8cfac45e97beade2114080823a1513b9df6))
+* **web:** show how many workflow runs are working in the top bar ([#2798](https://github.com/teamupstart/mission-control/issues/2798)) ([4cb3350](https://github.com/teamupstart/mission-control/commit/4cb33505b73908df542229b8d644f30693058acf))
+* **workflows:** export and import Workflows V2 as files ([#2789](https://github.com/teamupstart/mission-control/issues/2789)) ([74d1fd1](https://github.com/teamupstart/mission-control/commit/74d1fd138e0b0bbad670388b41ee68fb860ad0b0))
+* **workflows:** ship the Workflows V2 built-ins, Copy to V2 and the default switch ([#2809](https://github.com/teamupstart/mission-control/issues/2809)) ([88922a6](https://github.com/teamupstart/mission-control/commit/88922a6ec5015ae92b66eea07d11b0076e263786))
+* **workflows:** show Workflows V2 next to V1 in the dashboard ([#2785](https://github.com/teamupstart/mission-control/issues/2785)) ([91c3d85](https://github.com/teamupstart/mission-control/commit/91c3d8594f9ff78d18b7bc7553168b1328301e4a))
+* **workflows:** take a Workflows V2 task to its open pull requests ([#2793](https://github.com/teamupstart/mission-control/issues/2793)) ([92589dc](https://github.com/teamupstart/mission-control/commit/92589dcd6771ec72d1f65f8460c8d641a07b8493))
+* **workflows:** use Workflows V2 for plans, ensembles, terminals and Claude Code dispatch ([#2800](https://github.com/teamupstart/mission-control/issues/2800)) ([95ec39a](https://github.com/teamupstart/mission-control/commit/95ec39a446dd4bd0c80aa17dec5e12faf87d26dc))
+
+
+### Bug Fixes
+
+* guide residents and sessions to request_session_control instead of request_input ([#2803](https://github.com/teamupstart/mission-control/issues/2803)) ([fba8eaf](https://github.com/teamupstart/mission-control/commit/fba8eaf06be9ca174bac49bda961d9d8b754e2c6))
+* **headless:** save filed work and start only on an order to run ([#2811](https://github.com/teamupstart/mission-control/issues/2811)) ([a178992](https://github.com/teamupstart/mission-control/commit/a178992d986752b25aa4010478f23bd677823e62))
+* **headless:** start run_task from a session Mission Control does not track ([#2812](https://github.com/teamupstart/mission-control/issues/2812)) ([3f0692e](https://github.com/teamupstart/mission-control/commit/3f0692ed81550ac9d789646b45bb0d5acba0d744))
+* **hibernation:** let operators close tasks without resuming them ([#2806](https://github.com/teamupstart/mission-control/issues/2806)) ([1143328](https://github.com/teamupstart/mission-control/commit/1143328bd7e1faee51cf99fd112c0ce08905ce38))
+* **inbox:** rank session control requests directly below agent questions ([#2805](https://github.com/teamupstart/mission-control/issues/2805)) ([c9e599d](https://github.com/teamupstart/mission-control/commit/c9e599dc3bc361e904be2af6e87db344f20a750f))
+* **inspector:** recover large Gemini replies and remember serial review across pushes ([#2796](https://github.com/teamupstart/mission-control/issues/2796)) ([fecb0f4](https://github.com/teamupstart/mission-control/commit/fecb0f4a415417de0ddacc907fe4ac8494759753))
+* **inspector:** retry each serial Gemini step on empty turn and forbid tools in whole-diff replies ([#2825](https://github.com/teamupstart/mission-control/issues/2825)) ([734158e](https://github.com/teamupstart/mission-control/commit/734158efd045ea56f2bdfd8858f45038c12562be))
+* protect hibernated task worktrees from cleanup and removal ([#2807](https://github.com/teamupstart/mission-control/issues/2807)) ([9c0a046](https://github.com/teamupstart/mission-control/commit/9c0a0467c00b3eedd91ee60fa29204b32b046f5e))
+* **sessions:** let Sitrep end terminal transfers with missing launch leases ([#2826](https://github.com/teamupstart/mission-control/issues/2826)) ([99be635](https://github.com/teamupstart/mission-control/commit/99be635188d132880d5e18075c79b47c5f6c407d))
+* **shaping:** stop a cut repository summary from reading as cut task context ([#2819](https://github.com/teamupstart/mission-control/issues/2819)) ([3036d20](https://github.com/teamupstart/mission-control/commit/3036d20cbb80d853636c2769a8c48e207c14a80d))
+* **shaping:** stop delivering cached guidance after a sign-in change or outside its window ([#2823](https://github.com/teamupstart/mission-control/issues/2823)) ([4b00ec0](https://github.com/teamupstart/mission-control/commit/4b00ec0cc3c2040902c6081f7ce12caae65fb820))
+* **workflows:** keep verified PR notes available after publication ([#2794](https://github.com/teamupstart/mission-control/issues/2794)) ([994b33e](https://github.com/teamupstart/mission-control/commit/994b33e35b89201f0b4f15796f601a3fb69ec2f9))
+* **workflows:** refresh stale Local Inspector snapshots once and name failed checks ([#2814](https://github.com/teamupstart/mission-control/issues/2814)) ([f5acc21](https://github.com/teamupstart/mission-control/commit/f5acc212a678af6697ae6b7665baf833527a1e1a))
+* **workflows:** resume interrupted Local Inspector reviews after daemon restarts ([#2795](https://github.com/teamupstart/mission-control/issues/2795)) ([516af57](https://github.com/teamupstart/mission-control/commit/516af57ea9f72cca223b3a8450899436da05d743))
+* **workflows:** retry safe Local Inspector verdicts and log refusal checks ([#2802](https://github.com/teamupstart/mission-control/issues/2802)) ([4daf5fe](https://github.com/teamupstart/mission-control/commit/4daf5fee807af378b389af491779229c7ab27ef8))
+* **worktrees:** delete every finished worktree from the Inbox cleanup card ([#2817](https://github.com/teamupstart/mission-control/issues/2817)) ([077c25a](https://github.com/teamupstart/mission-control/commit/077c25a2ec27c5dca152b6c16ccddfb675796277))
+
 ## [2.10.0](https://github.com/teamupstart/mission-control/compare/v2.9.0...v2.10.0) (2026-12-30)
 
 

@@ -83,7 +83,7 @@ import {
 } from "@shared/shaping.ts";
 import type { PluginRefusalCode } from "@shared/plugin-api/v1/operations.ts";
 import type {
-  ApproveUiPlugin, RunUiPluginOperation, UiPluginActivityReply, UiPluginFolderReply, UiPluginView, UiPluginsReply,
+  ApproveUiPlugin, RunUiPluginOperation, SetUiPluginScreens, UiPluginActivityReply, UiPluginFolderReply, UiPluginView, UiPluginsReply,
 } from "@shared/ui-plugins.ts";
 import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
@@ -3989,6 +3989,8 @@ export const api = {
   goBackUiPlugin: (id: string) => post(`/api/plugins/${encodeURIComponent(id)}/back`, {}),
   setUiPluginEnabled: (id: string, enabled: boolean) =>
     put(`/api/plugins/${encodeURIComponent(id)}/enabled`, { enabled }),
+  /** Put a plugin's board or conversation window in place of the built-in one, or the built-in one back. */
+  setUiPluginScreens: (change: SetUiPluginScreens) => put("/api/plugins/screens", change),
   removeUiPlugin: (id: string) => request("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
   /**
    * One change a plugin's page asked for. Retry with the same request id, which never makes it

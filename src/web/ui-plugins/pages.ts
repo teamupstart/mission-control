@@ -1,10 +1,10 @@
-import type { PluginScreen } from "@shared/plugin-api/v1/manifest.ts";
+import type { PluginScreen, PluginScreenKind } from "@shared/plugin-api/v1/manifest.ts";
 import type { UiPluginView } from "@shared/ui-plugins.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 
 export type PluginsRoute = Extract<MissionRoute, { page: "plugins" }>;
 
-/** One page a plugin adds, with what is needed to open it. */
+/** One screen of a plugin, with what is needed to open it. */
 export interface PluginPage {
   pluginId: string;
   pluginName: string;
@@ -14,13 +14,13 @@ export interface PluginPage {
   screen: PluginScreen;
 }
 
-/** The pages plugins add now. A plugin that is off, unapproved or changed on disk adds none. */
-export function pluginPages(plugins: readonly UiPluginView[]): PluginPage[] {
+/** The screens of one kind that plugins add now. A plugin that is off, unapproved or changed on disk adds none. */
+export function pluginPages(plugins: readonly UiPluginView[], kind: PluginScreenKind = "page"): PluginPage[] {
   return plugins.flatMap((plugin) => {
     const { current } = plugin;
     if (!plugin.enabled || plugin.problem !== null || !current?.manifest) return [];
     return current.manifest.screens
-      .filter((screen) => screen.kind === "page")
+      .filter((screen) => screen.kind === kind)
       .map((screen) => ({
         pluginId: plugin.id, pluginName: plugin.name, fingerprint: current.fingerprint, fromFolder: plugin.source.kind === "folder", screen,
       }));

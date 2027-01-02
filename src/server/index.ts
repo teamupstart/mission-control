@@ -446,7 +446,7 @@ const stopShapingConfig = wireShapingConfigEvents((config) => registry.emitShapi
 // And shaper sign-in's list, behind both its flags. It never carries a token or a link.
 const stopShapingSignIns = wireShapingSignInEvents((signIns) => registry.emitShapingSignIns(signIns));
 // The operator's plugins, behind their flag. Starting checks every approved copy against its files.
-const stopUiPlugins = wireUiPluginEvents((plugins) => registry.emitUiPlugins(plugins));
+const stopUiPlugins = wireUiPluginEvents((plugins, screens) => registry.emitUiPlugins(plugins, screens));
 // Who can be addressed by voice, read from the Registry's own catalogs and frames. Wired before
 // the voice state, which reads its roster from it on its first publish.
 const voiceNames = new VoiceNameRegistry(registry, {

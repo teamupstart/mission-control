@@ -46,6 +46,7 @@ import {
   ConversationDisplaySection,
 } from "./BoardCardPanel.tsx";
 import { ConversationViewPanel } from "./ConversationViewPanel.tsx";
+import type { UiPluginScreens, UiPluginView } from "@shared/ui-plugins.ts";
 import { LayoutPanel } from "./LayoutPanel.tsx";
 import { PauseControlsPanel } from "./PauseControlsPanel.tsx";
 import { RESIDENT_PLACEMENT_COPY, ResidentPlacementPanel } from "./ResidentPlacementPanel.tsx";
@@ -55,6 +56,8 @@ import { TopbarPanel } from "./TopbarPanel.tsx";
 export interface DisplaySectionRenderProps {
   layout: LayoutMode;
   onLayoutChange: (mode: LayoutMode) => void;
+  uiPlugins?: readonly UiPluginView[];
+  uiPluginScreens?: UiPluginScreens;
 }
 
 interface DisplayContentBlock {
@@ -105,9 +108,7 @@ export const DISPLAY_SETTINGS_SECTIONS = [
       {
         key: "layout",
         anchors: [DISPLAY_ANCHORS.layout, DISPLAY_ANCHORS.boardGrouping],
-        render: ({ layout, onLayoutChange }) => (
-          <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} />
-        ),
+        render: (props) => <LayoutPanel {...props} />,
       },
     ],
   }),
@@ -330,11 +331,11 @@ export function summarizeDisplaySections({
 export function DisplaySettingsPanel({
   layout,
   onLayoutChange,
+  uiPlugins,
+  uiPluginScreens,
   jumpAnchor = null,
   jumpRequestId = null,
-}: {
-  layout: LayoutMode;
-  onLayoutChange: (mode: LayoutMode) => void;
+}: DisplaySectionRenderProps & {
   jumpAnchor?: string | null;
   jumpRequestId?: number | null;
 }): React.JSX.Element {
@@ -369,7 +370,7 @@ export function DisplaySettingsPanel({
       jumpRequestId={jumpRequestId}
       renderSection={(id) =>
         DISPLAY_SETTINGS_SECTIONS.find((section) => section.id === id)!.blocks.map((block) => (
-          <Fragment key={block.key}>{block.render({ layout, onLayoutChange })}</Fragment>
+          <Fragment key={block.key}>{block.render({ layout, onLayoutChange, uiPlugins, uiPluginScreens })}</Fragment>
         ))
       }
     />

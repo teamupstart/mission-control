@@ -42,7 +42,7 @@ import { useUiConfig } from "../../lib/uiConfig.ts";
 import { useSessionRailFolded, useSessionRailWidth } from "../../lib/session-rail.ts";
 import { ResizablePaneDivider } from "../ResizablePaneDivider.tsx";
 import { PendingList } from "../PendingDispatch.tsx";
-import { ConsoleDetail } from "./ConsoleDetail.tsx";
+import { SessionDetail } from "./SessionDetail.tsx";
 import { RailRow } from "./RailRow.tsx";
 import { ResidentVisitorCard } from "../../residents/ResidentVisitorCard.tsx";
 import {
@@ -489,7 +489,7 @@ export function ConsoleView(props: SessionViewProps & {
           // Keyed by id so switching sessions remounts: the tab resets to the
           // conversation and the transcript starts clean, instead of showing the
           // previous session's selected tab.
-          <ConsoleDetail
+          <SessionDetail
             key={active.id}
             view={props}
             session={active}

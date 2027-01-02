@@ -35,17 +35,18 @@ async function mctl(args: string[], answer?: () => Promise<Response>) {
 const json = (body: unknown, status = 200) => async () => Response.json(body, { status });
 
 test("check describes a good folder and never calls the daemon", async () => {
+  writeFiles(root, { "mcp.json": "{}" });
   const good = await mctl(["check", "acme-board"]);
   assert.equal(good.code, 0, good.stderr);
   assert.match(good.stdout, /^Acme Board 1\.0\.0 can be added\n/);
   assert.match(good.stdout, /Adds: a board, a page called Stats, background work/);
-  assert.match(good.stdout, /Notes:\n {2}Not used by this version: the board "Acme Board"/);
+  assert.match(good.stdout, /Notes:\n {2}Included, not used by this version: MCP servers \(mcp\.json\)\n/);
   assert.deepEqual(good.calls, []);
 
   const machine = JSON.parse((await mctl(["check", root, "--json"])).stdout);
   assert.equal(machine.ok, true);
   assert.match(machine.fingerprint, /^[0-9a-f]{64}$/);
-  assert.equal(machine.files, 4);
+  assert.equal(machine.files, 5);
 });
 
 test("check says every reason a folder cannot be added", async () => {

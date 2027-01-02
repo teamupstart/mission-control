@@ -246,17 +246,19 @@ only browser owner, empty before the snapshot and while a flag is off. It is not
 
 ## Plugins
 
-`ui_plugins` carries `{ plugins }`, every [plugin](plugins.md) as a `UiPluginView`: its id, name, source,
-whether it is on, a `problem` when the approved copy cannot run, its `waiting`, `current` and `previous`
-versions, up to 200 `changes` between the approved and waiting files, and when a Git plugin was last checked.
-The event and the reconnect snapshot's `uiPlugins` field are behind the opt-in `plugins` flag. The list is sent
-whole, at most 50 plugins, when one is added, approved, checked, returned to its version before, turned on or off
-or removed, and when an approved copy is found changed on disk. Whether a plugin's own folder changed is not on
-the stream: an open window asks `GET /api/plugins/:id/folder`. Repeats are suppressed by canonical JSON.
+`ui_plugins` carries `{ plugins, screens }`. `screens` is the plugin board and conversation window chosen in place
+of the built-in ones, each a plugin id and screen id or null. `plugins` is every [plugin](plugins.md) as a
+`UiPluginView`: its id, name, source, whether it is on, a `problem` when the approved copy cannot run, its
+`waiting`, `current` and `previous` versions, up to 200 `changes` between the approved and waiting files, and when a
+Git plugin was last checked. The event and the reconnect snapshot's `uiPlugins` and `uiPluginScreens` fields are
+behind the opt-in `plugins` flag. The list is sent whole, at most 50 plugins, when one is added, approved, checked,
+returned to its version before, turned on or off or removed, when an approved copy is found changed on disk, and
+when another screen is chosen. Whether a plugin's own folder changed is not on the stream: an open window asks
+`GET /api/plugins/:id/folder`. Repeats are suppressed by canonical JSON.
 
-While the flag is off the snapshot has no field and nothing reads the plugin tables. Turning it off sends one
-empty list, which clears every window, unless the last list sent was already empty. `wireUiPluginEvents` in
-`src/server/ui-plugins/events.ts` is the one bridge, and `MissionState.uiPlugins` the only browser owner. It is
+While the flag is off the snapshot has neither field and nothing reads the plugin tables. Turning it off sends one
+empty list and no choice, which clears every window, unless that is what was sent last. `wireUiPluginEvents` in
+`src/server/ui-plugins/events.ts` is the one bridge, and `MissionState.uiPlugins` and `uiPluginScreens` the only browser owners. It is
 not a `LINE_INPUT_EVENTS` member: a plugin adds screens, never work.
 
 What a plugin changes arrives on the events its handler already sends. A review, a pending turn and a steered turn

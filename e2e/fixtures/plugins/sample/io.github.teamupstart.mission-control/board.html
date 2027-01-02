@@ -1,5 +1,17 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8"><title>Acme Board</title></head>
-  <body><h1>Acme Board</h1></body>
+  <head>
+    <meta charset="utf-8">
+    <title>Acme Board</title>
+    <link rel="stylesheet" href="/api/plugins/sdk/v1/mission-control.css">
+    <link rel="stylesheet" href="board.css">
+    <script src="/api/plugins/sdk/v1/mission-control.js"></script>
+    <script type="module" src="board.js"></script>
+  </head>
+  <body>
+    <h1>Acme Board</h1>
+    <p id="search" class="mc-muted" role="status"></p>
+    <p id="empty" class="mc-muted" hidden>Nothing is running.</p>
+    <div id="columns" class="columns"></div>
+  </body>
 </html>

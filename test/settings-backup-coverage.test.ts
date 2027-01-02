@@ -136,6 +136,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // restored: it names this machine's live processes.
       "pause.state",
       "pipelines",
+      // The plugin board and conversation window in use. `operational`, never restored: it names
+      // plugins approved on this machine.
+      "plugins",
       "repoClone",
       "repoIndex",
       // Settings > Reports' guidance for when an agent posts a report (`inbox` flag).

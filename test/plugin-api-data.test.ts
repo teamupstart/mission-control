@@ -128,7 +128,7 @@ test("no field outside the schema leaves the dashboard, now or when one is added
     spokenNames: false,
   };
   const data = new PluginDataMapper().read(sources);
-  PluginDataSchema.parse({ ...data, view: { skin: { id: "dark", scheme: "dark", values: {} }, search: "", screen: null } });
+  PluginDataSchema.parse({ ...data, view: { skin: { id: "dark", scheme: "dark", values: {} }, search: "", screen: null, session: null } });
   assert.equal(data.questions.length, 1);
   assert.doesNotMatch(JSON.stringify(data), /SECRET|addedLater/);
 });

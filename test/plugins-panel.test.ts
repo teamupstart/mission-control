@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { UI_PLUGIN_DESKTOP_REQUIRED, UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_STANDALONE_APPROVAL, UI_PLUGIN_UNCHECKED, type UiPluginVersionView, type UiPluginView } from "../src/shared/ui-plugins.ts";
+import { NO_UI_PLUGIN_SCREENS, UI_PLUGIN_DESKTOP_REQUIRED, UI_PLUGIN_FILES_CHANGED, UI_PLUGIN_STANDALONE_APPROVAL, UI_PLUGIN_UNCHECKED, type UiPluginVersionView, type UiPluginView } from "../src/shared/ui-plugins.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
 import { PluginActivityTable } from "../src/web/components/PluginActivity.tsx";
 import { PluginApprovalWindow, PluginRow, PluginsPanel } from "../src/web/components/PluginsPanel.tsx";
@@ -147,6 +147,6 @@ test("a window's list follows the snapshot and each frame, and an empty frame cl
   assert.equal(held, one);
   held = uiPluginsAfter(held, { type: "shaping_config", config: null });
   assert.equal(held, one, "another event leaves it alone");
-  assert.equal(uiPluginsAfter(held, { type: "ui_plugins", plugins: [] }), NO_UI_PLUGINS);
+  assert.equal(uiPluginsAfter(held, { type: "ui_plugins", plugins: [], screens: NO_UI_PLUGIN_SCREENS }), NO_UI_PLUGINS);
   assert.equal(uiPluginsAfter(held, snapshot()), NO_UI_PLUGINS, "absent while the flag is off");
 });

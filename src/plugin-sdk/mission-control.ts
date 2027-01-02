@@ -1,4 +1,4 @@
-import type { PluginCollection, PluginData, PluginView } from "@shared/plugin-api/v1/data.ts";
+import type { PluginCollection, PluginConversation, PluginConversationChange, PluginData, PluginView } from "@shared/plugin-api/v1/data.ts";
 import type {
   HostToPlugin, PLUGIN_CONNECT, PluginCallInput, PluginCallName, PluginChanges, PluginKey, PluginToHost,
 } from "@shared/plugin-api/v1/messages.ts";
@@ -16,6 +16,7 @@ import type { PluginOperationInput, PluginOperationName, PluginOperationResult }
 const CONNECT: typeof PLUGIN_CONNECT = "mission-control:connect";
 
 type Listener = (data: PluginData) => void;
+type ConversationListener = (conversation: PluginConversation) => void;
 type OpenTarget =
   | { session: string } | { task: string } | { question: string } | { screen: string }
   | { page: Extract<PluginCallInput<"open-page">, { page: string }>["page"] };
@@ -24,6 +25,7 @@ let port: MessagePort | null = null;
 let data: PluginData | null = null;
 const listeners = new Set<Listener>();
 const waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+const followed = new Map<string, { conversation: PluginConversation; listeners: Set<ConversationListener> }>();
 let nextCall = 0;
 let becomeReady: Listener;
 const ready = new Promise<PluginData>((resolve) => { becomeReady = resolve; });
@@ -47,14 +49,53 @@ function followSkin({ skin }: PluginView): void {
   for (const [name, value] of Object.entries(skin.values)) style.setProperty(`--mc-${name}`, value);
 }
 
+/** One listener's mistake must not leave the others with old data. */
+function tell<Value>(told: Iterable<(value: Value) => void>, value: Value): void {
+  for (const listener of told) {
+    try { listener(value); } catch (error) { reportError(error); }
+  }
+}
+
 function publish(next: PluginData): void {
   const first = data === null;
   data = next;
   if (first) becomeReady(next);
-  for (const listener of listeners) {
-    // One listener's mistake must not leave the others with old data.
-    try { listener(next); } catch (error) { reportError(error); }
+  tell(listeners, next);
+}
+
+function changeConversation({ reset, before, after, ...facts }: PluginConversationChange): void {
+  const held = followed.get(facts.sessionId);
+  if (!held) return;
+  held.conversation = { ...facts, turns: [...before, ...(reset ? [] : held.conversation.turns), ...after] };
+  tell(held.listeners, held.conversation);
+}
+
+function followConversation(sessionId: string, listener: ConversationListener): () => void {
+  const held = followed.get(sessionId) ?? {
+    conversation: { sessionId, state: "loading", reason: null, writing: null, older: false, turns: [] } satisfies PluginConversation,
+    listeners: new Set<ConversationListener>(),
+  };
+  // Of its own, so the same function can listen twice and stop once.
+  const own: ConversationListener = (conversation) => listener(conversation);
+  held.listeners.add(own);
+  if (!followed.has(sessionId)) {
+    followed.set(sessionId, held);
+    void ready.then(async () => {
+      if (followed.get(sessionId) === held) await call("follow-conversation", { session: sessionId });
+    }).catch((error: Error) => {
+      if (followed.get(sessionId) !== held) return;
+      held.conversation = { ...held.conversation, state: "unavailable", reason: error.message };
+      tell(held.listeners, held.conversation);
+    });
   }
+  // A mistake in this first call must not cost the page its way to stop, and so one of the two places.
+  tell([own], held.conversation);
+  return () => {
+    held.listeners.delete(own);
+    if (held.listeners.size > 0 || followed.get(sessionId) !== held) return;
+    followed.delete(sessionId);
+    void ready.then(() => call("stop-conversation", { session: sessionId })).catch(reportError);
+  };
 }
 
 function withChanges(before: PluginData, changes: PluginChanges): PluginData {
@@ -85,6 +126,9 @@ function receive(message: HostToPlugin): void {
       if (!data) return;
       if (message.changes.view) followSkin(message.changes.view);
       publish(withChanges(data, message.changes));
+      break;
+    case "conversation":
+      changeConversation(message.change);
       break;
     case "ping":
       send({ type: "pong", id: message.id });
@@ -150,6 +194,14 @@ const missionControl = {
   },
   /** Open a web address in the browser. Works only after a click or key press in this page. */
   async openLink(url: string): Promise<void> { await call("open-link", { url }); },
+  /**
+   * Follow one session's conversation. Calls `listener` with it now and after every change, and
+   * returns a way to stop. All plugins together can follow two at once: past that, the
+   * conversation's state is `unavailable` and its reason says so.
+   */
+  followConversation,
+  /** Add the turns before the first one of a conversation this page follows. */
+  async loadOlder(sessionId: string): Promise<void> { await call("load-older-turns", { session: sessionId }); },
   /**
    * Make one change, as the operator, with this plugin's name beside it. Rejects with the reason,
    * and with a `code` such as `refused` or `click`. Call it once: a lost answer is asked for again

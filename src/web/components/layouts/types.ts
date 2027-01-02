@@ -27,6 +27,8 @@ import {
 import type { BacklogTrustView, StackShipping } from "../../lib/backlog-copy.ts";
 import type { ResidentReplacement, ResidentSessionMark } from "../../residents/marker.ts";
 import type { ResidentLoopFeedbackBinding } from "../../residents/ResidentLoopControls.tsx";
+import type { PluginPage } from "../../ui-plugins/pages.ts";
+import type { PluginHost } from "../../ui-plugins/PluginFrame.tsx";
 import type { WorkStreamSummary } from "@shared/work-stream.ts";
 import type { WorkStreamFilter } from "../../lib/work-streams-catalogue.ts";
 
@@ -419,6 +421,8 @@ export interface SessionViewProps {
   onOpenResidentProfile?: (profileId: string) => void;
   /** Active Work streams context when the `work-streams` preview flag is on; omitted when off. */
   workStreams?: ActiveWorkStreamContext;
+  /** The plugin conversation window to open sessions in, or null for the built-in one. */
+  pluginWindow?: { page: PluginPage; host: PluginHost; covered: boolean; onStopped: () => void } | null;
 }
 
 /** The run summary behind this session's member link, when both are on hand. */

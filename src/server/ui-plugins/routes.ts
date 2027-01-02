@@ -7,8 +7,8 @@ import {
   PLUGIN_CHANGES_PER_MINUTE, PLUGIN_OPERATIONS, type PluginOperationInput, type PluginRefusalCode,
 } from "@shared/plugin-api/v1/operations.ts";
 import {
-  AddUiPluginSchema, ApproveUiPluginSchema, RunUiPluginOperationSchema, SetUiPluginEnabledSchema, SetUiPluginStorageSchema, UI_PLUGIN_SERVICE_APPROVAL,
-  UI_PLUGIN_STANDALONE_APPROVAL, UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, isPluginLink,
+  AddUiPluginSchema, ApproveUiPluginSchema, RunUiPluginOperationSchema, SetUiPluginEnabledSchema, SetUiPluginScreensSchema, SetUiPluginStorageSchema,
+  UI_PLUGIN_SERVICE_APPROVAL, UI_PLUGIN_STANDALONE_APPROVAL, UI_PLUGIN_STORAGE_FULL, UiPluginFingerprintSchema, UiPluginIdSchema, isPluginLink,
   type ApproveUiPlugin, type UiPluginActivityReply, type UiPluginFolderReply, type UiPluginOperationReply, type UiPluginsReply,
 } from "@shared/ui-plugins.ts";
 import { requireFeature } from "../feature-flags/index.ts";
@@ -44,7 +44,7 @@ export interface UiPluginRouteDeps {
  * The plugin routes, all behind the `plugins` flag: with it off each answers 404 before its
  * handler runs.
  *
- * - `GET /api/plugins` returns `{ plugins, approval }`, checking the approved copies first.
+ * - `GET /api/plugins` returns `{ plugins, screens, approval }`, checking the approved copies first.
  * - `POST /api/plugins` copies the plugin in a folder or at a Git link and leaves it waiting.
  * - `POST /api/plugins/:id/approve` approves one exact waiting copy. Besides coming from the
  *   dashboard it must spend one real click for this request, plugin and fingerprint. The desktop
@@ -54,6 +54,7 @@ export interface UiPluginRouteDeps {
  * - `POST /api/plugins/:id/check` looks for a newer version of a plugin from Git.
  * - `POST /api/plugins/:id/back` runs the version before this one, which was approved already.
  * - `PUT /api/plugins/:id/enabled` and `DELETE /api/plugins/:id` turn a plugin on or off, and remove it.
+ * - `PUT /api/plugins/screens` chooses the board and the conversation window, or puts the built-in ones back.
  * - `GET /api/plugins/:id/files/:fingerprint/*` sends one approved file of a plugin that may run,
  *   and `GET /api/plugins/sdk/v1/*` the helper script and stylesheet. Neither needs the dashboard:
  *   a sealed frame has no origin to show, and what they send is sealed wherever it is opened.
@@ -104,7 +105,7 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
 
   app.get("/api/plugins", feature, async (c) => {
     await store.refresh();
-    return c.json({ plugins: store.list(), approval } satisfies UiPluginsReply);
+    return c.json({ plugins: store.list(), screens: store.screens(), approval } satisfies UiPluginsReply);
   });
 
   app.post("/api/plugins", feature, operator, async (c) => {
@@ -154,6 +155,13 @@ export function registerUiPluginRoutes(app: Hono, deps: UiPluginRouteDeps): void
     if (!id.success) return notFound(c);
     const changed = await store.goBack(id.data);
     return changed.ok ? c.json({ plugin: changed.plugin }) : refused(c, changed);
+  });
+
+  app.put("/api/plugins/screens", feature, operator, async (c) => {
+    const parsed = await parseBody(c, SetUiPluginScreensSchema);
+    if (!parsed.ok) return parsed.res;
+    const chosen = await store.chooseScreens(parsed.data);
+    return chosen.ok ? c.json({ screens: chosen.screens }) : refused(c, chosen);
   });
 
   app.put("/api/plugins/:id/enabled", feature, operator, async (c) => {

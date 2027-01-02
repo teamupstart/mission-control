@@ -1,4 +1,4 @@
-import { PLUGIN_COLLECTION_NAMES, type PluginCollection, type PluginData, type PluginView } from "@shared/plugin-api/v1/data.ts";
+import { PLUGIN_COLLECTION_NAMES, type PluginCollection, type PluginConversationChange, type PluginData, type PluginView } from "@shared/plugin-api/v1/data.ts";
 import {
   PLUGIN_CALLS, PLUGIN_CONNECT, PluginToHostSchema, isPluginCall,
   type HostToPlugin, type PluginCallInput, type PluginCallName, type PluginChanges, type PluginKey,
@@ -107,6 +107,11 @@ export class PluginChannel {
       this.lastSentAt = Date.now();
       this.send({ type: "changes", changes });
     }, Math.max(0, this.lastSentAt + CHANGES_EVERY_MS - Date.now()));
+  }
+
+  /** Something changed in a conversation the page follows. */
+  conversation(change: PluginConversationChange): void {
+    this.send({ type: "conversation", change });
   }
 
   ping(id: number): void {

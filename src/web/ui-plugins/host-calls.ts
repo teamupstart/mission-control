@@ -9,6 +9,7 @@ import { api, previewProductIssue, type ActionResult } from "../lib/api.ts";
 import { openExternalChecked } from "../lib/open-external.ts";
 import { canAuthorizePluginClick } from "../lib/session-control-authorization.ts";
 import { PluginRefusal } from "./channel.ts";
+import type { FollowedConversations } from "./conversation.ts";
 
 /**
  * Everything a plugin's page can ask the dashboard to do. The names and what each accepts are in
@@ -34,6 +35,9 @@ export interface PluginCaller {
   residents: readonly ResidentProfile[];
   /** Whether the operator just clicked or pressed a key in the asking page. */
   clicked(): Promise<boolean>;
+  hasSession(id: string): boolean;
+  /** What the asking page follows. */
+  conversations: Pick<FollowedConversations, "follow" | "stop" | "loadOlder">;
   /** Spend that click on one protected action. Null for a background page, which nobody can click. */
   authorize: ((click: PluginClickAuthorization) => Promise<boolean>) | null;
 }
@@ -154,6 +158,12 @@ export const HOST_CALLS: Handlers = {
       opening = false;
     }
   },
+  "follow-conversation": ({ session }, { hasSession, conversations }) => {
+    found(hasSession(session), "session");
+    conversations.follow(session);
+  },
+  "stop-conversation": ({ session }, { conversations }) => conversations.stop(session),
+  "load-older-turns": ({ session }, { conversations }) => conversations.loadOlder(session),
   act: ({ operation, input }, caller) => act(operation, input, caller),
   "storage-get": async ({ key }, { pluginId }) => (await stored(api.getPluginStorage(pluginId, key))).value ?? null,
   "storage-set": async ({ key, value }, { pluginId }) => { await stored(api.setPluginStorage(pluginId, key, value)); },

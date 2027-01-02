@@ -698,6 +698,8 @@ test("Plugins is offered exactly while its own switch is on, and Enable all leav
   const on = { enableAll: false, overrides: { plugins: true } };
   assert.deepEqual(offered(on), ["plugins-add", "plugins-list"]);
   assert.equal(category(on), true);
+  const pickers = (flags: typeof FLAGS_ON) => settingsControls(flags).some((c) => c.id === "plugin-screens");
+  assert.deepEqual([pickers(FLAGS_OFF), pickers(on)], [false, true], "nor are the plugin screens under Layout offered without it");
   // An approval names files on one computer, so a settings backup never carries one.
-  for (const id of offered(on)) assert.equal(SETTINGS_CONTROLS.find((c) => c.id === id)!.backup.kind, "not-applicable");
+  for (const id of [...offered(on), "plugin-screens"]) assert.equal(SETTINGS_CONTROLS.find((c) => c.id === id)!.backup.kind, "not-applicable");
 });

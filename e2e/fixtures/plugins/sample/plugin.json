@@ -10,6 +10,7 @@
       "access": "isolated",
       "screens": [
         { "id": "board", "kind": "board", "title": "Acme Board", "entry": "board.html" },
+        { "id": "talk", "kind": "session-view", "title": "Acme Talk", "entry": "talk.html" },
         { "id": "stats", "kind": "page", "title": "Stats", "entry": "stats.html" }
       ],
       "background": "background.html"

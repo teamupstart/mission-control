@@ -99,6 +99,24 @@ function PluginPageView({ page, host, covered }: { page: PluginPage; host: Plugi
 
 /** What to say, and what can be done, when a page has stopped answering. */
 export function PluginStoppedNotice({ page }: { page: Pick<PluginPage, "pluginId" | "pluginName"> }): React.JSX.Element {
+  return (
+    <section className="plugin-stopped" role="alert" aria-label="Plugin stopped responding">
+      <h2>{page.pluginName} stopped responding</h2>
+      <p>
+        {canRestartPluginFrames()
+          ? "The rest of Mission Control is not affected. Trying again loads this page afresh, and any other plugin page with it."
+          : "The rest of Mission Control is not affected. To load this page again, close this tab and open Mission Control in a new one."}
+      </p>
+      <PluginStoppedActions page={page} />
+    </section>
+  );
+}
+
+export function PluginStoppedActions({ page, onRetry }: {
+  page: Pick<PluginPage, "pluginId">;
+  /** The stuck page has ended. Frames still on screen load again by themselves. */
+  onRetry?: () => void;
+}): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = async (action: () => Promise<string | null>): Promise<void> => {
@@ -107,21 +125,17 @@ export function PluginStoppedNotice({ page }: { page: Pick<PluginPage, "pluginId
     setError(await action());
     setBusy(false);
   };
-  const restartable = canRestartPluginFrames();
   return (
-    <section className="plugin-stopped" role="alert" aria-label="Plugin stopped responding">
-      <h2>{page.pluginName} stopped responding</h2>
-      <p>
-        {restartable
-          ? "The rest of Mission Control is not affected. Trying again loads this page afresh, and any other plugin page with it."
-          : "The rest of Mission Control is not affected. To load this page again, close this tab and open Mission Control in a new one."}
-      </p>
+    <>
       <div className="plugin-stopped-actions">
-        {restartable && (
+        {canRestartPluginFrames() && (
           <Tooltip label="End the stuck page and load it again">
             <button type="button" className="btn btn-primary" disabled={busy}
-              onClick={() => void run(async () => await restartPluginFrames() ? null
-                : "The stuck page could not be ended. Quit Mission Control and open it again.")}>
+              onClick={() => void run(async () => {
+                if (!await restartPluginFrames()) return "The stuck page could not be ended. Quit Mission Control and open it again.";
+                onRetry?.();
+                return null;
+              })}>
               Try again
             </button>
           </Tooltip>
@@ -137,6 +151,6 @@ export function PluginStoppedNotice({ page }: { page: Pick<PluginPage, "pluginId
         </Tooltip>
       </div>
       {error && <p className="settings-error">{error}</p>}
-    </section>
+    </>
   );
 }

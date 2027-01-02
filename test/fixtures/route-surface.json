@@ -728,6 +728,7 @@
   "PUT /api/pipelines/config": "200 fields{config,probes,status}",
   "PUT /api/plugins/:id/enabled": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"plugins\"}",
   "PUT /api/plugins/:id/storage/:key": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"plugins\"}",
+  "PUT /api/plugins/screens": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"plugins\"}",
   "PUT /api/queues/:key/items/:itemId/state": "404 {\"error\":\"no such item\"}",
   "PUT /api/repo-index": "409 {\"error\":\"Repository index directories are read-only while MISSION_WORKSPACE_DIRS is set.\"}",
   "PUT /api/reports/guidance": "400 {\"error\":\"Invalid input: expected string, received undefined\"}",

@@ -128,7 +128,7 @@ import {
 } from "../lib/settings-registry.ts";
 import { inboxSettingsHubDrawn } from "../lib/inbox-settings-sections.ts";
 import { settingsRailDot, storageDotTone, type SettingsDotTone } from "../lib/settings-dots.ts";
-import type { UiPluginView } from "@shared/ui-plugins.ts";
+import { NO_UI_PLUGIN_SCREENS, type UiPluginScreens, type UiPluginView } from "@shared/ui-plugins.ts";
 import { NO_UI_PLUGINS } from "../lib/ui-plugins.ts";
 import { PluginsPanel } from "./PluginsPanel.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -331,6 +331,7 @@ export function SettingsPage({
   featureFlagsSettings,
   shapingSettings,
   uiPlugins = NO_UI_PLUGINS,
+  uiPluginScreens = NO_UI_PLUGIN_SCREENS,
   reportMutes = [],
   replyMutes,
   voice = null,
@@ -354,6 +355,8 @@ export function SettingsPage({
   shapingSettings?: ShapingSettings;
   /** The operator's plugins from the event stream, empty while the `plugins` flag is off. */
   uiPlugins?: UiPluginView[];
+  /** Which of their screens stand in for the built-in ones. */
+  uiPluginScreens?: UiPluginScreens;
   /** `MissionState.voice`, which Settings > Voice's mode line and roster draw. */
   voice?: VoiceState | null;
   voiceConfig: VoiceConfigState;
@@ -756,12 +759,14 @@ export function SettingsPage({
           <DisplaySettingsPanel
             layout={layout}
             onLayoutChange={onLayoutChange}
+            uiPlugins={uiPlugins}
+            uiPluginScreens={uiPluginScreens}
             jumpAnchor={unhandledJump?.anchor ?? null}
             jumpRequestId={unhandledJump?.id ?? null}
           />
         ) : (
           <>
-            <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} />
+            <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} uiPlugins={uiPlugins} uiPluginScreens={uiPluginScreens} />
             <ResidentPlacementPanel />
             <BlockedPlacementPanel />
             <ConversationViewPanel />

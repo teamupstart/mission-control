@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PluginManifest } from "./plugin-api/v1/manifest.ts";
+import type { PluginManifest, PluginScreenKind } from "./plugin-api/v1/manifest.ts";
 import {
   PLUGIN_OPERATION_NAMES, type PluginOperationInput, type PluginOperationName, type PluginRefusalCode,
 } from "./plugin-api/v1/operations.ts";
@@ -112,8 +112,36 @@ export type UiPluginFolderState =
 /** The folder's state, and how the daemon can take the approval that loading it needs. */
 export type UiPluginFolderReply = UiPluginFolderState & { approval: UiPluginApprovalChannel };
 
+/** One screen of one plugin. */
+export const UiPluginScreenChoiceSchema = z.strictObject({
+  pluginId: UiPluginIdSchema,
+  screen: z.string().min(1).max(64),
+});
+export type UiPluginScreenChoice = z.infer<typeof UiPluginScreenChoiceSchema>;
+
+const StoredChoiceSchema = UiPluginScreenChoiceSchema.nullable().catch(null).default(null);
+/**
+ * The plugin screens the operator put in place of the built-in ones. Null means the built-in one.
+ * A choice that cannot be read is no choice, so it can never stop a screen from being drawn.
+ */
+export const UiPluginScreensSchema = z.object({ board: StoredChoiceSchema, sessionView: StoredChoiceSchema });
+export type UiPluginScreens = z.infer<typeof UiPluginScreensSchema>;
+export type UiPluginScreenSlot = keyof UiPluginScreens;
+/** The kind of screen each place takes. */
+export const UI_PLUGIN_SLOT_KINDS: Record<UiPluginScreenSlot, PluginScreenKind> = { board: "board", sessionView: "session-view" };
+/** One shared value, so a window with no choice keeps the same reference across frames. */
+export const NO_UI_PLUGIN_SCREENS: UiPluginScreens = { board: null, sessionView: null };
+
+/** Change one place or both. A place that is left out stays as it is. */
+export const SetUiPluginScreensSchema = z.strictObject({
+  board: UiPluginScreenChoiceSchema.nullable().optional(),
+  sessionView: UiPluginScreenChoiceSchema.nullable().optional(),
+}).refine((change) => Object.keys(change).length > 0, "Name a board or a conversation window.");
+export type SetUiPluginScreens = z.infer<typeof SetUiPluginScreensSchema>;
+
 export interface UiPluginsReply {
   plugins: UiPluginView[];
+  screens: UiPluginScreens;
   approval: UiPluginApprovalChannel;
 }
 

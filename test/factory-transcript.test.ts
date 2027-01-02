@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, linkSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, chmodSync, fstatSync, linkSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import { factoryProse, FactoryEvidence, MAX_FACTORY_PROSE, MAX_FACTORY_TOOLS } from "../src/server/factory-droid/evidence.ts";
 import { factoryMessages, openFactoryTranscript } from "../src/server/factory-droid/transcript.ts";
+import { failFactoryReplyWrites } from "./helpers/factory-transcript.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const key = "synthetic-factory-credential";
@@ -63,6 +65,170 @@ test("live snapshots replace the same turn, and history keeps old text-only rows
   assert.deepEqual(appended.messages.map(m => m.text), ["second prompt", "unfinished"]);
   assert.deepEqual(factoryMessages.initial(path).messages, [...before.messages, ...final.messages, ...appended.messages]);
 });
+
+for (const retry of ["finish", "close"] as const) {
+  test(`a failed partial transcript append can be retried by ${retry}`, (t) => {
+    const writer = openFactoryTranscript(tempDir("factory-transcript-retry-"), key);
+    t.after(() => writer.close());
+    const evidence = turn();
+    writer.start("original prompt", evidence);
+    delta(evidence, "original reply");
+    const before = readFileSync(writer.path, "utf8");
+    const anchor = factoryMessages.initial(writer.path).pos;
+    failFactoryReplyWrites(t, 1);
+
+    assert.throws(() => writer.finish(), { code: "ENOSPC" });
+    assert.equal(readFileSync(writer.path, "utf8"), before);
+    const live = factoryMessages.live(writer.path);
+    assert.equal(live?.text, "original reply");
+    assert.throws(() => writer.start("too soon", turn()), /cannot accept/);
+    delta(evidence, " late evidence");
+
+    writer[retry]();
+    writer.finish();
+    assert.equal(factoryMessages.live(writer.path), null);
+    const tail = readFileSync(writer.path, "utf8").slice(before.length);
+    assert.equal(tail, JSON.stringify(live) + "\n");
+    assert.deepEqual(factoryMessages.appended(writer.path, anchor).messages, [live]);
+    if (retry === "finish") {
+      writer.start("next prompt", turn());
+    } else {
+      assert.throws(() => writer.start("already closed", turn()), /cannot accept/);
+    }
+  });
+}
+
+for (const fault of ["complete", "partial UTF-8", "empty", "different", "extra"] as const) {
+  test(`Factory reconciles a reported write failure with tail state ${fault}`, (t) => {
+    const writer = openFactoryTranscript(tempDir("factory-tail-"), key);
+    t.after(() => writer.close());
+    const evidence = turn();
+    writer.start("prompt", evidence);
+    delta(evidence, "reply café");
+    const before = readFileSync(writer.path);
+    const write = fs.writeFileSync;
+    let expected = Buffer.alloc(0);
+    let written = Buffer.alloc(0);
+    const mock = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
+      const [fd, data] = args;
+      if (typeof fd !== "number" || typeof data !== "string") return write(...args);
+      expected = Buffer.from(data);
+      written = fault === "complete" ? expected
+        : fault === "partial UTF-8" ? expected.subarray(0, expected.indexOf("é") + 1)
+        : fault === "different" ? Buffer.from("other bytes")
+        : fault === "extra" ? Buffer.concat([expected, Buffer.from("unrelated")])
+        : Buffer.alloc(0);
+      write(fd, written);
+      throw Object.assign(new Error("Reported write error"), { code: "EIO" });
+    });
+    syncBuiltinESMExports();
+    try {
+      if (fault === "complete") writer.finish();
+      else assert.throws(() => writer.finish(), { code: "EIO" });
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(mock.mock.callCount(), 1);
+    if (fault === "different" || fault === "extra") {
+      assert.throws(() => writer.close(), /transcript changed/);
+      assert.deepEqual(readFileSync(writer.path), Buffer.concat([before, written]));
+    } else {
+      assert.deepEqual(readFileSync(writer.path), fault === "complete" ? Buffer.concat([before, expected]) : before);
+      writer.close();
+      assert.deepEqual(readFileSync(writer.path), Buffer.concat([before, expected]));
+      assert.deepEqual(factoryMessages.initial(writer.path).messages.map(m => m.text), ["prompt", "reply café"]);
+    }
+    assert.equal(factoryMessages.live(writer.path), null);
+  });
+}
+
+for (const change of ["append", "replace", "shrink"] as const) {
+  test(`retry refuses to overwrite or follow a changed transcript after rollback: ${change}`, (t) => {
+    const writer = openFactoryTranscript(tempDir("factory-tail-change-"), key);
+    t.after(() => writer.close());
+    const evidence = turn();
+    writer.start("prompt", evidence);
+    delta(evidence, "settled reply");
+    failFactoryReplyWrites(t, 1);
+    assert.throws(() => writer.finish(), { code: "ENOSPC" });
+    // Even a matching prefix belongs to someone else after a successful rollback.
+    if (change === "append") appendFileSync(writer.path, "{");
+    if (change === "shrink") fs.truncateSync(writer.path, 1);
+    if (change === "replace") {
+      fs.renameSync(writer.path, writer.path + ".old");
+      fs.copyFileSync(writer.path + ".old", writer.path);
+    }
+    const before = readFileSync(writer.path);
+    assert.throws(() => writer.close(), /transcript changed/);
+    assert.deepEqual(readFileSync(writer.path), before);
+    if (change === "replace") assert.deepEqual(readFileSync(writer.path + ".old"), before);
+    assert.equal(factoryMessages.live(writer.path), null);
+  });
+}
+
+test("retry repairs the original append boundary even if the first rollback failed", (t) => {
+  const writer = openFactoryTranscript(tempDir("factory-transcript-rollback-"), key);
+  t.after(() => writer.close());
+  const evidence = turn();
+  writer.start("prompt", evidence);
+  delta(evidence, "reply");
+  const before = readFileSync(writer.path, "utf8");
+  failFactoryReplyWrites(t, 1);
+  const truncate = t.mock.method(fs, "ftruncateSync", () => {
+    throw Object.assign(new Error("Simulated rollback failure"), { code: "EIO" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => writer.finish(), { code: "ENOSPC" });
+    assert.ok(readFileSync(writer.path, "utf8").startsWith(before + '{"id":'));
+  } finally {
+    truncate.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const settled = factoryMessages.live(writer.path);
+  writer.close();
+  assert.equal(readFileSync(writer.path, "utf8"), before + JSON.stringify(settled) + "\n");
+});
+
+for (const recovered of [true, false]) {
+  test(`close makes one final rollback attempt when cleanup ${recovered ? "recovers" : "still fails"}`, (t) => {
+    const writer = openFactoryTranscript(tempDir("factory-final-rollback-"), key);
+    t.after(() => writer.close());
+    const evidence = turn();
+    writer.start("initial café prompt", evidence);
+    delta(evidence, "settled reply");
+    const original = readFileSync(writer.path);
+    failFactoryReplyWrites(t, 2);
+    const truncate = fs.ftruncateSync;
+    let attempts = 0;
+    const rollback = t.mock.method(fs, "ftruncateSync", (fd: number, offset?: number) => {
+      attempts++;
+      if (attempts === 2 || (attempts === 3 && !recovered)) {
+        throw Object.assign(new Error("Simulated rollback failure"), { code: "EIO" });
+      }
+      truncate(fd, offset);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { rollback.mock.restore(); syncBuiltinESMExports(); });
+
+    assert.throws(() => writer.finish(), { code: "ENOSPC" });
+    assert.deepEqual(readFileSync(writer.path), original);
+    assert.throws(() => writer.close(), { code: "ENOSPC" });
+    const final = readFileSync(writer.path);
+    if (recovered) {
+      assert.deepEqual(final, original);
+    } else {
+      assert.deepEqual(final.subarray(0, original.length), original);
+      assert.ok(final.length > original.length);
+    }
+    assert.equal(factoryMessages.live(writer.path), null);
+    assert.throws(() => fstatSync(rollback.mock.calls[0]!.arguments[0]), { code: "EBADF" });
+    writer.close();
+    assert.deepEqual(rollback.mock.calls.map((call) => call.arguments[1]), [original.length, original.length, original.length]);
+  });
+}
 
 test("private messages retract, split credentials are withheld, and evidence is bounded", () => {
   const writer = openFactoryTranscript(tempDir("factory-long-"), key);
